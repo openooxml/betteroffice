@@ -90,7 +90,6 @@ import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './commands/refusalCause';
 import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
-import { isEngineTrap } from '../../../shared/office-session/trap';
 import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
 import { leavesEditor, useCommandShortcuts } from './commands/useCommandShortcuts';
