@@ -682,7 +682,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "structural table operations are unavailable in collaborative mode; edit cell text instead, or change the table structure outside the shared session"
+        "adding tables and changing their rows or columns are unavailable in collaborative mode; edit cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

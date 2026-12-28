@@ -69,6 +69,10 @@ impl DeckSession {
         slide_id: &str,
         draft: &TableDraft,
     ) -> EditResult<ShapeReceipt> {
+        // Peers on the previous release could not save a deck that holds one.
+        if self.collaborative.get() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
         validate_draft(draft)?;
         let style_id = self
             .package()

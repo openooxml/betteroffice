@@ -505,8 +505,9 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: structural table operations are refused
-    /// from now on, and local structural table undo and redo items are dropped.
+    /// Marks this session as part of a shared session: adding tables and structural table
+    /// operations are refused from now on, and local structural table undo and redo items are
+    /// dropped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();

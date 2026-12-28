@@ -1,7 +1,7 @@
 use pptx_edit::{
-    DeckSession, EditCtx, EditError, EditOutcome, EditRequest, EditTarget, ProposalEdit,
-    ProposalRequest, ShapeRect, ShapeSnapshot, TableDraft, TableInsertPosition, TextStyle,
-    TextStylePatch,
+    DeckSession, EditCtx, EditError, EditFailureCode, EditOutcome, EditRequest, EditTarget,
+    ProposalEdit, ProposalRequest, ShapeRect, ShapeSnapshot, TableDraft, TableInsertPosition,
+    TextStyle, TextStylePatch,
 };
 use pptx_parse::{GraphicFrameData, Table};
 use serde_json::{Value, json};
@@ -185,12 +185,28 @@ fn a_new_table_takes_row_column_and_text_edits_before_and_after_saving() {
 }
 
 #[test]
-fn a_new_table_reaches_a_collaborating_replica() {
+fn a_shared_session_refuses_a_new_table_and_takes_one_from_a_peer() {
     let (left, slide) = open(908);
     let (right, _) = open(909);
+    left.add_table(&local(), &slide, &draft()).unwrap();
     left.set_collaborative().unwrap();
     right.set_collaborative().unwrap();
-    left.add_table(&local(), &slide, &draft()).unwrap();
+    let before = right.snapshot().unwrap();
+    let refused = EditError::CollaborativeStructureOperation;
+    let error = right.add_table(&local(), &slide, &draft()).unwrap_err();
+    assert_eq!(error.to_string(), refused.to_string());
+    let steps = json!([{"op": "addTable", "target": {"slideId": slide}, "draft": draft()}]);
+    let request: EditRequest =
+        serde_json::from_value(json!({"expectVersion": right.version(), "steps": steps})).unwrap();
+    for refusal in [
+        right.validate_edits(&request).unwrap().unwrap_err(),
+        right.apply_edits(&request).unwrap().unwrap_err(),
+    ] {
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, refused.to_string());
+    }
+    assert_eq!(right.snapshot().unwrap(), before);
+
     right
         .apply_update_v1(&left.encode_state_as_update_v1())
         .unwrap();
