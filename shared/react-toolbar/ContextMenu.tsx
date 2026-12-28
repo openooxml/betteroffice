@@ -25,6 +25,17 @@ export interface ContextMenuProps {
   onClose(reason: ContextMenuCloseReason): void;
 }
 
+/** The focused elements from the page down into open shadow roots. */
+function focusPath(): HTMLElement[] {
+  const path: HTMLElement[] = [];
+  let active = document.activeElement;
+  while (active instanceof HTMLElement) {
+    path.push(active);
+    active = active.shadowRoot?.activeElement ?? null;
+  }
+  return path;
+}
+
 /**
  * A context menu at a point, following the WAI-ARIA menu pattern. Escape and
  * choosing an item return focus to the element focused before it opened; a
@@ -41,11 +52,7 @@ export function ContextMenu({
   returnFocus,
   onClose,
 }: ContextMenuProps) {
-  const [origin] = useState(() =>
-    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-  );
+  const [origins] = useState(() => (typeof document === 'undefined' ? [] : focusPath()));
   const menus = useRef(new Set<HTMLElement>());
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -59,11 +66,13 @@ export function ContextMenu({
     (reason: ContextMenuCloseReason, restore: boolean) => {
       if (closed.current) return;
       closed.current = true;
+      const [menu] = menus.current;
+      const origin = origins.find((element) => element.getRootNode() === menu?.getRootNode()) ?? origins[0];
       if (restore && returnRef.current) returnRef.current();
       else if (restore && origin?.isConnected) origin.focus({ preventScroll: true });
       closeRef.current(reason);
     },
-    [origin]
+    [origins]
   );
 
   useEffect(() => {
@@ -83,15 +92,20 @@ export function ContextMenu({
   }, []);
 
   useLayoutEffect(() => {
-    const inside = (node: unknown) =>
-      node instanceof Node && [...menus.current].some((menu) => menu.contains(node));
+    const inside = (event: Event) => {
+      const path = event.composedPath();
+      return [...menus.current].some((menu) => path.includes(menu));
+    };
     const onPointerDown = (event: PointerEvent) => {
-      if (!inside(event.target)) finish('outside', false);
+      if (!inside(event)) finish('outside', false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !inside(event.target)) finish('escape', false);
+      if (event.key === 'Escape' && !inside(event)) finish('escape', false);
     };
-    const onResize = () => finish('resize', inside(document.activeElement));
+    const onResize = () => {
+      const focused = focusPath();
+      finish('resize', [...menus.current].some((menu) => focused.some((node) => menu.contains(node))));
+    };
     document.addEventListener('pointerdown', onPointerDown, true);
     const releaseGuard = guardPendingMenu((key) => finish(key === 'Tab' ? 'tab' : 'escape', false));
     document.addEventListener('keydown', onKeyDown);

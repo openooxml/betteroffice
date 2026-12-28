@@ -106,7 +106,11 @@ CanvasRenderingContext2D.prototype.fillText = function (this: CanvasRenderingCon
   paints.get(this.canvas)?.add(args[0]);
 };
 
-const rootElement = document.getElementById('worker-editor-root')!;
+const hostElement = document.getElementById('worker-editor-root')!;
+const rootElement = parameters.has('shadow')
+  ? hostElement.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'))
+  : hostElement;
+rootElement.style.height = '100%';
 const root = createRoot(rootElement);
 const commitOrder: WorkerEditorProbe['commitOrder'] = [];
 let holdingHydration = parameters.has('holdHydration');
