@@ -145,6 +145,23 @@ test.each(Object.entries(elsewise))('a comment whose %s somebody changes is not 
       expect(await thread.ids()).toEqual([0, 1, 2]);
       expect(getCommentText(after.content)).toBe(getCommentText(before.content));
       expect(JSON.stringify(after.content)).not.toBe(body);
+      expect({ known, kind, ...await thread.controller.comment({ kind, id: 0 }) }).toEqual({ known, kind, ok: true, status: 'executed' });
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
+test('a thread changed long before the press is refused once, however little others pause', async () => {
+  for (const change of [elsewise.picture!, (body: string) => body.replace('a link', 'another link')]) {
+    const thread = await openThread(typesElsewhere);
+    try {
+      const [first] = await thread.comments();
+      const body = change(JSON.stringify(first!.content));
+      expect(body).not.toBe(JSON.stringify(first!.content));
+      thread.engine.updateComment('0', { body: JSON.parse(body) });
+      const press = () => thread.controller.comment({ kind: 'resolve', id: 0 });
+      typesElsewhere(thread.engine as never, 0);
+      expect(await press()).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+      expect(thread.controller.displayComments().find(({ id }) => id === 0)!.content).toEqual(JSON.parse(body));
     } finally { await thread.close(); }
   }
 }, 20_000);

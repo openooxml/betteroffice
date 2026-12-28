@@ -973,7 +973,11 @@ export function createPeerlessShellController(initial: Options) {
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];
             if (!comments.some(comment => comment.id === commentId)) return { result: unknownComment, comment: undefined };
-            if (!threadShown(shown, written, comments, root)) return { result: changedComment, comment: undefined };
+            if (!threadShown(shown, written, comments, root)) {
+              // The page shows from now on what came in, so the next press is about that.
+              rememberComments(current, current.viewStore.getSnapshot(), comments); publish();
+              return { result: changedComment, comment: undefined };
+            }
             version = now.version;
           }
           return commentTicket(current, intent(id, version));
