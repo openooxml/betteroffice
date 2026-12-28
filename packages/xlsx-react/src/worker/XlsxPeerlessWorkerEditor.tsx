@@ -93,10 +93,12 @@ import {
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
 import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 
+const reloadPage = () => globalThis.location?.reload();
 const BRAND = '#217346';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -2530,7 +2532,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           {renderDock('bottom')}
           </div>
           {renderDock('right')}
-          {error && sheets.length === 0 && <WorkbookFailure kind="open" details={error.message} />}
+          {error && sheets.length === 0 && <WorkbookFailure kind={isEngineLoadError(error) ? 'load' : 'open'} details={error.message}
+            onReload={isEngineLoadError(error) ? reloadPage : undefined} />}
           {!props.file && !error && <div data-testid="xlsx-empty" role="status" style={{ position: 'absolute', inset: 0,
             display: 'grid', placeItems: 'center', color: '#5f6368', pointerEvents: 'none' }}>{t('editor.openPrompt')}</div>}
           {props.file && !run?.ready && !error ? <LoadingLayer>{props.loadingIndicator}</LoadingLayer> : null}

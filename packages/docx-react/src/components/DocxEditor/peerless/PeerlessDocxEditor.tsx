@@ -22,6 +22,7 @@ import { extractEmbeddedFontFaces, sanitizeHref, toArrayBuffer, type DocxInput }
 import { HyperlinkPopup, type HyperlinkPopupData } from '../../ui/HyperlinkPopup';
 import { Toaster, toast } from 'sonner';
 import {
+  ResidentWorkerOutOfMemoryError,
   residentCaretSnapshotForFrame,
   type DocxCommandFrame,
   type DocxCommandPageIdentity,
@@ -98,9 +99,12 @@ import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
 import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
+import { EditorLoadError } from '../../DocxEditorHelpers';
+import { isEngineLoadError, markEngineLoadError } from '../../../../../../shared/office-session/engineLoad';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
+const reloadPage = () => globalThis.location?.reload();
 const PREVIEW_CUT = { blocks: 200, paragraphBudget: 256 };
 const SIDEBAR_EDGE = 16;
 /** Quiet time after an edit that may need new fonts before the requirements are read again. */
@@ -695,7 +699,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     try {
       // Loads the font module, not a face, while the worker opens the file.
       if (!settings.current.measurementFontProvider && !hasConfiguredFontSource()) void resolveDefaultFontProvider(client.fontRuntime, true);
-      await client.prewarm();
+      await client.prewarm().catch((error: unknown) => {
+        throw error instanceof ResidentWorkerOutOfMemoryError ? error : markEngineLoadError(error);
+      });
       signal.throwIfAborted();
       const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
@@ -1637,7 +1643,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         }}
         onEdit={(displayText, href) => { void propertyDialogs.applyPopupLink(displayText, href, hyperlinkPopup?.tooltip).then(applied => { if (applied) setHyperlinkPopup(null); }); }}
         onRemove={() => { void propertyDialogs.removeLinkAtCaret().then(applied => { if (applied) { setHyperlinkPopup(null); toast(t('editor.linkRemoved')); } }); }} />
-      {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
+      {shellState.status === 'failed' && shellState.error ? !shellState.recoveryFailed && isEngineLoadError(shellState.error)
+        ? <EditorLoadError message={shellState.error.message} onReload={reloadPage} />
+        : <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
           displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}

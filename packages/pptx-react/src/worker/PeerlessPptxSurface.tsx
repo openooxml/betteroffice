@@ -1,5 +1,6 @@
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
@@ -59,6 +60,7 @@ import { usePptxPinchZoom } from '../usePptxPinchZoom';
 import { MAX_ZOOM, MIN_ZOOM } from '../commands/evaluate';
 
 const hasLinks = new WeakMap<SlideDisplayList, boolean>();
+const reloadPage = () => globalThis.location?.reload();
 
 function hasTextLink(primitive: SlidePrimitive): boolean {
   if (primitive.kind === 'textBox') return primitive.paragraphs.some((paragraph) => paragraph.links?.length);
@@ -492,6 +494,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     return () => { try { collaboration.onReplica?.(null); } finally { retirePeerlessReplica(replica); } };
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
+  const engineFailed = !presentation && isEngineLoadError(failure);
   return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
     {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
@@ -505,7 +508,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')
         : props.loadingIndicator !== undefined ? props.loadingIndicator : t('worker.preparing')}
     </div>}
-    {failure && <PresentationFailure kind={presentation ? 'stopped' : 'open'} details={failure.message}>
+    {failure && <PresentationFailure kind={presentation ? 'stopped' : engineFailed ? 'load' : 'open'} details={failure.message}
+      onReload={engineFailed ? reloadPage : undefined}>
       {presentation && <PeerlessRecovery run={presentation} fileName={props.fileName} />}
     </PresentationFailure>}
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
