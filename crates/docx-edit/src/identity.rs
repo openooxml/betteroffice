@@ -4927,6 +4927,23 @@ impl EditingDoc {
                                     .is_ok()
                             });
                     let mut equal_patches = Vec::new();
+                    let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
+                    let gives_id = |occurrence: &ParagraphOccurrence| {
+                        part.backed
+                            .get(&occurrence.ordinal)
+                            .and_then(|keys| by_key.get(keys.first()?.as_str()))
+                            .and_then(|pilcrow| pilcrow.saved_id(Some(&source)))
+                            .is_some_and(|(id, _)| occurrence.para_id.as_deref() != Some(&id))
+                    };
+                    let known = OnceCell::new();
+                    let only_text_changes = || {
+                        *known.get_or_init(|| {
+                            !part.occurrences.iter().any(gives_id)
+                                && load_xml().is_some_and(|xml| {
+                                    !holds_loose_marks(xml, &part_stories(&live, part))
+                                })
+                        })
+                    };
                     for (ordinal, equal) in spliced
                         .changed
                         .iter()
@@ -5048,8 +5065,16 @@ impl EditingDoc {
                                 seeded, live, context,
                             )
                             .or_else(|legacy| {
+                                // A paragraph joined with the next takes over that one's mark, so
+                                // its own text cannot be told by the mark's position.
+                                let joined = part
+                                    .backed
+                                    .get(&(ordinal + 1))
+                                    .and_then(|keys| keys.first())
+                                    .is_some_and(|next| !by_key.contains_key(next.as_str()));
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
+                                    || joined
                                 {
                                     return Err(legacy);
                                 }
@@ -5084,6 +5109,13 @@ impl EditingDoc {
                                 } else {
                                     spliced.paragraph_patches.push(patch);
                                 }
+                            }
+                            Err(legacy) if steady && only_text_changes() => {
+                                spliced.legacy_paragraphs.push(
+                                    crate::paragraph_patch_plan::beside_fields(
+                                        seeded, live, legacy,
+                                    ),
+                                );
                             }
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
@@ -5409,6 +5441,35 @@ fn part_stories<'a>(
         })
         .map(|(story, state)| (story, state.as_ref()))
         .collect()
+}
+
+/// Whether a comment, a permission or a page or column break stands in the part. A line written on
+/// its own may leave such a mark twice or nowhere.
+fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
+    let typed = |value| {
+        xml.match_indices(value).any(|(at, _)| {
+            xml[..at]
+                .strip_suffix(['"', '\''])
+                .and_then(|before| before.trim_end().strip_suffix('='))
+                .is_some_and(|name| name.trim_end().ends_with("type"))
+        })
+    };
+    ["commentRange", "commentReference", "permStart", "permEnd"]
+        .iter()
+        .any(|mark| xml.contains(mark))
+        || ["page", "column"].into_iter().any(typed)
+        || live.values().any(|state| {
+            !state.comments.is_empty()
+                || state
+                    .units
+                    .iter()
+                    .filter_map(|unit| unit.segments.as_deref())
+                    .flatten()
+                    .any(|segment| {
+                        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
+                            if kind == "pageBreak" || kind == "columnBreak")
+                    })
+        })
 }
 
 fn separator_paragraphs<'a>(

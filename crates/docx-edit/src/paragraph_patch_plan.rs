@@ -1106,6 +1106,24 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
     None
 }
 
+/// Whether the paragraph holds a simple field and a page or column break. The model may keep such a
+/// break with the next paragraph, and a patch would write it a second time.
+fn breaks_beside_simple_field(before: &Snapshot, context: &PatchContext<'_>) -> bool {
+    let simple = |unit: &UnitV1| {
+        matches!(unit, UnitV1::Atom { payload, .. }
+            if payload.get("fieldKind").and_then(Value::as_str) == Some("simple"))
+    };
+    before.units.iter().any(simple)
+        && context
+            .source_paragraph
+            .and_then(|source| source())
+            .is_some_and(|xml| {
+                ["w:type=\"page\"", "w:type=\"column\""]
+                    .iter()
+                    .any(|kind| xml.contains(kind))
+            })
+}
+
 /// Whether the field lies in the paragraph and stands there as one unit.
 fn closed_field(payload: &Attrs, depth: usize) -> bool {
     let data = payload
@@ -1718,8 +1736,19 @@ fn plan_paragraph(
     widened: &Cell<bool>,
     proof: Option<&Proof>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof)
-        .map_err(|legacy| beside_fields(seeded, live, legacy));
+    let field_edge = Cell::new(false);
+    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof, &field_edge)
+        .map_err(|legacy| {
+            // Refused as text at a field's edge, the save keeps the other paragraphs.
+            if field_edge.get() && writes_whole_part(&legacy) {
+                context.legacy(
+                    PatchErrorCode::UnsupportedStructure,
+                    "field: insertion at field edge",
+                )
+            } else {
+                legacy
+            }
+        });
     if planned.is_err()
         && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
         && pure_control_fill(&before, &after).is_some()
@@ -1731,9 +1760,16 @@ fn plan_paragraph(
     planned
 }
 
+/// Whether a save writes the whole part from the model for this refusal.
+fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
+    ["marker:", "key:pageBreak", "key:columnBreak"]
+        .iter()
+        .any(|reason| legacy.detail.starts_with(reason))
+}
+
 /// Declines a paragraph as one with a field where the field is a reason too: a marker or a break
 /// alone writes the whole part from the model.
-fn beside_fields(
+pub(crate) fn beside_fields(
     seeded: &[StorySegment],
     live: &[StorySegment],
     mut legacy: LegacyParagraphV1,
@@ -1777,6 +1813,7 @@ fn plan_paragraph_inner(
     rules: RunRules,
     widened: &Cell<bool>,
     proof: Option<&Proof>,
+    field_edge: &Cell<bool>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
     let before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
@@ -1914,6 +1951,10 @@ fn plan_paragraph_inner(
         }
     }
     let control_fill = pure_control_fill(&before, &after);
+    if breaks_beside_simple_field(&before, &context) {
+        let detail = "field: a page or column break beside a simple field".to_owned();
+        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
+    }
     if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
         .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
     {
@@ -2016,6 +2057,11 @@ fn plan_paragraph_inner(
                     PatchErrorCode::UnsupportedStructure,
                     "field: edit touches a field",
                 ));
+            }
+            if i == previous.0
+                && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
+            {
+                field_edge.set(true);
             }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
                 return Err(context.legacy(
