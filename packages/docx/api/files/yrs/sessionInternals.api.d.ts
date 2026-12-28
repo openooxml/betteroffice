@@ -51,5 +51,7 @@ export declare function headerFooterStory(session: object | null | undefined, rI
 export declare function headerFooterDisplayRIds(session: object, rId: string): string[];
 /** `rId`'s canonical relationship id and every alias `aliases` routes to it. @internal */
 export declare function routedHeaderFooterRIds(aliases: ReadonlyMap<string, string> | undefined, rId: string): string[];
+/** Sessions the document worker saves itself. @internal */
+export declare const workerSavedSessions: WeakSet<YrsSession>;
 /** The `data:` image sources the session seeded, as its media tokens. @internal */
 export declare function sessionMediaSources(session: YrsSession): string;

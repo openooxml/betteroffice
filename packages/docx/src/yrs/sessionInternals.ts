@@ -94,6 +94,9 @@ export function routedHeaderFooterRIds(
   )];
 }
 
+/** Sessions the document worker saves itself. @internal */
+export const workerSavedSessions = new WeakSet<YrsSession>();
+
 /** The `data:` image sources the session seeded, as its media tokens. @internal */
 export function sessionMediaSources(session: YrsSession): string {
   return registry.get(session)?.mediaSources() ?? '';
