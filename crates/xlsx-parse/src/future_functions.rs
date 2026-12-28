@@ -722,8 +722,9 @@ pub(crate) fn function_names(
     let mut pass = Pass::new(formula, &tokens, names);
     pass.locale = locale;
     pass.prefer_english = prefer_english;
+    pass.functions = Some(Vec::new());
     pass.run();
-    pass.functions
+    pass.functions.unwrap_or_default()
 }
 
 /// Whether formula text people typed or were shown saves as exactly `stored`,
@@ -994,8 +995,8 @@ struct Pass<'a> {
     /// the language function names may be written in besides English.
     locale: Option<&'a FormulaLocale>,
     prefer_english: bool,
-    /// every unprefixed function name met, in source order.
-    functions: Vec<(Range<usize>, &'static str)>,
+    /// every unprefixed function name met, in source order, for a pass that asks for them.
+    functions: Option<Vec<(Range<usize>, &'static str)>>,
 }
 
 impl<'a> Pass<'a> {
@@ -1033,7 +1034,7 @@ impl<'a> Pass<'a> {
             edits: Vec::new(),
             locale: None,
             prefer_english: false,
-            functions: Vec::new(),
+            functions: None,
         }
     }
 
@@ -1109,7 +1110,9 @@ impl<'a> Pass<'a> {
                 && let Some(name) = eta_function(text)
                 && !self.names.contains(name)
             {
-                self.functions.push((token.start..token.end, name));
+                if let Some(functions) = &mut self.functions {
+                    functions.push((token.start..token.end, name));
+                }
                 self.insert(token.start, ETA_PREFIX);
                 self.edits.push(Edit {
                     start: token.start,
@@ -1122,8 +1125,10 @@ impl<'a> Pass<'a> {
         let bare = match strip_prefix(text, FUNCTION_PREFIX) {
             Some(rest) => strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest),
             None => {
-                if let Some(name) = canonical(text) {
-                    self.functions.push((token.start..token.end, name));
+                if let Some(functions) = &mut self.functions
+                    && let Some(name) = canonical(text)
+                {
+                    functions.push((token.start..token.end, name));
                 }
                 if let Some((canonical, prefix)) = future_function(text) {
                     self.insert(token.start, prefix);
