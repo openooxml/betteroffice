@@ -847,7 +847,8 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// Namespaces in XML 1.0 (Third Edition). Any other part is written whole.
 ///
 /// ```text
-/// part        ::= BOM? XMLDecl? S? element S?
+/// part        ::= BOM? XMLDecl? Misc* element Misc*
+/// Misc        ::= S | '<!--' (Char* - (Char* '--' Char*)) '-->'
 /// XMLDecl     ::= '<?xml' S 'version' Eq Q('1.0') (S 'encoding' Eq Q('UTF-8'))?
 ///                 (S 'standalone' Eq Q('yes' | 'no'))? S? '?>'
 /// element     ::= '<' QName (S Attribute)* S? ('/>' | '>' content '</' QName S? '>')
@@ -865,8 +866,10 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 ///
 /// `Q(v)` is `v` in single or double quotes, `UTF-8` in any case. Character data holds no `]]>`,
 /// a character reference names a `Char` in at most 12 bytes, and an end tag's name is its start
-/// tag's. So there are no comments, processing instructions, CDATA sections or document type
-/// declarations. Namespaces: every element and attribute prefix is bound (`xml` implicitly), no
+/// tag's. So there are no processing instructions, CDATA sections or document type declarations,
+/// and no comments but those outside the root element or, as `Misc`, directly in a `w:document`,
+/// whose text begins with neither `>` nor `->`.
+/// Namespaces: every element and attribute prefix is bound (`xml` implicitly), no
 /// element has the `xmlns` prefix, attributes are unique by expanded name, a prefixed declaration
 /// is non-empty, `xmlns` is never declared, `xml` only to its own namespace, and no other prefix or
 /// default to the `xml` or `xmlns` namespace; declaration values hold no reference or whitespace.
@@ -877,7 +880,8 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// namespace inside a `w` element, and an unprefixed attribute on a WordprocessingML element. It is
 /// refused too where a `w:t`, `w:delText`, `w:instrText`, `w:delInstrText` or `m:t` holds an
 /// element or, without `xml:space="preserve"` in scope, a leading or trailing space, and where
-/// other text that is not only whitespace between tags holds a carriage return. Other whitespace
+/// other text, except in a `w:fldData`, that is not only whitespace between tags holds a carriage
+/// return. Other whitespace
 /// (tabs, line breaks and inner runs of spaces in text, attribute-value normalization) is left as
 /// written: kept bytes read in Word as they did before the save.
 pub fn reads_as_written(xml: &[u8]) -> bool {
@@ -1020,6 +1024,8 @@ struct OpenElement<'a> {
     text: Option<usize>,
     /// Whether its namespace is not one a `w` element holds, and its parent is one.
     foreign: bool,
+    /// Whether its content may hold a carriage return: in a text element and in a field's data.
+    returns: bool,
 }
 
 /// The scanner behind [`unusual_spots`].
@@ -1080,7 +1086,7 @@ impl<'a> PlainXml<'a> {
                 }
             } else if run.windows(3).any(|window| window == b"]]>")
                 || (run.contains(&b'\r')
-                    && self.open.last().is_some_and(|open| open.text.is_none())
+                    && self.open.last().is_some_and(|open| !open.returns)
                     && !(run.iter().all(is_xml_space)
                         && xml.get(self.at) == Some(&b'<')
                         && xml[..start].last() == Some(&b'>')))
@@ -1098,6 +1104,8 @@ impl<'a> PlainXml<'a> {
                     self.at += 1;
                     let accepted = if self.eat(b"/") {
                         self.end_tag()
+                    } else if self.outside_body() && self.eat(b"!--") {
+                        self.comment()
                     } else if matches!(xml.get(self.at), Some(b'!' | b'?')) {
                         self.aside()
                     } else {
@@ -1112,6 +1120,29 @@ impl<'a> PlainXml<'a> {
                 }
             }
         }
+    }
+
+    /// Whether the scanner is outside the root element or directly in a `w:document`.
+    fn outside_body(&self) -> bool {
+        match self.open.as_slice() {
+            [] => true,
+            [root] => root.name == b"w:document",
+            _ => false,
+        }
+    }
+
+    /// The rest of a comment, which holds no `--` before its end and does not begin with `>` or
+    /// `->`: those that look for `-->` from `<!--` on would end such a comment there.
+    fn comment(&mut self) -> bool {
+        let rest = &self.xml[self.at..];
+        if rest.starts_with(b">") || rest.starts_with(b"->") {
+            return false;
+        }
+        let Some(end) = rest.windows(2).position(|pair| pair == b"--") else {
+            return false;
+        };
+        self.at += end + 2;
+        self.eat(b">")
     }
 
     fn declaration(&mut self) -> bool {
@@ -1298,6 +1329,7 @@ impl<'a> PlainXml<'a> {
                 && matches!(local, b"t" | b"delText" | b"instrText" | b"delInstrText"))
                 || (namespace == namespaces::M.as_bytes() && local == b"t"))
                 .then_some(self.at);
+            let field_data = namespace == namespaces::W.as_bytes() && local == b"fldData";
             self.open.push(OpenElement {
                 name,
                 namespace,
@@ -1305,6 +1337,7 @@ impl<'a> PlainXml<'a> {
                 preserve,
                 text,
                 foreign,
+                returns: text.is_some() || field_data,
             });
         }
         true
@@ -2695,6 +2728,10 @@ mod tests {
         };
         let paragraph = "<w:p w:rsidR='00A1'><w:r><w:t xml:space=\"preserve\">A &amp; B &#x41;&#66; ]] &gt; \u{e9} </w:t></w:r></w:p>";
         for xml in [
+            part(paragraph).replacen("<w:body>", "<!-- Made by a <tool> --><w:body>", 1),
+            part(paragraph).replacen("</w:body>", "</w:body>\r\n<!---->\r\n", 1),
+            part(paragraph).replacen("<w:document", "<!--a-b--><!-- c -->\r\n<w:document", 1),
+            format!("{}<!-- last -->", part(paragraph)),
             part(paragraph),
             format!("\u{feff}{}", part(paragraph)),
             part(paragraph).replacen(
@@ -2711,9 +2748,19 @@ mod tests {
             part("<w:p w:val=\"a\tb\r\nc\"/>"),
             part("<w:p>\r\n<w:r/>\r\n</w:p>"),
             part("<w:p><w:r><w:t>a\tb\r\nc&#10;d&#x9;e</w:t></w:r></w:p>"),
+            part(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">QUJD\r\nREVG\r\n</w:fldData></w:fldChar></w:r></w:p>",
+            ),
         ] {
             assert!(reads_as_written(xml.as_bytes()), "{xml}");
         }
+        let mixed =
+            part("<w:p><!-- inside --><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData>QUJD\r\nREVG</w:fldData></w:fldChar></w:r></w:p>")
+                .replace("<w:body>", "<!-- Made by a <tool> --><w:body>");
+        assert_eq!(
+            unusual_spots(mixed.as_bytes()),
+            Some(vec![mixed.find("<!-- inside").unwrap()])
+        );
         let declaration = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
         for (case, xml) in [
             (
@@ -2766,7 +2813,33 @@ mod tests {
             ("processing instruction", part("<?pi x?>")),
             ("empty processing instruction", part("<??>")),
             ("comment", part("<!-- note -->")),
+            ("comment in a paragraph", part("<w:p><!-- note --></w:p>")),
+            (
+                "comment directly in another root",
+                format!("<w:hdr {w}><!-- note --><w:p/></w:hdr>"),
+            ),
+            (
+                "two hyphens in a comment",
+                part("").replacen("<w:body>", "<!-- a--b --><w:body>", 1),
+            ),
+            (
+                "comment ending in three hyphens",
+                part("").replacen("<w:body>", "<!-- a ---><w:body>", 1),
+            ),
+            (
+                "comment beginning with a greater-than sign",
+                part("").replacen("<w:body>", "<!--><w:p/>--><w:body>", 1),
+            ),
+            (
+                "comment beginning with a hyphen and a greater-than sign",
+                part("").replacen("<w:body>", "<!---><w:p/>--><w:body>", 1),
+            ),
+            ("unclosed comment", format!("{}<!-- note", part(""))),
             ("control character in a comment", part("<!--\u{1}-->")),
+            (
+                "control character in a comment before the root",
+                part("").replacen("<w:document", "<!--\u{1}--><w:document", 1),
+            ),
             (
                 "CDATA section",
                 part("<w:p><w:r><w:t><![CDATA[x]]></w:t></w:r></w:p>"),
@@ -2842,6 +2915,10 @@ mod tests {
                 ),
             ),
             ("carriage return in other text", part("<w:p>a\r</w:p>")),
+            (
+                "carriage return beside field data",
+                part("<w:r><w:fldChar><w:fldData>QUJD</w:fldData>a\r</w:fldChar></w:r>"),
+            ),
             ("unbound element", part("<x:p/>")),
             ("unbound attribute", part("<w:p x:a=\"1\"/>")),
             ("element with the xmlns prefix", part("<xmlns:p/>")),
@@ -2870,6 +2947,8 @@ mod tests {
             let copied = [
                 "processing instruction",
                 "comment",
+                "comment in a paragraph",
+                "comment directly in another root",
                 "CDATA section",
                 "element of another namespace in a w element",
                 "unprefixed element in a w element",

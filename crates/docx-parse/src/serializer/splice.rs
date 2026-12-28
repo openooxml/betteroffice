@@ -862,7 +862,7 @@ fn layout<'s>(
 pub(crate) const KEPT_UNCHANGED: &str = "kept:structure";
 
 /// The elements whose count a paragraph whose run formatting alone changed must keep.
-const STRUCTURE: [&str; 31] = [
+const STRUCTURE: [&str; 32] = [
     "w:hyperlink",
     "w:smartTag",
     "w:customXml",
@@ -871,6 +871,7 @@ const STRUCTURE: [&str; 31] = [
     "w:sdt",
     "w:fldSimple",
     "w:fldChar",
+    "w:fldData",
     "w:instrText",
     "w:br",
     "w:tab",

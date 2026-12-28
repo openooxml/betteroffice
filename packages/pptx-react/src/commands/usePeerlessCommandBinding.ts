@@ -11,6 +11,7 @@ import type { PeerlessPresentation } from '../worker/usePeerlessPresentation';
 import { formatPeerlessText, peerlessTextContext } from '../worker/peerlessTextCommands';
 import { commitComposition, hitConfirmedGeometry } from '../worker/peerlessViewStore';
 import { peerlessHistory } from '../worker/peerlessHistory';
+import { takenBack } from './PptxCommandRefusedError';
 import { peerlessClipboard, peerlessPaste, type CapturePicturePaste } from '../worker/peerlessClipboard';
 import { peerlessObjectCommand } from '../worker/peerlessObjectCommands';
 import { peerlessDeleteSlide, peerlessInsertSlide } from '../worker/peerlessSlideCommands';
@@ -42,6 +43,7 @@ function receipt(ack: PresentationCommandAck | null, env: PptxCommandEnvironment
       : refused.reason === 'invalid-payload' || refused.reason === 'invalid-offset' ? 'invalid-arguments' : 'input-failed';
     return { ok: false, failure: commandReason(code, env) };
   }
+  if (ack.outcomes.some(takenBack)) return { ok: false, failure: commandReason('command-failed', env) };
   return { ok: true, status: ack.outcomes.some((outcome) => outcome.status === 'applied') ? 'executed' : 'noop' };
 }
 

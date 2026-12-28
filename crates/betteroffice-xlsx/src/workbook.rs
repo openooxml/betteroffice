@@ -9127,7 +9127,9 @@ fn keeps_sheet_inputs(before: &Sheet, after: &Sheet, renamed: bool) -> bool {
         moved |= next != Ordering::Equal;
     }
     let end = |sheet: &Sheet| sheet.used_range().map(|range| range.end);
-    before.array_formulas().eq(after.array_formulas()) && (!moved || end(before) == end(after))
+    before.array_formulas().eq(after.array_formulas())
+        && before.auto_filter == after.auto_filter
+        && (!moved || end(before) == end(after))
 }
 
 fn reads(cell: &xlsx_model::Cell) -> bool {
