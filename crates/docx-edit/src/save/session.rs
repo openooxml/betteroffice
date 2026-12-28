@@ -346,7 +346,7 @@ impl BodySourceCheck {
         parts: Option<(&[u8], &[u8])>,
         report: &S13SaveReport,
     ) -> Result<(), SessionSaveError> {
-        let refusal = self.written.exact.values().next().cloned();
+        let refusal = (self.written.keeps.values().next()).map(|(_, refusal)| refusal.clone());
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
                 keeps_body_source(
@@ -720,7 +720,8 @@ impl EditingDoc {
             }
             written.later_comments = true;
             for key in &written.changed {
-                (written.exact).insert(written.seeded[key], Unsupported::Comments);
+                let keeps = (Keeps::AllButText, Unsupported::Comments);
+                written.keeps.insert(written.seeded[key], keeps);
             }
         }
         if let Some(kind) = self.first_unseeded_story() {
@@ -778,7 +779,8 @@ impl EditingDoc {
             }
             // Beside such a paragraph every other changed one keeps its bytes as well.
             for key in &written.changed {
-                (written.exact).insert(written.seeded[key], Unsupported::Sections);
+                let keeps = (Keeps::AllButText, Unsupported::Sections);
+                written.keeps.insert(written.seeded[key], keeps);
             }
             self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
             let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
@@ -982,8 +984,12 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
+            comment_touches_selection,
         } = body;
         self.refuse_session_state(true)?;
+        if comment_touches_selection && self.refuse_comment_edits(false).is_err() {
+            return Err(Unsupported::Comments.into());
+        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -1021,7 +1027,7 @@ impl EditingDoc {
             .iter()
             .map(|source| source_ordinals[source.block])
             .collect();
-        let written = WrittenParagraphs {
+        let mut written = WrittenParagraphs {
             seeded: ordinals
                 .iter()
                 .map(|(&key, &ordinal)| (key.to_owned(), ordinal))
@@ -1042,6 +1048,28 @@ impl EditingDoc {
         let (output, _, save_revision_ids) = self.project_document_for_native_save(
             &projection_input(options, Some(BTreeSet::from([BODY_STORY.to_owned()]))),
         )?;
+        if output.deferred.iter().any(|deferral| {
+            deferral.story_id == BODY_STORY
+                && deferral.paragraph.is_none()
+                && deferral.kind == "commentRanges"
+        }) {
+            self.refuse_unseen_comment_edits()?;
+            let paragraphs =
+                self.paragraphs(BODY_STORY)
+                    .map_err(|error| ProjectionError::StoryRead {
+                        story_id: BODY_STORY.to_owned(),
+                        error,
+                    })?;
+            for paragraph in paragraphs {
+                if written.changed.contains(&paragraph.para_id) {
+                    let keeps = Keeps::AllButSuggestions(paragraph.text);
+                    let ordinal = written.seeded[&paragraph.para_id];
+                    written
+                        .keeps
+                        .insert(ordinal, (keeps, Unsupported::Comments));
+                }
+            }
+        }
         let content = &output.document.package.document.content;
         self.refuse_paragraph_section_edits(content, &keys)?;
         if content
@@ -1231,6 +1259,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
+    comment_touches_selection: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -1307,7 +1336,43 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
+    let mut selected_ordinals = BTreeSet::new();
+    for &index in &selected {
+        if let Some(ordinal) = blocks[index].1.paragraph_ordinal {
+            selected_ordinals.insert(ordinal);
+        }
+    }
+    let mut open_ranges = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    let mut comment_touches_selection = false;
+    while let Some((node, inside)) = pending.pop() {
+        let selected_node = inside
+            || node
+                .paragraph_ordinal
+                .is_some_and(|ordinal| selected_ordinals.contains(&ordinal));
+        if selected_node
+            && (!open_ranges.is_empty()
+                || matches!(
+                    node.local_name(),
+                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                ))
+        {
+            comment_touches_selection = true;
+            break;
+        }
+        if let Some(id) = node.parse_numeric_attribute(Some("w"), "id", 1.0) {
+            if node.matches_name("w", "commentRangeStart") {
+                open_ranges.insert(id.to_bits());
+            } else if node.matches_name("w", "commentRangeEnd") {
+                open_ranges.remove(&id.to_bits());
+            }
+        }
+        let offset = pending.len();
+        pending.extend(node.child_elements().map(|child| (child, selected_node)));
+        pending[offset..].reverse();
+    }
     Ok(SelectiveBody {
+        comment_touches_selection,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
@@ -1974,10 +2039,19 @@ struct WrittenParagraphs {
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
     later_comments: bool,
-    /// Paragraphs whose write may change one text and no other byte, and the refusal where it does.
-    exact: BTreeMap<u32, Unsupported>,
+    /// What the write of a paragraph has to keep of its source, and the refusal where it does not.
+    keeps: BTreeMap<u32, (Keeps, Unsupported)>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
+}
+
+#[derive(Clone)]
+enum Keeps {
+    /// Every byte but one stretch of text.
+    AllButText,
+    /// Everything, once its suggestions are rejected or as [`Self::AllButText`], beside the letters
+    /// the session has.
+    AllButSuggestions(String),
 }
 
 impl WrittenParagraphs {
@@ -2240,6 +2314,83 @@ fn plain_runs(xml: &str, beside: &[Option<&str>]) -> bool {
         }
     }
     true
+}
+
+/// Whether `written` is the paragraph `source` with suggestions, so that rejecting them gives back
+/// every letter with its formatting and every other tag, in order. Not for a source with
+/// suggestions of its own.
+fn rejects_to_source(source: &str, written: &str) -> bool {
+    let suggests = |xml: &str| {
+        ["<w:ins ", "<w:del ", "<w:move"]
+            .iter()
+            .any(|tag| xml.contains(tag))
+    };
+    let held = without_insertions(source);
+    !suggests(source)
+        && keeps_spaces(source, written)
+        && held.is_some()
+        && held == without_insertions(written)
+}
+
+/// The letters of a paragraph and its tags, each with the properties of the run it stands in, but
+/// for runs, their text and suggested deletions as such. Suggested insertions are left out.
+fn without_insertions(xml: &str) -> Option<Vec<(&str, &str)>> {
+    let mut held = Vec::new();
+    let (mut in_run, mut inserted, mut properties) = (false, false, "");
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        let (text, tagged) = rest.split_at(at);
+        let mut end = tagged.find('>')? + 1;
+        let tag = &tagged[..end];
+        if !inserted {
+            let letters = text
+                .char_indices()
+                .map(|(at, c)| &text[at..at + c.len_utf8()]);
+            held.extend(letters.map(|letter| (letter, properties)));
+        }
+        match tag[1..tag.len() - 1].split([' ', '/']).next()? {
+            "w:ins" if !tag.ends_with("/>") => inserted = true,
+            "w:r" => (in_run, properties) = (!tag.ends_with("/>"), ""),
+            "w:rPr" if in_run && !tag.ends_with("/>") => {
+                end = tagged.find("</w:rPr>")? + "</w:rPr>".len();
+                properties = &tagged[..end];
+            }
+            "w:del" | "w:t" | "w:delText" => {}
+            "" if tag == "</w:ins>" => inserted = false,
+            "" if tag == "</w:r>" => (in_run, properties) = (false, ""),
+            "" if matches!(tag, "</w:del>" | "</w:t>" | "</w:delText>") => {}
+            _ if !inserted => held.push((tag, properties)),
+            _ if in_run => {}
+            _ => return None,
+        }
+        rest = &tagged[end..];
+    }
+    Some(held)
+}
+
+/// Whether the text of the paragraph `xml`, suggested deletions included, has the letters of `text`
+/// in order. Tabs, breaks and special hyphens may be tags in one and characters in the other.
+fn holds_letters(xml: &str, text: &str) -> bool {
+    let letter = |c: &char| !c.is_control() && !matches!(c, '\u{ad}' | '\u{2011}');
+    let mut held = String::new();
+    for part in xml.split('<').skip(1) {
+        if let Some((tag, content)) = part.split_once('>')
+            && matches!(tag.split(' ').next(), Some("w:t" | "w:delText"))
+        {
+            held.push_str(content);
+        }
+    }
+    // Any other reference stays as it is, and the paragraph is refused.
+    for (reference, character) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&amp;", "&"),
+    ] {
+        held = held.replace(reference, character);
+    }
+    held.chars().filter(letter).eq(text.chars().filter(letter))
 }
 
 fn written_body_paragraphs(
@@ -2870,7 +3021,7 @@ fn refuse_deferrals(
             });
         }
         match deferral.paragraph {
-            None if written.later_comments && deferral.kind == "commentRanges" => {}
+            None if (selective || written.later_comments) && deferral.kind == "commentRanges" => {}
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}
             None => {
                 return Err(Unsupported::Story {
@@ -3461,7 +3612,7 @@ fn keeps_body_source(
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
-                if written.exact.contains_key(&ordinal) {
+                if let Some((keeps, _)) = written.keeps.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let before = &before[element_span(before, &[])?];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -3470,9 +3621,15 @@ fn keeps_body_source(
                         after = after.replacen(&format!(r#" w14:paraId="{id}""#), "", 1);
                     }
                     let ahead = &original[..paragraph.tag.start + before.len()];
-                    if !changes_one_text(before, &after)
-                        || written.later_comments && holds_comment_marks(ahead)
-                    {
+                    let kept = match keeps {
+                        Keeps::AllButText => changes_one_text(before, &after),
+                        Keeps::AllButSuggestions(text) => {
+                            holds_letters(&after, text)
+                                && (changes_one_text(before, &after)
+                                    || rejects_to_source(before, &after))
+                        }
+                    };
+                    if !kept || written.later_comments && holds_comment_marks(ahead) {
                         return Some(false);
                     }
                 }
@@ -3598,7 +3755,7 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod exact_tests {
-    use super::changes_one_text;
+    use super::{changes_one_text, holds_letters, rejects_to_source};
 
     const BOLD: &str = "<w:rPr><w:b/></w:rPr>";
 
@@ -3766,6 +3923,61 @@ mod exact_tests {
             assert_ne!(written, typed);
             assert!(!changes_one_text(&source, &written), "{written}");
         }
+    }
+
+    #[test]
+    fn rejected_suggestions_give_the_source_back() {
+        let spaced = |text: &str| run(text).replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+        let source = paragraph(&(spaced("Beta &amp; ") + "<w:r><w:pgNum/><w:t>moon</w:t></w:r>"));
+        let gone = |text: &str| {
+            let run = run(text).replace("w:t>", "w:delText>");
+            format!(r#"<w:del w:id="1" w:author="Ann">{run}</w:del>"#)
+        };
+        let put = |text: &str| format!(r#"<w:ins w:id="2" w:author="Ann">{}</w:ins>"#, run(text));
+        let kept = paragraph(
+            &(run("Be")
+                + &gone("t")
+                + &put("X")
+                + &spaced("a &amp; ")
+                + "<w:r><w:pgNum/><w:t>moon</w:t></w:r>"),
+        );
+        let text = "BetXa & moonEnd";
+        assert!(rejects_to_source(&source, &kept) && holds_letters(&kept, text));
+        for (from, to) in [
+            // Text the model lost, wrote twice, in another order, or outside a suggestion.
+            ("<w:t>Be</w:t>", "<w:t>B</w:t>"),
+            ("moon", "moonmoon"),
+            ("moon", "omon"),
+            ("<w:t>End</w:t>", "<w:t>Edn</w:t>"),
+            (
+                r#"<w:ins w:id="2" w:author="Ann">"#,
+                r#"<w:ins w:id="2" w:author="Ann"/>"#,
+            ),
+            // Text on the other side of a mark or of a page number.
+            (
+                r#"<w:permStart w:id="7"/><w:r><w:t>End</w:t></w:r>"#,
+                r#"<w:r><w:t>End</w:t></w:r><w:permStart w:id="7"/>"#,
+            ),
+            ("<w:pgNum/><w:t>moon</w:t>", "<w:t>moon</w:t><w:pgNum/>"),
+            (r#"<w:t xml:space="preserve">a"#, "<w:t>a"),
+            // What the model does not know.
+            ("<w:pgNum/>", ""),
+            (r#" w:themeColor="accent1""#, ""),
+            (
+                r#"<w:r w:rsidR="00000001"><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">a "#,
+                r#"<w:r><w:t xml:space="preserve">a "#,
+            ),
+        ] {
+            let written = kept.replacen(from, to, 1);
+            assert_ne!(written, kept, "{from}");
+            assert!(!rejects_to_source(&source, &written), "{written}");
+        }
+        // A suggestion with other letters than the session has, and one in another place.
+        assert!(rejects_to_source(&source, &kept.replacen(">X<", ">Y<", 1)));
+        for text in ["BetYa & moonEnd", "BeXta & moonEnd", "Beta & moonEnd"] {
+            assert!(!holds_letters(&kept, text), "{text}");
+        }
+        assert!(!rejects_to_source(&kept, &kept));
     }
 }
 

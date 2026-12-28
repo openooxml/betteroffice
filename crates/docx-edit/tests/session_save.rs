@@ -1183,6 +1183,94 @@ fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
 }
 
 #[test]
+fn review_case_select_after_closed_comment() {
+    let body=SELECTIVE_BODY.replace("<w:r><w:t>Alpha</w:t></w:r>",r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Alpha</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#);
+    let mut expected = parts(&package(&body));
+    expected.insert(
+            "word/comments.xml".to_owned(),
+            format!(r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes(),
+        );
+    let types = expected.get_mut("[Content_Types].xml").unwrap();
+    *types = std::str::from_utf8(types)
+            .unwrap()
+            .replace(
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#,
+            )
+            .into_bytes();
+    let rels = expected.get_mut("word/_rels/document.xml.rels").unwrap();
+    *rels = std::str::from_utf8(rels)
+            .unwrap()
+            .replace(
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+            )
+            .into_bytes();
+    let source = ooxml_opc::rezip_parts(&expected.clone().into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    edit_beta(&session);
+    let saved = session.save_docx(&selective_save(&source)).unwrap();
+    expected.insert(
+        "word/document.xml".into(),
+        document_xml(&source)
+            .replace(">Beta</w:t>", ">Beta revised</w:t>")
+            .into_bytes(),
+    );
+    assert_eq!(parts(&saved.bytes), expected);
+}
+
+#[test]
+fn selected_save_beside_a_comment_keeps_the_rest_or_refuses() {
+    let comments = |xml: &str| {
+        xml.replace(
+            "<w:r><w:t>Alpha</w:t></w:r>",
+            r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Alpha</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#,
+        )
+    };
+    let tab = r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>"#;
+    for lost in ["", "<w:pgNum/>", tab] {
+        let body = SELECTIVE_BODY.replace("Beta</w:t>", &format!("Beta</w:t>{lost}"));
+        let mut parts = parts(&package(&comments(&body)));
+        let remark = format!(
+            r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#
+        );
+        parts.insert("word/comments.xml".to_owned(), remark.into_bytes());
+        for (part, end, entry) in [
+            (
+                "[Content_Types].xml",
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#,
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#,
+            ),
+        ] {
+            let xml = String::from_utf8(parts[part].clone()).unwrap();
+            let xml = xml.replace(end, &format!("{entry}{end}"));
+            parts.insert(part.to_owned(), xml.into_bytes());
+        }
+        let source = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+        let session = open(&source);
+        edit_beta(&session);
+        let saved = session.save_docx(&selective_save(&source));
+        if lost.is_empty() {
+            let expected = document_xml(&source).replace(">Beta</w:t>", ">Beta revised</w:t>");
+            assert_eq!(document_xml(&saved.unwrap().bytes), expected);
+            continue;
+        }
+        assert!(
+            matches!(
+                saved,
+                Err(SessionSaveError::Unsupported(Unsupported::Comments))
+            ),
+            "{lost}: {saved:?}"
+        );
+    }
+}
+
+#[test]
 fn selected_save_allows_a_range_boundary_in_an_unselected_paragraph() {
     let marked = r#"<w:p><w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Alpha</w:t></w:r><w:permEnd w:id="7"/></w:p>"#;
     let source = package(&format!("{marked}<w:p><w:r><w:t>Beta</w:t></w:r></w:p>"));
