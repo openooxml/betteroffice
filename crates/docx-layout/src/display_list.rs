@@ -13462,6 +13462,20 @@ fn emit_table_fragment_inner(
             }
         }
 
+        let cell_clip_top = cy.max(clip_top_y);
+        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
+        let cell_clip = ClipRect {
+            x: Some(px(cx)),
+            y: Some(px(cell_clip_top)),
+            w: Some(px(p.g.width)),
+            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
+        };
+        let clip_id = format!(
+            "clip-{table_id}-r{}-c{}",
+            block.source_row(p.g.row_index),
+            p.g.column_index
+        );
+
         // shared-edge collapse: every cell owns bottom and right, resolved against
         // the neighbour's facing edge; top and left draw only on the outer boundary
         let borders = cell.borders.as_ref();
@@ -13503,10 +13517,14 @@ fn emit_table_fragment_inner(
             let width = e.width.unwrap_or(1.0);
             // explicit ownership: the owning grid cell rides on the line so
             // consumers associate borders exactly (no geometric fallback)
-            let line_attrs = DocAttrs {
+            let mut line_attrs = DocAttrs {
                 cell: Some(Box::new(cell_ref.clone())),
                 ..DocAttrs::default()
             };
+            // a thick diagonal ends at the corners, not in the neighbouring cells
+            if x1 != x2 && y1 != y2 {
+                apply_clip_group(&mut line_attrs, clip_id.clone(), cell_clip.clone());
+            }
             prims.push(Primitive::Line(LinePrimitive {
                 x1: px(x1),
                 y1: px(y1),
@@ -13686,8 +13704,8 @@ fn emit_table_fragment_inner(
             (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
         ];
         for (x1, x2, e) in diagonals {
-            // an unset diagonal gets no gridline
-            if e.is_some_and(border_visible) {
+            // an unset diagonal gets no gridline, a cell without a size no line
+            if p.g.width > 0.0 && p.cell_h > 0.0 && e.is_some_and(border_visible) {
                 push_edge(x1, cy, x2, bottom, e);
             }
         }
@@ -13718,14 +13736,6 @@ fn emit_table_fragment_inner(
                 .as_ref()
                 .is_some_and(|(frame, _)| frame.content_end > frame.clip_bottom_y + 1e-6);
 
-        let cell_clip_top = cy.max(clip_top_y);
-        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
-        let cell_clip = ClipRect {
-            x: Some(px(cx)),
-            y: Some(px(cell_clip_top)),
-            w: Some(px(p.g.width)),
-            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
-        };
         let line_clip_top = if cell_window.is_some_and(|clip| clip.top > 0.0) {
             content_clip_top.max(cell_clip_top)
         } else {
@@ -13757,11 +13767,6 @@ fn emit_table_fragment_inner(
                 place_cell_shapes,
             );
         }
-        let clip_id = format!(
-            "clip-{table_id}-r{}-c{}",
-            block.source_row(p.g.row_index),
-            p.g.column_index
-        );
         for (index, primitive) in prims.iter_mut().enumerate().skip(cell_stamp_from) {
             if windowed_lines
                 && index >= content_stamp_from

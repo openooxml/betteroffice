@@ -1187,6 +1187,45 @@ fn diagonal_borders_keep_their_slope_across_a_page_break() {
 }
 
 #[test]
+fn diagonal_borders_are_clipped_to_a_cell_that_has_a_size() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 8, "color": "#000000" });
+    let lines = |width: f64, height: f64| -> Vec<serde_json::Value> {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 7, "rows": [{ "cells": [
+                    { "blocks": [], "borders": { "tl2br": diagonal, "tr2bl": diagonal } }
+                ] }] },
+                "measure": { "kind": "table", "columnWidths": [width], "totalHeight": height,
+                    "rows": [{ "height": height, "cells": [{ "blocks": [] }] }] }
+            }],
+            "options": {},
+            "layout": { "pages": [{
+                "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [{
+                    "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": width,
+                    "height": height, "rowStart": 0, "rowEnd": 1
+                }]
+            }] }
+        });
+        let json = build_display_list_json(&input.to_string()).expect("builds");
+        let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+        let line = |p: &&serde_json::Value| p["kind"] == "line";
+        primitives.iter().filter(line).cloned().collect()
+    };
+    let painted = lines(100.0, 24.0);
+    assert_eq!(painted.len(), 2);
+    for line in painted {
+        let clip = &line["clipGroup"]["clip"];
+        assert_eq!(
+            ["x", "y", "w", "h"].map(|key| clip[key].as_f64().unwrap()),
+            [50.0, 50.0, 100.0, 24.0]
+        );
+    }
+    assert!(lines(0.0, 24.0).is_empty());
+    assert!(lines(100.0, 0.0).is_empty());
+}
+
+#[test]
 fn continued_cells_paint_below_repeated_headers() {
     let paragraph = |id: u64, texts: &[&str]| {
         serde_json::json!({

@@ -3299,6 +3299,18 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   return table;
 }
 
+/** The source cell's borders without the diagonals that a cell added beside it does not have. */
+function withoutLostDiagonals(
+  source: TableCellSaveAttrs['borders'],
+  current: TableCellSaveAttrs['borders']
+): TableCellSaveAttrs['borders'] {
+  if (!source) return source;
+  const kept = { ...source };
+  if (!current?.tl2br) delete kept.tl2br;
+  if (!current?.tr2bl) delete kept.tr2bl;
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
 /** A projected cell's source: its own story, or the anchor story and row offset of the vertical merge it continues. */
 type TableCellSource = string | { covering: string; rowOffset: number } | undefined;
 
@@ -4984,6 +4996,13 @@ class SaveContext {
         delete formatting.gridSpan;
         delete formatting.vMerge;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
+      }
+      if (origin) {
+        attrs._originalResolvedBorders = withoutLostDiagonals(attrs._originalResolvedBorders, attrs.borders);
+        const authored = attrs._originalFormatting;
+        if (authored?.borders) {
+          attrs._originalFormatting = { ...authored, borders: withoutLostDiagonals(authored.borders, attrs.borders) };
+        }
       }
     }
     return attrs;

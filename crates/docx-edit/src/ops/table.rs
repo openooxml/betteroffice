@@ -1330,6 +1330,28 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     cell
 }
 
+/// A cell that an edit adds beside `source`: its look without the diagonals it draws,
+/// which cross out that one cell.
+fn added_cell(source: CellData) -> CellData {
+    let mut cell = reset_cell_spans(source);
+    let Some(Any::Map(borders)) = cell.tc_pr.get("borders") else {
+        return cell;
+    };
+    let drawn = |side: &&str| match borders.get(*side) {
+        Some(Any::Map(line)) => !matches!(
+            line.get("style"),
+            Some(Any::String(style)) if matches!(style.as_ref(), "none" | "nil")
+        ),
+        _ => false,
+    };
+    let diagonals: Vec<&str> = ["tl2br", "tr2bl"].into_iter().filter(drawn).collect();
+    if !diagonals.is_empty() {
+        let none = None;
+        merge_cell_borders(&mut cell, diagonals.into_iter().map(|side| (side, &none)));
+    }
+    cell
+}
+
 /// `tr_pr` for a row synthesized from it, without the source row's own
 /// `w:tr` attributes (`w14:paraId`, `w:rsid*`).
 pub(crate) fn fresh_row_properties(mut tr_pr: HashMap<String, Any>) -> HashMap<String, Any> {
@@ -2628,7 +2650,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row_slot, column, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted_anchors.push(CellAnchor {
                 row: boundary,
@@ -2722,7 +2744,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row, column_slot, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted.push(CellAnchor {
                 row,
@@ -3115,7 +3137,7 @@ impl EditingDoc {
                     continue;
                 }
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let mut cell = reset_cell_spans(target.cell.clone());
+                let mut cell = added_cell(target.cell.clone());
                 cell.story = story_id.clone();
                 next_anchors.push(CellAnchor {
                     row,
@@ -4937,6 +4959,59 @@ mod tests {
         doc.set_cell_shading(&direct(), &first, Some("AABBCC"))
             .unwrap();
         assert_eq!(slanted(&doc), before);
+    }
+
+    #[test]
+    fn a_cell_added_beside_a_diagonal_has_the_other_sides_only() {
+        let first = TableRange::cell(cell(0, 0));
+        for (edit, added) in [
+            ("row below", (1, 0)),
+            ("row above", (0, 0)),
+            ("column", (0, 1)),
+            ("split", (0, 1)),
+        ] {
+            let doc = grid_table();
+            let both = sides(&["tl2br", "tr2bl"], &line("FF0000"));
+            doc.set_cell_borders(&direct(), &first, &both).unwrap();
+            let receipt = match edit {
+                "row below" => doc.insert_row(&direct(), &cell(0, 0), true),
+                "row above" => doc.insert_row(&direct(), &cell(0, 0), false),
+                "column" => doc.insert_column(&direct(), &cell(0, 0), true),
+                _ => doc.split_cell_grid(&direct(), &cell(0, 0), Some(2), Some(2)),
+            };
+            receipt.unwrap();
+            let (_, _, rows) = table_value(&doc);
+            let crossed = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|row| row["cells"].as_array().unwrap())
+                .map(|cell| &cell["tcPr"]["borders"])
+                .filter(|borders| !borders["tl2br"].is_null() || !borders["tr2bl"].is_null())
+                .count();
+            assert_eq!(crossed, 1, "{edit}");
+            assert_eq!(slanted(&doc).len(), 2, "{edit}");
+            let others = edges(&doc, added.0, added.1);
+            assert_eq!(others, authored(["single"; 4]), "{edit}");
+        }
+    }
+
+    #[test]
+    fn a_row_without_a_height_paints_no_diagonal() {
+        let red = |hidden: &str| {
+            let side = r#"w:val="single" w:sz="4" w:color="FF0000""#;
+            let body = format!(
+                "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>\
+                 <w:tcBorders><w:tl2br {side}/><w:tr2bl {side}/></w:tcBorders>{hidden}</w:tcPr>\
+                 <w:p/></w:tc></w:tr></w:tbl>"
+            );
+            let doc = EditingDoc::new(76);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            rules(&doc).iter().filter(|r| r.4 == "#FF0000").count()
+        };
+        assert_eq!(red(""), 2);
+        assert_eq!(red("<w:hideMark/>"), 0);
     }
 
     #[test]
