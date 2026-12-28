@@ -4008,6 +4008,7 @@ test('an out-of-memory worker reopens in a fresh worker from its checkpoint and 
   const opens = requests.filter((request): request is Extract<DocxEngineWorkerRequest, { type: 'openSource' }> =>
     request.type === 'openSource');
   expect(opens.map(({ source }) => source.state)).toEqual([undefined, checkpoint.state]);
+  expect(opens[1]!.source).toMatchObject({ fieldsInChanges: true });
   const inits = requests.filter((request): request is Extract<DocxEngineWorkerRequest, { type: 'commandInit' }> =>
     request.type === 'commandInit').map(({ request }) => request);
   expect(inits).toHaveLength(2);

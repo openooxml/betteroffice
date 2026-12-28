@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterEach(() => { for (const session of sessions.splice(0)) session.destroy(); });
 afterEach(closeCommandEngines);
 
-type Options = Parameters<ResidentEngineSession['openSourceDocx']>[1] & { collaboration?: { clientId: number; initialUpdate?: Uint8Array } };
+type Options = Parameters<ResidentEngineSession['openSourceDocx']>[1] & { collaboration?: { clientId: number; initialUpdate?: Uint8Array }; fieldsInChanges?: boolean };
 
 async function opened(options: Options) {
   const session = await createResidentEngineSession(undefined, options.collaboration?.clientId);
@@ -57,7 +57,7 @@ alone('a document opened alone shows a field in a tracked insertion and keeps it
 alone('a state kept from a document opened alone is read the same way again', async () => {
   const first = await opened({});
   first.session.insertText(first.paragraph(1), 'X');
-  const again = await opened({ state: first.session.encodeState() });
+  const again = await opened({ state: first.session.encodeState(), fieldsInChanges: true });
   expect(fields(again.session)).toBe(1);
   expect((await again.body()).split('</w:p>')[0]).toBe(source.split('</w:p>')[0]);
   const revision = again.session.proposalEngine.listRevisions()[0]!;
@@ -88,7 +88,7 @@ for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker
 });
 
 for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker, started again from the state of a ${shared ? 'shared document, reads it as earlier versions do' : 'document opened alone, keeps every word'}`, async () => {
-  const collaboration = shared ? { collaboration: { clientId: 82 } } : {};
+  const collaboration = shared ? { collaboration: { clientId: 82 } } : { fieldsInChanges: true };
   const ended = start(82);
   await new DocxSourceWorkerClient(ended).openSource({ bytes: SOURCE.slice(), ...collaboration });
   const before = ended.sessions[0]!;
@@ -106,6 +106,32 @@ for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker
   expect(line).toBe(source.split('</w:p>')[0]);
   expect(last).toContain('Y');
   expect(last).toContain('X');
+});
+
+alone('a document opened alone whose changes were all rejected does not get them back when its worker starts again', async () => {
+  const first = await opened({});
+  for (const { revisionId } of first.session.proposalEngine.listRevisions()) first.session.rejectChange({ revisionId });
+  const again = await opened({ state: first.session.encodeState(), fieldsInChanges: true });
+  again.session.insertText(again.paragraph(1), 'X');
+  const xml = await again.body();
+  expect(xml).toContain('X');
+  expect(xml).not.toContain('Chapter');
+});
+
+/** `encodeState()` of the published @betteroffice/docx 0.8.0 after `createYrsSession({ clientId: 75 })` and `openDocx(SOURCE, true)`, as base64. */
+const STATE_OF_0_8_0 = 'ARdLACcBB3N0b3JpZXMEYm9keQIBAEsAAQAEhEsBC1NlZSAgZmlyc3Quh0sQAYRLEQRMYXN0h0sVASgASxEFX2tpbmQBdwdwaWxjcm93KABLERVkZWZhdWx0VGV4dEZvcm1hdHRpbmcBdgAoAEsRDWhhbmdpbmdJbmRlbnQBeSgASxELbGluZVNwYWNpbmcBfZYEKABLEQ9saW5lU3BhY2luZ1J1bGUBdwRhdXRvKABLEQZwYXJhSWQBdwdib2R5OnAwKABLEQpzcGFjZUFmdGVyAX2gAigASxYFX2tpbmQBdwdwaWxjcm93KABLFhZfb3JpZ2luYWxSdW5Cb3VuZGFyaWVzAXUBdgIIbWFya3NLZXl3AAR0ZXh0dwRMYXN0KABLFhVkZWZhdWx0VGV4dEZvcm1hdHRpbmcBdgAoAEsWDWhhbmdpbmdJbmRlbnQBeSgASxYLbGluZVNwYWNpbmcBfZYEKABLFg9saW5lU3BhY2luZ1J1bGUBdwRhdXRvKABLFgZwYXJhSWQBdwdib2R5OnAxKABLFgpzcGFjZUFmdGVyAX2gAigBB3Nlc3Npb24KZ2VuZXJhdGlvbgF3IDhkZGFiMjcyZjMyMWZjMzc2ZjQzNDkwNjBiODlmOTE4AUsBAQU=';
+
+test('a state written by 0.8.0 that a program opens in the worker without collaboration loses no field', async () => {
+  const worker = start(84);
+  const client = new DocxSourceWorkerClient(worker);
+  await client.openSource({ bytes: SOURCE.slice(), state: Uint8Array.from(Buffer.from(STATE_OF_0_8_0, 'base64')) });
+  const engine = worker.sessions[0]!;
+  expect(engine.paragraphs('body').map(({ text }) => text)).toEqual(['See  first.', 'Last']);
+  engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
+  const { bytes } = await client.save({ comments: [] });
+  const [line, last] = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))['word/document.xml']).split('</w:p>');
+  expect(line).toBe(source.split('</w:p>')[0]);
+  expect(last).toContain('XLast');
 });
 
 test('a session a program opens itself, whose state it may share, reads as earlier versions do, also after a document opened alone', async () => {
@@ -145,7 +171,7 @@ for (const shared of [false, true]) (shared ? test : alone)(`a field in a tracke
   const collaboration = shared ? { clientId: 74 } : undefined;
   const session = await createResidentEngineSession(undefined, collaboration?.clientId);
   sessions.push(session);
-  const options = { collaboration };
+  const options: Options = { collaboration };
   const host = session.openSourceDocx(AROUND.slice(), options);
   const saved = async () => unzipContainer(new Uint8Array(await session.save(AROUND.slice(), host, undefined, [], { full: false })));
   const untouched = await saved();

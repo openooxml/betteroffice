@@ -1127,8 +1127,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     openSourceDocx: (bytes, options) => {
       session.set_media_tokens(options.mediaTokens === true);
       const state = options.state ?? options.initialUpdate;
-      const shared = options.initialUpdate !== undefined || ('collaboration' in options && options.collaboration !== undefined);
-      const json = readingFieldsInChanges(!shared, () =>
+      const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
+      // Only the editor that restarts its own document can say that `state` holds these fields.
+      const alone = collaboration === undefined && (state === undefined || fieldsInChanges === true);
+      const json = readingFieldsInChanges(alone, () =>
         resident.openDocx(bytes, options.digest, options.generation, state === undefined));
       if (state) {
         resident.loadState(state);
