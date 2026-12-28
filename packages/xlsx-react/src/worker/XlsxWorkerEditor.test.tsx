@@ -6391,6 +6391,87 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  describe('a press while text is composed', () => {
+    const compose = async (view: Awaited<ReturnType<ReturnType<typeof peerlessHarness>['mount']>>) => {
+      fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+      const input = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe('initial'));
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'initial変' } });
+      return input;
+    };
+    const sentText = (host: ReturnType<typeof peerlessHarness>) =>
+      host.sent.flatMap((command) => command.kind === 'editCell' ? [command.payload.args[3]] : []);
+
+    it('selects a chart without dragging it along with the pointer', async () => {
+      const host = peerlessHarness();
+      host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: false,
+        rect: { x: 200, y: 100, w: 100, h: 100 }, clip: { x: 200, y: 100, w: 100, h: 100 } });
+      const view = await host.mount();
+      await advance();
+      await compose(view);
+      const scroll = view.getByTestId('xlsx-scroll');
+      await act(async () => { fireEvent.mouseDown(scroll, { clientX: 220, clientY: 120, button: 0 }); });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect(view.queryByTestId('xlsx-chart-selection')).not.toBeNull();
+      fireEvent.mouseMove(scroll, { clientX: 260, clientY: 160 });
+      fireEvent.mouseUp(window, { clientX: 260, clientY: 160, button: 0 });
+      await act(async () => {});
+      expect(host.sent.filter((command) => command.kind === 'moveChart')).toEqual([]);
+    });
+
+    it('goes to the cell that was under the pointer, also when the page moves as the cell loses the keyboard', async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      await advance();
+      const input = await compose(view);
+      const canvas = view.container.querySelector('canvas')!;
+      input.addEventListener('blur', () => { canvas.getBoundingClientRect = () => new DOMRect(0, -240, 800, 600); });
+      await act(async () => {
+        fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), { clientX: 144, clientY: 36, button: 0 });
+      });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('B2');
+    });
+
+    for (const where of ['a cell', 'a column header'] as const) {
+      it(`does nothing on ${where} when the app shows another sheet by then`, async () => {
+        const host = peerlessHarness();
+        const view = await host.mount(undefined, false, { showSheetHeaders: true });
+        await advance();
+        const input = await compose(view);
+        const [, second] = view.getAllByRole('tab');
+        document.addEventListener('compositionend', () => { queueMicrotask(() => { fireEvent.click(second); }); }, { once: true });
+        input.addEventListener('blur', () => { fireEvent.compositionEnd(input, { data: '変' }); }, { once: true });
+        await act(async () => {
+          fireEvent.mouseDown(where === 'a cell' ? view.getByTestId('xlsx-scroll') :
+            view.container.querySelector('[data-testid="xlsx-column-headers"] [data-col="1"]')!, { clientX: 144, clientY: 36, button: 0 });
+        });
+        await waitFor(() => expect(second.getAttribute('aria-selected')).toBe('true'));
+        expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('A1');
+      });
+    }
+
+    it('follows a link that is clicked', async () => {
+      const host = peerlessHarness();
+      const frame = await host.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+      host.frame.mockResolvedValue({ ...frame, displayList: { ...frame.displayList,
+        hyperlinks: [{ top: 1, bottom: 1, left: 1, right: 1, location: 'Second!C3' }],
+      } });
+      const view = await host.mount();
+      await advance();
+      await compose(view);
+      const scroll = view.getByTestId('xlsx-scroll');
+      await act(async () => { fireEvent.mouseDown(scroll, { clientX: 144, clientY: 36, button: 0 }); });
+      await act(async () => {
+        fireEvent.mouseUp(window, { clientX: 144, clientY: 36, button: 0 });
+        fireEvent.click(scroll, { clientX: 144, clientY: 36 });
+      });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('C3');
+    });
+  });
+
   it('empty composition cancels', async () => {
     const host = peerlessHarness();
     const view = await host.mount();

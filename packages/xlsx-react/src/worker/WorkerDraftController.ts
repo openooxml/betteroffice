@@ -60,6 +60,9 @@ interface DraftControllerOptions {
   leaves?(to: EventTarget): boolean;
 }
 
+/** Whether `input` has the keyboard, inside a shadow root too. */
+const focusedIn = (input: HTMLInputElement) => (input.getRootNode() as Document | ShadowRoot).activeElement === input;
+
 export class WorkerDraftController {
   private coordinator: PeerlessWorkerInputCoordinator | null = null;
   private listeners = new Set<() => void>();
@@ -478,6 +481,20 @@ export class WorkerDraftController {
     queueMicrotask(() => { if (this.composing === composition) this.completeComposition(); });
   }
 
+  /**
+   * Ends an open composition with the text it shows, then runs `act`. A press takes the keyboard from it as
+   * well, but the browser only ends it after the press. When a save takes the text along meanwhile, the press is
+   * over. False when nothing is composed.
+   */
+  afterComposition(act: () => void): boolean {
+    const composition = this.composing;
+    if (!composition) return false;
+    (composition.source === 'cell' ? this.cellInput : this.formulaInput)?.blur();
+    this.end();
+    void composition.done.then(() => { if (!this.disposed && !composition.sealed) act(); });
+    return true;
+  }
+
   private completeComposition(): void {
     const composition = this.composing;
     if (!composition || !this.coordinator) return;
@@ -525,6 +542,9 @@ export class WorkerDraftController {
         this.options.committed(ticket, draft);
       }
       this.publish(draft.source === 'cell' ? { cell: draft } : { formula: draft.value });
+    } else if (draft.source === 'cell' && !composition.sealed && input && focusedIn(input)) {
+      // Some input methods end empty and insert their text right after, so the cell stays open for it.
+      this.publish({ cell: { ...draft, modified: false } });
     } else this.publish({ cell: null, formula: null });
     composition.settle(draft.value !== '');
   }

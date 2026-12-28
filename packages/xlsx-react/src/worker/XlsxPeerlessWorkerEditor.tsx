@@ -2092,12 +2092,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const onHeaderMouseDown = (axis: 'col' | 'row', index: number, event: MouseEvent) => {
     if (event.button !== 0 || fromPlugin(event) || !run?.ready || run.failure ||
-      draftController.cellInput?.contains(event.target as Node) ||
-      draftController.isComposing('cell') || draftController.isComposing('formula')) return;
-    draftController.commit('cell'); draftController.commit('formula'); flushNudge();
-    dropChart();
-    selectHeader(axis, index, event.shiftKey);
-    focus();
+      draftController.cellInput?.contains(event.target as Node)) return;
+    const press = () => {
+      draftController.commit('cell'); draftController.commit('formula'); flushNudge();
+      dropChart();
+      selectHeader(axis, index, event.shiftKey);
+      focus();
+    };
+    const sheet = activeRef.current;
+    if (!draftController.afterComposition(() => { if (activeRef.current === sheet) press(); })) press();
     // the labels are not focusable: the press's default action would blur the grid again.
     event.preventDefault();
   };
@@ -2222,12 +2225,18 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     reveal(activeRef.current, selected.anchor);
     draftController.open(seed);
   };
-  const onMouseDown = (event: MouseEvent) => {
-    if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node) ||
-      draftController.isComposing('cell') || draftController.isComposing('formula')) return;
+  const onMouseDown = (event: MouseEvent, pressed?: ReturnType<typeof point>) => {
+    if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node)) return;
+    const at = pressed ?? (draftController.compositionId === undefined ? undefined : point(event));
+    const sheet = activeRef.current;
+    if (draftController.afterComposition(() => {
+      if (activeRef.current !== sheet) return;
+      onMouseDown(event, at);
+      dragging.current = false; chartDrag.current = null;
+    })) return;
     draftController.commit('cell'); draftController.commit('formula'); flushNudge();
     if (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())) return;
-    const { cell, chart } = point(event);
+    const { cell, chart } = at ?? point(event);
     clickStart.current = null;
     if (chart) {
       setSelectedChart({ id: chart.id, movable: chart.movable, resizable: chart.resizable,
@@ -2489,7 +2498,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}
             onFocus={(event) => { if (event.target === event.currentTarget) announceRef.current?.(); }}
             onBlur={() => { armedPaste.current = null; }}
-            onMouseDown={onMouseDown} onMouseMove={onMouseMove} onClick={onClick}
+            onMouseDown={(event) => onMouseDown(event)} onMouseMove={onMouseMove} onClick={onClick}
             onDoubleClick={(event) => {
               if (fromPlugin(event) || point(event).chart) return;
               const cell = point(event).cell;
