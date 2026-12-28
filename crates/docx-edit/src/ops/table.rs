@@ -21,7 +21,7 @@ use yrs::{
 
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
-use crate::ops::{paragraph_content_before, utf16_len};
+use crate::ops::{SuggestionEnds, paragraph_content_before, utf16_len};
 use crate::seed::border_side_sources;
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
@@ -2282,12 +2282,14 @@ impl EditingDoc {
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
+        let ends = SuggestionEnds::at(&story, &txn, at.index, None);
         let table = story.insert_embed_with_attributes(
             &mut txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(None, None),
         );
+        ends.write(&mut txn, &story, at.index + 1);
         table.insert(&mut txn, KIND_KEY, "table");
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(
@@ -2466,8 +2468,10 @@ impl EditingDoc {
         };
         let (_, columns) = anchors(&data)?;
         ensure_grid(&mut data, columns);
+        let ends = SuggestionEnds::at(parent, txn, index, embed_attrs.get(INS));
         let table =
             parent.insert_embed_with_attributes(txn, index, MapPrelim::default(), embed_attrs);
+        ends.write(txn, parent, index + 1);
         table.insert(txn, KIND_KEY, "table");
         write_table(txn, &table, &data);
         Ok(data)
