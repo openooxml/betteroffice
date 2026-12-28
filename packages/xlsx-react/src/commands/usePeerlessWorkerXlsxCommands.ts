@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { normalizeRange } from '@betteroffice/xlsx';
 import type { WorkbookHandle, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxRangeTarget } from '@betteroffice/xlsx';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type {
   WorkbookAck, WorkbookCommandSelection, WorkbookCommandFrameRequest, WorkbookEditState,
 } from '@betteroffice/xlsx/worker';
@@ -483,8 +484,9 @@ export function createPeerlessWorkerXlsxCommandBinding(
         return error.code === 'host-refused' ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
       }
       if (id === 'save') {
-        if (!current.coordinator.error) current.saveFailed?.(error);
-        return fail('command-failed');
+        if (current.coordinator.error) return fail('command-failed');
+        current.saveFailed?.(error);
+        return { ok: false, failure: { code: 'command-failed', message: env.translate('editor.failedToSave' as string as TranslationKey) } };
       }
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
       if (deniedClipboard(error)) return fail('clipboard-denied');

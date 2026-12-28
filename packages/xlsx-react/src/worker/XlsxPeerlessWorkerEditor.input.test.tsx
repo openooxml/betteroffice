@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import { formatConventions } from '../formatLocale';
-import type { Translations } from '@betteroffice/xlsx-i18n';
+import { en, type LocaleStrings, type Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { capturedWorkbookCommand, createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
@@ -363,6 +363,8 @@ describe('a save the engine refuses', () => {
       await saveNow();
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
       expect(onError.mock.calls[0][0].message).toBe('The file could not be written');
+      expect(view.getByTestId('xlsx-input-refusal').textContent)
+        .toBe('The workbook could not be saved. Your changes are still here.');
       expect(onSave).not.toHaveBeenCalled();
       expect(api.failure).toBeFalsy();
       expect(view.queryByTestId('xlsx-error')).toBeNull();
@@ -370,6 +372,7 @@ describe('a save the engine refuses', () => {
 
       await saveNow();
       await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
       const saved = await JSZip.loadAsync(onSave.mock.calls[0][0]);
       expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('kept');
       expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true });
@@ -396,6 +399,36 @@ describe('a save the engine refuses', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(api.failure).toBeFalsy();
+  });
+
+  it('says so without the text of the host when the save request of the host fails', async () => {
+    const { view, bytes, ready } = await mount(false);
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {});
+    const onSaveRequest = mock(async () => true).mockRejectedValueOnce(new Error('Upload failed: HTTP 503'));
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave}
+      onSaveRequest={onSaveRequest} />);
+    const save = () => act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    await save();
+    await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.'));
+    expect(view.container.textContent).not.toContain('HTTP 503');
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Upload failed: HTTP 503']);
+    await save();
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+  });
+
+  it('says so in English with a complete translation of the host that lacks the text', async () => {
+    const complete: LocaleStrings = { ...en, editor: { ...en.editor, appLabel: 'Own editor' } };
+    Reflect.deleteProperty(complete.editor, 'failedToSave');
+    const { view, bytes, ready } = await mount(false, false, complete);
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={complete}
+      onSave={() => { throw new Error('Upload refused'); }} />);
+    view.getByRole('application', { name: 'Own editor' });
+    await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.'));
   });
 
   for (const [kind, thrown] of [
