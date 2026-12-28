@@ -3033,9 +3033,10 @@ pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
     let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
-    paragraph.children.retain(
-        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
-    );
+    paragraph.children.retain(|child| {
+        matches!(child, XmlNode::Element(element)
+            if matches!(element.local_name(), "pPr" | "endParaRPr"))
+    });
     Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
 }
 

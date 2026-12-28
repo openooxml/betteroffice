@@ -2173,6 +2173,48 @@ fn read_content_effective_lists_match_export() {
 }
 
 #[test]
+fn a_new_line_above_moves_no_list_marker() {
+    let shape = placeholder_shape(
+        2,
+        "Lines",
+        r#"<p:ph type="body" idx="1"/>"#,
+        &format!(
+            r#"<a:p><a:pPr><a:buNone/></a:pPr>{}</a:p><a:p><a:pPr><a:buChar char="-"/></a:pPr>{}</a:p>"#,
+            run("plain"),
+            run("point")
+        ),
+    );
+    let session = DeckSession::open(&read_facts_deck(&shape, ""), 904).unwrap();
+    let story = session.snapshot().unwrap().slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Lines")
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone();
+    session
+        .insert_paragraph_break(&EditCtx::local("test"), &story, 0)
+        .unwrap();
+    let read = session
+        .read_content(&ReadRequest::default())
+        .unwrap()
+        .unwrap();
+    let read = read
+        .stories
+        .iter()
+        .find(|read| read.story_id == story)
+        .unwrap();
+    let exported = session_export(&session, json!({}));
+    let exported = &find(&exported.slides[0].shapes, "Lines").unwrap().stories[0];
+    let listed = [false, false, true];
+    let lists = read.paragraphs.iter().map(|paragraph| &paragraph.list);
+    assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+    let lists = exported.paragraphs.iter().map(|paragraph| &paragraph.list);
+    assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+}
+
+#[test]
 fn read_content_inherits_layout_and_master_numbering() {
     for from_layout in [false, true] {
         let shape = placeholder_shape(
