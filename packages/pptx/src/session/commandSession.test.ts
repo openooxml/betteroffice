@@ -1861,6 +1861,27 @@ test('p1_public_client_rebases_original_range_without_implicit_afterSeq', async 
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
 });
 
+test('every kind of line end in inserted text starts a paragraph and leaves no character behind', async () => {
+  for (const kind of ['replaceText', 'insertText'] as const) {
+    const session = await open(['alpha']);
+    try {
+      const before = (await session.read()).stories;
+      const at = { source: 'confirmed' as const, selection: selection(before[0]!, 5) };
+      const ack = await session.rpc.call.command(envelope(session.state, 1,
+        { kind, payload: { ...input, at, text: ' one\r\ntwo\rthree\nfour\r\n\r\nfive' } }));
+      expect(ack.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+      const story = (await session.read(1)).stories[0]!;
+      expect(story.text).toBe('alpha one\ntwo\nthree\nfour\n\nfive');
+      expect(story.paragraphs).toHaveLength(6);
+      expect(ack.selection).toMatchObject({ anchor: story.text.length, focus: story.text.length });
+      const xml = await (await JSZip.loadAsync(session.document().saveBytes())).file('ppt/slides/slide1.xml')!.async('string');
+      expect(xml).not.toMatch(/\r|&#(?:x0*D|0*13);/i);
+      await session.rpc.call.command(envelope(ack, 2, { kind: 'undo', payload: input }));
+      expect((await session.read(2)).stories).toEqual(before);
+    } finally { await session.dispose(); }
+  }
+});
+
 test('p1_rebase_insertion_ties_preserve_carets_and_range_edges', async () => {
   const cases = [
     { anchor: 1, focus: 1, expected: 'aAAXlpha' },
