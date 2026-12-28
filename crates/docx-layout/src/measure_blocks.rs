@@ -4452,10 +4452,17 @@ fn estimate_unknown_cells(
             .skip(entry.column_index)
             .take(entry.col_span)
             .sum();
-        // A border wider than the left margin moves the content by its width.
+        // At the table's outer edge a border wider than the left margin moves the content by its
+        // width.
+        let row = &table.rows[entry.row_index];
+        let outer = if table.bidi == Some(true) {
+            entry.column_index + entry.col_span + row.grid_after.unwrap_or(0).min(16_384) as usize
+                >= columns.len()
+        } else {
+            entry.column_index == row.grid_before.unwrap_or(0).min(16_384) as usize
+        };
         let inset = left_border_inset(cell);
-        let moved = (entry.cell_index == 0 || table.bidi == Some(true))
-            && cell.padding.as_ref().is_none_or(|p| p.left < inset);
+        let moved = outer && cell.padding.as_ref().is_none_or(|p| p.left < inset);
         let inset = if moved { inset } else { 0.0 };
         let room = (current - cell_horizontal_padding(cell) - inset).max(0.0);
         *widths = if turned(cell) {
@@ -5246,7 +5253,7 @@ fn measure_table_with_compat_shift(
         let limit = content_width + crate::table_grid::nested_table_overhang(table, margin_right);
         if resolved_total > limit + crate::table_grid::WIDEN_TOLERANCE_PX {
             // Beside a thin left border its content is read only now that it has to narrow.
-            let own = unknown
+            let own = (unknown && crate::table_grid::shrinkable_text_grid(table))
                 .then(|| table_content_widths(table, content_width, config, true))
                 .flatten();
             let content_widths = own.as_deref().or(content_widths.as_deref());
@@ -8850,6 +8857,37 @@ mod tests {
                 "{:?}",
                 measured.column_widths
             );
+        });
+    }
+
+    #[test]
+    fn only_the_outer_border_of_a_right_to_left_table_moves_content() {
+        crate::with_private_measure_fonts(|| {
+            let inner = bare(stated_table(
+                "autofit",
+                15,
+                3000.0,
+                &[(3000.0, stated_text("x"))],
+            ));
+            let cells = [(2850.0, inner), (1650.0, stated_text("neighbour"))];
+            let mut outer = bare(stated_table("autofit", 15, 4500.0, &cells));
+            outer["bidi"] = json!(true);
+            outer["rows"][0]["cells"][0]["borders"] = json!({"left":{"width":8}});
+            let (columns, _) = measured_columns(&outer, 300.0);
+            assert_widths(&columns, &[200.0, 100.0]);
+        });
+    }
+
+    #[test]
+    fn a_nested_table_with_too_few_grid_columns_narrows_to_its_cell() {
+        crate::with_private_measure_fonts(|| {
+            let cells = [(1500.0, stated_text("x")), (1500.0, stated_text("y"))];
+            let mut inner = bare(stated_table("autofit", 15, 3000.0, &cells));
+            inner["columnWidths"] = json!([100]);
+            let cells = [(2250.0, inner), (2250.0, stated_text("neighbour"))];
+            let outer = bare(stated_table("fixed", 15, 4500.0, &cells));
+            let (_, inner) = measured_columns(&outer, 300.0);
+            assert_widths(&[inner.total_width], &[150.0]);
         });
     }
 

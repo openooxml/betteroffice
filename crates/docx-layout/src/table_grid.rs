@@ -883,25 +883,27 @@ fn wrapping_text(block: &LayoutBlock) -> bool {
 }
 
 pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
-    let columns = count_table_columns(table);
-    let regular = table
-        .grid_widths
-        .as_ref()
-        .or(table.column_widths.as_ref())
-        .is_none_or(|widths| widths.len() == columns)
-        && table.rows.iter().all(|row| row.cells.len() == columns);
-    regular
-        && table
-            .layout_mode
-            .as_deref()
-            .or(table.table_layout.as_deref())
-            == Some("autofit")
+    let columns = table.rows.first().map_or(0, |row| row.cells.len());
+    table
+        .layout_mode
+        .as_deref()
+        .or(table.table_layout.as_deref())
+        == Some("autofit")
         && nested_table_width(table).is_some()
         && table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
+            .grid_widths
+            .as_ref()
+            .or(table.column_widths.as_ref())
+            .is_none_or(|widths| widths.len() <= columns)
+        && table.rows.iter().all(|row| {
+            row.cells.len() == columns
+                && row.grid_before.unwrap_or(0) == 0
+                && row.grid_after.unwrap_or(0) == 0
+                && row
+                    .cells
+                    .iter()
+                    .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
+        })
 }
 
 /// Column widths that bring a nested table down to `limit`, or as near as its words allow: resolved
