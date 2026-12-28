@@ -10,7 +10,7 @@ import {
   markHeaderFooterAlias,
 } from '../docx/headerFooterAliasProjection';
 import type { RustParagraphIds } from '../docx/rustSaveFacade';
-import { writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
+import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
 import type { Comment, Paragraph } from '../types/content';
@@ -23,7 +23,7 @@ import { withoutMissingHeadersFooters } from './headerFooterSave';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
-import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage } from './sessionInternals';
+import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
   DocxParagraphIdentitySnapshot,
@@ -788,10 +788,14 @@ async function writeSessionSaveInternal(
     if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
     sectionEdits = undefined;
   }
+  // A save of changed sections starts from the opened file, which has no id an earlier save gave.
+  const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
+  pictureIds?.withdraw();
   let result: Awaited<ReturnType<typeof write>>;
   try {
     result = await write(sectionEdits);
   } catch (error) {
+    pictureIds?.restore();
     if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
     if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
     if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
