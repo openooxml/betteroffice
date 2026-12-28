@@ -337,6 +337,7 @@ impl ChartRefreshPlan {
             }
         }
         if gapped
+            && !self.shows_stored_points(workbook, owner)
             && let Some(updated) =
                 file().and_then(|file| self.updated_with_gaps(workbook, owner, file))
         {
@@ -353,6 +354,43 @@ impl ChartRefreshPlan {
             .collect::<Vec<_>>();
         edits.sort_by_key(|(span, _)| span.start);
         ChartRefresh(edits)
+    }
+
+    /// Whether every cell gives the point the file stores for it, so nobody can have edited one.
+    /// Asked before the file, which a workbook may have to read again.
+    fn shows_stored_points(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        let limit = crate::MAX_PROJECTED_CACHE_POINTS;
+        let shape = ReferenceShape::OneDimensional;
+        self.sites.iter().all(|site| {
+            let Some(cache) = &site.cache else {
+                return site.display_cache.is_none();
+            };
+            let Ok(cells) = reference_inputs(&site.formula, workbook, owner, limit, shape) else {
+                return true;
+            };
+            let Some(mut stored) = cache.stored_points(source.text()) else {
+                return false;
+            };
+            cells.iter().enumerate().all(|(index, (value, code))| {
+                let fidelity = CacheFidelity::Persisted;
+                let dates = workbook.date_system;
+                let point = cache_point(value, cache.numeric, fidelity, code, dates);
+                match (point, stored.remove(&index), value) {
+                    (None, None, _) => true,
+                    (Some(_), Some(stored), CellValue::Number { value })
+                        if stored.trim().parse() == Ok(*value) =>
+                    {
+                        true
+                    }
+                    (Some(point), Some(stored), _) => point == stored,
+                    (None, Some(stored), CellValue::Error { value }) => stored == value.as_str(),
+                    _ => false,
+                }
+            }) && stored.is_empty()
+        })
     }
 
     /// The caches of an edited chart with a gap between its points, for the screen and the save
@@ -1187,6 +1225,26 @@ struct CacheSite {
 impl CacheSite {
     fn can_be_rebuilt(&self) -> bool {
         self.local != "multiLvlStrCache" && !self.unmodelled_content
+    }
+
+    /// The stored points by their index, from the part's `text`.
+    fn stored_points(&self, text: &str) -> Option<std::collections::HashMap<usize, String>> {
+        let content = text.get(self.span.clone()?)?;
+        let name = format!("{}{}", self.prefix, self.local);
+        let namespace = match self.prefix.strip_suffix(':') {
+            Some(prefix) => format!("xmlns:{prefix}"),
+            None => "xmlns".to_owned(),
+        };
+        let cache = format!(r#"<{name} {namespace}="{NS_CHART}">{content}</{name}>"#);
+        let cache = parse_tree(cache.as_bytes()).ok()?;
+        let points = cache.child_elements().filter(|child| child.is(NS_CHART, "pt"));
+        points
+            .map(|point| {
+                let index = point.attribute(None, "idx")?.parse().ok()?;
+                let value = crate::read::unescape_name(&point.child("v")?.text_content());
+                Some((index, value))
+            })
+            .collect()
     }
 
     /// Whether a cache holds a point for a cell with this value.

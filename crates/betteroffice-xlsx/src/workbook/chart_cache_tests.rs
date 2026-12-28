@@ -1110,6 +1110,46 @@ fn file_with_chart(
     Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
 }
 
+/// Drawing a chart with a gap must not read a deferred package again while nobody edited it.
+#[test]
+fn an_unedited_chart_with_a_gap_leaves_the_package_deferred() {
+    let labels = stored_cache("strCache", 3, &["North", "", "South"]);
+    let values = stored_cache("numCache", 3, &["10", "20.0", "#N/A"]);
+    let mut workbook = file_with_chart(
+        &[labelled_series(
+            0,
+            ("Sheet1!$A$5:$A$7", labels),
+            ("Sheet1!$B$5:$B$7", values),
+        )],
+        &[
+            (0, "A5", "North"),
+            (0, "A7", "South"),
+            (0, "B5", "10"),
+            (0, "B6", "20"),
+            (0, "B7", "=NA()"),
+        ],
+        ("", ""),
+    );
+    workbook.defer_source_package_for_test().unwrap();
+    let drawn = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let space = space.unwrap();
+        let values = space.plot_groups[0].series[0].values.iter();
+        values
+            .map(|value| value.is_finite().then_some(*value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&workbook)[..2], [Some(10.0), Some(20.0)]);
+    type_in(&mut workbook, "D1", "1");
+    assert_eq!(drawn(&workbook)[..2], [Some(10.0), Some(20.0)]);
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+
+    type_in(&mut workbook, "B5", "");
+    assert_eq!(drawn(&workbook)[..2], [None, Some(20.0)]);
+    assert!(!workbook.source_package_is_unmaterialized_for_test());
+}
+
 /// Each series as label=value pairs, with the labels the drawing takes: the first series'.
 fn pairs(space: &ChartSpace) -> String {
     let series = &space.plot_groups[0].series;
