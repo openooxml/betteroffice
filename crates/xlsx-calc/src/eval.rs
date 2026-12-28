@@ -4,6 +4,7 @@
 use hashbrown::{HashMap, HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,7 +57,11 @@ pub(crate) struct EvaluationBudget {
     #[cfg(test)]
     pub(crate) criteria_index_reads: Cell<u64>,
     criteria_cache: Rc<RefCell<CriteriaCache>>,
+    hidden_rows: RefCell<HashMap<SheetId, (RangeInclusive<u32>, RowSpans)>>,
 }
+
+/// rows as inclusive spans in order.
+type RowSpans = Rc<Vec<(u32, u32)>>;
 
 impl EvaluationBudget {
     pub(crate) fn set_settling(&self, settling: bool) {
@@ -67,6 +72,7 @@ impl EvaluationBudget {
     /// are dropped.
     pub(crate) fn begin_spill_round(&self) {
         self.criteria_cache.borrow_mut().clear();
+        self.hidden_rows.borrow_mut().clear();
         self.spill_round_pending.set(false);
     }
 
@@ -104,6 +110,7 @@ impl EvaluationBudget {
             #[cfg(test)]
             criteria_index_reads: Cell::new(0),
             criteria_cache: Rc::new(RefCell::new(CriteriaCache::default())),
+            hidden_rows: RefCell::default(),
         }
     }
 
@@ -298,6 +305,27 @@ impl<'a> EvalContext<'a> {
 
     pub(crate) fn parse_number(&self, raw: &str) -> Option<f64> {
         parse_num(raw).or_else(|| self.currency_coercion.currency_number(raw))
+    }
+
+    /// the hidden rows of `sheet`, all of those in `rows`. the first total of a
+    /// recalculation reads its own rows, one that goes beyond them the sheet.
+    pub(crate) fn hidden_rows(&self, sheet: SheetId, rows: RangeInclusive<u32>) -> RowSpans {
+        let read = |rows: RangeInclusive<u32>| {
+            let sheet = self.provider.workbook().and_then(|book| book.sheet(sheet));
+            Rc::new(sheet.map_or_else(Vec::new, |sheet| sheet.hidden_row_spans(rows).collect()))
+        };
+        let Some(budget) = &self.shared_budget else {
+            return read(rows);
+        };
+        let mut sheets = budget.hidden_rows.borrow_mut();
+        let (known, spans) = sheets
+            .entry(sheet)
+            .or_insert_with(|| (rows.clone(), read(rows.clone())));
+        if rows.start() < known.start() || known.end() < rows.end() {
+            *known = 0..=xlsx_model::MAX_ROWS - 1;
+            *spans = read(known.clone());
+        }
+        Rc::clone(spans)
     }
 
     pub(crate) fn numeric_operand(&self, raw: &str) -> Option<f64> {
