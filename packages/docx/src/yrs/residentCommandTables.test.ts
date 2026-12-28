@@ -803,3 +803,15 @@ test('suggesting_a_split_keeps_the_new_rows_under_the_pending_change_of_their_ro
     expect(anchors(arm).map((anchor) => cellText(arm, anchor.story!))).toEqual(['A', 'B', 'C', 'D'].slice(0, last * 2));
   }
 }, TIMEOUT);
+
+test('suggesting_delete_table_row_again_is_a_noop_that_keeps_the_first_author', async () => {
+  const arm = await inCell('C');
+  const suggest = (name: string) => execute(arm, tableCommand(arm, 'deleteTableRow', {
+    suggesting: { name, date: '2026-01-01T00:00:00Z' },
+  })).status;
+  expect(suggest('Writer')).toBe('applied');
+  const marked = JSON.stringify(payload(arm));
+  expect(suggest('Reviewer')).toBe('noop');
+  expect(JSON.stringify(payload(arm))).toBe(marked);
+  expect(arm.engine.geometryReader.listRevisions()).toMatchObject([{ author: 'Writer' }]);
+}, TIMEOUT);

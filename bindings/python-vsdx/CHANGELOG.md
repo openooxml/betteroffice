@@ -1,5 +1,12 @@
 # @betteroffice/python-vsdx
 
+## 0.1.2
+
+### Patch Changes
+
+- 9f3b177: VSDX diagrams render faster when shapes inherit many ShapeSheet rows.
+- 5db4f61: VSDX pages render faster, especially those with many connectors.
+
 ## 0.1.1
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, expect, test } from 'bun:test';
 import type { DocxClipboardFragment, DocxTableFragment, DocxTableFragmentCell } from '@betteroffice/docx/yrs';
-import { clipboardFragmentHtml, clipboardPaste, parseClipboardHtml } from './clipboardHtml';
+import { clipboardFragmentHtml, clipboardPaste, parseClipboardHtml, readClipboardFragment } from './clipboardHtml';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -258,5 +258,59 @@ test('image-only HTML reads CSS dimensions before HTML attributes and natural si
     expect(await pasteSize(`<img style="width:1000px;height:500px" src="${src}">`)).toEqual({ width: 612, height: 306 });
   } finally {
     globalThis.Image = original;
+  }
+});
+
+test('a picture file takes the alternative text of the only picture in the HTML beside it', async () => {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 2;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const file = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' });
+  const alt = async (html: string) => {
+    const inline = (await clipboardPaste(html, [file], true))?.paragraphs[0]?.inlines?.[0];
+    return inline && 'image' in inline ? inline.image.alt : null;
+  };
+  const web = (value: string) => `<img src="https://example.invalid/a.png" alt="${value}">`;
+  try {
+    expect(await alt(web('Green &amp; blue'))).toBe('Green & blue');
+    expect(await alt('<img src="https://example.invalid/a.png">')).toBeUndefined();
+    expect(await alt(web(' '))).toBeUndefined();
+    expect(await alt(web('One') + web('Two'))).toBeUndefined();
+    expect(await alt(web('Bad &#xFFFF; character'))).toBeUndefined();
+    expect(await alt('')).toBeUndefined();
+  } finally {
+    globalThis.Image = original;
+  }
+});
+
+test('a picture pasted from the menu takes no alternative text from a clipboard with several items', async () => {
+  const original = globalThis.Image;
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  globalThis.Image = class {
+    naturalWidth = 2;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const item = (values: Record<string, string>) => ({ types: Object.keys(values),
+    getType: async (type: string) => new Blob([values[type]!], { type }) });
+  const alt = async (...items: ReturnType<typeof item>[]) => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => items } });
+    const inline = (await readClipboardFragment({ formatted: true }))?.paragraphs[0]?.inlines?.[0];
+    return inline && 'image' in inline ? inline.image.alt : null;
+  };
+  const picture = { 'image/png': 'p', 'text/html': '<img src="https://example.invalid/a.png" alt="Green">' };
+  try {
+    expect(await alt(item(picture))).toBe('Green');
+    expect(await alt(item({ 'text/html': '<img src="https://example.invalid/b.png" alt="Other">' }), item(picture))).toBeUndefined();
+    expect(await alt(item({ 'image/png': 'q' }), item(picture))).toBeUndefined();
+  } finally {
+    globalThis.Image = original;
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
   }
 });
