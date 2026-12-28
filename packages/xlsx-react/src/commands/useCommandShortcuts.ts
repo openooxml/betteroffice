@@ -28,6 +28,13 @@ export function leavesEditor(to: EventTarget | null, root: HTMLElement | null, c
   return to !== null && !(to instanceof Node && root?.contains(to)) && !controller.ownsChrome(to);
 }
 
+/** The target as seen from the tree of `root`: outside a shadow root, listeners only get its host. */
+function targetFrom(root: HTMLElement | null, event: Event): EventTarget | null {
+  const tree = root?.getRootNode();
+  if (!(tree instanceof ShadowRoot)) return event.target;
+  return event.composedPath().find((node) => node instanceof Node && node.getRootNode() === tree) ?? event.target;
+}
+
 function reportIssue(issue: ShortcutIssue): void {
   if (issue.code === 'displaced-default') return;
   if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') return;
@@ -67,7 +74,8 @@ export function useCommandShortcuts(
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const target = event.target;
+      const target = targetFrom(root.current, event);
+      const inField = isTextField(event.composedPath()[0] ?? event.target);
       const plugin = pluginEventStore(event);
       const owned = plugin
         ? controller.ownsStore(plugin)
@@ -79,12 +87,12 @@ export function useCommandShortcuts(
         const shortcuts = controller.pluginShortcuts();
         const pressed = pickChord(shortcuts.map(({ chord }) => normalizeChord(chord) ?? chord), event);
         const contributed = shortcuts.find(({ chord }) => (normalizeChord(chord) ?? chord) === pressed);
-        if (!contributed || isTextField(target)) return;
+        if (!contributed || inField) return;
         event.preventDefault();
         if (!event.repeat) void controller.store.execute(contributed.id, null);
         return;
       }
-      if (isTextField(target) && !FIELD_COMMANDS.has(binding.id)) return;
+      if (inField && !FIELD_COMMANDS.has(binding.id)) return;
       const state = controller.store.getState(binding.id, binding.args as never);
       if (!state.enabled && state.disabledReason.code === 'unsupported-command') return;
       event.preventDefault();

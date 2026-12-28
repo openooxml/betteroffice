@@ -126,7 +126,7 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
     const input = controller.cellInput;
     if (!draft || !input || controller.isComposing('cell')) return;
     if (input.value !== draft.value) input.value = draft.value;
-    const active = input.ownerDocument.activeElement;
+    const active = (input.getRootNode() as Document | ShadowRoot).activeElement ?? input.ownerDocument.activeElement;
     if (active !== input) {
       const surface = input.closest('[tabindex]');
       if (active && active !== input.ownerDocument.body && !surface?.contains(active)) return;
