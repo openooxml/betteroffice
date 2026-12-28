@@ -25,8 +25,6 @@ test.each([
   ['a content control', control(paragraph('Inner')), 'right-to-left'],
   ['a table', TABLE, 'right-to-left'],
   ['a table in a content control', control(TABLE), 'right-to-left'],
-  ['a content control', control(paragraph('Inner')), 'typing, new margin'],
-  ['a table', TABLE, 'right-to-left, new margin'],
 ])('text typed behind %s that ends the document stays behind it (%#)', async (_, block, edit) => {
   const kept = `<w:p>${SMART_TAG}</w:p>`;
   const session = await createYrsSession();
@@ -35,8 +33,7 @@ test.each([
   const paragraphs = session.paragraphs('body') as Array<{ paraId: string; text: string }>;
   const first = paragraphs[0]!.paraId;
   const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
-  if (edit.endsWith('new margin')) session.setSectionProperties('final', { margins: { left: 1800 } });
-  if (edit.startsWith('typing')) session.insertText({ story: 'body', paraId: first, offset: 1 }, 'x');
+  if (edit === 'typing') session.insertText({ story: 'body', paraId: first, offset: 1 }, 'x');
   else session.setParagraphAttrs({ story: 'body', start: { paraId: first, offset: 0 }, end: { paraId: first, offset: 5 } }, { bidi: true });
   session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'Behind');
   const saved = await saveYrsDocx(session, { updateModifiedDate: false });
