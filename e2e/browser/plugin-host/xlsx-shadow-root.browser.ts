@@ -29,6 +29,7 @@ test('typing, formulas and shortcuts work inside a shadow root', async ({ page }
   await expect(page.getByTestId('xlsx-cell-editor')).toBeFocused();
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => window.__xlsxWorkerEditor.saves.length)).toBe(1);
+  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.type('after');
   await page.keyboard.press('Enter');
@@ -65,9 +66,40 @@ for (const [name, shadow, kind] of [
     }, kind);
     await page.getByLabel('Host field').focus();
     await page.keyboard.type('mine');
+    await expect(page.getByLabel('Host field')).toHaveValue('mine');
     await page.keyboard.press('ControlOrMeta+z');
+    await expect(page.getByLabel('Host field')).toHaveValue('');
     await page.waitForTimeout(500);
     expect(await cells(page, 'A1')).toEqual([['typed']]);
     await expect(page.getByLabel('Host field')).toBeFocused();
   });
 }
+
+test('menus take the mouse inside a shadow root', async ({ page }) => {
+  await open(page, true);
+  const entry = (name: string) =>
+    page.locator('[role="menuitem"], [role="menuitemradio"], [role="option"]').filter({ hasText: name }).first();
+  await page.getByTestId('xlsx-scroll').focus();
+  await page.locator('[aria-haspopup][aria-label="Horizontal alignment"]').click();
+  await entry('Right').click();
+  await page.locator('[aria-haspopup][aria-label="Font family"]').click();
+  await entry('Cambria').click();
+  const { default: JSZip } = await import('jszip');
+  const styles = async () => {
+    const bytes = await page.evaluate(async () => Array.from(await window.__xlsxWorkerEditor.peerless!.editor.save()));
+    return (await JSZip.loadAsync(new Uint8Array(bytes))).file('xl/styles.xml')!.async('string');
+  };
+  await expect.poll(styles).toMatch(/horizontal="right"/);
+  await expect.poll(styles).toContain('Cambria');
+
+  await page.locator('[aria-haspopup][aria-label="Horizontal alignment"]').click();
+  await expect(entry('Right')).toBeVisible();
+  const sheet = (await page.getByTestId('xlsx-scroll').boundingBox())!;
+  await page.mouse.click(sheet.x + 300, sheet.y + 200);
+  await expect(entry('Right')).toHaveCount(0);
+
+  await page.mouse.click(sheet.x + 300, sheet.y + 200, { button: 'right' });
+  await expect(page.getByRole('menu').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+});

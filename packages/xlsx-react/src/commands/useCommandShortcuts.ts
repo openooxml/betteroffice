@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import type { ShortcutIssue } from '../../../../shared/keyboard/resolve';
 import { pickChord, type XlsxCommandController } from './createXlsxCommandStore';
 import { normalizeChord } from './descriptors';
+import { targetFrom } from '../../../../shared/react-toolbar/treeEvents';
 import { pluginEventStore } from './pluginEvents';
 import type { XlsxShortcuts } from './shortcuts';
 import type { XlsxCommandId } from './types';
@@ -26,13 +27,6 @@ export function isTextField(target: EventTarget | null): boolean {
 /** Whether the keyboard went out of the editor and its chrome: the sheet must not take it back from there. */
 export function leavesEditor(to: EventTarget | null, root: HTMLElement | null, controller: XlsxCommandController): boolean {
   return to !== null && !(to instanceof Node && root?.contains(to)) && !controller.ownsChrome(to);
-}
-
-/** The target as seen from the tree of `root`: outside a shadow root, listeners only get its host. */
-function targetFrom(root: HTMLElement | null, event: Event): EventTarget | null {
-  const tree = root?.getRootNode();
-  if (!(tree instanceof ShadowRoot)) return event.target;
-  return event.composedPath().find((node) => node instanceof Node && node.getRootNode() === tree) ?? event.target;
 }
 
 function reportIssue(issue: ShortcutIssue): void {

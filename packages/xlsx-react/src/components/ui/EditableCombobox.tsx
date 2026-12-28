@@ -73,8 +73,8 @@ export function EditableCombobox({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) close();
+      const path = event.composedPath();
+      if (!path.includes(rootRef.current!) && !path.includes(menuRef.current!)) close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
