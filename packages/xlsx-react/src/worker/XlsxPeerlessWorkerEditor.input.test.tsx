@@ -343,6 +343,64 @@ it('delivers an in-flight autosave to the current onSave when autosave is turned
   expect(replaced).toHaveBeenCalledWith(delivered);
 });
 
+describe('printing', () => {
+  function printer() {
+    const print = mock(() => {});
+    const original = Object.getOwnPropertyDescriptor(window, 'print');
+    Object.defineProperty(window, 'print', { configurable: true, value: print });
+    restorers.push(() => {
+      if (original) Object.defineProperty(window, 'print', original);
+      else Reflect.deleteProperty(window, 'print');
+    });
+    return print;
+  }
+
+  it('goes on after a command the engine refused', async () => {
+    const { view, session, api } = await mount(false);
+    const print = printer();
+    await enter(view, 'kept');
+    const input = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
+    await waitFor(async () => expect(await input()).toBe('kept'));
+    const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+    fireEvent.change(name, { target: { value: 'A1048576' } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+    await waitFor(() => expect(session.selection?.activeCell).toMatchObject({ row: 1_048_575, col: 0 }));
+    await act(async () => {
+      expect(await api.commands.execute('insertRows', { position: 'below' }))
+        .toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+      expect(await api.commands.execute('print', null)).toEqual({ ok: true, status: 'executed' });
+    });
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(api.failure).toBeFalsy();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(await input()).toBe('kept');
+  });
+
+  it('is refused and leaves the workbook open when the sheet cannot be drawn', async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    const print = printer();
+    const onError = mock((_error: Error) => {});
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} />);
+    const drawn = spyOn(session, 'whenPresented').mockRejectedValueOnce(new Error('Presentation was dropped'));
+    restorers.push(() => drawn.mockRestore());
+    const execute = async () => {
+      let result: unknown;
+      await act(async () => { result = await api.commands.execute('print', null); });
+      return result;
+    };
+    expect(await execute()).toMatchObject({ ok: false, failure: { code: 'render-failed' } });
+    expect(print).not.toHaveBeenCalled();
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Presentation was dropped']);
+    expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('The sheet could not be drawn for printing.');
+    expect(api.failure).toBeFalsy();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(await execute()).toMatchObject({ ok: true });
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a save the engine refuses', () => {
   for (const how of ['key', 'command'] as const) {
     it(`leaves the workbook open for the ${how}`, async () => {

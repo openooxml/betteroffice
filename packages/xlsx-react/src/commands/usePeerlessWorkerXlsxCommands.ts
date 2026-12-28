@@ -54,8 +54,10 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
   deliverPng?(bytes: Uint8Array): void;
-  /** Tells the host about a save that failed in a session that goes on. */
-  saveFailed?(error: unknown): void;
+  /** Tells the host about a save or a print that failed in a session that goes on. */
+  outputFailed?(error: unknown): void;
+  /** A print worked: an earlier notice that the sheet could not be drawn goes. */
+  printed?(): void;
   /** The faces the editor paints these fonts with, forwarded to a PNG export. */
   exportFonts?(fonts: XlsxPngFont[]): Promise<XlsxFontFace[] | undefined>;
   coordinator: PeerlessWorkerInputCoordinator;
@@ -310,9 +312,15 @@ export function createPeerlessWorkerXlsxCommandBinding(
         return done();
       }
       if (id === 'print') {
-        await worker(() => current.coordinator.whenPresented());
+        const drawn = await current.coordinator.whenPresented().then(() => true, (error) => {
+          if (error instanceof XlsxCommandAdmissionError || current.coordinator.error) throw error;
+          if (bridge().generation() === generation && bridge().session() === session) current.outputFailed?.(error);
+          return false;
+        });
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
+        if (!drawn) return fail('render-failed');
         window.print();
+        current.printed?.();
         return done();
       }
       if (id === 'exportPng') {
@@ -485,7 +493,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
       }
       if (id === 'save') {
         if (current.coordinator.error) return fail('command-failed');
-        current.saveFailed?.(error);
+        current.outputFailed?.(error);
         return { ok: false, failure: { code: 'command-failed', message: env.translate('editor.failedToSave' as string as TranslationKey) } };
       }
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
