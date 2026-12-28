@@ -483,6 +483,42 @@ mod measured {
     include!("../../tests/fixtures/base_latin.rs");
 
     #[test]
+    fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let face = fonts.register_slice(bytes).unwrap();
+        let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+        for (text, shadow) in [("12", false), ("אבג 12", false), ("אבג 12", true)] {
+            let block = json!({
+                "kind": "paragraph", "id": 0, "attrs": {"bidi": true},
+                "runs": [{"kind": "field", "fieldType": "OTHER", "fallback": text,
+                          "fontFamily": "Face", "fontSize": 12, "textShadow": shadow,
+                          "pmStart": 1, "pmEnd": 2}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 200);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(source, text);
+            let number = ordered.last().unwrap();
+            assert_eq!(number.text, "12");
+            assert_eq!(number.level % 2, 0);
+            assert_eq!(number.clusters[0].text, 0..1);
+            assert_eq!(number.clusters[1].text, 1..2);
+            if text != "12" {
+                assert!(number.origin.x < ordered[0].origin.x);
+            }
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
     fn justified_east_asian_text_keeps_its_source_at_the_gap_limit() {
         use super::{PT, Resources, paint_page, runs};
 
