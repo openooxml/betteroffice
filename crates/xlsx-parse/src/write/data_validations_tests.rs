@@ -227,3 +227,21 @@ fn a_list_with_commas_in_its_entries_reads_whole() {
     );
     assert_eq!(covered(&source), pairs(&[("B2", "1|1,5|2")]));
 }
+
+#[test]
+fn whole_columns_and_rows_are_listed_and_cut() {
+    let sheet = |sqref: &str| {
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/><dataValidations count="1"><dataValidation type="whole" sqref="{sqref}"><formula1>1</formula1></dataValidation></dataValidations></worksheet>"#
+        )
+    };
+    for (sqref, listed, cut, rest) in [
+        ("C:C", "C1:C1048576", "C5", "C1:C4 C6:C1048576"),
+        ("3:3", "A3:XFD3", "B3", "A3 C3:XFD3"),
+    ] {
+        let source = sheet(sqref);
+        assert_eq!(covered(&source)[0].0, listed);
+        let source = edited(&source, &[edit(cut, None)]);
+        assert_eq!(covered(&source)[0].0, rest);
+    }
+}

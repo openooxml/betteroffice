@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
+use xlsx_calc::{ColumnRange, RowRange};
 use xlsx_model::{
     CellRange, CellRef, DataValidationEdit, DataValidationErrorStyle, DataValidationOperator,
     DataValidationRule, DataValidationType,
@@ -550,8 +551,7 @@ impl<'s> Fragment<'s> {
                     .sqref
                     .iter()
                     .flat_map(|(_, text)| text.split_whitespace())
-                    .filter_map(|range| CellRange::parse_a1(range).ok())
-                    .map(plain)
+                    .filter_map(cells)
                     .collect::<Vec<_>>();
                 (!ranges.is_empty()).then(|| SheetDataValidation {
                     ranges,
@@ -730,9 +730,9 @@ impl Rule {
         };
         let ranges = text
             .split_whitespace()
-            .map(|range| CellRange::parse_a1(range).map(plain))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| unreadable())?;
+            .map(cells)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(unreadable)?;
         let formulas = self
             .formulas
             .iter()
@@ -761,6 +761,15 @@ impl Rule {
         }
         Ok(Some((pieces.len(), out)))
     }
+}
+
+/// The cells `text` names: `A1`, `A1:B4`, or the whole columns `A:B` or rows `1:4`.
+fn cells(text: &str) -> Option<CellRange> {
+    CellRange::parse_a1(text)
+        .ok()
+        .or_else(|| Some(ColumnRange::parse_a1(text).ok()?.cell_range()))
+        .or_else(|| Some(RowRange::parse_a1(text).ok()?.cell_range()))
+        .map(plain)
 }
 
 fn plain(range: CellRange) -> CellRange {
