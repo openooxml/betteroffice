@@ -54,7 +54,7 @@ import { projectResidentComments, type ResidentCommentRecoveryState, type Reside
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
-import * as editEngine from '../wasm/engineEdit';
+import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
@@ -356,21 +356,6 @@ function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragr
     ? placeOf({ ...paragraph, offset: 0 }) : Number.MAX_SAFE_INTEGER }))
     .filter((entry): entry is typeof entry & { place: number } => entry.place !== null)
     .sort((left, right) => left.place - right.place).map(({ paragraph }) => paragraph);
-}
-
-/**
- * Runs `open` with the engine keeping the links and fields inside tracked changes. A shared document leaves them out:
- * it can be open in an earlier version too, which does not read them, and the version that saves takes what the other
- * did not read for deleted.
- */
-function readingFieldsInChanges<T>(enabled: boolean, open: () => T): T {
-  const { read_fields_in_changes: read } = editEngine as { read_fields_in_changes?: (enabled: boolean) => void };
-  read?.(enabled);
-  try {
-    return open();
-  } finally {
-    read?.(false);
-  }
 }
 
 function residentEngineSession(clientId: number): ResidentEngineSession {
@@ -1128,10 +1113,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       session.set_media_tokens(options.mediaTokens === true);
       const state = options.state ?? options.initialUpdate;
       const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
-      // Only the editor that restarts its own document can say that `state` holds these fields.
-      const alone = collaboration === undefined && (state === undefined || fieldsInChanges === true);
-      const json = readingFieldsInChanges(alone, () =>
-        resident.openDocx(bytes, options.digest, options.generation, state === undefined));
+      // Only the editor that keeps the document to itself asks for them; a program may share the state it gets.
+      const alone = collaboration === undefined && fieldsInChanges === true;
+      if (alone) fieldsInChangesSessions.add(session);
+      const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const json = alone ? readingFieldsInChanges(open) : open();
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);

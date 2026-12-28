@@ -739,30 +739,29 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
-/// Whether a link holds runs of text, marks, fields and controls alone, so a reopened file reads
-/// its deleted text back.
+/// Whether a link holds only what a reopened file reads the deleted text of back: runs of text,
+/// and marks, fields and controls where the fields inside changes are read.
 fn holds_only_text(link: &Hyperlink) -> bool {
+    let fields = crate::xml::reads_fields_in_changes();
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
     children.iter().all(|child| match child {
-        InlineNode::Run(run) => run.content.iter().all(|content| {
-            matches!(
-                content,
-                RunContent::Text { .. }
-                    | RunContent::Tab
-                    | RunContent::Break { .. }
-                    | RunContent::Symbol { .. }
-                    | RunContent::SoftHyphen
-                    | RunContent::NoBreakHyphen
-                    | RunContent::CommentReference { .. }
-                    | RunContent::FieldChar { .. }
-                    | RunContent::InstrText { .. }
-            )
+        InlineNode::Run(run) => run.content.iter().all(|content| match content {
+            RunContent::Text { .. }
+            | RunContent::Tab
+            | RunContent::Break { .. }
+            | RunContent::Symbol { .. }
+            | RunContent::SoftHyphen
+            | RunContent::NoBreakHyphen => true,
+            RunContent::CommentReference { .. }
+            | RunContent::FieldChar { .. }
+            | RunContent::InstrText { .. } => fields,
+            _ => false,
         }),
         InlineNode::BookmarkStart(_)
         | InlineNode::BookmarkEnd(_)
         | InlineNode::SimpleField(_)
         | InlineNode::ComplexField(_)
-        | InlineNode::InlineSdt(_) => true,
+        | InlineNode::InlineSdt(_) => fields,
         _ => false,
     })
 }

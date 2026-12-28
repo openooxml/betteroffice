@@ -1972,6 +1972,19 @@ impl EditingDoc {
         *self.seen.lock().unwrap() = None;
     }
 
+    /// Runs `run` so that packages are read and written as this document's was read when it was
+    /// opened.
+    pub(crate) fn as_opened<R>(&self, run: impl FnOnce() -> R) -> R {
+        let opened = match self.source.lock().unwrap().as_ref() {
+            Some(identity::SourcePackage::Ready(index)) => Some(Arc::clone(index)),
+            _ => None,
+        };
+        match opened {
+            Some(index) => index.as_opened(run),
+            None => run(),
+        }
+    }
+
     /// The retained package's identity index, built on first use.
     pub(crate) fn source_index(&self) -> Option<Arc<identity::SourceIndex>> {
         identity::source_index(&self.source)

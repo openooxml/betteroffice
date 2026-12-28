@@ -379,7 +379,7 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let result = self.save_native(options);
+        let result = self.as_opened(|| self.save_native(options));
         if !cfg!(target_family = "wasm")
             && let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
                 family: ProjectionFamily::Fields,

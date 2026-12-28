@@ -35,7 +35,8 @@ export async function writeDocumentWithRustOrdinals(
   paragraphIds?: RustParagraphIds,
   skipMutations: boolean | 'check' = false,
   yieldSave?: () => Promise<void>,
-  bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> }
+  bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> },
+  fieldsInChanges = false
 ): Promise<RustSaveResult> {
   await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
   if (yieldSave) await yieldSave();
@@ -88,7 +89,9 @@ export async function writeDocumentWithRustOrdinals(
   assertSafeSaveTree(request, 'save');
   engineProgress();
   const wire = withSessionRevisionIds(request, () =>
-    JSON.stringify(bodySourceOrdinals ? [request, bodySourceOrdinals] : request)
+    JSON.stringify(
+      fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
+    )
   );
   engineProgress();
   if (yieldSave) await yieldSave();

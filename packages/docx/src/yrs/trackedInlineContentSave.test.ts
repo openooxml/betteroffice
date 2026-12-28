@@ -6,7 +6,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
-import { readFieldsInChanges } from './fieldsInChanges.support';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -95,7 +95,7 @@ const sessions: YrsSession[] = [];
 let clientId = 77300;
 
 async function opened(bytes: Uint8Array): Promise<YrsSession> {
-  const session = await createYrsSession({ clientId: (clientId += 1) });
+  const session = openedAsSet(await createYrsSession({ clientId: (clientId += 1) }));
   sessions.push(session);
   session.openDocx(bytes, true);
   return session;
@@ -684,6 +684,20 @@ describe('a hyperlink inside a tracked change', () => {
     expect(render(body(rejected))).toBe('Headonelinktwo tail');
     expect(count(rejected, /<w:(?:del|delText)\b/g)).toBe(0);
     expect(rejected).toMatch(/<w:hyperlink w:anchor="top"[^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t\b[^>]*>link<\/w:t><\/w:r><\/w:hyperlink>/);
+  });
+
+  it('with a page number that a suggestion deletes comes back whole when the file is opened again and the deletion is rejected', async () => {
+    const code = `${run('<w:fldChar w:fldCharType="begin"/>')}${run('<w:instrText xml:space="preserve"> PAGEREF top </w:instrText>')}${run('<w:fldChar w:fldCharType="separate"/>')}${t('7')}${run('<w:fldChar w:fldCharType="end"/>')}`;
+    for (const number of [`<w:fldSimple w:instr=" PAGEREF top ">${t('7')}</w:fldSimple>`, code]) {
+      const session = await opened(docx(paragraph(`<w:hyperlink w:anchor="top">${t('Page ')}${number}</w:hyperlink>`)));
+      const { paraId } = session.paragraphs('body')[0]!;
+      session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 10 } }, SUGGESTER);
+      const again = await opened(await save(session));
+      const removed = new Set(again.listRevisions().filter(({ kind }) => kind === 'deletion').map(({ revisionId }) => revisionId));
+      expect(removed.size).toBeGreaterThan(0);
+      for (const revisionId of removed) again.rejectChange({ revisionId });
+      expect(render(body(part(await save(again), 'word/document.xml')))).toBe('HeadPage 7 tail');
+    }
   });
 
   it('keeps its text through undo, redo and in a peer session', async () => {

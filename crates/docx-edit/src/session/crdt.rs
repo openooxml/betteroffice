@@ -298,10 +298,7 @@ impl EditSessionCore {
                     &self.parse_limits.borrow(),
                 )
             };
-            let (envelope, _) = match self.engine.doc().source_index() {
-                Some(index) => index.as_opened(read),
-                None => read(),
-            }?;
+            let (envelope, _) = self.engine.doc().as_opened(read)?;
             let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
             Ok(Some(json))
         })

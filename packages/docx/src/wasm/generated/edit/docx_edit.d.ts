@@ -2244,6 +2244,7 @@ export interface InitOutput {
     readonly range_rects_on_pages_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly range_rects_region_by_handle: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly range_rects_region_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly read_fields_in_changes: (a: number) => void;
     readonly register_measure_font: (a: number, b: number) => [number, number, number];
     readonly register_substitute_measure_font: (a: number, b: number, c: number) => [number, number, number];
     readonly render_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];

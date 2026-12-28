@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
-import { readFieldsInChanges } from './fieldsInChanges.support';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 import { yrsBodyToDocumentWithRevisionIds } from './yrsToDocument';
 import { TIMEOUT, closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
@@ -22,7 +22,7 @@ const outline = (xml: string) =>
   xml.match(/ TOC | PAGEREF \w+ |fldCharType="\w+"|<\/?w:fldSimple|<\/?w:hyperlink|<w:tab\/>|<w:b\/>|<w:bookmark(?:Start|End)|w:name="\w+"|<\/w:p>|[^<>]+(?=<\/w:t>)/g);
 
 async function savedXml(bytes: Uint8Array, state: Uint8Array | undefined, change?: (session: YrsSession) => void) {
-  const session = await createYrsSession();
+  const session = openedAsSet(await createYrsSession());
   try {
     session.openDocx(bytes, !state);
     if (state) session.loadState(state);

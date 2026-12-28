@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
 import { readFieldsInChanges } from './fieldsInChanges.support';
@@ -29,6 +30,9 @@ afterEach(closeCommandEngines);
 
 type Options = Parameters<ResidentEngineSession['openSourceDocx']>[1] & { collaboration?: { clientId: number; initialUpdate?: Uint8Array }; fieldsInChanges?: boolean };
 
+/** What the editor adds for a document one person has open. */
+const ALONE = { fieldsInChanges: true };
+
 async function opened(options: Options) {
   const session = await createResidentEngineSession(undefined, options.collaboration?.clientId);
   sessions.push(session);
@@ -45,7 +49,7 @@ const source = new TextDecoder().decode(unzipContainer(SOURCE)['word/document.xm
 const alone = readFieldsInChanges ? test : test.skip;
 
 alone('a document opened alone shows a field in a tracked insertion and keeps it when its line is edited', async () => {
-  const { session, paragraph, body } = await opened({});
+  const { session, paragraph, body } = await opened(ALONE);
   expect(fields(session)).toBe(1);
   expect(await body()).toBe(source);
   session.insertText(paragraph(0), 'X');
@@ -55,9 +59,9 @@ alone('a document opened alone shows a field in a tracked insertion and keeps it
 });
 
 alone('a state kept from a document opened alone is read the same way again', async () => {
-  const first = await opened({});
+  const first = await opened(ALONE);
   first.session.insertText(first.paragraph(1), 'X');
-  const again = await opened({ state: first.session.encodeState(), fieldsInChanges: true });
+  const again = await opened({ state: first.session.encodeState(), ...ALONE });
   expect(fields(again.session)).toBe(1);
   expect((await again.body()).split('</w:p>')[0]).toBe(source.split('</w:p>')[0]);
   const revision = again.session.proposalEngine.listRevisions()[0]!;
@@ -79,7 +83,7 @@ test('a shared document reads a field in a tracked insertion as earlier versions
 for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker reads a document opened ${shared ? 'with' : 'without'} collaboration ${shared ? 'as earlier versions do' : 'with its field'}`, async () => {
   const worker = start(81);
   const client = new DocxSourceWorkerClient(worker);
-  await client.openSource({ bytes: SOURCE.slice(), ...(shared ? { collaboration: { clientId: 81 } } : {}) });
+  await client.openSource({ bytes: SOURCE.slice(), ...(shared ? { collaboration: { clientId: 81 } } : ALONE) });
   const engine = worker.sessions[0]!;
   expect(fields(engine)).toBe(shared ? 0 : 1);
   engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
@@ -88,7 +92,7 @@ for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker
 });
 
 for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker, started again from the state of a ${shared ? 'shared document, reads it as earlier versions do' : 'document opened alone, keeps every word'}`, async () => {
-  const collaboration = shared ? { collaboration: { clientId: 82 } } : { fieldsInChanges: true };
+  const collaboration = shared ? { collaboration: { clientId: 82 } } : ALONE;
   const ended = start(82);
   await new DocxSourceWorkerClient(ended).openSource({ bytes: SOURCE.slice(), ...collaboration });
   const before = ended.sessions[0]!;
@@ -109,9 +113,9 @@ for (const shared of [false, true]) (shared ? test : alone)(`the editor's worker
 });
 
 alone('a document opened alone whose changes were all rejected does not get them back when its worker starts again', async () => {
-  const first = await opened({});
+  const first = await opened(ALONE);
   for (const { revisionId } of first.session.proposalEngine.listRevisions()) first.session.rejectChange({ revisionId });
-  const again = await opened({ state: first.session.encodeState(), fieldsInChanges: true });
+  const again = await opened({ state: first.session.encodeState(), ...ALONE });
   again.session.insertText(again.paragraph(1), 'X');
   const xml = await again.body();
   expect(xml).toContain('X');
@@ -134,8 +138,38 @@ test('a state written by 0.8.0 that a program opens in the worker without collab
   expect(last).toContain('XLast');
 });
 
+test('a document a program opens in the worker without saying so is read as earlier versions do, so that its state can be shared', async () => {
+  const worker = start(85);
+  await new DocxSourceWorkerClient(worker).openSource({ bytes: SOURCE.slice() });
+  expect(fields(worker.sessions[0]!)).toBe(0);
+  const state = worker.sessions[0]!.encodeState();
+  const joined = await opened({ collaboration: { clientId: 86, initialUpdate: state }, initialUpdate: state });
+  expect(await joined.body()).toBe(source);
+});
+
+const comment = (id: number, content: string) => `<w:comment w:id="${id}" w:author="Ada" w:date="2026-01-01T00:00:00Z" w:initials="A">${content}</w:comment>`;
+const LINKED = `<w:hyperlink w:anchor="a" w:tgtFrame="_blank">${run('one ')}<w:ins w:id="8" w:author="Ada" w:date="2026-01-01T00:00:00Z">${run('two ')}</w:ins>${run('three')}</w:hyperlink>`;
+const NESTED = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:bookmarkStart w:id="9" w:name="inside"/>${run('Cell')}<w:bookmarkEnd w:id="9"/></w:p></w:tc></w:tr></w:tbl><w:p/>`;
+for (const shared of [false, true]) for (const [name, content] of [['a field', `<w:p w:rsidR="00AA11BB">${run('See ')}${FIELD}</w:p>`], ['a link', `<w:p w:rsidR="00AA11BB">${LINKED}</w:p>`], ['a field and a table with a bookmark', `<w:p>${FIELD}</w:p>${NESTED}`]] as const)
+  (shared ? test : alone)(`a comment with ${name} in a tracked insertion stays as it is when another comment is added, ${shared ? 'shared' : 'alone'}`, async () => {
+    const kept = [comment(0, content), comment(1, `<w:p>${run('Plain')}</w:p>`)];
+    const anchor = (id: number, text: string) => `<w:commentRangeStart w:id="${id}"/>${run(text)}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
+    const bytes = makeDocx(`<w:p>${anchor(0, 'First')}${anchor(1, 'Second')}</w:p><w:p>${run('Third')}</w:p>`, kept.join(''));
+    const worker = start(87);
+    const client = new DocxSourceWorkerClient(worker);
+    const { document } = await client.openSource({ bytes: bytes.slice(), ...(shared ? { collaboration: { clientId: 87 } } : ALONE) });
+    const engine = worker.sessions[0]!;
+    const third = engine.paragraphs('body')[1]!.start;
+    engine.applyRawOps('body', [{ op: 'setComment', id: '2', ranges: [[third, third + 5]], author: 'Bob', date: '2026-01-02T00:00:00Z' }]);
+    const added: Comment = { id: 2, author: 'Bob', date: '2026-01-02T00:00:00Z', content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'text', text: 'New' }] }] }] };
+    const saved = await client.save({ comments: [...document.package.document.comments ?? [], added] });
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(saved.bytes))['word/comments.xml']);
+    for (const one of kept) expect(xml).toContain(one);
+    expect(xml).toContain('New');
+  });
+
 test('a session a program opens itself, whose state it may share, reads as earlier versions do, also after a document opened alone', async () => {
-  await opened({});
+  await opened(ALONE);
   const session = await createYrsSession({ clientId: 73 });
   sessions.push(session);
   session.openDocx(SOURCE.slice(), true);
@@ -171,7 +205,7 @@ for (const shared of [false, true]) (shared ? test : alone)(`a field in a tracke
   const collaboration = shared ? { clientId: 74 } : undefined;
   const session = await createResidentEngineSession(undefined, collaboration?.clientId);
   sessions.push(session);
-  const options: Options = { collaboration };
+  const options: Options = shared ? { collaboration } : ALONE;
   const host = session.openSourceDocx(AROUND.slice(), options);
   const saved = async () => unzipContainer(new Uint8Array(await session.save(AROUND.slice(), host, undefined, [], { full: false })));
   const untouched = await saved();

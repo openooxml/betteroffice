@@ -807,7 +807,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       let opened: Awaited<ReturnType<typeof client.openSource>>;
       try {
         opened = await client.openSource({ ...(input instanceof Uint8Array
-          ? { bytes: input, ...(resume?.checkpoint ? { state: resume.checkpoint.state, fieldsInChanges: !collaboration } : {}) } : { document: input }),
+          ? { bytes: input, fieldsInChanges: !collaboration, ...(resume?.checkpoint ? { state: resume.checkpoint.state } : {}) } : { document: input }),
           heapLimitBytes: settings.current.workerLimitBytes, mediaTokens: settings.current.mediaTokens === true,
           collaboration });
       } catch (error) {

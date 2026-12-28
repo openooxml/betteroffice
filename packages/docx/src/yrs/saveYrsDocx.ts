@@ -19,6 +19,7 @@ import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { withoutMissingHeadersFooters } from './headerFooterSave';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -760,7 +761,7 @@ async function writeSessionSaveInternal(
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
     const { buffer, warnings } = await writeDocumentWithRustOrdinals(
       lists.length ? withCreatedListIds(modelled, numIds) : modelled,
-      source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals
+      source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals, fieldsInChangesSessions.has(session)
     );
     let structure = 0;
     const keptParagraphs: DocxKeptParagraph[] = [];

@@ -160,6 +160,16 @@ struct BodySourceOrdinals {
     ordinals: Vec<Option<u32>>,
 }
 
+/// What a save is written from; the editor sends the parts behind the request only where it has them.
+#[derive(Deserialize)]
+struct SaveWire(
+    S13SaveRequest,
+    #[serde(default)] Option<BodySourceOrdinals>,
+    /// How the document was opened; see [`crate::xml::read_fields_in_changes`].
+    #[serde(default)]
+    bool,
+);
+
 fn default_true() -> bool {
     true
 }
@@ -268,24 +278,27 @@ pub(crate) fn write_json_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(&original_parts, true);
     crate::nesting::with_nesting_stack(depth, || {
-        let (request, body_source_ordinals) = if request_json.trim_start().starts_with('[') {
+        let SaveWire(request, ordinals, fields) = if request_json.trim_start().starts_with('[') {
             crate::json::reparse_scanned_model(request_json, depth)
         } else {
-            crate::json::reparse_scanned_model(request_json, depth).map(|request| (request, None))
+            crate::json::reparse_scanned_model(request_json, depth)
+                .map(|request| SaveWire(request, None, false))
         }
         .map_err(|error| match error {
             ParseError::Canonical(message) => message,
             error => error.to_string(),
         })?;
-        write_parts(
-            request,
-            &original_parts,
-            Some(original_docx),
-            limits,
-            depth,
-            body_source_ordinals.as_ref(),
-            WriteMode::default(),
-        )
+        crate::xml::with_fields_in_changes(fields, || {
+            write_parts(
+                request,
+                &original_parts,
+                Some(original_docx),
+                limits,
+                depth,
+                ordinals.as_ref(),
+                WriteMode::default(),
+            )
+        })
         .map_err(|error| error.to_string())
     })
 }
