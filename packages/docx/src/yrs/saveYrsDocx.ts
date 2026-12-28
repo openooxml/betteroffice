@@ -642,6 +642,21 @@ export async function writeSessionSave(
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>
 ): Promise<DocxSavedDocument> {
+  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave);
+}
+
+/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. */
+async function writeSessionSaveInternal(
+  session: YrsSession,
+  document: Document,
+  capture: DocxSessionSave,
+  originalBuffer: ArrayBuffer,
+  options: DocxSaveOptions = {},
+  patches: (part: string) => boolean = () => true,
+  skipMutations: boolean | 'check' = false,
+  splices: (part: string) => boolean = patches,
+  yieldSave?: () => Promise<void>
+): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
   if (yieldSave) await yieldSave();
   engineProgress();
@@ -931,13 +946,15 @@ export async function saveYrsDocx(
   const document = checkedProjection(session, () =>
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
-  const saved = await writeSessionSave(
+  const saved = await writeSessionSaveInternal(
     session,
     document,
     capture,
     base.originalBuffer!,
     options,
-    (part) => !comments.changed || part !== COMMENTS_PART
+    (part) => !comments.changed || part !== COMMENTS_PART,
+    // The next save starts from the opened file again, which has none of the ids this one gives.
+    'check'
   );
   if (!added?.size) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;

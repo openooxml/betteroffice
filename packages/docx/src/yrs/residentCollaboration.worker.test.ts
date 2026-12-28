@@ -1273,3 +1273,39 @@ test('a_comment_save_after_an_added_header_was_removed_names_no_missing_header_i
     expect(read('word/_rels/document.xml.rels')).not.toContain('/header"');
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
+
+test('a_picture_put_into_a_table_cell_is_in_every_server_file_of_one_session', async () => {
+  const server = await openServer(documentBytes(undefined, '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>'));
+  try {
+    const story = server.storyIds().find(id => server.paragraphs(id)[0]?.text === 'Cell')!;
+    server.insertImage({ story, paraId: server.paragraphs(story)[0]!.paraId, offset: 0 }, { width: 20, height: 20,
+      src: `data:image/png;base64,${PIXEL}` });
+    for (let save = 0; save < 3; save += 1) {
+      const files = unzipContainer((await saveYrsDocx(server)).bytes), read = (path: string) => new TextDecoder().decode(files[path]!);
+      const id = /r:embed="([^"]*)"/.exec(read('word/document.xml'))?.[1];
+      const tag = read('word/_rels/document.xml.rels').match(/<Relationship\b[^>]*>/g)?.find(entry => entry.includes(`Id="${id}"`));
+      expect(Object.keys(files)).toContain(`word/${/Target="([^"]*)"/.exec(tag ?? '')?.[1]}`);
+    }
+  } finally { server.destroy(); }
+}, TIMEOUT);
+
+const CELL = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+for (const [name, source] of [
+  ['with_prefixed_relationships', () => editedBytes(documentBytes(undefined, `${CELL}<w:p/>`), (parts) => {
+    parts['word/_rels/document.xml.rels'] = toBytes(`<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships"><p:Relationship Id="rId1" Type="${REL}/hyperlink" Target="https://example.com" TargetMode="External"/></p:Relationships>`);
+  })],
+  ['with_its_main_part_in_another_folder', () => editedBytes(documentBytes(undefined, CELL), (parts, read) => {
+    parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('/word/document.xml', '/docs/main.xml'));
+    parts['_rels/.rels'] = toBytes(read('_rels/.rels').replace('word/document.xml', 'docs/main.xml'));
+    parts['docs/main.xml'] = parts['word/document.xml']!;
+    delete parts['word/document.xml'];
+  })],
+] as const) test(`a_new_picture_the_server_cannot_register_in_a_file_${name}_is_refused`, async () => {
+  const server = await openServer(source());
+  try {
+    const story = server.storyIds().find(id => server.paragraphs(id)[0]?.text === 'Cell')!;
+    server.insertImage({ story, paraId: server.paragraphs(story)[0]!.paraId, offset: 0 }, { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 });
+    await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
+    await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
+  } finally { server.destroy(); }
+}, TIMEOUT);
