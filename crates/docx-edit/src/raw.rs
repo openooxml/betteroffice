@@ -15,6 +15,7 @@ use docx_parse::paragraph_identity::parse_paragraph_id;
 use crate::control_values::{guard_embed_insert, guard_embed_write};
 use crate::identity::{OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC};
 use crate::op::{OpError, OpResult};
+use crate::ops::{SUGGESTIONS, SuggestionEnds, utf16_len};
 use crate::seed::SeedAttrs;
 use crate::sticky_positions::sticky_index;
 use crate::{
@@ -218,6 +219,8 @@ impl EditingDoc {
 struct InsertRun {
     deltas: Vec<Delta<In>>,
     deterministic: bool,
+    /// Whether the text may land in a suggestion.
+    suggestions: bool,
     embeds: Vec<InsertedEmbed>,
     formats: BTreeMap<Arc<str>, Vec<FormatSpan>>,
     trailing_attr_count: usize,
@@ -239,10 +242,11 @@ struct FormatSpan {
 }
 
 impl InsertRun {
-    fn new(deterministic: bool) -> Self {
+    fn new(deterministic: bool, suggestions: bool) -> Self {
         Self {
             deltas: Vec::new(),
             deterministic,
+            suggestions,
             embeds: Vec::new(),
             formats: BTreeMap::new(),
             trailing_attr_count: 0,
@@ -304,7 +308,16 @@ impl InsertRun {
             } else {
                 None
             };
+            let ends = match (self.deltas.first(), self.cursor) {
+                (Some(Delta::Retain(start, None)), Some(end)) if self.suggestions => {
+                    Some((SuggestionEnds::at(story, txn, *start, None), end))
+                }
+                _ => None,
+            };
             story.apply_delta(txn, std::mem::take(&mut self.deltas));
+            if let Some((ends, end)) = ends {
+                ends.write(txn, story, end);
+            }
             self.seed_range = range.filter(|range| {
                 ReadTxn::store(txn)
                     .get_local_state()
@@ -536,7 +549,9 @@ fn apply_raw_ops_to_story(
     shared: &mut SeedAttrs,
 ) -> OpResult<Option<SeedRange>> {
     let story = story_ref(txn, story_id).map_err(OpError::from)?;
-    let mut run = InsertRun::new(deterministic);
+    // A document that is being seeded has nobody else in it yet.
+    let suggestions = !deterministic && holds_suggestion(&story, txn, &ops);
+    let mut run = InsertRun::new(deterministic, suggestions);
     for mut op in ops {
         ooxml_opc::progress::tick();
         if let RawOp::InsertEmbed { kind, payload, .. } = &mut op
@@ -588,6 +603,18 @@ fn apply_raw_ops_to_story(
                     }
                     _ => run.seed_range = None,
                 }
+                let inserted = match &op {
+                    RawOp::Insert { index, text, attrs } => Some((*index, utf16_len(text), attrs)),
+                    RawOp::InsertEmbed { index, attrs, .. } => Some((*index, 1, attrs)),
+                    _ => None,
+                };
+                let ends = inserted.filter(|_| suggestions).map(|(index, len, attrs)| {
+                    let ins = attrs.get(crate::INS);
+                    (
+                        SuggestionEnds::at(&story, txn, index, ins),
+                        index.saturating_add(len),
+                    )
+                });
                 apply_raw_op_absolute(
                     txn,
                     &story,
@@ -597,11 +624,32 @@ fn apply_raw_ops_to_story(
                     run.seed_range.as_ref(),
                     rekeyed,
                 )?;
+                if let Some((ends, end)) = ends {
+                    ends.write(txn, &story, end);
+                }
             }
         }
     }
     run.flush(&story, txn, shared)?;
     Ok(run.seed_range)
+}
+
+/// Whether the story holds a suggestion or gets one from the ops.
+fn holds_suggestion<T: ReadTxn>(story: &TextRef, txn: &T, ops: &[RawOp]) -> bool {
+    let suggests = |attrs: &Attrs| {
+        SUGGESTIONS
+            .iter()
+            .any(|key| attrs.get(*key).is_some_and(|value| *value != Any::Null))
+    };
+    ops.iter().any(|op| match op {
+        RawOp::Insert { attrs, .. }
+        | RawOp::InsertEmbed { attrs, .. }
+        | RawOp::Format { attrs, .. } => suggests(attrs),
+        _ => false,
+    }) || story
+        .diff(txn, YChange::identity)
+        .iter()
+        .any(|diff| diff.attributes.as_deref().is_some_and(suggests))
 }
 
 fn is_utf16_boundary<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
@@ -1189,7 +1237,7 @@ mod tests {
             (5, "D", &cleared),
             (6, "E", &both),
         ];
-        let mut run = InsertRun::new(true);
+        let mut run = InsertRun::new(true, false);
         for (index, text, attrs) in runs {
             run.insert(index, text.into(), attrs.clone());
         }

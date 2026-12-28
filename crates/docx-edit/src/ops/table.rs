@@ -21,7 +21,7 @@ use yrs::{
 
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
-use crate::ops::{paragraph_content_before, utf16_len};
+use crate::ops::{SuggestionEnds, paragraph_content_before, utf16_len};
 use crate::seed::border_side_sources;
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
@@ -2353,12 +2353,14 @@ impl EditingDoc {
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
+        let ends = SuggestionEnds::at(&story, &txn, at.index, None);
         let table = story.insert_embed_with_attributes(
             &mut txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(None, None),
         );
+        ends.write(&mut txn, &story, at.index + 1);
         table.insert(&mut txn, KIND_KEY, "table");
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(
@@ -2537,8 +2539,10 @@ impl EditingDoc {
         };
         let (_, columns) = anchors(&data)?;
         ensure_grid(&mut data, columns);
+        let ends = SuggestionEnds::at(parent, txn, index, embed_attrs.get(INS));
         let table =
             parent.insert_embed_with_attributes(txn, index, MapPrelim::default(), embed_attrs);
+        ends.write(txn, parent, index + 1);
         table.insert(txn, KIND_KEY, "table");
         write_table(txn, &table, &data);
         Ok(data)
@@ -2821,6 +2825,7 @@ impl EditingDoc {
     /// Deletes every row touched by `range`. Cells crossing the deletion band
     /// shrink; a cell anchored in a deleted row but extending below it moves to
     /// the first surviving row. Deleting every row removes the whole table.
+    /// While suggesting, a row that is already marked as deleted keeps its mark.
     pub fn delete_row(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
@@ -2831,12 +2836,20 @@ impl EditingDoc {
         if ctx.is_suggesting() {
             let revision_id = self.next_id(&txn);
             let revision = revision_value(&revision_id, &ctx.revision_author());
+            let mut marked = false;
             for row in &mut data.rows[rect.top..rect.bottom] {
-                row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
+                if matching_row_revision(row.tr_pr.get(TR_DEL), None).is_none() {
+                    row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
+                    marked = true;
+                }
             }
-            write_table(&mut txn, &table, &data);
             let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
-            receipt.revision_ids.push(revision_id);
+            if marked {
+                write_table(&mut txn, &table, &data);
+                receipt.revision_ids.push(revision_id);
+            } else {
+                receipt.changed_story_ids.clear();
+            }
             return Ok(receipt);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
@@ -4528,6 +4541,81 @@ mod tests {
                 rejected.paragraphs(&story),
                 Err(crate::EditError::StoryNotFound(_))
             ));
+        }
+    }
+
+    fn row_authors(doc: &EditingDoc) -> Vec<[Option<String>; 2]> {
+        let (_, _, rows) = table_value(doc);
+        let author = |row: &Value, key: &str| {
+            row["trPr"][key]["author"]
+                .as_str()
+                .map(|name| name.to_owned())
+        };
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| [author(row, TR_INS), author(row, TR_DEL)])
+            .collect()
+    }
+
+    fn marks(rows: &[[&str; 2]]) -> Vec<[Option<String>; 2]> {
+        let mark = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+        rows.iter().map(|row| row.map(mark)).collect()
+    }
+
+    #[test]
+    fn suggested_row_deletion_keeps_the_earlier_marks_of_other_people() {
+        let person = |name| EditCtx::local(name, "2026-01-02T00:00:00Z").suggesting();
+        let id =
+            |receipt: &TableReceipt| crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
+        let row = |row| TableRange::cell(cell(row, 0));
+        let every_row = TableRange::new(cell(0, 0), cell(2, 1));
+        let suggested = || {
+            let doc = seed_table();
+            doc.insert_row(&person("Cy"), &cell(1, 0), true).unwrap();
+            let bob = doc.delete_row(&person("Bob"), &row(1)).unwrap();
+            let on_new = doc.delete_row(&person("Bob"), &row(2)).unwrap();
+            let before = table_value(&doc);
+            let ada = doc.delete_row(&suggesting(), &every_row).unwrap();
+            (doc, before, id(&ada), id(&bob), id(&on_new))
+        };
+
+        let (doc, before, ada, bob, on_new) = suggested();
+        let all = marks(&[["", "Ada"], ["", "Bob"], ["Cy", "Bob"]]);
+        assert_eq!(row_authors(&doc), all);
+        let state = table_value(&doc);
+        let again = doc.delete_row(&suggesting(), &every_row).unwrap();
+        assert!(again.revision_ids.is_empty() && again.changed_story_ids.is_empty());
+        assert_eq!(table_value(&doc), state);
+        doc.reject_change(&direct(), &ada).unwrap();
+        assert_eq!(table_value(&doc), before);
+        doc.reject_change(&direct(), &bob).unwrap();
+        doc.reject_change(&direct(), &on_new).unwrap();
+        let clean = marks(&[["", ""], ["", ""], ["Cy", ""]]);
+        assert_eq!(row_authors(&doc), clean);
+
+        let (doc, _, ada, bob, _) = suggested();
+        doc.accept_change(&direct(), &bob).unwrap();
+        assert_eq!(row_authors(&doc), marks(&[["", "Ada"], ["Cy", "Bob"]]));
+        doc.accept_change(&direct(), &ada).unwrap();
+        assert_eq!(row_authors(&doc), marks(&[["Cy", "Bob"]]));
+    }
+
+    #[test]
+    fn undoing_a_suggested_row_deletion_leaves_the_earlier_mark_of_a_peer() {
+        let person = |name| EditCtx::local(name, "2026-01-02T00:00:00Z").suggesting();
+        let (bob, ada) = (seed_table(), EditingDoc::new(72));
+        bob.delete_row(&person("Bob"), &TableRange::cell(cell(1, 0)))
+            .unwrap();
+        ada.apply_update_v1(&bob.encode_state_as_update_v1())
+            .unwrap();
+        let mut undo = ada.undo_manager();
+        ada.delete_row(&person("Ada"), &TableRange::new(cell(0, 0), cell(1, 0)))
+            .unwrap();
+        assert_eq!(row_authors(&ada), marks(&[["", "Ada"], ["", "Bob"]]));
+        assert!(undo.undo());
+        bob.apply_update_v1(&ada.encode_state_as_update_v1())
+            .unwrap();
+        for doc in [&ada, &bob] {
+            assert_eq!(row_authors(doc), marks(&[["", ""], ["", "Bob"]]));
         }
     }
 

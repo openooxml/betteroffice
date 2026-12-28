@@ -1093,6 +1093,67 @@ fn in_own_cell(hit: &TextHit<'_>, x: f64, y: f64) -> bool {
         && cell_clip(hit.attrs).is_some_and(|clip| clip.contains(x, y))
 }
 
+/// The table of `hit` and the rows painted with it. A table that runs on into the next text
+/// column shows other rows there, unless a row is cut between the columns.
+fn table_part<'a>(hit: &TextHit<'a>) -> Option<(&'a str, u64, u64)> {
+    let table = hit.attrs.table.as_ref()?;
+    Some((table.table_id.as_str(), table.row_start, table.row_end))
+}
+
+/// The table around each table of the page, if it has one.
+fn table_parents(prims: &[Primitive]) -> HashMap<&str, Option<&str>> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Line(line) => line.attrs.table.as_ref(),
+            _ => doc_attrs(p)?.table.as_ref(),
+        })
+        .map(|table| (table.table_id.as_str(), table.parent_table_id.as_deref()))
+        .collect()
+}
+
+/// Whether `inner` is nested in `outer`, or `None` if the page lacks a table needed to follow the
+/// chain outwards from `inner`.
+fn is_nested<'a>(
+    parents: &HashMap<&'a str, Option<&'a str>>,
+    mut inner: &'a str,
+    outer: &str,
+) -> Option<bool> {
+    for _ in 0..parents.len() {
+        match *parents.get(inner)? {
+            Some(parent) if parent == outer => return Some(true),
+            Some(parent) => inner = parent,
+            None => return Some(false),
+        }
+    }
+    None
+}
+
+/// Drops the text of every table under the point that lies behind the front one: the innermost
+/// table painted last. A separate table and another part of the same one lie behind it. A table
+/// around it, or one whose relation to it is unknown, keeps its text.
+fn drop_tables_behind(hits: &mut Vec<TextHit<'_>>, prims: &[Primitive]) {
+    let mut parts: Vec<_> = hits.iter().filter_map(table_part).collect();
+    parts.dedup();
+    if parts.len() < 2 {
+        return;
+    }
+    let parents = table_parents(prims);
+    let is_innermost = |table: &str| {
+        let mut inside = parts.iter().map(|part| is_nested(&parents, part.0, table));
+        !inside.any(|nested| nested == Some(true))
+    };
+    let Some(front) = parts.iter().copied().rfind(|part| is_innermost(part.0)) else {
+        return;
+    };
+    let is_behind = |part: (&str, u64, u64)| {
+        part != front
+            && is_nested(&parents, front.0, part.0) == Some(false)
+            && is_nested(&parents, part.0, front.0) == Some(false)
+    };
+    hits.retain(|hit| !table_part(hit).is_some_and(is_behind));
+}
+
 fn image_contains_point(img: &ImagePrimitive, x: f64, y: f64) -> bool {
     let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
     let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
@@ -1196,7 +1257,6 @@ fn resolve_point_in<'a>(
     }
 
     // Only text of the cells under the point stays, without the cells around a nested table there.
-    // Where tables overlap, the nearest line decides between their cells.
     if in_cell {
         hits.retain(|hit| in_own_cell(hit, x, y));
         let parents: Vec<_> = hits
@@ -1207,6 +1267,7 @@ fn resolve_point_in<'a>(
             let table = hit.attrs.table.as_ref();
             !table.is_some_and(|table| parents.contains(&table.table_id.as_str()))
         });
+        drop_tables_behind(&mut hits, prims);
     }
 
     if hits.is_empty() {
@@ -2844,21 +2905,89 @@ mod tests {
         item
     }
 
+    fn assert_click(lines: &[serde_json::Value], y: f64, pos: i64) {
+        let area = serde_json::json!({"x":0,"y":0,"width":500,"height":500});
+        let dl = page(area, lines.to_vec());
+        assert_eq!(hit_test(&dl, 0, 130.0, y), Some(pos), "{y}");
+        assert_eq!(hit_test_regions(&dl, 0, 130.0, y).unwrap().pos, Some(pos));
+    }
+
     #[test]
-    fn table_click_takes_the_nearest_line_where_two_tables_overlap() {
-        let back = [100.0, 100.0, 80.0, 50.0];
-        for front in [[100.0, 120.0, 160.0, 60.0], [90.0, 90.0, 200.0, 100.0]] {
-            let dl = page(
-                serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
-                vec![
-                    table_line("back", None, back, 110.0, 11),
-                    table_line("front", None, front, 130.0, 31),
-                ],
-            );
-            for (y, pos) in [(105.0, 11), (130.0, 31), (145.0, 31)] {
-                assert_eq!(hit_test(&dl, 0, 130.0, y), Some(pos), "{front:?}, {y}");
-                assert_eq!(hit_test_regions(&dl, 0, 130.0, y).unwrap().pos, Some(pos));
+    fn table_click_takes_the_front_one_of_two_overlapping_tables() {
+        let back = [100.0, 100.0, 80.0, 60.0];
+        for (front, above) in [
+            ([100.0, 120.0, 160.0, 60.0], 11),
+            ([90.0, 90.0, 200.0, 100.0], 31),
+        ] {
+            let lines = [
+                table_line("back", None, back, 110.0, 11),
+                table_line("front", None, front, 150.0, 31),
+            ];
+            for (y, pos) in [(105.0, above), (125.0, 31), (145.0, 31)] {
+                assert_click(&lines, y, pos);
             }
+        }
+    }
+
+    #[test]
+    fn table_click_leaves_nested_tables_alone_when_another_table_lies_behind() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let elsewhere = [300.0, 300.0, 80.0, 60.0];
+        let mut lines = vec![
+            table_line("behind", None, area, 130.0, 41),
+            table_line("innermost", Some("inner"), area, 110.0, 11),
+            table_line("inner", Some("outer"), elsewhere, 330.0, 21),
+            table_line("outer", None, area, 150.0, 31),
+        ];
+        for _ in 0..2 {
+            for (y, pos) in [(105.0, 11), (127.0, 11), (133.0, 31), (155.0, 31)] {
+                assert_click(&lines, y, pos);
+                assert_click(&lines[1..], y, pos);
+            }
+            let mut next_part = table_line("outer", None, area, 150.0, 31);
+            next_part["table"]["rowEnd"] = 2.into();
+            lines.push(next_part);
+        }
+    }
+
+    #[test]
+    fn table_click_takes_the_front_one_of_two_tables_overlapping_in_a_cell() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let lines = [
+            table_line("first", Some("outer"), area, 110.0, 11),
+            table_line("second", Some("outer"), area, 130.0, 21),
+            table_line("outer", None, area, 150.0, 31),
+        ];
+        for y in [105.0, 125.0, 155.0] {
+            assert_click(&lines, y, 21);
+        }
+    }
+
+    #[test]
+    fn table_click_takes_the_front_part_of_a_table_only_between_its_parts() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let mut lines = [
+            table_line("table", None, area, 110.0, 11),
+            table_line("table", None, area, 150.0, 31),
+        ];
+        assert_click(&lines, 105.0, 11);
+        assert_click(&lines, 155.0, 31);
+        lines[1]["table"]["rowEnd"] = 2.into();
+        assert_click(&lines, 105.0, 31);
+        assert_click(&lines, 155.0, 31);
+    }
+
+    #[test]
+    fn table_click_keeps_both_tables_when_the_one_between_them_is_unknown() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let mut lines = [
+            table_line("innermost", Some("inner"), area, 110.0, 11),
+            table_line("other", None, area, 150.0, 31),
+        ];
+        for _ in 0..2 {
+            assert_click(&lines, 105.0, 11);
+            assert_click(&lines, 155.0, 31);
+            lines.reverse();
         }
     }
 

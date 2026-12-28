@@ -15,12 +15,15 @@ use super::s13::paragraph_content;
 use super::splice::paragraph_span;
 
 #[derive(Clone, Copy)]
-struct Position<'a> {
+pub(super) struct Position<'a> {
     story: &'a [BlockContent],
     index: usize,
 }
 
-fn positions<'a>(story: &'a [BlockContent], visit: &mut impl FnMut(Position<'a>, &'a Paragraph)) {
+pub(super) fn positions<'a>(
+    story: &'a [BlockContent],
+    visit: &mut impl FnMut(Position<'a>, &'a Paragraph),
+) {
     for (index, block) in story.iter().enumerate() {
         match block {
             BlockContent::Paragraph(paragraph) => visit(Position { story, index }, paragraph),
@@ -61,6 +64,16 @@ fn contiguous<'a>(
             }
         })
         .collect()
+}
+
+/// Whether a field's code may run past the end of a paragraph: a paragraph ends between a
+/// field character that is neither a separator nor an end and the next one. A plain text
+/// search, so that a save without such a code does not read every tag.
+pub(super) fn may_span(xml: &str) -> bool {
+    xml.split("fldCharType").skip(1).any(|rest| {
+        let kind = rest.trim_start_matches([' ', '\t', '\r', '\n', '=', '"', '\'']);
+        !kind.starts_with("separate") && !kind.starts_with("end") && rest.contains("</w:p>")
+    })
 }
 
 fn code_spans(xml: &str) -> Option<Vec<(usize, usize, usize)>> {
@@ -348,4 +361,31 @@ pub(super) fn plan(
         }
     }
     replay
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_code_may_span_only_when_a_paragraph_ends_inside_it() {
+        let begin = r#"<w:fldChar w:fldCharType="begin"/>"#;
+        let separate = r#"<w:fldChar w:fldCharType="separate"/>"#;
+        let end = r#"<w:fldChar w:fldCharType="end"/>"#;
+        for (xml, spans) in [
+            (
+                format!("<w:p>{begin}{separate}</w:p><w:p>{end}</w:p>"),
+                false,
+            ),
+            (format!("<w:p>{begin}{end}</w:p><w:p/>"), false),
+            (
+                format!("<w:p>{begin}</w:p><w:p>{separate}{end}</w:p>"),
+                true,
+            ),
+            (
+                format!("<w:p>{begin}</w:p><w:p>{separate}{end}</w:p>").replace('"', "'"),
+                true,
+            ),
+        ] {
+            assert_eq!(super::may_span(&xml), spans, "{xml}");
+        }
+    }
 }

@@ -37,6 +37,7 @@ import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
 import type { Comment } from '@betteroffice/docx/types/content';
 import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
+import { getCommentText } from '@betteroffice/docx/utils/comments';
 import { withoutOrphanedComments } from './orphanedComments';
 import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
 
@@ -49,6 +50,8 @@ export class WorkerReadSupersededError extends Error {}
 
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
+/** How often a comment command is tried while others keep moving the document. */
+const COMMENT_TRIES = 5;
 const COMMENT_CLEANUP_MS = 400;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
@@ -882,28 +885,44 @@ export function createPeerlessShellController(initial: Options) {
     if (added) commentsChanged(current, comment, comments => [...comments, added]);
     return { result, added: added ?? null };
   };
-  const insertComment = (request: DocxCommentInsertion): Promise<number | null> => commentRound(() => null, async current => {
+  type AddedComment = { result: DocxCommandResult; added: Comment | null };
+  /** The worker's own answer to an add decides, `executed` was added, `noop` was not; an app that holds the comments itself needs the receipt too. */
+  const addedResult = ({ result, added }: AddedComment): DocxCommandResult =>
+    result.ok && !added && (options.hostComments || result.status !== 'executed') ? failedComment : result;
+  const moved = (result: DocxCommandResult) => !result.ok && result.failure.message === 'stale-version';
+  /** Repeats a comment command the document moved under. The worker refuses such a command whole, so none is done twice. */
+  const untilCurrent = async <T extends { result: DocxCommandResult }>(attempt: (again: boolean) => Promise<T>, limit = COMMENT_TRIES): Promise<T> => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        const last = await attempt(tries > 1);
+        if (tries === limit || !moved(last.result)) return last;
+      } catch (error) {
+        if (tries === limit || !(error instanceof Error) || error.message !== 'Worker read was superseded') throw error;
+      }
+    }
+  };
+  const insertComment = (request: DocxCommentInsertion): Promise<number | null> => commentRound(() => null, async current => (await untilCurrent(async (): Promise<AddedComment> => {
     const target = await query({ kind: 'commentInsertionRange', paraId: request.paraId,
       ...(request.search === undefined ? {} : { search: request.search }) });
-    if (!target.value || 'status' in target.value || current !== binding) return null;
-    return (await addComment(current, { ranges: [target.value], author: request.author, date: new Date().toISOString(), body: request.text, expectVersion: target.version })).added?.id ?? null;
-  });
-  const reply = (commentId: number, text: string, author: string): Promise<Comment | null> => commentRound(() => null, async current => {
+    if (!target.value || 'status' in target.value || current !== binding) return { result: failedComment, added: null };
+    return addComment(current, { ranges: [target.value], author: request.author, date: new Date().toISOString(), body: request.text, expectVersion: target.version });
+  })).added?.id ?? null);
+  const reply = (commentId: number, text: string, author: string) => commentRound<AddedComment>(() => ({ result: refusedComment(), added: null }), current => untilCurrent(async () => {
     const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
-    if (current !== binding) return null;
+    if (current !== binding) return { result: replacedComment, added: null };
     if (!target.value?.ranges.length) {
-      if (target.value || !hostOnly(commentId)) return null;
+      if (target.value || !hostOnly(commentId)) return { result: unknownComment, added: null };
       const id = Math.max(-1, ...knownComments().map(comment => comment.id), ...(commentList?.comments ?? []).map(comment => comment.id)) + 1;
       const added: Comment = { id, author, date: new Date().toISOString(), parentId: commentId,
         content: [{ type: 'paragraph', formatting: {}, content: [{ type: 'run', formatting: {}, content: [{ type: 'text', text }] }] }] };
       commentsChanged(current, undefined, comments => [...comments, added]);
-      return added;
+      return { result: { ok: true, status: 'executed' }, added };
     }
-    return (await addComment(current, { ranges: target.value.ranges, author, date: new Date().toISOString(), body: text,
-      parentId: target.value.id, expectVersion: target.version })).added;
-  });
+    return addComment(current, { ranges: target.value.ranges, author, date: new Date().toISOString(), body: text,
+      parentId: target.value.id, expectVersion: target.version });
+  }), error => ({ result: { ok: false, failure: { code: 'command-failed', message: error.message } }, added: null }));
   /** Adds a reply anchored where its parent is; null when the parent does not exist or the editor is read-only. */
-  const replyToComment = async (commentId: number, text: string, author: string): Promise<number | null> => (await reply(commentId, text, author))?.id ?? null;
+  const replyToComment = async (commentId: number, text: string, author: string): Promise<number | null> => (await reply(commentId, text, author)).added?.id ?? null;
   const refusedComment = (): DocxCommandResult => {
     const env = environment();
     return { ok: false, failure: env.mode === 'viewing' ? { code: 'viewing-mode', message: 'The editor is viewing.' }
@@ -911,21 +930,54 @@ export function createPeerlessShellController(initial: Options) {
   };
   const unknownComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'unknown-comment' } };
   const replacedComment: DocxCommandResult = { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
+  const changedComment: DocxCommandResult = { ok: false, failure: { code: 'target-changed', message: 'changed-comment' } };
+  /** Whether the thread of `root`, replies to replies too, holds nothing now that `shown` did not; what is gone from it may be missing. */
+  const threadShown = (shown: readonly Comment[], now: readonly Comment[], root: number) => {
+    const words = ({ id, author, content, blockContent }: Comment) => JSON.stringify([id, author, getCommentText(content), blockContent && getCommentText(blockContent)]);
+    const seen = new Set(shown.map(words));
+    const thread = new Set([root]);
+    for (let size = 0; size < thread.size;) {
+      size = thread.size;
+      for (const { id, parentId } of [...shown, ...now]) if (parentId != null && thread.has(parentId)) thread.add(id);
+    }
+    return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)));
+  };
+  /**
+   * Changes comments in turn, the root of their thread last. Tried again, or behind the first of them, one changes only while the thread
+   * holds nothing the page did not show. An app that holds the comments itself may show others: there each gets its one try.
+   */
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
-    change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> =>
-    commentRound(refusedComment, async current => {
+    change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> => {
+    const shown = options.hostComments ? null : engineComments();
+    const root = commentIds.at(-1)!;
+    return commentRound(refusedComment, async current => {
       let receipt: { comments: Comment[] } | undefined;
       const changed: number[] = [];
-      for (const commentId of commentIds) {
-        const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
-        if (current !== binding) return replacedComment;
-        if (!target.value) {
+      for (const [index, commentId] of commentIds.entries()) {
+        let id: string | undefined;
+        const step = await untilCurrent(async (again): Promise<Awaited<ReturnType<typeof commentTicket>>> => {
+          let version = '';
+          if (id === undefined) {
+            const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
+            if (current !== binding) return { result: replacedComment, comment: undefined };
+            if (!target.value) return { result: unknownComment, comment: undefined };
+            ({ value: { id }, version } = target as typeof target & { value: { id: string } });
+          }
+          if (shown && (again || index > 0)) {
+            const now = await options.read({ kind: 'commentLiveness', includeComments: true });
+            if (current !== binding) return { result: replacedComment, comment: undefined };
+            const comments = now.value.comments ?? [];
+            if (!comments.some(comment => comment.id === commentId)) return { result: unknownComment, comment: undefined };
+            if (!threadShown(shown, comments, root)) return { result: changedComment, comment: undefined };
+            version = now.version;
+          }
+          return commentTicket(current, intent(id, version));
+        }, shown ? undefined : 1);
+        if (step.result === replacedComment) return replacedComment;
+        if (step.result === unknownComment) {
           if (hostOnly(commentId)) { changed.push(commentId); continue; }
-          if (commentId !== commentIds.at(-1)) continue;
-          if (changed.length) commentsChanged(current, receipt, comments => change(comments, changed));
-          return unknownComment;
+          if (commentId !== root) continue;
         }
-        const step = await commentTicket(current, intent(target.value.id, target.version));
         if (!step.result.ok) {
           if (changed.length) commentsChanged(current, receipt, comments => change(comments, changed));
           return step.result;
@@ -936,6 +988,7 @@ export function createPeerlessShellController(initial: Options) {
       commentsChanged(current, receipt, comments => change(comments, changed));
       return { ok: true, status: 'executed' };
     }, error => ({ ok: false, failure: { code: 'command-failed', message: error.message } }));
+  };
   /** Marks a comment done or open again through the worker command queue. */
   const setCommentDone = (commentId: number, done: boolean) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'updateComment', payload: { id, patch: { done }, expectVersion } }),
@@ -1003,7 +1056,7 @@ export function createPeerlessShellController(initial: Options) {
     const author = options.author ?? 'User';
     const target = action.kind === 'add' || action.kind === 'changeReply' ? undefined : knownComments().find(entry => entry.id === action.id);
     if (action.kind === 'add' || action.kind === 'changeReply') {
-      const { result, added } = await commentRound<{ result: DocxCommandResult; added: Comment | null }>(() => ({ result: refusedComment(), added: null }), async current => {
+      const { result, added } = await commentRound<AddedComment>(() => ({ result: refusedComment(), added: null }), current => untilCurrent(async () => {
         if (action.kind === 'changeReply') {
           const target = await changedTextRange(action.id);
           if (current !== binding) return { result: replacedComment, added: null };
@@ -1015,16 +1068,14 @@ export function createPeerlessShellController(initial: Options) {
         if (current !== binding) return { result: replacedComment, added: null };
         if (!commentable(target.value)) return { result: invalidRange, added: null };
         return addComment(current, { ranges: [target.value], author, date: new Date().toISOString(), body: action.text, expectVersion: target.version });
-      }, error => ({ result: { ok: false, failure: { code: 'command-failed', message: error.message } }, added: null }));
-      if (!added) return result.ok ? failedComment : result;
-      emit(options.onCommentAdd, added);
-      return { ok: true, status: 'executed' };
+      }), error => ({ result: { ok: false, failure: { code: 'command-failed', message: error.message } }, added: null }));
+      if (added) emit(options.onCommentAdd, added);
+      return addedResult({ result, added });
     }
     if (action.kind === 'reply') {
-      const added = await reply(action.id, action.text, author);
-      if (!added) return failedComment;
-      if (target) emit<[Comment, Comment]>(options.onCommentReply && (([value, parent]: [Comment, Comment]) => options.onCommentReply?.(value, parent)), [added, target]);
-      return { ok: true, status: 'executed' };
+      const { result, added } = await reply(action.id, action.text, author);
+      if (added && target) emit<[Comment, Comment]>(options.onCommentReply && (([value, parent]: [Comment, Comment]) => options.onCommentReply?.(value, parent)), [added, target]);
+      return addedResult({ result, added });
     }
     if (action.kind === 'delete') {
       const result = await removeThread(action.id);

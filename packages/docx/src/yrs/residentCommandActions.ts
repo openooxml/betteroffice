@@ -620,7 +620,7 @@ const typedCharacters = new WeakMap<DocxTypedText, {
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
 const pressedNotes = new WeakMap<PreparedDocxCommand, { story: string; pageIndex: number }>();
-const extensionTimes = new WeakMap<DocxWorkerCommandState, number>();
+const extensions = new WeakMap<DocxWorkerCommandState, { time: number; before: DocxCommandSelection | null }>();
 
 function typedTextOf(
   engine: DocxWorkerCommandEngine, range: YrsStoryRange, text: string, caret: Uint8Array | undefined,
@@ -1017,10 +1017,15 @@ export function preflightDocxCommand(
   const singleCaretDelete = (command.kind === 'deleteBackward' ||
     (command.kind === 'deleteForward' && command.payload.suggesting === undefined)) && (command.payload.count ?? 1) === 1;
   let caretLength: number | undefined;
-  const resolved = resolveCommandSelection(engine, state,
+  let resolved = resolveCommandSelection(engine, state,
     objectSelection ? { ...command, payload: { selection: objectSelection } } as DocxCommandEnvelope : command, context,
     singleCaretDelete ? length => { caretLength = length; } : undefined);
   if (!resolved.ok) return refuse(resolved.reason);
+  const extension = command.inputTime !== undefined && extensions.get(state)?.time === command.inputTime ? extensions.get(state) : undefined;
+  if (command.kind === 'deleteBackward' && extension?.before) {
+    resolved = readCommandSelection(engine, state, extension.before);
+    if (!resolved.ok) return refuse(resolved.reason);
+  }
   if (command.kind === 'navigateCell') {
     const cellNavigation = resolveCellNavigation(engine, resolved.selection, command.payload, readOnly);
     if (cellNavigation === 'read-only') return refuse('read-only');
@@ -1041,7 +1046,7 @@ export function preflightDocxCommand(
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
   let cellRanges = (paragraphs || INLINE_FORMATTING.has(command.kind) ||
     (cellDelete && rootOf(resolved.selection.focus.story) === 'body' &&
-      !(command.inputTime !== undefined && extensionTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
+      !extension)) && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus, paragraphs) : null;
   if ((cellDelete || paragraphs) && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
   if (paragraphs && cellRanges !== null && storyInsideLockedBlockControl(engine, resolved.selection.focus.story)) cellRanges = null;
@@ -1613,8 +1618,14 @@ function applyPreparedDocxCommand(
     command.kind === 'extendSelection' || command.kind === 'selectTableCells') {
     if (!sameSelection(priorSelection, selection)) state.storedMarks = null;
     if (prepared.cells !== undefined) writeCellSelection(engine, prepared.cells);
-    if (command.kind === 'navigate' && command.payload.extend && command.inputTime !== undefined) extensionTimes.set(state, command.inputTime);
-    else extensionTimes.delete(state);
+    if (command.kind === 'navigate' && command.payload.extend && command.inputTime !== undefined) {
+      // Control+Backspace extends by a word and deletes that at once, so a step back over a table was never seen selected.
+      const from = priorSelection?.focus;
+      const first = from && command.payload.unit === 'word' && command.payload.direction === 'backward' && from.paraId !== selection.focus.paraId
+        ? pastLeadingBlocks(engine, { ...from, offset: 0 })?.offset : 0;
+      const over = first && (from!.offset >= first || (prior?.ok && collapsed(prior.range)));
+      extensions.set(state, { time: command.inputTime, before: over ? priorSelection : null });
+    } else extensions.delete(state);
     publish(selection, true);
     const note = pressedNotes.get(prepared);
     if (note) {
