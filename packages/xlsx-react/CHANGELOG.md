@@ -1,5 +1,76 @@
 # @betteroffice/xlsx-react
 
+## 0.8.0
+
+### Minor Changes
+
+- fe9f7d6: **Breaking:** `XlsxEditOperation` and `XlsxEditStep` gain `addTable`, so handle the new `op` in exhaustive switches.
+- 88ffcf3: The async `XlsxEditor` accepts an optional `formatLocale` for decimal and grouping separators in the grid, formula bar and typed numbers. The default remains `en-US`.
+- df98ebd: `XlsxEditor` now uses the optional `formatLocale` for displaying and entering dates as well as numbers. The default remains en-US. With another region, typed dates follow its order, whatever the cell's format.
+
+### Patch Changes
+
+- 13b9063: The default editor now explains when the browser blocks clipboard access during a keyboard copy, cut or paste.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 13b9063: Paste into cells with Ctrl/Cmd+V without a browser prompt in the default editor.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- 13b9063: Formulas copied in the sheet move their references when pasted in Firefox too.
+- 13b9063: Within a workbook, negative numbers now stay numeric after copy and paste in both editors and after cut and paste in the default editor. Previously, they arrived as text and `SUM` skipped them.
+- df98ebd: In the async `XlsxEditor`, F2 and the formula bar show a date, not its serial number, when typing it back gives the same value.
+- df98ebd: Cells with the built-in minutes, seconds and tenths format show `30:12.5`, as Excel does.
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+- 2a5c8b6: In the default editor, text typed in a protected cell is dropped with a message and no longer blocks saving. What you type next is kept.
+- df98ebd: Dates typed with `/` into cells that show a weekday and the month before the day, like `Sunday, February 1, 2026`, are read month first: `2/1/2026` is stored as 1 February, not 2 January, and `31/1/2026` stays text.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [802541a]
+- Updated dependencies [7a143e5]
+- Updated dependencies [fe9f7d6]
+- Updated dependencies [7365f66]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3cf7f8f]
+- Updated dependencies [725d7d1]
+- Updated dependencies [0a022fa]
+- Updated dependencies [3a6aae5]
+- Updated dependencies [df98ebd]
+- Updated dependencies [df98ebd]
+- Updated dependencies [dabf378]
+- Updated dependencies [ce80d6b]
+- Updated dependencies [9b5d2fa]
+- Updated dependencies [b504e82]
+- Updated dependencies [00d0e63]
+- Updated dependencies [13b9063]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [f7d94ea]
+- Updated dependencies [88ffcf3]
+- Updated dependencies [4aea5ac]
+- Updated dependencies [426c1e0]
+- Updated dependencies [a147b43]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3f3c020]
+- Updated dependencies [fb4fc9b]
+- Updated dependencies [df98ebd]
+- Updated dependencies [9aaa8f1]
+- Updated dependencies [44b0d79]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [2a35bca]
+- Updated dependencies [df98ebd]
+- Updated dependencies [13b9063]
+  - @betteroffice/xlsx@0.8.0
+  - @betteroffice/fonts@0.6.1
+  - @betteroffice/xlsx-i18n@0.8.0
+
 ## 0.7.1
 
 ### Patch Changes

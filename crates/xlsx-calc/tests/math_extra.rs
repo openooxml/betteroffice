@@ -155,6 +155,15 @@ fn assert_block(formula: &str, rows: usize, cols: usize, expected: &[f64], relat
     }
 }
 
+/// a prefix makes a unit of "Pica", but not of "Picapt".
+#[test]
+fn convert_takes_no_prefix_before_picapt() {
+    for unit in ["kPicapt", "mPicapt"] {
+        assert_error(&format!(r#"CONVERT(1,"{unit}","in")"#), ErrorValue::NA);
+    }
+    assert_close(r#"CONVERT(1,"kPica","Picapt")"#, 1000.0);
+}
+
 #[test]
 fn inverse_hyperbolic_functions_match_documentation_and_oracles() {
     assert_exact("ACOSH(1)", 0.0);
@@ -903,4 +912,37 @@ fn randarray_draws_across_the_whole_double_range() {
         block_error("RANDARRAY(1,1,1000000000000000+0.25,1000000000000000+0.75,TRUE)"),
         error(ErrorValue::Value)
     );
+}
+
+/// the results microsoft prints for CONVERT, but for its gallons, which are not 231 cubic inches.
+#[test]
+fn convert_gives_the_documented_results() {
+    for (formula, expected, places) in [
+        (r#"CONVERT(1,"lbm","kg")"#, 0.4535924, 7),
+        (r#"CONVERT(68,"F","C")"#, 20.0, 9),
+        (r#"CONVERT(6,"C","F")"#, 42.8, 9),
+        (r#"CONVERT(CONVERT(100,"ft","m"),"ft","m")"#, 9.290304, 9),
+        (r#"CONVERT(6,"tsp","tbs")"#, 2.0, 9),
+        (r#"CONVERT(6,"mi","km")"#, 9.656064, 9),
+        (r#"CONVERT(6,"km","mi")"#, 3.728227153, 9),
+        (r#"CONVERT(6,"in","ft")"#, 0.5, 9),
+        (r#"CONVERT(6,"cm","in")"#, 2.362204724, 9),
+    ] {
+        assert_published(formula, expected, places);
+    }
+    assert_error(r#"CONVERT(2.5,"ft","sec")"#, ErrorValue::NA);
+}
+
+/// "pica" is 1/6 inch, "Pica" and "Picapt" are 1/72 inch: unit names are case-sensitive.
+#[test]
+fn convert_tells_the_two_picas_apart() {
+    for (formula, expected) in [
+        (r#"CONVERT(1,"in","pica")"#, 6.0),
+        (r#"CONVERT(1,"in","Pica")"#, 72.0),
+        (r#"CONVERT(1,"in","Picapt")"#, 72.0),
+        (r#"CONVERT(1,"pica","Picapt")"#, 12.0),
+    ] {
+        assert_close(formula, expected);
+    }
+    assert_error(r#"CONVERT(1,"in","PICA")"#, ErrorValue::NA);
 }

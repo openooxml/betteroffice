@@ -820,6 +820,24 @@ describe('Canvas substitute widths', () => {
     }
   });
 
+  it('draws no outline around glyphs whose outline has no fill', async () => {
+    const path = { width: 2048, height: 2048 } as unknown as Path2D;
+    const glyphCache = { get: () => ({ path, upem: 2048 }) } as unknown as GlyphCache;
+    for (const textFill of [undefined, { kind: 'none' as const }]) {
+      const { ctx } = recordingContext(new Map());
+      const stroke = spyOn(ctx, 'stroke');
+      const fill = spyOn(ctx, 'fill');
+      const run: GlyphRunPrimitive = {
+        kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'a',
+        glyphs: [{ id: 1, x: 10, y: 20, cluster: 0, advance: 16 }],
+        modernEffects: { textOutline: { width: 1, noFill: true }, textFill },
+      };
+      await drawPrimitive(ctx, run, { glyphCache });
+      expect(stroke).not.toHaveBeenCalled();
+      expect(fill).toHaveBeenCalledTimes(textFill ? 0 : 1);
+    }
+  });
+
   it('paints the glyph run stand-in when glyph outlines are unavailable', async () => {
     const { ctx } = recordingContext(new Map([['co-op', { width: 40, ascent: 12, descent: 4 }]]));
     const fillText = spyOn(ctx, 'fillText');
