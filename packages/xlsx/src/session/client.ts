@@ -1,17 +1,17 @@
-import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
+import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
-import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
+import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import {
   createSessionClient, requestWasmCompile, type SessionClient,
-} from '../../../../shared/office-session/client';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+} from '@betteroffice/shared/office-session/client';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
-import { SessionFailure, type MethodPolicy, type Promisified } from '../../../../shared/office-session/types';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { warnSaveWarnings, type SaveResult } from '../../../../shared/office-session/saveWarnings';
+import { SessionFailure, type MethodPolicy, type Promisified } from '@betteroffice/shared/office-session/types';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { warnSaveWarnings, type SaveResult } from '@betteroffice/shared/office-session/saveWarnings';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
 import {
@@ -51,10 +51,10 @@ import { runAfterEditsUntilPosted } from './postedReads';
 import { type AsyncReplicaAdapter } from '../collaboration/asyncReplica';
 import { sampleCalculationContext } from './calculationClock';
 import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
-import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
+import { isWorkbookCalculationContextCommand } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
-import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { recordXlsxPaintFont, xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
+import type { FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { recordXlsxPaintFont, xlsxSessionPaint, type XlsxSessionPaint } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 import type { WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {

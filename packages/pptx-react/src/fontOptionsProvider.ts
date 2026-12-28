@@ -1,6 +1,6 @@
 import type { BundledFontLoader, BundledFontScript } from '@betteroffice/fonts';
 import type { FontProvider } from '@betteroffice/fonts/options';
-import { hostFallbackFamily, type DefaultFontFace, type FontFaceLookup, type HostFontLookup } from '../../../shared/pptxDefaultFonts';
+import { hostFallbackFamily, type DefaultFontFace, type FontFaceLookup, type HostFontLookup } from '@betteroffice/shared/pptxDefaultFonts';
 
 type Provider = Partial<FontProvider>;
 export type FontOptionsFaceLoader = (
@@ -10,7 +10,7 @@ export type FontOptionsFaceLoader = (
 const backstop: Provider = {
   resolveLastResort(_family, bold, italic) {
     const style = bold ? italic ? 'BoldItalic' : 'Bold' : italic ? 'Italic' : 'Regular';
-    return async () => (await import('../../../shared/baseLatinFaces.generated')).baseLatinFaces[style].buffer as ArrayBuffer;
+    return async () => (await import('@betteroffice/shared/baseLatinFaces.generated')).baseLatinFaces[style].buffer as ArrayBuffer;
   },
 };
 

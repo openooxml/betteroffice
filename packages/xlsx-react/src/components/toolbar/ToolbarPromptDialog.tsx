@@ -6,7 +6,7 @@ import {
   toolbarPrimaryButtonStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import type { OverflowPrompt } from './overflowRegistry';
 
 const FOCUSABLE = 'input, button:not([disabled])';

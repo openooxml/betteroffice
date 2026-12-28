@@ -1,4 +1,4 @@
-import { BENCHMARKS_SITE, DEMO, DOCS, EVALS_SITE, SITE } from "../../../shared/sites";
+import { BENCHMARKS_SITE, DEMO, DOCS, EVALS_SITE, SITE } from "@betteroffice/shared/sites";
 
 const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 

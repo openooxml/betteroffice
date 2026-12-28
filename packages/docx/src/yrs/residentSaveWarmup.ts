@@ -1,4 +1,4 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { createEmptyDocx } from '../docx/rezip/createEmpty';
 import { createResidentSaveWarmupSession } from './residentEngineSession';
 

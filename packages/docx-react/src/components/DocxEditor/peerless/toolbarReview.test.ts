@@ -1,7 +1,7 @@
 import { expect, mock, spyOn, test } from 'bun:test';
 import type { DocxReviewSnapshot } from '@betteroffice/docx/yrs';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
-import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import { toolbarFixture } from './toolbarCommands.testing';
 import { admitIntent, createInputAdmission } from './inputAdmission';
 import type { PeerlessInputIntent } from './inputEvents';

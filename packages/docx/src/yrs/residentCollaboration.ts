@@ -1,9 +1,9 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { CollaborationError, type CollaborationTextInsertion } from '../collaboration/types';
 import { stateVectorClock } from '../collaboration/protocol';
 import { CollaborationProvider, providerArrival, providerLeave } from '../collaboration/provider';
-import { createCollaborationPipeHost, type PipeMergeResult } from '../../../../shared/collaboration-pipe/worker';
-import type { PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { createCollaborationPipeHost, type PipeMergeResult } from '@betteroffice/shared/collaboration-pipe/worker';
+import type { PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandHooksFactory } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';

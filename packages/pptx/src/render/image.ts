@@ -1,4 +1,4 @@
-import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
+import { MAX_TIFF_BYTES, isTiff } from '@betteroffice/shared/media';
 import { decodeTiffImage } from '../wasm/loader';
 import { browserPresentationImageBlob, decodeBrowserImageBlob } from './browserImage';
 import type { PresentationImageDecodeOptions } from './browserImage';

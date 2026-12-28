@@ -1,8 +1,8 @@
-import { createCollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
+import { createCollaborationPipeHost } from '@betteroffice/shared/collaboration-pipe/worker';
 import { CollaborationProvider, providerArrival, providerLeave } from '../collaboration/provider';
 import { CollaborationError, type AwarenessCursor, type AwarenessPeer } from '../collaboration/types';
 import type { WorkbookHandle } from '../wasm/loader';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 
 type WorkerCollaborationProvider = CollaborationProvider & { onPeers: CollaborationProvider['onAwareness'] };
 

@@ -1,5 +1,5 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
-import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation } from '@betteroffice/shared/pptxCommandArguments';
 import type { PptxFontFace, SavePresentationOptions } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { guardedSaves } from './guardedSaves';

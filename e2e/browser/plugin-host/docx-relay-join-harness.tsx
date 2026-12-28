@@ -6,7 +6,7 @@ import { CollaborationProvider, type AsyncReplicaAdapter, type CollaborationRepl
   type CollaborationTransport, type CollaborationTransportEvent } from '@betteroffice/docx/collaboration';
 import { setGoogleFontsEnabled } from '@betteroffice/docx/utils';
 import { classifyFrame, RetainedUpdateLog } from '../../../apps/relay/src/retention';
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import type { DocxRelayJoinProbe, DocxRelayJoinResult } from './docx-relay-join-probe';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
 import '@betteroffice/docx-react/styles.css';

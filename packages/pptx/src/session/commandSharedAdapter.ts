@@ -1,6 +1,6 @@
 import type {
   Checkpoint, CommandAck, CommandEnvelope, FrameEnvelope,
-} from '../../../../shared/office-session/commands/types';
+} from '@betteroffice/shared/office-session/commands/types';
 import type {
   PresentationCommandAck, PresentationCommandEditState,
   PresentationCommandEnvelope, PresentationCommandFrame, PresentationCommandIdentity,

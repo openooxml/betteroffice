@@ -1,6 +1,6 @@
-import { isImplicitFontCdnError } from '../../../../shared/fontCdnDiagnostics';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
-import { importProgressiveFonts } from '../../../../shared/office-session/fontModules';
+import { isImplicitFontCdnError } from '@betteroffice/shared/fontCdnDiagnostics';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { importProgressiveFonts } from '@betteroffice/shared/office-session/fontModules';
 
 const packRequestsKey = Symbol.for('betteroffice.fonts.pack-requests');
 const packRequests = (globalThis as {

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'bun:test';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { createPresentationCommandProjection } from './commandSharedAdapter';
 import type { PresentationCommandOpenResult } from './commandProtocol';

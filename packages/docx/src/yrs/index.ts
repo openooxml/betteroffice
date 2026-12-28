@@ -85,8 +85,8 @@ import type {
 import { preparedDigests, randomClientId, wrapSession } from './yrsSessionFacade';
 export { decodeDocxHostJson } from './yrsSessionFacade';
 import type { DocxPngOptions, DocxPngTarget } from '../layout/render/png';
-import type { PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
-export { PngExportError, PNG_SKIPPED_EFFECT_KINDS, type PngExportCode, type PngDiagnostic, type PngPictureUnavailableDiagnostic, type PngEffectsSkippedDiagnostic, type PngSkippedEffectKind, type PngPictureUnavailableReason, type PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
+import type { PngUnavailablePicture } from '@betteroffice/shared/office-session/pngExportError';
+export { PngExportError, PNG_SKIPPED_EFFECT_KINDS, type PngExportCode, type PngDiagnostic, type PngPictureUnavailableDiagnostic, type PngEffectsSkippedDiagnostic, type PngSkippedEffectKind, type PngPictureUnavailableReason, type PngUnavailablePicture } from '@betteroffice/shared/office-session/pngExportError';
 export type { DocxPngFontFace, DocxPngOptions, DocxPngTarget } from '../layout/render/png';
 
 /** @internal */

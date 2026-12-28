@@ -11,6 +11,7 @@
     "start": "bun src/server.ts"
   },
   "dependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@betteroffice/docx": "workspace:*",
     "@betteroffice/docx-react": "workspace:*",
     "@betteroffice/fonts": "workspace:*",

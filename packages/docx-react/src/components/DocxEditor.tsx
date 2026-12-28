@@ -64,12 +64,12 @@ import {
 } from './DocxEditor/internals/layoutProvenance';
 import { SupersededPreviewError } from './DocxEditor/internals/supersededPreview';
 import { useEditorEngineChoice, useDocxEditorRoute } from './DocxEditor/internals/engineChoice';
-import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../../shared/autosave/autosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 import { useDocxFileAliases } from './DocxEditor/internals/fileAliases';
 import { useOutlineSidebar } from './DocxEditor/hooks/useOutlineSidebar';
 import { useKeyboardShortcuts } from './DocxEditor/hooks/useKeyboardShortcuts';
 import type { DocxShortcuts } from '../commands/shortcuts';
-import type { ShortcutIssue } from '../../../../shared/keyboard/resolve';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 import { useFileIO } from './DocxEditor/hooks/useFileIO';
 import { usePageSetupControls } from './DocxEditor/hooks/usePageSetupControls';
 import { useWatermarkControls } from './DocxEditor/hooks/useWatermarkControls';

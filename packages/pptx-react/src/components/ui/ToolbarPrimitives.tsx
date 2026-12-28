@@ -19,8 +19,8 @@ import {
   toolbarMenuStyle,
   toolbarSeparatorStyle,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
-import { useRovingFocus } from '../../../../../shared/react-toolbar/useRovingFocus';
+} from '@betteroffice/shared/react-toolbar/theme';
+import { useRovingFocus } from '@betteroffice/shared/react-toolbar/useRovingFocus';
 import { useCommandChromeRef } from '../../commands/hooks';
 import { useOverflowRegistry, useOverflowSource } from '../toolbar/overflowRegistry';
 

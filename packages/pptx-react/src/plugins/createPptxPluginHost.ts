@@ -1,4 +1,4 @@
-import { pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type { PresentationHandle } from '@betteroffice/pptx';
 import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import {
@@ -7,7 +7,7 @@ import {
   type PluginRuntime,
   type RuntimeActivation,
   type RuntimePhase,
-} from '../../../../shared/plugin-host/runtime';
+} from '@betteroffice/shared/plugin-host/runtime';
 import {
   UNAVAILABLE_PPTX_COMMANDS,
   type PptxCommandController,

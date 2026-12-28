@@ -28,7 +28,7 @@ import { paintSelection, SelectionOverlay } from './PptxEditorContent';
 import { definePptxPlugin, EditorToolbar, PptxCommandProvider, ToolbarCommand, ToolbarCommandButton } from './index';
 import type { PptxPluginContext, PptxPluginSelection } from './plugins/types';
 import { isMacPlatform } from './commands/descriptors';
-import { matchesChord } from '../../../shared/keyboard/match';
+import { matchesChord } from '@betteroffice/shared/keyboard/match';
 import * as presenceRendering from './presence-rendering';
 import { workerEditorSessionOpener } from './worker/useEditableSessionPresentation';
 import { LEGACY_SYNC_API } from './runtimeOptions';

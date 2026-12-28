@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
 import { toast } from 'sonner';
-import { armClipboardGesture } from '../../../../../shared/keyboard/nativeGesture';
+import { armClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
   createYrsInputPositionMap,

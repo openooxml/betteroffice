@@ -6,7 +6,7 @@ import { configureDefaultFonts, resolveDefaultFontProvider } from './defaultFont
 import { TextMeasureFontRegistry } from './fontRegistry';
 import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../../fonts/src/fontFetch.test-support';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../../shared/office-session/fontCdn';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 
 test("an unknown family asks the provider for Word's last-resort face", async () => {
   const offices: unknown[] = [];

@@ -1,14 +1,14 @@
 import { expect, mock, test } from 'bun:test';
-import * as session from '../../../../shared/office-session/commands/session';
-import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
-import { detachedBuffers, freezingEdits, type FrozenEnvelope } from '../../../../shared/office-session/testing/frozen';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import * as session from '@betteroffice/shared/office-session/commands/session';
+import { isClientMessage, type ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { detachedBuffers, freezingEdits, type FrozenEnvelope } from '@betteroffice/shared/office-session/testing/frozen';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import type { WorkbookSharedWireAck } from './commandProtocol';
 import type { WorkbookSessionOpenReply } from './methods';
 
 const actual = { ...session };
 const received: FrozenEnvelope[] = [];
-mock.module('../../../../shared/office-session/commands/session', () => ({
+mock.module('@betteroffice/shared/office-session/commands/session', () => ({
   ...actual, createWorkerEditSession: freezingEdits(actual.createWorkerEditSession, received),
 }));
 const { createWorkbookSession } = await import('./client');

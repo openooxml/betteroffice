@@ -1,12 +1,12 @@
-import { validPipePayload, type PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
-import { isValidWorkbookCalculationContext, isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
+import { validPipePayload, type PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
+import { isValidWorkbookCalculationContext, isWorkbookCalculationContextCommand } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import { DEFAULT_MAX_FRAME_BYTES, validAwarenessCursor } from '../collaboration/validation';
 import type { AwarenessCursor } from '../collaboration/types';
 import type { XlsxRangeTarget } from '../edits';
 import type {
   CommandAck as SharedCommandAck, CommandConnection, CommandEnvelope as SharedCommandEnvelope,
   CommandOutcome, CommandTicket, EchoHooks, FrameEnvelope, SubmitOptions, TicketOutcome,
-} from '../../../../shared/office-session/commands/types';
+} from '@betteroffice/shared/office-session/commands/types';
 import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { validWorkbookToolbarArgs } from './commandToolbar';
@@ -179,7 +179,7 @@ export type WorkbookEditConnection = Omit<CommandConnection<
     Partial<WorkbookEditState>, WorkbookCommandFrame>['client'], 'call'> & {
     call: {
       edit(command: WorkbookSharedCommand): Promise<WorkbookSharedAck>;
-      checkpoint(): Promise<import('../../../../shared/office-session/commands/types').Checkpoint>;
+      checkpoint(): Promise<import('@betteroffice/shared/office-session/commands/types').Checkpoint>;
     };
   };
 };

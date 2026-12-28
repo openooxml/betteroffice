@@ -13,7 +13,7 @@ import {
   type DocxTableFragmentCell,
 } from '@betteroffice/docx/yrs';
 import type { YrsInlineFormatDelta } from '@betteroffice/docx/yrs';
-import { clipboardPictureFiles } from '../../../../../../shared/clipboard-picture';
+import { clipboardPictureFiles } from '@betteroffice/shared/clipboard-picture';
 import { clipboardHtmlStyles, formattedFontFamily } from './clipboardHtmlStyles';
 
 export const MAX_FORMATTED_HTML_LENGTH = 2_000_000;

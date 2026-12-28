@@ -29,7 +29,8 @@
       "@betteroffice/docx/*": ["../docx/src/*"],
       "@betteroffice/docx-i18n/runtime": ["../docx-i18n/src/runtime.ts"],
       "@betteroffice/docx-i18n/en": ["../docx-i18n/src/en.ts"],
-      "@betteroffice/docx-i18n": ["../docx-i18n/src/index.ts"]
+      "@betteroffice/docx-i18n": ["../docx-i18n/src/index.ts"],
+      "@betteroffice/shared/*": ["../../shared/*"]
     }
   },
   "include": ["src"],

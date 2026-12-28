@@ -1,14 +1,14 @@
 import { FONT_FALLBACK_MESSAGE } from '../fontFaces';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn } from 'bun:test';
-import { budgetedTest, budgetedWaitFor } from '../../../../shared/office-session/testing/loadBudget';
+import { budgetedTest, budgetedWaitFor } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { readFile } from 'node:fs/promises';
 import * as pptx from '@betteroffice/pptx';
 import type { SlideDisplayList } from '@betteroffice/pptx';
 import type { PresentationFrame, PresentationSession } from '@betteroffice/pptx/worker';
 import { createPresentationSession } from '../../../pptx/src/session/client';
 import { createPresentationSessionHost } from '../../../pptx/src/session/host';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { PptxEditor } from '../PptxEditor';
 import type { PptxWorkerViewerApi } from '../PptxEditor';
 import { EditorToolbar, ToolbarCommandButton } from '../index';

@@ -10,9 +10,9 @@ import type {
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
-import type { FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
-import { missingFontPackReporter } from '../../../../shared/pptxMissingFontPack';
+import { pptxWorkerRenderClients } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
+import type { FontFaceLoading } from '@betteroffice/shared/pptxDefaultFonts';
+import { missingFontPackReporter } from '@betteroffice/shared/pptxMissingFontPack';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { MAX_COLLABORATION_FRAME_BYTES } from "../../../../shared/collaboration-limits";
+import { MAX_COLLABORATION_FRAME_BYTES } from "@betteroffice/shared/collaboration-limits";
 import type { FileSession } from "../session/fileSession";
 import type { SessionRegistry } from "../session/registry";
 import type { UserSession } from "../session/userSession";

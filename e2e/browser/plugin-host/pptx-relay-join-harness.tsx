@@ -5,7 +5,7 @@ import { CollaborationProvider, attachCollaborationPipe, collaborationPipeFor, t
   type CollaborationTransport, type CollaborationTransportEvent } from '@betteroffice/pptx/collaboration';
 import { peerlessPainterFactories, peerlessViewStoreFactory } from '../../../packages/pptx-react/src/worker/usePeerlessPresentation';
 import { RetainedUpdateLog, classifyFrame } from '../../../apps/relay/src/retention';
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
 import type { PptxRelayJoinProbe, PptxRelayJoinResult } from './pptx-relay-join-probe';
 

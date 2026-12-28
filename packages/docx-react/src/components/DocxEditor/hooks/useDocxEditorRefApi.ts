@@ -19,7 +19,7 @@ import type {
 } from '@betteroffice/docx/yrs';
 import { createStyleResolver } from '@betteroffice/docx/styles';
 import { groupReview, groupRevisions } from '../revisionGroups';
-import { readReviewComments } from '../../../../../../shared/office-session/docxReview';
+import { readReviewComments } from '@betteroffice/shared/office-session/docxReview';
 import type { DocxInput, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
 import type { DocxDocumentChange, DocxEditorRef } from '../../DocxEditor';

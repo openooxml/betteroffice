@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/OverflowMenu';
 import { ToolbarIcon } from './ToolbarIcon';
 import {
   toolbarButtonStyle,
@@ -9,8 +9,8 @@ import {
   toolbarMenuStyle,
   toolbarSeparatorStyle,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
-import { useRovingFocus } from '../../../../../shared/react-toolbar/useRovingFocus';
+} from '@betteroffice/shared/react-toolbar/theme';
+import { useRovingFocus } from '@betteroffice/shared/react-toolbar/useRovingFocus';
 import { useOverflowSource } from '../toolbar/overflowRegistry';
 
 function hint(title: string, shortcut: string | null | undefined, reason: string | undefined) {

@@ -1,4 +1,4 @@
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import type { Checkpoint, LogMutation, RetainedEntry } from './retention';
 
 const UPDATE_PREFIX = 'update:';

@@ -1,4 +1,4 @@
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 import {
   adoptWorkbookPeerVersion, StaleProposalError, type WorkbookCalculationContext, type WorkbookHandle,
 } from '../wasm/loader';

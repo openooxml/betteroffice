@@ -5,7 +5,7 @@ import type {
 } from '@betteroffice/pptx';
 import type { PresentationSlideLayoutSummary } from '@betteroffice/pptx/worker';
 import type { TFunction, TranslationKey } from '@betteroffice/pptx-i18n';
-import { isTextPlaceholderType } from '../../../shared/pptxPlaceholders';
+import { isTextPlaceholderType } from '@betteroffice/shared/pptxPlaceholders';
 
 const LAYOUT_TYPE_KEYS = new Map<string, TranslationKey>([
   ['title', 'toolbar.layouts.title'],

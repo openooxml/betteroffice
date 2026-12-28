@@ -1,4 +1,4 @@
-import { docxInputText } from '../../../../shared/docxText';
+import { docxInputText } from '@betteroffice/shared/docxText';
 import type { DocxCommandEnvelope, DocxCommandIntent, DocxCommandApplyResult, DocxWorkerCommandEngine } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { patchSection, readResidentProperties, resolvePropertyImage, sectionProperties, watermarkDocument } from './residentProperties';

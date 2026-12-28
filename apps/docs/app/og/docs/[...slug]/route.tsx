@@ -1,7 +1,7 @@
 import { getPageImage, source } from '@/lib/source';
 import { notFound } from 'next/navigation';
 import { ImageResponse } from 'next/og';
-import { ogCard } from '../../../../../../shared/site/og-card';
+import { ogCard } from '@betteroffice/shared/site/og-card';
 import { appName } from '@/lib/shared';
 
 export const revalidate = false;

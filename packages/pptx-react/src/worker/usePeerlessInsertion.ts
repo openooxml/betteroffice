@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import type { ShapeRect } from '@betteroffice/pptx';
 import type { PresentationCommandAck, PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { DEFAULT_EDITOR_TEXT_STYLE } from '@betteroffice/pptx/worker';
-import { MAX_PICTURE_BYTES, pictureFileType } from '../../../../shared/clipboard-picture';
+import { MAX_PICTURE_BYTES, pictureFileType } from '@betteroffice/shared/clipboard-picture';
 import { shapePresetFromTool, type PptxEditorTool } from '../components/toolbarTypes';
 import { useTranslation } from '../i18n';
 import { slidePoint, type SlidePoint } from '../interactions';

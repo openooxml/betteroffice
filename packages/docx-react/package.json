@@ -89,6 +89,7 @@
     "access": "public"
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "tsup": "^8.0.1",
     "typescript": "^6.0.3",
     "@types/bun": "^1.0.0",

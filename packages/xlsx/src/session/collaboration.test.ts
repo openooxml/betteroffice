@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from 'bun:test';
-import { isHostMessage, isTransferResult } from '../../../../shared/office-session/protocol';
+import { isHostMessage, isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import { openWorkbook } from '../wasm/loader';
 import { CollaborationProvider } from '../collaboration/provider';
 import { decodeMessages } from '../collaboration/protocol';

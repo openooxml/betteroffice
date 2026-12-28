@@ -1,4 +1,4 @@
-import type { MethodPolicies } from '../../../../shared/office-session';
+import type { MethodPolicies } from '@betteroffice/shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { recordXlsxPaintFont, xlsxPaintFontOf } from '../../../shared/office-session/xlsxSessionPaint';
+import { recordXlsxPaintFont, xlsxPaintFontOf } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 import {
   DEFAULT_REMOTE_FONT_PROVIDER, WORD_FAMILY_SUBSTITUTES, fetchRemoteFontRules, fetchRemoteFontSlices, loadRemoteFontFaces,
   RemoteFontLoadError, isRemoteFontFace, parseRemoteFontCss, remoteFontSlices, remoteFontStylesheetUrl, resolveWordFamilySubstitute, unicodeRangeIncludes,

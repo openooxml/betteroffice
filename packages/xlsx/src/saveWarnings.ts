@@ -1,1 +1,1 @@
-export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
+export type { SaveResult, SaveWarning, SaveWarningCode } from '@betteroffice/shared/office-session/saveWarnings';

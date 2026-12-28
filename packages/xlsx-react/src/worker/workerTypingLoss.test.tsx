@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
 import type { CommandStatus, OpenWorkbookSessionOptions, WorkbookCommand, WorkbookCommandSelection } from '@betteroffice/xlsx/worker';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session';
 import { capturedWorkbookCommand, createTestWorkbookSession, numbersWorkbook } from '../../../xlsx/src/session/testHelpers';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { workerFrames } from '../__fixtures__/workerFrames';

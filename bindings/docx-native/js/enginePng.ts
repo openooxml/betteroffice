@@ -1,6 +1,6 @@
 import { fontUnavailable, pagePngRequest, type DocxPngOptions } from '../../../packages/docx/src/layout/render/png';
-import { PngExportError, type PngSkippedEffectKind } from '../../../shared/office-session/pngExportError';
-import { DEFAULT_STRICT_PICTURES, strictPicturesError } from '../../../shared/office-session/strictPictures';
+import { PngExportError, type PngSkippedEffectKind } from '@betteroffice/shared/office-session/pngExportError';
+import { DEFAULT_STRICT_PICTURES, strictPicturesError } from '@betteroffice/shared/office-session/strictPictures';
 import type { DocxPngEngine } from '../../../packages/docx/src/wasm/enginePng';
 import type { DocxNativeExtras } from '../../native-extras-types';
 

@@ -1,4 +1,4 @@
-import type { RasterEntry, SlideComposite, SlideRaster } from '../../../../shared/office-session/render/pptxSlideRaster';
+import type { RasterEntry, SlideComposite, SlideRaster } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import type { PeerlessConfirmedFrame } from './peerlessViewStore';
 
 export type CommandFrameRaster = SlideRaster<HTMLCanvasElement>;

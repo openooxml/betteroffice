@@ -6,8 +6,8 @@ import { preloadEditWasm } from '../wasm/edit';
 import { skippedEffectKinds } from '../wasm/engineEdit';
 import { preloadOpcWasm } from '../wasm/opc';
 import { createYrsSession } from './index';
-import * as pngExport from '../../../../shared/office-session/pngExportError';
-import type { PngDiagnostic } from '../../../../shared/office-session/pngExportError';
+import * as pngExport from '@betteroffice/shared/office-session/pngExportError';
+import type { PngDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import { rezipPartsToArrayBuffer } from '../docx/rezip/parts';
 import {
   EFFECT_FIXTURES,

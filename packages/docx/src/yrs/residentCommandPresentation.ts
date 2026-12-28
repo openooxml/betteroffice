@@ -1,4 +1,4 @@
-import { transferable, type TransferResult } from '../../../../shared/office-session/protocol';
+import { transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
 import type {
   DocxCommandEchoContext,
   DocxCommandFrame,

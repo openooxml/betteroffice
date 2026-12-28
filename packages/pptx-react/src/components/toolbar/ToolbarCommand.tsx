@@ -2,9 +2,9 @@ import { useCallback, useContext, useId, useLayoutEffect, useRef } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import type { ParagraphAlignment } from '@betteroffice/pptx';
 import type { TFunction, TranslationKey } from '@betteroffice/pptx-i18n';
-import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
-import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
-import { toolbarTheme } from '../../../../../shared/react-toolbar/theme';
+import type { MenuPromptRequest } from '@betteroffice/shared/react-toolbar/MenuPrompt';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/OverflowMenu';
+import { toolbarTheme } from '@betteroffice/shared/react-toolbar/theme';
 import {
   pptxCommandController,
   type PptxPendingCommand,

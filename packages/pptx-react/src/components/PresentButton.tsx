@@ -4,7 +4,7 @@ import {
   toolbarFocusStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import { usePptxCommands, usePptxCommandState } from '../commands/hooks';
 import { useTranslation } from '../i18n';
 import { useDisabledDescription } from './ui/ToolbarPrimitives';

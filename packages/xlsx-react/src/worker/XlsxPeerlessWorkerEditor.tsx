@@ -1,7 +1,7 @@
 import { formatConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
-import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
-import { useAutosave } from '../../../../shared/autosave/useAutosave';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
+import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
   clearedCells, copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, reachesSheetEdge,
@@ -23,8 +23,8 @@ import type { KeyboardEvent, MouseEvent, SetStateAction, SyntheticEvent } from '
 import { flushSync } from 'react-dom';
 import { createXlsxCommandController, XlsxCommandAdmissionError, XlsxHostRefusalError } from '../commands/createXlsxCommandStore';
 import { isMacPlatform, matchesChord } from '../commands/descriptors';
-import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { xlsxContextMenuEntries, type XlsxContextFreezeTarget } from '../contextMenu/menus';
 import { commandReason, initialZoomScale } from '../commands/evaluate';
 import { REFUSAL_CAUSE_KEYS, type XlsxRefusalCause } from '../commands/refusalCause';
@@ -91,7 +91,7 @@ import {
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
 import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
-import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
+import { xlsxSessionPaintOf } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 

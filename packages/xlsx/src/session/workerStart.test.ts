@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { FakeWorkerScope } from '../../../../shared/office-session/testing/workerScope';
+import { FakeWorkerScope } from '@betteroffice/shared/office-session/testing/workerScope';
 import { startSessionWorker } from './workerStart';
 
 test('the workbook worker listens for messages before start returns, once per scope', () => {

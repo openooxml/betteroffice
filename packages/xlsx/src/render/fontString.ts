@@ -1,5 +1,5 @@
 import type { TextCmd } from '../display-list/types';
-import type { CellScriptFamilies } from '../../../../shared/office-session/xlsxScriptFonts';
+import type { CellScriptFamilies } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 
 const PX_PER_PT = 96 / 72;
 const quoteFamily = (family: string) => `"${family.replace(/"/g, '\\"')}"`;

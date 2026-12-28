@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
 import type {
   CommandAck, CommandConnection, CommandEnvelope, CommandTicket, EchoEntry,
-} from '../../../../../../shared/office-session/commands/types';
-import { createWorkerEditSession } from '../../../../../../shared/office-session/commands/session';
+} from '@betteroffice/shared/office-session/commands/types';
+import { createWorkerEditSession } from '@betteroffice/shared/office-session/commands/session';
 import type { DocxCommandEchoContext, DocxCommandFrame, DocxEchoGlyphLine, DocxEchoGlyphSet } from '@betteroffice/docx/worker';
 import { createEchoPainter, type PeerlessEchoIntent, type PeerlessEchoPainter, type PeerlessPredictedCaret } from './echoPainter';
 import type { PeerlessTextIntent } from './inputEvents';

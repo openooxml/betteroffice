@@ -22,7 +22,7 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import { createProposalRegistry, proposalRevisionPreview } from './proposals';
 import { applyDocxCommand, createResidentDocxCommandHooks, preflightDocxCommand } from './residentCommandActions';
 import { createResidentCommandHost } from './residentCommandHost';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import * as selectionModule from './residentCommandSelection';
 import { releaseResidentSelectionReads, resolveDocxSelectionIntent, type DocxSelectionCommandIntent } from './residentCommandSelection';
 import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandSelection, DocxNavigationIntent, DocxCommandHooks, DocxCommandHooksFactory, DocxCommandHostOptions, DocxCommandInitRequest, DocxWorkerCommandEngine } from './residentCommandProtocol';

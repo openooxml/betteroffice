@@ -44,7 +44,7 @@ RUN bun run build:xlsx-wasm && bun run build:docx-wasm && bun run build:pptx-was
 RUN bun run build:packages
 RUN bun run --filter @betteroffice/wopi build:web
 RUN mkdir -p /manifests \
-  && find apps packages bindings crates -name package.json -not -path "*/node_modules/*" -exec cp --parents {} /manifests/ \; \
+  && find apps packages bindings crates shared -name package.json -not -path "*/node_modules/*" -exec cp --parents {} /manifests/ \; \
   && cp package.json bun.lock /manifests/
 RUN find /app/apps/wopi/src /app/packages/docx/src /app/packages/xlsx/src /app/packages/pptx/src /app/shared -type f \( -name "*.test.ts" -o -name "*.test.tsx" -o -name "*.test.d.ts" \) -delete
 RUN find /app/packages/fonts/assets -name "*.ttf" -delete

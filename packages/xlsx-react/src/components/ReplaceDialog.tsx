@@ -20,7 +20,7 @@ import type {
 } from '@betteroffice/xlsx';
 import { useTranslation } from '../i18n';
 import { resolvedLocale } from '../i18n/LocaleContext';
-import { toolbarTheme } from '../../../../shared/react-toolbar/theme';
+import { toolbarTheme } from '@betteroffice/shared/react-toolbar/theme';
 
 /** One sheet the dialog may search when the scope is the whole workbook. */
 export interface ReplaceDialogSheet {

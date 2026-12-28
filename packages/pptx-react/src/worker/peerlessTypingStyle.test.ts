@@ -5,9 +5,9 @@ import type { ShapeDraft, TextBoxPrimitive } from '@betteroffice/pptx';
 import type {
   PresentationCommandEvents, PresentationCommandMethods, PresentationCommandSelection,
 } from '@betteroffice/pptx/worker';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { createPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import { DEFAULT_EDITOR_TEXT_STYLE } from '../../../pptx/src/textFormatting';

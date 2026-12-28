@@ -5,15 +5,15 @@ import type { DocxEditRefusal } from '@betteroffice/docx/yrs';
 import type {
   CommandReason,
   CommandState,
-} from '../../../../shared/host-contracts/commands';
-import type { PluginCommandResult } from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/commands';
+import type { PluginCommandResult } from '@betteroffice/shared/host-contracts/plugins';
 import type { EditorMode } from '../components/DocxEditor/internals/editing-modes';
 
 export type {
   CommandReason,
   CommandState,
   JsonValue,
-} from '../../../../shared/host-contracts/commands';
+} from '@betteroffice/shared/host-contracts/commands';
 
 /**
  * Table operations available from the table toolbar and menus.

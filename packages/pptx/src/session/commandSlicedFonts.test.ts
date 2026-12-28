@@ -4,7 +4,7 @@ import { openSlicedFace } from '../../../fonts/src/progressive-entry';
 import { configureFontCdn as configureTestFontCdn } from '../../../fonts/src/fontCdn';
 import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { paintSlide } from '../render/canvas';
 import { prepareTextFamilies } from '../render/textFamilies';
 import type { SlideDisplayList } from '../types';

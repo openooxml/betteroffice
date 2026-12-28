@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createWorkerEditSession } from '../../../../shared/office-session/commands/session';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import { isCommandAck, isCommandEnvelope, type CommandAck, type CommandEnvelope } from '../../../../shared/office-session/commands/types';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { createWorkerEditSession } from '@betteroffice/shared/office-session/commands/session';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import { isCommandAck, isCommandEnvelope, type CommandAck, type CommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import type { PptxReadResult } from '../edits';
 import type { SlideDisplayList, TextBoxPrimitive } from '../types';
 import { initWasm } from '../wasm/loader';

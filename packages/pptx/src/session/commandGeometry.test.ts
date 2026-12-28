@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { ShapePrimitive, SlideDisplayList } from '../types';
-import { hitEditable } from '../../../../shared/pptxEditableHit';
+import { hitEditable } from '@betteroffice/shared/pptxEditableHit';
 import { hitGeometry, indexGeometry, indexHitGeometry } from './commandGeometry';
 
 function displayListWithEmptyBoxes(): SlideDisplayList {

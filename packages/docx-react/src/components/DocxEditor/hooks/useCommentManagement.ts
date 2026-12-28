@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Comment } from '@betteroffice/docx/types/content';
-import { hasLiveCommentAnchor } from '../../../../../../shared/office-session/docxReview';
+import { hasLiveCommentAnchor } from '@betteroffice/shared/office-session/docxReview';
 import type { PagedEditorRef } from '../PagedEditor';
 
 interface FloatingCommentBtn {

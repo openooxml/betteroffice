@@ -1,7 +1,7 @@
 import type { PptxDocument, PptxRenderer } from './generated/pptx_wasm.js';
 import type { PresentationHandle } from './loader';
 import type { PptxPngEngine } from './enginePng';
-import type { FontPolicyOption, HostFontFaceLoader } from '../../../../shared/pptxDefaultFonts';
+import type { FontPolicyOption, HostFontFaceLoader } from '@betteroffice/shared/pptxDefaultFonts';
 
 export const presentationContexts = new WeakMap<PresentationHandle, {
   doc: PptxDocument;

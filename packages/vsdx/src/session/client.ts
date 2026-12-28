@@ -1,7 +1,7 @@
-import { createSessionClient } from '../../../../shared/office-session/client';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { createWorkerTransport } from '../../../../shared/office-session/transport';
-import type { SessionFailure } from '../../../../shared/office-session/types';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { createWorkerTransport } from '@betteroffice/shared/office-session/transport';
+import type { SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { VsdxFontFace } from '../types';
 import type { OpenDiagramOptions } from '../wasm/loader';
 import { diagramOperationNames, type AsyncDiagramSession, type DiagramEvents, type DiagramMirror, type DiagramWorkerMethods } from './protocol';

@@ -1,4 +1,4 @@
-import type { Promisified, SessionFailure } from '../../../../shared/office-session/types';
+import type { Promisified, SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { CollaborationUpdateOrigin } from '../types';
 import type { CollaborationResync, DiagramHandle, OpenDiagramOptions } from '../wasm/loader';
 

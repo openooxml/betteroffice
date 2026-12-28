@@ -1,4 +1,4 @@
-import { publishedTiers } from '../../../shared/eval-publication';
+import { publishedTiers } from '@betteroffice/shared/eval-publication';
 import type { Run, Suite, Tier } from '../../../eval/formats/collect-results';
 export type { Run, Suite, Tier } from '../../../eval/formats/collect-results';
 

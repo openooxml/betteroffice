@@ -1,6 +1,6 @@
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
-import { commandMenuItem, menuSections } from '../../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { commandMenuItem, menuSections } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { columnLetter } from '../columnLetter';
 import { commandLabelKey } from '../commands/descriptors';
 import { storeAriaShortcut, storeShortcutLabel } from '../commands/shortcuts';

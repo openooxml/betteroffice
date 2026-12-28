@@ -6,5 +6,5 @@ export default defineConfig({
   platform: 'node',
   target: 'node22',
   clean: true,
-  external: [/^@betteroffice\//],
+  external: [/^@betteroffice\/(?!shared(\/|$))/],
 });

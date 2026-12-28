@@ -1,5 +1,5 @@
-import { attachFontPackSource } from '../../../../shared/office-session/fontPackSource';
-import { requireWebWorker } from '../../../../shared/office-session/webWorker';
+import { attachFontPackSource } from '@betteroffice/shared/office-session/fontPackSource';
+import { requireWebWorker } from '@betteroffice/shared/office-session/webWorker';
 
 export function createSessionWorker(): Worker {
   requireWebWorker('openPresentation');

@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from 'bun:test';
-import { isClientMessage } from '../../../../shared/office-session';
+import { isClientMessage } from '@betteroffice/shared/office-session';
 import { hydratePeer } from './client';
 import { createWorkbookEditPeer, type WorkbookEditPeer } from './editPeer';
 import type { WorkbookReplayEnvelope } from './replay';

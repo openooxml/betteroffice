@@ -2,7 +2,7 @@ import { createFontRuntime, type FontAssetUrls, type FontPackLookup } from './fo
 import { bundledDecoderUrl } from './decodeAssets';
 import { fontCdnConfiguration } from './fontCdn';
 import { BASE_LATIN_FONT_ASSET_URLS } from './base-latin';
-import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
+import type { FontAssetKind } from '@betteroffice/shared/office-session/optionalFontPacks';
 
 export { configureFontCdn, fontCdnConfiguration, type FontCdnOptions, type FontCdnConfiguration } from './fontCdn';
 export {

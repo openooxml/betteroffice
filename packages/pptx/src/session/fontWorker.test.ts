@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import { resolve } from 'node:path';
-import { sessionWasmFactory } from '../../../../shared/office-session/testing/wasmWorker';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { sessionWasmFactory } from '@betteroffice/shared/office-session/testing/wasmWorker';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { configureFontCdn } from '@betteroffice/fonts';
 import { createPptxWorkerSession } from './commandSession';
 import { preparePresentationFontDecoder, takePresentationFontWorker } from './fontWorker';

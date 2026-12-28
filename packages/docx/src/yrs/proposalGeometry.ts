@@ -1,4 +1,4 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { YrsLoc, YrsSession, YrsStorySegment } from './index';
 import type { DocxTextRange, DocxTextView } from './edits';
 import type { DocxParagraphAnchor } from './paragraphIdentity';

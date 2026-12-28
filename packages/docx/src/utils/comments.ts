@@ -9,7 +9,7 @@
  * @public
  */
 import type { BlockContent, Comment, Paragraph } from '../types/content';
-import { plainTextFromValue } from '../../../../shared/office-session/commentBodyText';
+import { plainTextFromValue } from '@betteroffice/shared/office-session/commentBodyText';
 
 /** Extract plain text from a Comment's paragraph content. */
 export function getCommentText(paragraphs?: Paragraph[] | BlockContent[]): string {

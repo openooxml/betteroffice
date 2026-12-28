@@ -1,9 +1,9 @@
-import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';
-import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { SaveWarning } from '../../../../shared/office-session/saveWarnings';
+import type { FontDecoderMethods } from '@betteroffice/shared/office-session/fontDecoder';
+import type { FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { SaveWarning } from '@betteroffice/shared/office-session/saveWarnings';
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
-import type { PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
-import type { MethodPolicies, SessionState } from '../../../../shared/office-session';
+import type { PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
+import type { MethodPolicies, SessionState } from '@betteroffice/shared/office-session';
 import type { Direction, SelectionData } from '../selection/types';
 import type { DisplayList, Rect } from '../display-list/types';
 import type { XlsxPngFont, XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
@@ -17,7 +17,7 @@ import type {
   WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck,
   WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest,
 } from './commandProtocol';
-import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
+import type { Checkpoint, FrameEnvelope } from '@betteroffice/shared/office-session/commands/types';
 import type {
   XlsxEditRequest,
   XlsxEditResult,

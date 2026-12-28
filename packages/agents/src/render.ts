@@ -4,7 +4,7 @@ import { imageSize } from 'image-size';
 import { createFontProvider } from '@betteroffice/fonts';
 import type { YrsSession } from '@betteroffice/docx/yrs';
 import type { ResidentFontRequirement } from '@betteroffice/docx/layout';
-import { GlyphCache } from '../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { cleanupGuard } from './cleanup';
 import { DocumentToolError, type DocumentRenderer } from './types';
 

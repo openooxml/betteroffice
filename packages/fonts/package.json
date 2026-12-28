@@ -62,6 +62,7 @@
     }
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@betteroffice/fonts-cjk": "workspace:*",
     "@betteroffice/fonts-intl": "workspace:*",
     "@types/bun": "^1.0.0",

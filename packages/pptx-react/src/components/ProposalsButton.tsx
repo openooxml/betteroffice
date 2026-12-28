@@ -1,5 +1,5 @@
 import type { CSSProperties, Ref } from 'react';
-import { toolbarFocusStyle, toolbarTheme, useFocusRing } from '../../../../shared/react-toolbar/theme';
+import { toolbarFocusStyle, toolbarTheme, useFocusRing } from '@betteroffice/shared/react-toolbar/theme';
 import { usePptxCommands, usePptxCommandState } from '../commands/hooks';
 import { useTranslation } from '../i18n';
 import { useDisabledDescription } from './ui/ToolbarPrimitives';

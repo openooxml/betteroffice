@@ -7,7 +7,7 @@ import {
 } from './createPptxCommandStore';
 import { isPluginCommandId, normalizeChord } from './descriptors';
 import { defaultShortcutTable } from './shortcutTable';
-import { matchesChord } from '../../../../shared/keyboard/match';
+import { matchesChord } from '@betteroffice/shared/keyboard/match';
 import { testBinding } from './testing';
 import type { PptxCommandFailureCode, PptxCommandId, PptxPluginCommandId } from './types';
 

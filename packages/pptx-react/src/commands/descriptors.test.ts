@@ -3,7 +3,7 @@ import {
   formatChord,
   PPTX_COMMAND_DESCRIPTORS,
 } from './descriptors';
-import { matchesChord } from '../../../../shared/keyboard/match';
+import { matchesChord } from '@betteroffice/shared/keyboard/match';
 
 function key(init: KeyboardEventInit): KeyboardEvent {
   return {

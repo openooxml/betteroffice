@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import type { SubmitOptions } from '../../../../shared/office-session/commands/types';
+import type { SubmitOptions } from '@betteroffice/shared/office-session/commands/types';
 import type { DocxCommandKind, DocxCommandPayload } from './residentCommandProtocol';
 import {
   closeCommandEngines, command, execute, expectCaret, openCommandEngine, selection, snapshot, storyRange, texts, TIMEOUT,

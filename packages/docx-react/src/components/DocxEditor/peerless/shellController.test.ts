@@ -7,7 +7,7 @@ import type { DocxCommandResult } from '../../../commands/types';
 import { admitIntent, createInputAdmission } from './inputAdmission';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
-import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import { normalizeInputEvent } from './inputEvents';
 import { toolbarFixture } from './toolbarCommands.testing';
 

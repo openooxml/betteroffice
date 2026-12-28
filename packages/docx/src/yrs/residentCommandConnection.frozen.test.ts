@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { detachedBuffers, freezeDeep } from '../../../../shared/office-session/testing/frozen';
+import { detachedBuffers, freezeDeep } from '@betteroffice/shared/office-session/testing/frozen';
 import { createDocxCommandConnection } from './residentCommandConnection';
 import type { DocxCommandEnvelope, DocxCommandPayload, DocxCommandInitRequest } from './residentCommandProtocol';
 import type { ResidentEngineWorkerPort } from './residentEngineWorkerClient';

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import type * as Wasm from '../../../packages/docx/src/wasm/generated/parse/docx_parse.js';
-import { warnFontPackDiagnostics } from '../../../shared/fontPackDiagnostics';
+import { warnFontPackDiagnostics } from '@betteroffice/shared/fontPackDiagnostics';
 
 export type { InitInput, InitOutput, SyncInitInput } from '../../../packages/docx/src/wasm/generated/parse/docx_parse.js';
 

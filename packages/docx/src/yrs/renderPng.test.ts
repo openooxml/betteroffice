@@ -9,7 +9,7 @@ import { resolveCompleteFontProvider } from '../layout/measure';
 import { createYrsSession, type YrsSession } from './index';
 import { ENGINES, preloadEngines, restoreBrowser, runsDocument, scriptDocument, stubBrowser } from './renderPngTestSupport';
 import { sessionInternals } from './sessionInternals';
-import type { PngDiagnostic } from '../../../../shared/office-session/pngExportError';
+import type { PngDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import fixture from '../../../../crates/docx-edit/tests/fixtures/behind_objects.json';
 import pageEnd from '../../../../crates/docx-edit/tests/fixtures/page-end.json';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';

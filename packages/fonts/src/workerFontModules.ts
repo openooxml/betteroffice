@@ -1,4 +1,4 @@
-import { WorkerFontModuleUnavailableError } from '../../../shared/office-session/optionalFontPacks';
+import { WorkerFontModuleUnavailableError } from '@betteroffice/shared/office-session/optionalFontPacks';
 import * as fonts from './worker';
 import * as progressive from './progressive-entry';
 import { workerFontAssets } from './workerAssets';

@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { initWasm, openDiagram, type OpenDiagramOptions } from '../wasm/loader';
 import { VsdxDocument } from '../wasm/generated/vsdx_wasm.js';
 import type { DiagramSnapshot } from '../types';

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { preloadEditWasm } from './edit';
-import type { PngDiagnostic } from '../../../../shared/office-session/pngExportError';
+import type { PngDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import type { DisplayList, DisplayPage } from '../layout/render/displayList';
 import { engineKind, renderPng, type DocxPngEngine } from './enginePng';
 

@@ -4,7 +4,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 
-import { pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type { DocxCommandController } from '../commands/createDocxCommandStore';
 import { createDocxPluginHost, type DocxPluginHost, type DocxPluginHostAccess } from './createDocxPluginHost';
 import { defineDocxPlugin } from './defineDocxPlugin';

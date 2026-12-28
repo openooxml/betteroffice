@@ -1,4 +1,4 @@
-import { caretColumnOffset } from '../../../shared/caretColumnOffset';
+import { caretColumnOffset } from '@betteroffice/shared/caretColumnOffset';
 
 export interface TextRange {
   start: number;

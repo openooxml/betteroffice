@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { BudgetExceededError, budgetedTest, budgetedWaitFor, pollUntil, type TestRegister } from '../../../shared/office-session/testing/loadBudget';
+import { BudgetExceededError, budgetedTest, budgetedWaitFor, pollUntil, type TestRegister } from '@betteroffice/shared/office-session/testing/loadBudget';
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

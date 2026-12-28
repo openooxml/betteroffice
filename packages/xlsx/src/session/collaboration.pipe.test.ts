@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from 'bun:test';
-import { roomFullError } from '../../../../shared/collaboration-errors';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
+import { roomFullError } from '@betteroffice/shared/collaboration-errors';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { collaborationPipeFor } from '../collaboration/asyncReplica';
 import { CollaborationProvider } from '../collaboration/provider';
 import { decodeAwarenessUpdate, decodeMessages, encodeAwarenessUpdate, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';

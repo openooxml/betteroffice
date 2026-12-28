@@ -7,7 +7,7 @@ import SharedEditor, {
   type EditorMessages,
   type EditorProps,
   type EditorTranslations,
-} from "../../../shared/editor-host/Editor";
+} from "@betteroffice/shared/editor-host/Editor";
 import { locale, t } from "./i18n";
 
 export {
@@ -15,7 +15,7 @@ export {
   type EditorApi,
   type PreparedFile,
   type Room,
-} from "../../../shared/editor-host/Editor";
+} from "@betteroffice/shared/editor-host/Editor";
 
 const RELAY_ORIGIN =
   "https://betteroffice-collaboration-relay.elia7.workers.dev";

@@ -28,7 +28,7 @@ import {
   type RetainedFrame,
   type ResidentDisplayListQueryEngine,
 } from '@betteroffice/docx/layout/render';
-import type { GlyphOutlineProvider } from '../../../../../../shared/glyphCache';
+import type { GlyphOutlineProvider } from '@betteroffice/shared/glyphCache';
 import {
   getLayoutKernelInputs,
   workerLayoutComputation,

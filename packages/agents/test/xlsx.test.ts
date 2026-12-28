@@ -295,7 +295,7 @@ test('XLSX sheet batches expose valid IDs after adding and renaming a sheet in t
 });
 
 test('XLSX attachment replays agent edits into a live workbook session', async () => {
-  const { createInProcessPair } = await import('../../../shared/office-session/testing/inProcessTransport');
+  const { createInProcessPair } = await import('@betteroffice/shared/office-session/testing/inProcessTransport');
   const { createWorkbookSession, hydratePeer } = await import('../../xlsx/src/session/client');
   const { createWorkbookSessionHost } = await import('../../xlsx/src/session/host');
   const { createWorkbookEditPeer } = await import('../../xlsx/src/session/editPeer');

@@ -5,7 +5,7 @@ import { CollaborationProvider, attachCollaborationPipe, collaborationPipeFor, c
   type CollaborationTransport, type CollaborationTransportEvent } from '@betteroffice/xlsx/collaboration';
 import { RetainedUpdateLog } from '../../../apps/relay/src/retention';
 import { classifyFrame } from '../../../apps/relay/src/retention';
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import type { XlsxRelayJoinProbe, XlsxRelayJoinResult } from './xlsx-relay-join-probe';
 
 async function workbook() {

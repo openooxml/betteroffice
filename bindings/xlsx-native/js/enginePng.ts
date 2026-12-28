@@ -1,8 +1,8 @@
 import type { XlsxPngEngine } from '../../../packages/xlsx/src/wasm/enginePng';
 import type { ResolvedPngTarget } from '../../../packages/xlsx/src/wasm/pngResolve';
 import type { XlsxPngOptions } from '../../../packages/xlsx/src/wasm/pngTarget';
-import { PngExportError } from '../../../shared/office-session/pngExportError';
-import { fontUnavailable } from '../../../shared/office-session/pngFonts';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { fontUnavailable } from '@betteroffice/shared/office-session/pngFonts';
 import type { XlsxNativeExtras } from '../../native-extras-types';
 
 export type { XlsxPngEngine } from '../../../packages/xlsx/src/wasm/enginePng';

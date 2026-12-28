@@ -4,7 +4,7 @@ import { MARKDOWN_MEDIA_TYPE, homepageMarkdown } from "./app/markdown";
 import { publishedFidelity } from "./lib/fidelity";
 import { publishedAgentEvals } from "./lib/agent-evals";
 import { blogMarkdownFor, blogPosts, blogTwin, publishedPosts } from "./lib/blog";
-import { prefersMarkdown } from "../../shared/accept";
+import { prefersMarkdown } from "@betteroffice/shared/accept";
 
 export const config = { matcher: ["/", "/blog", "/blog/:path*", "/blog.md", "/blog.txt"] };
 

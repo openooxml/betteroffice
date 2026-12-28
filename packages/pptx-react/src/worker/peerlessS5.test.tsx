@@ -1,7 +1,7 @@
 import './peerlessTestCapabilities';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn } from 'bun:test';
-import { budgetedTest, budgetedWaitFor } from '../../../../shared/office-session/testing/loadBudget';
+import { budgetedTest, budgetedWaitFor } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import type { TextBoxPrimitive } from '@betteroffice/pptx';
@@ -10,8 +10,8 @@ import type {
   PresentationCommandMethods,
 } from '@betteroffice/pptx/worker';
 import { decodeCommandDisplayList, indexGeometry, navigateGeometry } from '@betteroffice/pptx/worker';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { createSharedPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import * as wasm from '../../../pptx/src/wasm/loader';

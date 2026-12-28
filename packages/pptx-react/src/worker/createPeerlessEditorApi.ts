@@ -1,6 +1,6 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
-import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
-import { hitEditable } from '../../../../shared/pptxEditableHit';
+import { prepareDirectMutation } from '@betteroffice/shared/pptxCommandArguments';
+import { hitEditable } from '@betteroffice/shared/pptxEditableHit';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle, type SavePresentationOptions } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,

@@ -1,4 +1,4 @@
-import { bootWorker } from '../../../../shared/office-session/workerBoot';
+import { bootWorker } from '@betteroffice/shared/office-session/workerBoot';
 
 bootWorker(
   self as unknown as DedicatedWorkerGlobalScope,

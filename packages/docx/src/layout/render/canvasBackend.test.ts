@@ -23,7 +23,7 @@ import type {
   GlyphRunPrimitive,
   TextRunPrimitive,
 } from './displayList';
-import { GlyphCache } from '../../../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 
 interface Bounds {
   left: number;

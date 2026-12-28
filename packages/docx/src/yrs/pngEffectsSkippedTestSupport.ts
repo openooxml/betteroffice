@@ -5,7 +5,7 @@
  * layout emits its runs as text or as glyph runs.
  */
 
-import type { PngSkippedEffectKind } from '../../../../shared/office-session/pngExportError';
+import type { PngSkippedEffectKind } from '@betteroffice/shared/office-session/pngExportError';
 
 export type PngEngineKind = 'wasm' | 'native';
 

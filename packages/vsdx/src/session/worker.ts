@@ -1,5 +1,5 @@
-import type { SessionScope } from '../../../../shared/office-session/transport';
-import { bootWorker, type WorkerBootScope } from '../../../../shared/office-session/workerBoot';
+import type { SessionScope } from '@betteroffice/shared/office-session/transport';
+import { bootWorker, type WorkerBootScope } from '@betteroffice/shared/office-session/workerBoot';
 
 bootWorker(
   self as unknown as SessionScope & WorkerBootScope,

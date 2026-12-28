@@ -1,6 +1,6 @@
 import type { CompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
 import { largeSetRecalcTiming } from '../../../scripts/office-quality/recalc-timing.mjs';
-import { parseLargeSet } from '../../../shared/large-set';
+import { parseLargeSet } from '@betteroffice/shared/large-set';
 import { validateLargeSetRecalc } from './large-set-recalc';
 import { numberedDocumentIdentity } from './numbered-document';
 import type { DocumentRow, Fidelity, Format, FormatSummary, Summary } from './summary';

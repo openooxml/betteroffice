@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test';
 import { configureFontCdn } from '@betteroffice/fonts';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
@@ -10,7 +10,7 @@ import {
   NATIVE_ENGINE_OBJECT_FAILED,
   NATIVE_MEMORY_BUDGET_EXCEEDED,
   NATIVE_PANIC_CODE,
-} from '../../../../shared/office-session/trap';
+} from '@betteroffice/shared/office-session/trap';
 import { createRustMeasureSource, type ResidentFontRequirement } from '../layout/measure/rustMeasureSource';
 import * as wasm from '../layout/wasm';
 import {

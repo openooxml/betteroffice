@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import Editor, { prepareFile, type EditorApi, type EditorView, type PreparedFile } from "../../../../shared/editor-host/Editor";
+import Editor, { prepareFile, type EditorApi, type EditorView, type PreparedFile } from "@betteroffice/shared/editor-host/Editor";
 import { SessionEndedError, type SessionApi, type JoinResponse } from "./api";
 import { displayUserName, randomClientId, showCloseButton, type WopiPageConfig } from "./config";
 import type { PostMessageBridge, SaveOptions, WopiView } from "./postMessage";

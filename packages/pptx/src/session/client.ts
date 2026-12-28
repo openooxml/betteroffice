@@ -1,11 +1,11 @@
-import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import {
   createSessionClient, requestWasmCompile, type SessionClient,
-} from '../../../../shared/office-session/client';
+} from '@betteroffice/shared/office-session/client';
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
-import type { Promisified, SessionFailure } from '../../../../shared/office-session/types';
+import type { Promisified, SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { PptxFontFace } from '../types';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import type { OpenPresentationOptions } from '../wasm/loader';

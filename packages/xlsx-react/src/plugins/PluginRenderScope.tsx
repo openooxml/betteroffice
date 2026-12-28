@@ -1,4 +1,4 @@
-import { pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import { Component, type ReactNode, type SyntheticEvent } from 'react';
 import { claimPluginEvent } from '../commands/pluginEvents';
 import { XlsxCommandContext } from '../commands/XlsxCommandProvider';

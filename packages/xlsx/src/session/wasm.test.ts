@@ -6,10 +6,10 @@ import {
   isPropertyAssignment, isStringLiteral, ScriptTarget, type Node,
 } from 'typescript';
 import { engineKind } from '../wasm/engine';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
 import {
   mainThreadWasmSpies, sessionWasmFactory, type WasmTestWorker,
-} from '../../../../shared/office-session/testing/wasmWorker';
+} from '@betteroffice/shared/office-session/testing/wasmWorker';
 
 type Client = typeof import('./client');
 let factory: Awaited<ReturnType<typeof sessionWasmFactory<Client>>>;

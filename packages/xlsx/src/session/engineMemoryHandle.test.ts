@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { SessionFailure } from '../../../../shared/office-session';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { SessionFailure } from '@betteroffice/shared/office-session';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { openWorkbook } from '../wasm/loader';
 import { engineOutOfMemory } from './host';
 import { engineKind } from '../wasm/engine';

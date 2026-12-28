@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import * as browserImages from '../render/browserImage';
 import type { SlideDisplayList, TextBoxPrimitive } from '../types';
 import { createPptxWorkerRenderer, listenPptxWorkerRender, type WorkerSlideFrame } from './workerRender';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import type { PptxRenderReply, PptxRenderRequest } from '../../../../shared/office-session/render/pptxWorkerRender';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import type { PptxRenderReply, PptxRenderRequest } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 
 class Bitmap {
   closed = 0;

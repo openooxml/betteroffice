@@ -1,4 +1,4 @@
-import { landingTiers, type PublishedTier } from "../../../shared/eval-publication";
+import { landingTiers, type PublishedTier } from "@betteroffice/shared/eval-publication";
 import { quantity, type FidelityBar } from "./fidelity";
 
 export type AgentEvalRow = { format: string; ours: string; theirs: string };

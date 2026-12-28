@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import type { PipeOp, PipeOutput } from '../../../../shared/collaboration-pipe/protocol';
+import type { PipeOp, PipeOutput } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { attachCollaborationPipe } from './asyncReplica';
 import { validPresenceCursor } from './presence';
 import { CollaborationProvider, providerArrival } from './provider';

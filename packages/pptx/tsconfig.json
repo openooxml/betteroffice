@@ -18,7 +18,8 @@
     "declarationMap": true,
     "types": ["bun", "node"],
     "paths": {
-      "#session-worker": ["./src/session/sessionWorker.node.ts"]
+      "#session-worker": ["./src/session/sessionWorker.node.ts"],
+      "@betteroffice/shared/*": ["../../shared/*"]
     }
   },
   "include": ["src"],

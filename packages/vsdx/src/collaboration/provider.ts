@@ -1,4 +1,4 @@
-import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '../../../../shared/collaboration-errors';
+import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '@betteroffice/shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,

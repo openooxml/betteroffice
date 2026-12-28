@@ -13,7 +13,7 @@ import type {
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
 import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
@@ -22,7 +22,7 @@ export type {
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';

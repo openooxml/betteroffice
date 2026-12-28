@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '@betteroffice/shared/office-session/fontCdnRuntime';
 
 type CjkAddon = { CJK_FONT_ASSET_URLS?: Record<string, () => URL> };
 const missingCjkAddon = (): CjkAddon => {

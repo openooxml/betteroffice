@@ -5,8 +5,8 @@ export type { PresentationImageDecodeOptions } from './render/image';
 export { ProposalPictureMediaTooLargeError, StaleProposalError } from './proposals';
 export type { Proposal, ProposalAcceptance, ProposalChange, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry, ProposalShapeChange, ProposalTextChange } from './proposals';
 export type { CanvasImageResolver, PaintFontCoverage, PaintSlideOptions, SlideCanvasLike } from './render/canvas';
-export { PngExportError } from '../../../shared/office-session/pngExportError';
-export type { PngExportCode } from '../../../shared/office-session/pngExportError';
+export { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+export type { PngExportCode } from '@betteroffice/shared/office-session/pngExportError';
 export type { PptxPngOptions, PptxPngTarget } from './wasm/pngOptions';
 export { CollaborationError, CollaborationProvider } from './collaboration';
 export type {

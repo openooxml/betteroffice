@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import { engineKind } from '../wasm/engine';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { mainThreadWasmSpies } from '../../../../shared/office-session/testing/wasmWorker';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { mainThreadWasmSpies } from '@betteroffice/shared/office-session/testing/wasmWorker';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import type {
   PresentationCommandClient, PresentationCommandEnvelope,
   PresentationCommandOpenResult, PresentationCommandSelection,

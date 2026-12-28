@@ -5,9 +5,9 @@ import JSZip from 'jszip';
 import {
   createSessionClient, createSessionHost, isHostMessage, SESSION_SUPERSEDED, SessionFailure,
   type MethodPolicy, type SessionTransport,
-} from '../../../../shared/office-session';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { SET_WORKBOOK_CALCULATION_CONTEXT } from '../../../../shared/office-session/workbookCalculationContext';
+} from '@betteroffice/shared/office-session';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { SET_WORKBOOK_CALCULATION_CONTEXT } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import type { XlsxCellValue, XlsxEditRequest, XlsxRangeTarget, XlsxReadResult } from '../edits';
 import { initWasm, openWorkbook, openWorkbookRecoveryCheckpoint, type Viewport, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import { createWorkbookSession, type WorkbookSession } from './client';

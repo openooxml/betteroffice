@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { Buffer } from 'node:buffer';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import {
   decodeAwarenessUpdate,
   decodeMessages,

@@ -1,4 +1,4 @@
-import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
+import { MAX_TIFF_BYTES, isTiff } from '@betteroffice/shared/media';
 
 export interface TiffMediaResult {
   bytes: Uint8Array;

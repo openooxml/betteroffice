@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createPptxCommandController } from '../commands/createPptxCommandStore';
 import { testBinding } from '../commands/testing';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { pptxContextMenuEntries, pptxContextMenuSections, type PptxContextMenuTarget } from './menus';
 
 function menu(target: PptxContextMenuTarget, overrides: Parameters<typeof testBinding>[0] = {}) {

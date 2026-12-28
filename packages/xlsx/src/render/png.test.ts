@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import * as bundled from '@betteroffice/fonts';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
 import type { DisplayList, ImageCmd } from '../display-list/types';
 import { engineKind, renderPng, type XlsxPngEngine } from '../wasm/enginePng';
 import { displayListToPng, sheetFontRequests, sheetFonts } from './png';

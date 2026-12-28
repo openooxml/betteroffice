@@ -1,5 +1,5 @@
-import { budgetedTest, pollUntil } from '../../../../shared/office-session/testing/loadBudget';
-import { gestureFor, trackPluginGestures } from '../../../../shared/plugin-host/gesture';
+import { budgetedTest, pollUntil } from '@betteroffice/shared/office-session/testing/loadBudget';
+import { gestureFor, trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn } from 'bun:test';
 import { readFile } from 'node:fs/promises';

@@ -1,4 +1,4 @@
-import type { CommandDraft } from '../../../../../../shared/office-session/commands/types';
+import type { CommandDraft } from '@betteroffice/shared/office-session/commands/types';
 import type { DocxCommandPayload } from '@betteroffice/docx/worker';
 import type { PeerlessEchoIntent } from './echoPainter';
 

@@ -22,7 +22,7 @@
  */
 
 import type { LocaleStrings, TranslationKey } from './index';
-import { createT as createSharedT, deepMerge as mergeDeep } from '../../../shared/i18n/runtime';
+import { createT as createSharedT, deepMerge as mergeDeep } from '@betteroffice/shared/i18n/runtime';
 
 export function deepMerge(
   base: Record<string, unknown>,

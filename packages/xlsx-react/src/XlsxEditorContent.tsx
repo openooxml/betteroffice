@@ -1,6 +1,6 @@
 import { formatConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
-import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import {
   anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectionDataRequest, selectionHidden, selectionMerges,
@@ -87,8 +87,8 @@ import {
 import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
 import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
-import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
+import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { useCommandShortcuts } from './commands/useCommandShortcuts';
 import { useSaveRequest } from './commands/useSaveRequest';
 import { useXlsxCommandBinding, type XlsxEditorBridge } from './commands/useXlsxCommands';
@@ -103,7 +103,7 @@ import {
   toolbarRailStyle,
   toolbarSeparatorStyle,
   toolbarTheme,
-} from '../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import { ToolbarIcon } from './components/ui/ToolbarIcon';
 import { ToolbarButtonBase } from './components/ui/ToolbarPrimitives';
 import {

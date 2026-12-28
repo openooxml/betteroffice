@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createCommandHost } from '../../../../shared/office-session/commands/host';
-import { isCommandOutcomeUnknownError } from '../../../../shared/office-session/commands/types';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import { createCommandHost } from '@betteroffice/shared/office-session/commands/host';
+import { isCommandOutcomeUnknownError } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import { resolveImageLayoutAttrs, type ImageLayoutCurrentAttrs, type ImageLayoutTarget } from '../docx/imageLayout';
 import { parseDocx } from '../docx/parser';
 import { repackDocx } from '../docx/rezip';

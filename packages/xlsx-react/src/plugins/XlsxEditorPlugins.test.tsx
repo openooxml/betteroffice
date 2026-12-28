@@ -1,4 +1,4 @@
-import { gestureFor, trackPluginGestures } from '../../../../shared/plugin-host/gesture';
+import { gestureFor, trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import { testScope } from './__fixtures__/testScope';
 import { hostProposalWorkbook } from '../__fixtures__/hostProposalWorkbook';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';

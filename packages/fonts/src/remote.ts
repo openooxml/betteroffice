@@ -1,5 +1,5 @@
-import { parseRemoteFontCssUrl } from '../../../shared/office-session/remoteFontUrl';
-import { recordXlsxPaintFont, xlsxPaintFontOf } from '../../../shared/office-session/xlsxSessionPaint';
+import { parseRemoteFontCssUrl } from '@betteroffice/shared/office-session/remoteFontUrl';
+import { recordXlsxPaintFont, xlsxPaintFontOf } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 import { resolveWordFamilySubstitute } from './substitutes';
 
 export {

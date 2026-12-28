@@ -8,6 +8,7 @@
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": { "@betteroffice/shared/*": ["../../shared/*"] },
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
