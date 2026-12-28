@@ -8900,8 +8900,8 @@ fn oversized_generated_caches_leave_the_whole_chart_unchanged() {
     let xml = range_chart(&series.repeat(127), "");
     let part = xml.as_bytes();
     let plan = crate::ChartRefreshPlan::new(part);
-    let refresh = plan.refresh(&workbook, "Data", || None);
-    let no_edits = plan.refresh(&Workbook::default(), "Data", || None);
+    let refresh = plan.refresh(&workbook, "Data");
+    let no_edits = plan.refresh(&Workbook::default(), "Data");
     assert!(refresh == no_edits);
     let theme = &workbook.styles.theme;
     assert_eq!(
@@ -9233,7 +9233,7 @@ fn edited_series(
 ) -> ooxml_drawingml::chart::ChartSeries {
     let package = package_of(before);
     let plan = crate::ChartRefreshPlan::new(part);
-    let refresh = plan.refresh(workbook, "Data", || Some(unmoved(&package)));
+    let refresh = plan.refresh_with_file(workbook, "Data", || Some(unmoved(&package)));
     let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
     space.unwrap().plot_groups[0].series[0].clone()
 }

@@ -8584,14 +8584,14 @@ impl Workbook {
             && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
         {
             let plan = ChartRefreshPlan::new(&bytes);
-            let refresh = plan.refresh(&self.model, owner, || self.chart_file());
+            let refresh = plan.refresh_with_file(&self.model, owner, || self.chart_file());
             let space = plan
                 .chart_space(&refresh, &bytes, theme)
                 .map(|space| Arc::new(self.with_user_shapes(chart, space)));
             cache.edited.insert(key, space.clone());
             return space.ok_or_else(failed);
         }
-        let refresh = plan.refresh(&self.model, owner, || self.chart_file());
+        let refresh = plan.refresh_with_file(&self.model, owner, || self.chart_file());
         if let Some(hit) = cache.spaces.get_mut(&key)
             && refresh == hit.refresh
             && hit.theme == *theme

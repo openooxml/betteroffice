@@ -218,7 +218,7 @@ pub fn preserved_chart_space(
     theme: &Theme,
 ) -> Option<ChartSpace> {
     let plan = ChartRefreshPlan::new(part);
-    let refresh = plan.refresh(workbook, owner, || None);
+    let refresh = plan.refresh(workbook, owner);
     plan.chart_space(&refresh, part, theme)
 }
 
@@ -234,7 +234,7 @@ pub fn edited_chart_space(
     let references = chart_references(part).ok()?;
     let plan = ChartRefreshPlan::new(part);
     if plan.sites.iter().any(|site| site.display_cache.is_some()) {
-        return plan.chart_space(&plan.refresh(workbook, owner, || None), part, theme);
+        return plan.chart_space(&plan.refresh(workbook, owner), part, theme);
     }
     let refreshed = plan
         .save_refresh(workbook, workbook)
@@ -297,9 +297,13 @@ impl ChartRefreshPlan {
                 .any(|(site, reference)| site.formula != reference.formula)
     }
 
+    pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
+        self.refresh_with_file(workbook, owner, || None)
+    }
+
     /// The caches to draw in place of the stored ones. `file` is asked only for a chart with a
     /// cache that cannot be rebuilt on its own, see [`Self::updated_with_gaps`].
-    pub fn refresh<'a>(
+    pub fn refresh_with_file<'a>(
         &self,
         workbook: &'a xlsx_model::Workbook,
         owner: &str,

@@ -215,13 +215,13 @@ impl Workbook {
             && let Ok(bytes) = self.chart_bytes(chart, model, owner)
         {
             let plan = ChartRefreshPlan::new(&bytes);
-            let refresh = plan.refresh(model, owner, || self.chart_file());
+            let refresh = plan.refresh_with_file(model, owner, || self.chart_file());
             return plan
                 .chart_space(&refresh, &bytes, &model.styles.theme)
                 .map(Arc::new)
                 .ok_or_else(failed);
         }
-        let refresh = plan.refresh(model, owner, || self.chart_file());
+        let refresh = plan.refresh_with_file(model, owner, || self.chart_file());
         plan.chart_space(&refresh, bytes, &model.styles.theme)
             .map(Arc::new)
             .ok_or_else(failed)
