@@ -147,19 +147,23 @@ test('a document a program opens in the worker without saying so is read as earl
   expect(await joined.body()).toBe(source);
 });
 
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 const comment = (id: number, content: string) => `<w:comment w:id="${id}" w:author="Ada" w:date="2026-01-01T00:00:00Z" w:initials="A">${content}</w:comment>`;
 const LINKED = `<w:hyperlink w:anchor="a" w:tgtFrame="_blank">${run('one ')}<w:ins w:id="8" w:author="Ada" w:date="2026-01-01T00:00:00Z">${run('two ')}</w:ins>${run('three')}</w:hyperlink>`;
-const NESTED = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:bookmarkStart w:id="9" w:name="inside"/>${run('Cell')}<w:bookmarkEnd w:id="9"/></w:p></w:tc></w:tr></w:tbl><w:p/>`;
-for (const shared of [false, true]) for (const [name, content] of [['a field', `<w:p w:rsidR="00AA11BB">${run('See ')}${FIELD}</w:p>`], ['a link', `<w:p w:rsidR="00AA11BB">${LINKED}</w:p>`], ['a field and a table with a bookmark', `<w:p>${FIELD}</w:p>${NESTED}`]] as const)
+const line = (id: number, content: string) => `<w:p w14:paraId="1A00000${id}" w:rsidR="00AA11BB">${content}</w:p>`;
+const NESTED = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${line(3, `<w:bookmarkStart w:id="9" w:name="inside"/>${run('Cell')}<w:bookmarkEnd w:id="9"/>`)}</w:tc></w:tr></w:tbl>${line(4, '')}`;
+for (const shared of [false, true]) for (const [name, content] of [['a field', line(1, `${run('See ')}${FIELD}`)], ['a link', line(1, LINKED)], ['a field and a table with a bookmark', `${line(1, FIELD)}${NESTED}`]] as const)
   (shared ? test : alone)(`a comment with ${name} in a tracked insertion stays as it is when another comment is added, ${shared ? 'shared' : 'alone'}`, async () => {
-    const kept = [comment(0, content), comment(1, `<w:p>${run('Plain')}</w:p>`)];
+    const kept = [comment(0, content), comment(1, line(2, run('Plain')))];
     const anchor = (id: number, text: string) => `<w:commentRangeStart w:id="${id}"/>${run(text)}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
-    const bytes = makeDocx(`<w:p>${anchor(0, 'First')}${anchor(1, 'Second')}</w:p><w:p>${run('Third')}</w:p>`, kept.join(''));
+    const parts = new Map(Object.entries(unzipContainer(makeDocx(`<w:p>${anchor(0, 'First')}${anchor(1, 'Second')}</w:p><w:p>${run('Third')}</w:p>`, kept.join('')))));
+    parts.set('word/comments.xml', toBytes(`<w:comments ${W} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${kept.join('')}</w:comments>`));
+    const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
     const worker = start(87);
     const client = new DocxSourceWorkerClient(worker);
     const { document } = await client.openSource({ bytes: bytes.slice(), ...(shared ? { collaboration: { clientId: 87 } } : ALONE) });
     const engine = worker.sessions[0]!;
-    const third = engine.paragraphs('body')[1]!.start;
+    const { start: third } = engine.locateParagraph('body', engine.paragraphs('body')[1]!.paraId);
     engine.applyRawOps('body', [{ op: 'setComment', id: '2', ranges: [[third, third + 5]], author: 'Bob', date: '2026-01-02T00:00:00Z' }]);
     const added: Comment = { id: 2, author: 'Bob', date: '2026-01-02T00:00:00Z', content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'text', text: 'New' }] }] }] };
     const saved = await client.save({ comments: [...document.package.document.comments ?? [], added] });
@@ -176,7 +180,6 @@ test('a session a program opens itself, whose state it may share, reads as earli
   expect(session.storySegments('body').some(segment => segment.kind === 'embed' && segment.embedKind === 'field')).toBe(false);
 });
 
-const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const LINE = `<w:p>${run('Page ')}${FIELD}</w:p>`;
