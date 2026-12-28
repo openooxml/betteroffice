@@ -58,7 +58,7 @@ test('merging cells preserves automatic shading in every retained cell', async (
   for (const bytes of [await doc.export(), await saveState(doc, source)]) {
     const saved = await documentXml(bytes);
     expect(saved.match(/<w:shd w:val="clear" w:color="auto" w:fill="auto"\/>/g)).toHaveLength(3);
-    expect(saved).toContain('<w:tcPr><w:tcW w:w="1775" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr>');
+    expect(saved).toContain('<w:tcPr><w:tcW w:w="3550" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr>');
     for (const cell of lower) expect(saved).toContain(cell);
   }
 });

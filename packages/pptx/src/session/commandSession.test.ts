@@ -1391,7 +1391,7 @@ for (const scenario of ['star adjustment', 'Backspace after deleting a field', '
         expect(Object.keys(adjustments)).toContain('hf');
         expect(Object.keys(adjustments)).toContain('vf');
         intent = { kind: 'invoke', payload: { ...input, method: 'setShapeAdjust',
-          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3 }] } };
+          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3, other: 1 }] } };
       } else {
         expect(story.text).toBe('Top\n1');
         const remove = scenario === 'Backspace after deleting a field';

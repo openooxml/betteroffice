@@ -571,7 +571,8 @@
     "addComment": "Додати коментар",
     "resizeImage": "Змінити розмір зображення",
     "moveImage": "Перемістити зображення",
-    "columnWidth": "Ширина стовпця"
+    "columnWidth": "Ширина стовпця",
+    "updatePageNumbers": "Оновити номери сторінок"
   },
   "documentOutline": {
     "ariaLabel": "Структура документа",

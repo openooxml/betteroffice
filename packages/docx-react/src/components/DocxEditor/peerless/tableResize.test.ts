@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
 import type { PeerlessFrameGeometry } from './viewStore';
 
-type Cell = { story: string; row: number; column: number; colspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
+type Cell = { story: string; row: number; column: number; colspan?: number; rowspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
 
 function geometry(cells: Cell[], overrides: { version?: string; columns?: number; table?: string; handles?: string; exact?: boolean } = {}): PeerlessFrameGeometry {
   return {
@@ -12,7 +12,7 @@ function geometry(cells: Cell[], overrides: { version?: string; columns?: number
       objects: cells.map((cell, index) => ({
         kind: 'cell' as const, handle: `${overrides.handles ?? 'cell'}-${index}`, story: cell.story,
         rects: cell.rects.map((rect) => ({ pageId: `p${rect.pageIndex}`, ...rect })),
-        cell: { table: overrides.table ?? 'body#0', row: cell.row, column: cell.column, rowspan: 1, colspan: cell.colspan ?? 1, columns: overrides.columns ?? 3,
+        cell: { table: overrides.table ?? 'body#0', row: cell.row, column: cell.column, rowspan: cell.rowspan ?? 1, colspan: cell.colspan ?? 1, columns: overrides.columns ?? 3,
           exact: overrides.exact ?? true },
       })),
     },
@@ -122,4 +122,39 @@ test('a point finds the row border near it', () => {
   expect(tableRowHandleAt(handles, 0, 200, 124, 3)).toBeNull();
   expect(tableRowHandleAt(handles, 0, 90, 120, 3)).toBeNull();
   expect(tableRowHandleAt(handles, 1, 200, 120, 3)).toBeNull();
+});
+
+test('a cell merged across columns interrupts the column border it covers', () => {
+  const [left, , right] = grid(1, 120);
+  left!.colspan = 2;
+  left!.rects[0]!.width = 416;
+  const handles = tableResizeHandles(geometry([...grid(0, 100), left!, right!, ...grid(2, 140)]), new Set([0]));
+  expect(tableHandleAt(handles, 0, 304, 130, 3)).toBeNull();
+  const above = tableHandleAt(handles, 0, 304, 110, 3)!;
+  const below = tableHandleAt(handles, 0, 304, 150, 3)!;
+  expect([above.columnEdge, below.columnEdge]).toEqual([1, 1]);
+  expect(above.id).not.toBe(below.id);
+  expect(above.border).toBe(below.border);
+  expect(tableHandleAt(handles, 0, 512, 130, 3)?.columnEdge).toBe(2);
+});
+
+test('a cell merged across rows interrupts the row border it covers', () => {
+  const first = grid(0, 100);
+  first[1]!.rowspan = 2;
+  first[1]!.rects[0]!.height = 40;
+  const handles = tableRowResizeHandles(geometry([...first, ...grid(1, 120).filter((cell) => cell.column !== 1)]), new Set([0]));
+  expect(tableRowHandleAt(handles, 0, 400, 120, 3)).toBeNull();
+  const [left, right] = [150, 550].map((x) => tableRowHandleAt(handles, 0, x, 120, 3)!);
+  expect([left!.row, right!.row]).toEqual([0, 0]);
+  expect(left!.id).not.toBe(right!.id);
+  expect(left!.border).toBe(right!.border);
+  expect(tableRowHandleAt(handles, 0, 400, 140, 3)?.row).toBe(1);
+});
+
+test('every border keeps its handle beside a row that starts after a skipped column', () => {
+  const late = grid(1, 120).slice(0, 2);
+  const handles = tableResizeHandles(geometry([...grid(0, 100), ...late]), new Set([0]));
+  for (const y of [110, 130]) {
+    expect([304, 512, 720].map((x) => tableHandleAt(handles, 0, x, y, 3)?.columnEdge)).toEqual([1, 2, 3]);
+  }
 });

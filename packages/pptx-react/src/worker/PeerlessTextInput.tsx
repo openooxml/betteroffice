@@ -67,20 +67,24 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
       if (!store.getSnapshot().composition) input!.value = '';
     }
 
-    function beforeInput(event: InputEvent): void {
+    function inputReference(event?: InputEvent) {
       const current = store.getSnapshot();
       const at = peerlessInputReference(store, true);
       if (current.editState.readOnly || current.selection?.kind === 'object' && at?.source !== 'afterSeq') {
-        event.preventDefault(); return;
+        event?.preventDefault();
+        return null;
       }
       if (cancelledComposition || composing && !current.composition) {
-        event.preventDefault();
-        clearInput();
-        return;
+        if (event) {
+          event.preventDefault();
+          clearInput();
+        }
+        return null;
       }
+      if (!event) return at;
       if (current.composition || event.isComposing || event.inputType === 'insertCompositionText') {
         if (event.data !== null && current.composition) store.updateComposition(event.data);
-        return;
+        return null;
       }
       if (trailingComposition !== null) {
         const trailing = trailingComposition;
@@ -88,11 +92,22 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
         if ((event.inputType === 'insertText' || event.inputType === 'insertFromComposition') && event.data === trailing) {
           event.preventDefault();
           clearInput();
-          return;
+          return null;
         }
       }
+      return at;
+    }
+
+    function deleteText(event: Event, kind: 'deleteBackward' | 'deleteForward', at = inputReference()): void {
       if (!at) return;
-      const payload = { at, inputTime: event.timeStamp, undoGroup: 'typing' };
+      event.preventDefault();
+      dispatch({ kind, payload: { at, inputTime: event.timeStamp, undoGroup: 'typing', unit: 'codePoint' } });
+      clearInput();
+    }
+
+    function beforeInput(event: InputEvent): void {
+      const at = inputReference(event);
+      if (!at) return;
       switch (event.inputType) {
         case 'insertText':
         case 'insertReplacementText':
@@ -108,17 +123,13 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
           break;
         }
         case 'deleteContentBackward':
-          event.preventDefault();
-          dispatch({ kind: 'deleteBackward', payload: { ...payload, unit: 'codePoint' } });
-          break;
+          return deleteText(event, 'deleteBackward', at);
         case 'deleteContentForward':
-          event.preventDefault();
-          dispatch({ kind: 'deleteForward', payload: { ...payload, unit: 'codePoint' } });
-          break;
+          return deleteText(event, 'deleteForward', at);
         case 'insertParagraph':
         case 'insertLineBreak':
           event.preventDefault();
-          dispatch({ kind: 'paragraphBreak', payload });
+          dispatch({ kind: 'paragraphBreak', payload: { at, inputTime: event.timeStamp, undoGroup: 'typing' } });
           break;
         default:
           return;
@@ -143,6 +154,10 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
       if (event.isComposing || store.getSnapshot().composition || event.keyCode === 229) return;
       trailingComposition = null;
       pastedText = null;
+      if (!modifier && !event.altKey) {
+        if (event.key === 'Backspace') return deleteText(event, 'deleteBackward');
+        if (event.key === 'Delete' && !event.shiftKey) return deleteText(event, 'deleteForward');
+      }
       if (modifier && !event.altKey && !event.shiftKey && ['b', 'i', 'u', 's'].includes(key)) {
         event.preventDefault();
         if (event.repeat) return;

@@ -164,6 +164,7 @@ impl Workbook {
                 let (mut formats, _) = crate::conditional::Cache::default().effects(
                     (0, now_serial),
                     &limited,
+                    &self.preserved.axes,
                     &after,
                     sheet,
                     rows,

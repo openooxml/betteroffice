@@ -32,7 +32,7 @@
 //! revisions (`pPrChange`) resolve alongside them: accepting drops the record,
 //! rejecting restores the properties it captured.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use yrs::types::Attrs;
@@ -41,9 +41,11 @@ use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transactio
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
+use crate::ops::paragraph::{TABS, sync_original_formatting};
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
-    After, Chunk, ChunkKind, inherit_block_revisions, is_move_pair, remove_units, snapshot,
+    After, Chunk, ChunkKind, SuggestionEnds, inherit_block_revisions, is_move_pair, remove_units,
+    snapshot,
 };
 use crate::queries::revision_parts;
 use crate::{
@@ -213,10 +215,7 @@ fn resolve_run_property_changes(
     patch
 }
 
-fn property_map<'a>(
-    change: &'a Any,
-    key: &str,
-) -> Option<&'a std::collections::HashMap<String, Any>> {
+fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, Any>> {
     let Any::Map(change) = change else {
         return None;
     };
@@ -266,6 +265,13 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
                 map.insert(txn, key.clone(), value.clone());
             }
         }
+    }
+    // A change read from a file does not hold the direct formatting that a save starts from.
+    let holds = |formatting: Option<&HashMap<String, Any>>, key: &str| {
+        formatting.is_some_and(|formatting| formatting.contains_key(key))
+    };
+    if !holds(previous, "_originalFormatting") && (holds(previous, TABS) || holds(current, TABS)) {
+        sync_original_formatting(txn, map, &[TABS], &[]);
     }
 }
 
@@ -420,6 +426,13 @@ fn resolve_story(
     let carry = Carry::capture(story, txn, span_start, span_end, None);
     let mut changes = Vec::new();
     let chunks = snapshot(story, txn);
+    // A range that ends inside a suggestion leaves a part of it, and opens that part again when it
+    // takes the suggestion off the units before. Units it removes open nothing.
+    let kept = match mode {
+        ResolveMode::Accept => INS,
+        ResolveMode::Reject => DEL,
+    };
+    let ends = span.map(|(_, end)| SuggestionEnds::inside(story, txn, kept, end, &chunks));
     remove_resolved_move_ranges(txn, story_id, &chunks, mode, (span_start, span_end), filter);
     let final_pilcrow = chunks.iter().rev().find_map(|chunk| match chunk.kind {
         ChunkKind::Pilcrow(_) => Some(chunk.start),
@@ -587,6 +600,9 @@ fn resolve_story(
     }
     if let Some(carry) = carry {
         carry.apply(txn, &changes, &[]);
+    }
+    if let Some(ends) = ends {
+        ends.write(txn, story, span_end - removed);
     }
     removed
 }

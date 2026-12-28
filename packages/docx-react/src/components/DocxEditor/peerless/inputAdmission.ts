@@ -912,7 +912,7 @@ const SUGGESTED = {
   setContentControlValue: false, addRepeatingItem: false, removeRepeatingItem: false,
   openPart: false, ensurePart: false, removePart: false,
   select: false, navigate: false, selectPoint: false, extendSelection: false,
-  undo: false, redo: false, setRenderEnvironment: false, setFontEnvironment: false,
+  undo: false, redo: false, refreshPageNumbers: false, setRenderEnvironment: false, setFontEnvironment: false,
   propose: false, setProposalStates: false, withdrawProposals: false, acceptRevision: false, rejectRevision: false,
 } satisfies Record<AdmissionIntent['kind'], boolean>;
 const admissions = new WeakMap<PeerlessInputAdmission,
