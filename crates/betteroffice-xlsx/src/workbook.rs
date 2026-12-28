@@ -6755,9 +6755,9 @@ fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
                 if !name.eq_ignore_ascii_case(FILTER_DATABASE_NAME) => {}
             Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
-            | Op::AddDataValidation { .. }
-            | Op::RemoveDataValidation { .. }
             | Op::SetAutoFilter { .. } => {}
+            // a released version ends its connection at an edit it cannot read, so
+            // one release reads data validation edits before any writes them
             op if is_structural_op(op) && !is_collaborative_local_layout_op(op) => {
                 return Err(Error::CollaborativeStructureOperation);
             }

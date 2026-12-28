@@ -491,6 +491,29 @@ fn exchange(left: &mut Workbook, right: &mut Workbook) {
 }
 
 #[test]
+fn a_shared_workbook_takes_no_new_rule_and_no_removal() {
+    let (mut left, _) = peers();
+    let (model, state) = (left.model().clone(), left.encode_state_vector_v1());
+    for op in [add("A1:A4", &["left"]), clear("A1:A2")] {
+        assert!(left.apply_ops(vec![op], OPTIONS).is_err());
+        assert_eq!(left.model(), &model);
+        assert_eq!(left.encode_state_vector_v1(), state);
+    }
+}
+
+#[test]
+fn a_rule_a_later_version_writes_is_read_passed_on_and_saved() {
+    let (mut left, mut right) = peers();
+    let rule = r#"{"range":"C1:C4","rule":{"type":"list","values":["later"]}}"#;
+    let update = with_entry(&left, "dv:0:9:0:0", Any::from(rule));
+    left.apply_update_v1(&update, OPTIONS).unwrap();
+    exchange(&mut left, &mut right);
+    assert!(listed(&right).contains(&("C1:C4".into(), "list later".into())));
+    assert!(part(&right.save().unwrap(), SHEET).contains("later"));
+}
+
+#[test]
+#[ignore = "shared workbooks take new rules one release after they read them"]
 fn replicas_agree_and_each_undoes_its_own_rule() {
     let (mut left, mut right) = peers();
     left.apply_ops(vec![add("A1:A4", &["left"])], OPTIONS)
