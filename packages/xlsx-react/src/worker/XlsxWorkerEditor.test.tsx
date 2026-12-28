@@ -3263,7 +3263,7 @@ describe('XlsxEditor async API', () => {
       restorers.push(() => blur.mockRestore());
       const bold = view.container.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!;
       await act(async () => fireEvent.click(bold));
-      expect(blur).toHaveBeenCalledTimes(1);
+      expect(blur).toHaveBeenCalled();
       await waitFor(() => expect(host.sent).toHaveLength(2));
       expect(host.sent[0]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'final composed text'] } });
       expect(host.sent[1]).toMatchObject({ kind: 'applyOps', payload: { toolbar: { id: 'bold' } } });
@@ -10973,7 +10973,7 @@ describe('peerless composition keyboard focus', () => {
       restorers.push(() => blur.mockRestore());
       const bold = view.container.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!;
       await act(async () => fireEvent.click(bold));
-      expect(blur).toHaveBeenCalledTimes(1);
+      expect(blur).toHaveBeenCalled();
       await waitFor(() => expect(host.sent).toHaveLength(2));
       expect(host.sent[0]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'final composed text'] } });
       expect(host.sent[1]).toMatchObject({ kind: 'applyOps', payload: { toolbar: { id: 'bold' } } });

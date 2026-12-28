@@ -84,7 +84,8 @@ async function flushFrames() {
   });
 }
 
-async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string) {
+async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string,
+  container?: HTMLElement) {
   const bytes = await workbook(protectedSheet, formatCells);
   const edits: Extract<WorkbookCommand, { kind: 'editCell' }>[] = [];
   const session = await createTestWorkbookSession(bytes, transport => ({ ...transport,
@@ -98,7 +99,8 @@ async function mount(protectedSheet: boolean, formatCells = false, i18n?: Transl
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
-  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} formatLocale={formatLocale} />);
+  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} formatLocale={formatLocale} />,
+    container && { container });
   await waitFor(async () => {
     await flushFrames();
     expect(ready).toHaveBeenCalledTimes(1);
@@ -112,6 +114,68 @@ async function enter(view: ReturnType<typeof render>, value: string) {
   await waitFor(() => expect(input.value).not.toBe(''));
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: 'Enter' });
+}
+
+for (const where of ['page', 'host', 'host beside a shadow root'] as const) {
+  const taken = where !== 'page';
+  it(`${taken ? `leaves the keyboard to a field of the ${where}` : 'gives the keyboard back to the sheet'} after a save out of an open cell`, async () => {
+    const outer = document.body.appendChild(document.createElement('div'));
+    const field = document.body.appendChild(document.createElement('input'));
+    restorers.push(() => { outer.remove(); field.remove(); });
+    const shadow = where.endsWith('shadow root') ? outer.attachShadow({ mode: 'open' }) : null;
+    const { view, api } = await mount(false, false, undefined, undefined,
+      shadow?.appendChild(document.createElement('div')));
+    const sheet = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(sheet, { key: 'F2' });
+    const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    await waitFor(() => expect(input.value).not.toBe(''));
+    fireEvent.change(input, { target: { value: 'typed' } });
+    input.focus();
+    await act(async () => {
+      const saving = api.commands.execute('save', null);
+      if (taken) field.focus();
+      await saving;
+    });
+    await waitFor(() => expect(view.queryByTestId('xlsx-cell-editor')).toBeNull());
+    expect(document.activeElement).toBe(taken ? field : sheet);
+  });
+}
+
+for (const [call, typing] of [['save', 'before the old value has loaded'], ['save', 'in an open cell'], ['version', 'in an open cell']] as const) {
+  it(`sends the text typed ${typing} once and saves it when the host calls ${call}() as the sheet takes the keyboard`, async () => {
+    const { view, session, api, edits } = await mount(false);
+    const sheet = view.getByTestId('xlsx-scroll');
+    let load = () => {};
+    if (typing !== 'in an open cell') {
+      const read = session.call.cellInputs.bind(session.call);
+      const loaded = new Promise<void>((resolve) => { load = resolve; });
+      const held = spyOn(session.call, 'cellInputs').mockImplementationOnce(async (...args) => { await loaded; return read(...args); });
+      restorers.push(() => held.mockRestore());
+    }
+    fireEvent.keyDown(sheet, { key: 'F2' });
+    const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    input.focus();
+    if (typing === 'in an open cell') {
+      await waitFor(() => expect(input.value).toBe('1'));
+      fireEvent.change(input, { target: { value: '17' } });
+    } else {
+      const typed = new InputEvent('beforeinput', { data: '7', inputType: 'insertText', bubbles: true, cancelable: true });
+      if (fireEvent(input, typed)) fireEvent.change(input, { target: { value: '7' } });
+    }
+    const calls: Promise<unknown>[] = [];
+    sheet.addEventListener('focus', () => { calls.push(api[call]()); }, { once: true });
+    await act(async () => {
+      const saving = api.commands.execute('save', null);
+      load();
+      await saving;
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const result = await calls[0];
+    expect(edits.map(({ payload }) => payload.args[3])).toEqual(['17']);
+    if (call !== 'save') return;
+    const saved = await JSZip.loadAsync(result as Uint8Array);
+    expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('<v>17</v>');
+  });
 }
 
 it('resolves host separators independently of the UI and rejects bad locale tags', () => {

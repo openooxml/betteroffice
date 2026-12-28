@@ -475,7 +475,8 @@ describe('prefill refusals and seals', () => {
     controller.holdCellEdit({ kind: 'insert', text: 'X' });
     controller.commit('cell', 'down');
     controller.open('Y');
-    const input = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {} } as unknown as HTMLInputElement;
+    const input: HTMLInputElement = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {},
+      getRootNode: () => ({ activeElement: input }) } as unknown as HTMLInputElement;
     controller.cellInput = input;
     controller.start('cell');
     input.value = 'Y変';

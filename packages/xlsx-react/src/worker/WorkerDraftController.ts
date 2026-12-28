@@ -106,6 +106,19 @@ export class WorkerDraftController {
     for (const listener of this.listeners) listener();
   }
 
+  /** The sheet takes the keyboard over from the cell once the text is handed on, unless another cell or somebody else has it by then. */
+  private closeCell(): void {
+    const input = this.cellInput;
+    const root = input?.getRootNode() as Document | ShadowRoot | undefined;
+    const focused = root?.activeElement === input;
+    this.publish({ cell: null });
+    if (input && root && focused) queueMicrotask(() => {
+      if (this.disposed || this.snapshot.cell) return;
+      const active = root.activeElement ?? input.ownerDocument.activeElement;
+      if (!active || active === input || active === input.ownerDocument.body) this.options.focus();
+    });
+  }
+
   private setDraft(draft: WorkerNativeDraft | null): void {
     this.draft = draft;
     if (!draft) this.cellSelection = null;
@@ -214,7 +227,7 @@ export class WorkerDraftController {
     else if (this.loading === loading) {
       this.loading = null;
       this.setDraft(null);
-      this.publish({ cell: null });
+      this.closeCell();
     }
     return { pendingInput: loading.input, restoreFocus: () => {
       if (!input || this.disposed || this.composing || this.draft || !this.options.editable()) return;
@@ -532,7 +545,7 @@ export class WorkerDraftController {
   seal = (): PeerlessWorkerInputSeal => {
     if (this.loading && (this.loading.operations.length || this.composing?.loading === this.loading)) return this.sealPrefill(this.loading);
     if (!this.composing) {
-      if (!this.draft && this.snapshot.cell) this.publish({ cell: null });
+      if (!this.draft && this.snapshot.cell) this.closeCell();
       return {};
     }
     const composition = this.composing;
@@ -634,7 +647,7 @@ export class WorkerDraftController {
       this.draft.revision === submitted.revision;
     if (matches) this.draft = null;
     if (value.source === 'cell') {
-      if (matches) this.publish({ cell: null });
+      if (matches) this.closeCell();
     } else if (matches || this.formulaTarget?.revision === submitted.revision) {
       this.formulaTarget = { ...submitted, modified: false };
       this.formulaThroughSeq = seq;

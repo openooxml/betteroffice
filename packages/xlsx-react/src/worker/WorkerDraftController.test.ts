@@ -592,6 +592,23 @@ describe('loading cell input', () => {
 });
 
 
+for (const again of [false, true]) {
+  test(again ? 'a cell opened again at once keeps the keyboard' : 'the sheet takes the keyboard of a cell that was sent on', async () => {
+    const { controller, focus } = setup();
+    const input = document.body.appendChild(document.createElement('input'));
+    controller.open('7');
+    controller.cellInput = input;
+    input.focus();
+    controller.submitted(controller.getSnapshot().cell!, 1);
+    expect(controller.getSnapshot().cell).toBeNull();
+    expect(focus).not.toHaveBeenCalled();
+    if (again) controller.open('8');
+    await Promise.resolve();
+    expect(focus).toHaveBeenCalledTimes(again ? 0 : 1);
+    input.remove();
+  });
+}
+
 test('keeps formula changes and commits in order while selection resolution is pending', () => {
   const tasks: (() => void)[] = [];
   let pending = true;
