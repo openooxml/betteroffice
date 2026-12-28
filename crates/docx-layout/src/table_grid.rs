@@ -883,11 +883,19 @@ fn wrapping_text(block: &LayoutBlock) -> bool {
 }
 
 pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
-    table
-        .layout_mode
-        .as_deref()
-        .or(table.table_layout.as_deref())
-        == Some("autofit")
+    let columns = count_table_columns(table);
+    let regular = table
+        .grid_widths
+        .as_ref()
+        .or(table.column_widths.as_ref())
+        .is_none_or(|widths| widths.len() == columns)
+        && table.rows.iter().all(|row| row.cells.len() == columns);
+    regular
+        && table
+            .layout_mode
+            .as_deref()
+            .or(table.table_layout.as_deref())
+            == Some("autofit")
         && nested_table_width(table).is_some()
         && table
             .rows
@@ -1006,13 +1014,12 @@ fn fit_nested_columns(
         return None;
     }
     let share = (target - reserved) / flexible;
-    Some(
-        minimums
-            .iter()
-            .zip(floors)
-            .map(|(width, floor)| floor + (width - floor) * share)
-            .collect(),
-    )
+    let widths: Vec<f64> = minimums
+        .iter()
+        .zip(floors)
+        .map(|(width, floor)| floor + (width - floor) * share)
+        .collect();
+    widths.iter().all(|width| *width > 0.0).then_some(widths)
 }
 
 fn autofit_column_widths(
