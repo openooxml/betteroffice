@@ -14,9 +14,9 @@ use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
     After, Chunk, ChunkKind, IndexedStory, adjacent_paragraph_change_revision_id,
     adjacent_revision_id, adopt_pilcrow, block_embed_at, capture_pilcrow, last_pilcrow,
-    paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed, position_chunks,
-    position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
-    snapshot_range, snapshot_range_through_embeds, utf16_len,
+    needs_mark_before, paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed,
+    position_chunks, position_chunks_indexed, range_chunks, range_chunks_observed_indexed,
+    remove_units, snapshot_range, snapshot_range_through_embeds, utf16_len,
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
@@ -614,10 +614,7 @@ fn plain_delete_span(
                 .filter(|_| {
                     block_embed_at(story, txn, end)
                         && (replacement_has_content || paragraph_content_before(story, txn, start))
-                        && snapshot_range(story, txn, end, end.saturating_add(1))
-                            .first()
-                            .and_then(|chunk| chunk.block_revisions(txn))
-                            .is_none_or(|revisions| revisions.iter().all(Option::is_none))
+                        && needs_mark_before(story, txn, end)
                 })
                 .cloned()
         });
