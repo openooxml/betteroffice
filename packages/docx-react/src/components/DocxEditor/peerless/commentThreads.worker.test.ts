@@ -7,6 +7,7 @@ import { residentWorkerFactory } from '@betteroffice/docx/yrs/__fixtures__/resid
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import type { Comment } from '@betteroffice/docx/types/content';
+import { getCommentText } from '@betteroffice/docx/utils/comments';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createInputAdmission } from './inputAdmission';
@@ -119,6 +120,53 @@ test('a thread in which somebody changes the last letter of a very long comment 
       expect(await thread.ids()).toEqual([0, 1, 2]);
     } finally { await thread.close(); }
   }
+}, 20_000);
+
+const otherPicture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const elsewise: Record<string, (body: string) => string> = {
+  picture: body => body.replace(/"src":"[^"]*"/, `"src":"${otherPicture}"`),
+  link: body => body.replaceAll('https://example.com/', 'https://example.org/'),
+  look: body => body.replace('"bold":true', '"italic":true'),
+};
+
+test.each(Object.entries(elsewise))('a comment whose %s somebody changes is not decided a second time', async (_part, change) => {
+  for (const kind of ['delete', 'resolve'] as const) for (const known of ['from the file', 'from the worker'] as const) {
+    let body = '', armed = false;
+    const thread = await openThread(engine => { if (armed) { armed = false; engine.updateComment('0', { body: JSON.parse(change(body)) }); } });
+    try {
+      if (known === 'from the worker') expect(await thread.controller.comment({ kind: 'resolve', id: 1 })).toMatchObject({ ok: true });
+      const before = (await thread.comments())[0]!, sent = thread.sent.length;
+      body = JSON.stringify(before.content);
+      expect(change(body)).not.toBe(body);
+      armed = true;
+      expect({ known, kind, ...await thread.controller.comment({ kind, id: 0 }) }).toMatchObject({ known, kind, ok: false, failure: { code: 'target-changed' } });
+      expect(thread.sent).toHaveLength(sent + 1);
+      const after = (await thread.comments())[0]!;
+      expect(await thread.ids()).toEqual([0, 1, 2]);
+      expect(getCommentText(after.content)).toBe(getCommentText(before.content));
+      expect(JSON.stringify(after.content)).not.toBe(body);
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
+test('a thread whose first comment gets another picture while its replies go keeps that comment', async () => {
+  let body = '';
+  const thread = await openThread((engine, command) => { if (command === 2) engine.updateComment('0', { body: JSON.parse(elsewise.picture!(body)) }); });
+  try {
+    body = JSON.stringify((await thread.comments())[0]!.content);
+    expect(elsewise.picture!(body)).not.toBe(body);
+    expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(await thread.ids()).toContain(0);
+  } finally { await thread.close(); }
+}, 20_000);
+
+test('a comment of which somebody changes only the date is deleted', async () => {
+  const thread = await openThread((engine, command) => { if (command === 1) engine.updateComment('0', { date: '2026-02-02T00:00:00Z' }); });
+  try {
+    expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
+    expect(await thread.ids()).toEqual([]);
+    expect(thread.sent.length).toBeGreaterThan(3);
+  } finally { await thread.close(); }
 }, 20_000);
 
 test('a thread that somebody resolves, dates or anchors anew while it is deleted goes whole', async () => {

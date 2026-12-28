@@ -709,6 +709,8 @@ export function createPeerlessShellController(initial: Options) {
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
   let hadLiveAnchor = new Set<number>();
+  /** The comments of the opened document as the worker writes them; the page may show them as the file does. */
+  let openedComments: Comment[] | undefined;
   const delisted = new Set<number>();
   const emptyComments: Comment[] = [];
   let displayed: { comments: Comment[]; filtered: Comment[] } | undefined;
@@ -720,7 +722,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const resetCommentCleanup = () => {
     cancelCommentCleanup();
-    hadLiveAnchor = new Set(); delisted.clear(); displayed = undefined;
+    hadLiveAnchor = new Set(); openedComments = undefined; delisted.clear(); displayed = undefined;
   };
   const transientCommentRead = (current: PeerlessEditSessionBinding, error: unknown) => {
     const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -732,8 +734,10 @@ export function createPeerlessShellController(initial: Options) {
     const known = hadLiveAnchor;
     const valid = () => current === binding && known === hadLiveAnchor &&
       sameIdentity(view.identity, current.viewStore.getSnapshot().identity);
-    void options.read({ kind: 'commentLiveness' }).then(({ value }) => {
-      if (valid()) for (const id of value.live) known.add(id);
+    void options.read({ kind: 'commentLiveness', includeComments: true }).then(({ value }) => {
+      if (!valid()) return;
+      for (const id of value.live) known.add(id);
+      openedComments = value.comments;
     }).catch((error: unknown) => {
       if (!valid()) return;
       if (transientCommentRead(current, error)) scheduleCommentCleanup(current.viewStore.getSnapshot());
@@ -919,8 +923,15 @@ export function createPeerlessShellController(initial: Options) {
   const unknownComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'unknown-comment' } };
   const replacedComment: DocxCommandResult = { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
   const changedComment: DocxCommandResult = { ok: false, failure: { code: 'target-changed', message: 'changed-comment' } };
-  /** Whether the thread of `root`, replies to replies too, holds nothing now that `shown` did not; what is gone from it may be missing. */
-  const threadShown = (shown: readonly Comment[], now: readonly Comment[], root: number) => {
+  const workerComments = async () => (await options.read({ kind: 'commentLiveness', includeComments: true })).value.comments ?? [];
+  /** All a comment holds but its state, its date and its anchor. */
+  const kept = (comment: Comment) =>
+    JSON.stringify({ ...comment, done: undefined, status: undefined, date: undefined, dateUtc: undefined, anchorRange: undefined });
+  /**
+   * Whether the thread of `root`, replies to replies too, holds nothing now that `shown` and `written` did not; what is gone from it may
+   * be missing. `written` is the same list as the worker writes it: a file writes pictures and links in another way.
+   */
+  const threadShown = (shown: readonly Comment[], written: readonly Comment[], now: readonly Comment[], root: number) => {
     const words = ({ id, author, content, blockContent }: Comment) => JSON.stringify([id, author, getCommentText(content), blockContent && getCommentText(blockContent)]);
     const seen = new Set(shown.map(words));
     const thread = new Set([root]);
@@ -928,7 +939,8 @@ export function createPeerlessShellController(initial: Options) {
       size = thread.size;
       for (const { id, parentId } of [...shown, ...now]) if (parentId != null && thread.has(parentId)) thread.add(id);
     }
-    return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)));
+    const held = new Set(written.filter(({ id }) => thread.has(id)).map(kept));
+    return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)) && held.has(kept(comment)));
   };
   /**
    * Changes comments in turn, the root of their thread last. Tried again, or behind the first of them, one changes only while the thread
@@ -937,6 +949,7 @@ export function createPeerlessShellController(initial: Options) {
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
     change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> => {
     const shown = options.hostComments ? null : engineComments();
+    let written = snapshot.view && commentsMatch(snapshot.view) ? commentList!.comments : openedComments;
     const root = commentIds.at(-1)!;
     return commentRound(refusedComment, async current => {
       let receipt: { comments: Comment[] } | undefined;
@@ -945,18 +958,22 @@ export function createPeerlessShellController(initial: Options) {
         let id: string | undefined;
         const step = await untilCurrent(async (again): Promise<Awaited<ReturnType<typeof commentTicket>>> => {
           let version = '';
+          if (shown && !written) {
+            written = await workerComments();
+            if (current !== binding) return { result: replacedComment, comment: undefined };
+          }
           if (id === undefined) {
             const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
-          if (shown && (again || index > 0)) {
+          if (shown && written && (again || index > 0)) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];
             if (!comments.some(comment => comment.id === commentId)) return { result: unknownComment, comment: undefined };
-            if (!threadShown(shown, comments, root)) return { result: changedComment, comment: undefined };
+            if (!threadShown(shown, written, comments, root)) return { result: changedComment, comment: undefined };
             version = now.version;
           }
           return commentTicket(current, intent(id, version));

@@ -23,7 +23,7 @@ export function useWorkerComments(options: {
   const presses = useRef({ running: new Map<string, Promise<boolean>>(), deleted: new Set<number>() });
   useLayoutEffect(() => {
     setDraft(null);
-    presses.current = { running: new Map(), deleted: new Set() };
+    return () => { presses.current = { running: new Map(), deleted: new Set() }; };
   }, [documentKey]);
   const beginAddComment = useCallback(async () => {
     try {
@@ -39,7 +39,7 @@ export function useWorkerComments(options: {
       const answer = action.kind === 'reply' || action.kind === 'changeReply' ? action.text : undefined;
       const pressed = presses.current;
       const { deleted } = pressed;
-      // The document may be another by the time the answer comes: what was pressed in the last one is not told over it.
+      // The document may be another or the editor gone by the time the answer comes: what was pressed in the last one is not told over the next.
       const tell = (result: DocxCommandResult) => { if (presses.current === pressed) notify(result, answer); };
       try {
         const result = await controller.comment(action);
