@@ -830,6 +830,8 @@ export interface YrsCellBorder {
  * Per-side border patch for {@link YrsSession.setCellBorders}. An omitted side
  * is left alone, `style: 'none'` authors an explicit no-border, and `null`
  * drops the authored side. `tl2br` and `tr2bl` are the diagonals of each cell.
+ * Taking every other side away leaves a diagonal where it is, so name both to
+ * clear a cell.
  *
  * @public
  */
