@@ -214,14 +214,14 @@ impl Workbook {
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, model, owner)
         {
-            let plan = ChartRefreshPlan::new(&bytes);
-            let refresh = plan.refresh_with_file(model, owner, || self.chart_file(chart));
-            return plan
+            let moved = ChartRefreshPlan::new(&bytes);
+            let refresh = moved.refresh_with_file(&plan, model, owner, || self.chart_file());
+            return moved
                 .chart_space(&refresh, &bytes, &model.styles.theme)
                 .map(Arc::new)
                 .ok_or_else(failed);
         }
-        let refresh = plan.refresh_with_file(model, owner, || self.chart_file(chart));
+        let refresh = plan.refresh_with_file(&plan, model, owner, || self.chart_file());
         plan.chart_space(&refresh, bytes, &model.styles.theme)
             .map(Arc::new)
             .ok_or_else(failed)

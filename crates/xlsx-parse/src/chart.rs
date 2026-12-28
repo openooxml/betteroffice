@@ -14,6 +14,7 @@ pub use edit::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use ooxml_drawingml::chart::{
     ChartSpace, ChartUserShape, ChartXml, parse_chart_space, parse_chart_user_shapes,
@@ -250,6 +251,8 @@ pub fn edited_chart_space(
 pub struct ChartRefreshPlan {
     source: Option<Part>,
     sites: Vec<RefSite>,
+    /// whether the part stored the points of its own file's cells, asked once.
+    came_in_current: OnceLock<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -279,10 +282,12 @@ impl ChartRefreshPlan {
             Some((source, sites)) => Self {
                 source: Some(source),
                 sites,
+                came_in_current: OnceLock::new(),
             },
             None => Self {
                 source: None,
                 sites: Vec::new(),
+                came_in_current: OnceLock::new(),
             },
         }
     }
@@ -298,14 +303,16 @@ impl ChartRefreshPlan {
     }
 
     pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
-        self.refresh_with_file(workbook, owner, || None)
+        self.refresh_with_file(self, workbook, owner, || None)
     }
 
-    /// The caches to draw in place of the stored ones. `file` is asked only for a chart with a
-    /// cache that cannot be rebuilt on its own, see [`Self::updated_with_gaps`].
+    /// The caches to draw in place of the stored ones. `opened` is the plan of the chart's part in
+    /// the file, and `file` is asked only for a chart with a cache that cannot be rebuilt on its
+    /// own, see [`Self::updated_with_gaps`].
     #[doc(hidden)]
     pub fn refresh_with_file<'a>(
         &self,
+        opened: &Self,
         workbook: &'a xlsx_model::Workbook,
         owner: &str,
         file: impl FnOnce() -> Option<ChartFile<'a>>,
@@ -344,7 +351,7 @@ impl ChartRefreshPlan {
         if gapped
             && !self.shows_stored_points(workbook, owner)
             && let Some(updated) =
-                file().and_then(|file| self.updated_with_gaps(workbook, owner, file))
+                file().and_then(|file| self.updated_with_gaps(opened, workbook, owner, file))
         {
             return ChartRefresh(updated);
         }
@@ -372,16 +379,17 @@ impl ChartRefreshPlan {
         cells <= crate::MAX_PROJECTED_CACHE_POINTS as u64
     }
 
-    /// Whether every cell gives the point the file stores for it, so nobody can have edited one.
-    /// Asked before the file, which a workbook may have to read again. A chart too large to
-    /// update needs no look at the file either.
+    /// Whether the cells give what the chart stores, number formats included, so that an update
+    /// would change nothing. Asked before the file, which a workbook may have to read again. A
+    /// chart too large to update needs no look at the file either.
     fn shows_stored_points(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
         let draws_cells = self.sites.iter().any(|site| site.display_cache.is_some());
-        !self.fits_projection() || !draws_cells && self.stores_points_of(workbook, owner)
+        !self.fits_projection() || !draws_cells && self.stores_points_of(workbook, owner, true)
     }
 
-    /// Whether the caches store the points of these cells, none missing and none left over.
-    fn stores_points_of(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
+    /// Whether the caches store the points of these cells, none missing and none left over, and
+    /// if `exact` also one for every cell with something in it, in the cell's own format.
+    fn stores_points_of(&self, workbook: &xlsx_model::Workbook, owner: &str, exact: bool) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
@@ -394,22 +402,24 @@ impl ChartRefreshPlan {
             let Ok(cells) = reference_inputs(&site.formula, workbook, owner, limit, shape) else {
                 return true;
             };
-            let Some(mut stored) = cache.stored_points(source.text()) else {
+            let Some(stored) = cache.stored_points(source.text()) else {
                 return false;
             };
             cells.iter().enumerate().all(|(index, (value, code))| {
-                let stored = stored.remove(&index);
-                cache.is_stored(value, code, stored.as_deref(), workbook.date_system)
-            }) && stored.is_empty()
+                let stored = stored.get(&index).map(String::as_str);
+                cache.is_stored(value, code, stored, workbook.date_system)
+                    && (!exact || cache.is_exact(value, code, stored))
+            }) && stored.keys().all(|index| *index < cells.len())
         })
     }
 
     /// Whether the chart stored the points of the file's own cells when it was opened. One that
     /// came in with others does not say where its values belong, so it is never updated.
     fn came_in_current(
+        &self,
         workbook: &xlsx_model::Workbook,
         owner: &str,
-        (package, origins, _, part): ChartFile<'_>,
+        (package, origins, _): ChartFile<'_>,
     ) -> bool {
         let sheets = &workbook.sheets;
         let index = sheets.iter().position(|sheet| sheet.name == owner);
@@ -418,8 +428,12 @@ impl ChartRefreshPlan {
         let Some(sheet) = origin.and_then(|origin| original.sheets.get(origin)) else {
             return false;
         };
-        let opened = Self::new(part);
-        opened.fits_projection() && opened.stores_points_of(original, &sheet.name)
+        let current =
+            || self.fits_projection() && self.stores_points_of(original, &sheet.name, false);
+        if self.owner_dependent() {
+            return current();
+        }
+        *self.came_in_current.get_or_init(current)
     }
 
     /// The caches of an edited chart with a gap between its points, for the screen and the save
@@ -429,6 +443,7 @@ impl ChartRefreshPlan {
     /// the points of its cells when it was opened.
     fn updated_with_gaps<'a>(
         &self,
+        opened: &Self,
         workbook: &'a xlsx_model::Workbook,
         owner: &str,
         file: ChartFile<'a>,
@@ -458,7 +473,8 @@ impl ChartRefreshPlan {
                     .any(|cell| *cell.value != CellValue::Empty && !gives_point(cell));
             if !cache.can_be_rebuilt()
                 || (emptied && cache.authored_points > 0)
-                || (changed && (worded || cells.iter().any(|cell| cell.uncalculated)))
+                || worded
+                || (changed && cells.iter().any(|cell| cell.uncalculated))
             {
                 return None;
             }
@@ -474,7 +490,7 @@ impl ChartRefreshPlan {
             bytes = costs.try_fold(bytes, usize::checked_sub)?;
             rebuilt.push((cache, cells, site.display_cache.is_some()));
         }
-        if !edited || !gapped || !Self::came_in_current(workbook, owner, file) {
+        if !edited || !gapped || !opened.came_in_current(workbook, owner, file) {
             return None;
         }
         let mut edits = rebuilt
@@ -510,6 +526,7 @@ impl ChartRefreshPlan {
     /// chart that stores no caches gets none.
     pub(crate) fn saved_with_gaps(
         &self,
+        opened: &Self,
         workbook: &xlsx_model::Workbook,
         owner: &str,
         file: ChartFile<'_>,
@@ -518,7 +535,7 @@ impl ChartRefreshPlan {
             return None;
         }
         let edits = self
-            .updated_with_gaps(workbook, owner, file)?
+            .updated_with_gaps(opened, workbook, owner, file)?
             .into_iter()
             .map(|(span, markup)| (span, Replacement::Markup(markup)))
             .collect::<Vec<_>>();
@@ -571,13 +588,11 @@ impl ChartRefreshPlan {
     }
 }
 
-/// The package a chart was read from, where each of its sheets, rows and columns is now, and the
-/// chart's part in it.
+/// The package a chart was read from, and where each of its sheets, rows and columns is now.
 pub(crate) type ChartFile<'a> = (
     &'a PreservedPackage,
     &'a [Option<usize>],
     &'a [Option<SheetAxes>],
-    &'a [u8],
 );
 
 /// A cell a chart reads, beside the same cell in the file.
@@ -604,7 +619,7 @@ fn chart_cells<'a>(
     formula: &str,
     workbook: &'a xlsx_model::Workbook,
     owner: &str,
-    (package, origins, axes, _): ChartFile<'a>,
+    (package, origins, axes): ChartFile<'a>,
 ) -> Result<Option<Vec<ChartCell<'a>>>, ParseError> {
     let original = &package.original_workbook;
     let read = |workbook: &'a xlsx_model::Workbook, sheet: &'a xlsx_model::Sheet, at| {
@@ -1240,6 +1255,8 @@ struct CacheSite {
     /// the points the file was authored with, so a rebuild that would empty a
     /// populated cache can be recognized and declined.
     authored_points: usize,
+    /// the stored points by their index, read on first use.
+    stored: OnceLock<Option<HashMap<usize, String>>>,
 }
 
 impl CacheSite {
@@ -1248,25 +1265,38 @@ impl CacheSite {
     }
 
     /// The stored points by their index, from the part's `text`.
-    fn stored_points(&self, text: &str) -> Option<std::collections::HashMap<usize, String>> {
-        let content = text.get(self.span.clone()?)?;
-        let name = format!("{}{}", self.prefix, self.local);
-        let namespace = match self.prefix.strip_suffix(':') {
-            Some(prefix) => format!("xmlns:{prefix}"),
-            None => "xmlns".to_owned(),
+    fn stored_points(&self, text: &str) -> Option<&HashMap<usize, String>> {
+        let read = || {
+            let content = text.get(self.span.clone()?)?;
+            let name = format!("{}{}", self.prefix, self.local);
+            let namespace = match self.prefix.strip_suffix(':') {
+                Some(prefix) => format!("xmlns:{prefix}"),
+                None => "xmlns".to_owned(),
+            };
+            let cache = format!(r#"<{name} {namespace}="{NS_CHART}">{content}</{name}>"#);
+            let cache = parse_tree(cache.as_bytes()).ok()?;
+            let points = cache
+                .child_elements()
+                .filter(|child| child.is(NS_CHART, "pt"));
+            points
+                .map(|point| {
+                    let index = point.attribute(None, "idx")?.parse().ok()?;
+                    let value = crate::read::unescape_name(&point.child("v")?.text_content());
+                    Some((index, value))
+                })
+                .collect()
         };
-        let cache = format!(r#"<{name} {namespace}="{NS_CHART}">{content}</{name}>"#);
-        let cache = parse_tree(cache.as_bytes()).ok()?;
-        let points = cache
-            .child_elements()
-            .filter(|child| child.is(NS_CHART, "pt"));
-        points
-            .map(|point| {
-                let index = point.attribute(None, "idx")?.parse().ok()?;
-                let value = crate::read::unescape_name(&point.child("v")?.text_content());
-                Some((index, value))
-            })
-            .collect()
+        self.stored.get_or_init(read).as_ref()
+    }
+
+    /// Whether a cell with something in it has a `stored` point, and a number its own format.
+    fn is_exact(&self, value: &CellValue, code: &str, stored: Option<&str>) -> bool {
+        let format = self.format_code.as_deref().unwrap_or("General");
+        match value {
+            CellValue::Empty => true,
+            CellValue::Number { .. } if self.numeric => format == code,
+            _ => stored.is_some(),
+        }
     }
 
     /// Whether `stored` is the point of a cell with this value, or neither has one.
@@ -1476,6 +1506,7 @@ fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
         unmodelled_content: false,
         point_formats: false,
         authored_points: 0,
+        stored: OnceLock::new(),
     })
 }
 
@@ -1507,6 +1538,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
             .child_elements()
             .filter(|child| child.is(NS_CHART, "pt"))
             .count(),
+        stored: OnceLock::new(),
     })
 }
 

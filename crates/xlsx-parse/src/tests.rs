@@ -9218,14 +9218,11 @@ fn package_of(workbook: &Workbook) -> crate::PreservedPackage {
     parse_workbook_with_package(&parts).unwrap().package
 }
 
-/// `package` with its one sheet where the file has it, and `part` as its chart.
-fn unmoved<'a>(
-    package: &'a crate::PreservedPackage,
-    part: &'a [u8],
-) -> crate::chart::ChartFile<'a> {
+/// `package` with its one sheet where the file has it.
+fn unmoved(package: &crate::PreservedPackage) -> crate::chart::ChartFile<'_> {
     static AXES: std::sync::LazyLock<[Option<crate::SheetAxes>; 1]> =
         std::sync::LazyLock::new(|| [Some(crate::SheetAxes::default())]);
-    (package, &[Some(0)], &*AXES, part)
+    (package, &[Some(0)], &*AXES)
 }
 
 /// The first series as drawn when the file held the cells of `before`.
@@ -9236,8 +9233,8 @@ fn edited_series(
 ) -> ooxml_drawingml::chart::ChartSeries {
     let package = package_of(before);
     let plan = crate::ChartRefreshPlan::new(part);
-    let file = || Some(unmoved(&package, part));
-    let refresh = plan.refresh_with_file(workbook, "Data", file);
+    let file = || Some(unmoved(&package));
+    let refresh = plan.refresh_with_file(&plan, workbook, "Data", file);
     let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
     space.unwrap().plot_groups[0].series[0].clone()
 }
@@ -9277,7 +9274,7 @@ fn an_interior_hole_of_the_file_keeps_the_stored_points() {
     let saved = |part: &[u8], workbook: &Workbook, before: &Workbook| {
         let package = package_of(before);
         let plan = crate::ChartRefreshPlan::new(part);
-        let part = plan.saved_with_gaps(workbook, "Data", unmoved(&package, part));
+        let part = plan.saved_with_gaps(&plan, workbook, "Data", unmoved(&package));
         part.map(|part| String::from_utf8(part).unwrap())
     };
     let fitting = String::from_utf8(chart.clone()).unwrap();

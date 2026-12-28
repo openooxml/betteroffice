@@ -1489,6 +1489,91 @@ fn a_word_among_number_labels_leaves_the_chart_as_stored() {
     assert_everywhere(&workbook, "[1=10 =20 3=40 | General]");
 }
 
+/// Nor does an error among them, which the file stores a label for, though nobody edited it.
+#[test]
+fn an_error_among_number_labels_leaves_the_chart_as_stored() {
+    let labels = three("numCache", ["1", "#N/A", "3"]);
+    let values = three("numCache", ["10", "20", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", labels);
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let series = series.replacen("strRef", "numRef", 2);
+    let values = [(0, "B5", "10"), (0, "B6", "20"), (0, "B7", "30")];
+    let labels = [(0, "A5", "1"), (0, "A6", "=NA()"), (0, "A7", "3")];
+    let cells = [values, labels].concat();
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    let stored = everywhere(&workbook);
+    assert!(stored[0].contains("#N/A=20"), "{}", stored[0]);
+    type_on(&mut workbook, 0, "B5", "11");
+    assert_everywhere(&workbook, &stored[0]);
+}
+
+/// A renamed sheet makes the chart store its cells anew, which hides that one was edited.
+#[test]
+fn a_format_given_before_a_rename_is_drawn_as_it_is_saved() {
+    let values = three("numCache", ["0.1", "0.2", "0.3"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", "0.2"), (0, "B7", "0.3")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    type_on(&mut workbook, 0, "B6", "");
+    for address in ["B5", "B6", "B7"] {
+        format_cell(&mut workbook, address, "0%");
+    }
+    let (sheet, name) = (SheetId(0), "Shares".to_owned());
+    apply(&mut workbook, Op::RenameSheet { sheet, name });
+    assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
+}
+
+/// A word typed into the blank gives no point, which hides that it was edited.
+#[test]
+fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
+    let values = three("numCache", ["0.1", "", "0.3"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", ""), (0, "B7", "0.3")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    type_on(&mut workbook, 0, "B6", "none yet");
+    for address in ["B5", "B7"] {
+        format_cell(&mut workbook, address, "0%");
+    }
+    assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
+}
+
+/// A chart that stores no points has none to compare, yet nobody edited it.
+#[test]
+fn an_unedited_chart_without_stored_points_leaves_the_package_deferred() {
+    let labels = ("Sheet1!$A$5:$A$7", String::new());
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", String::new()));
+    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+    let cells = [values, QUARTERS].concat();
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    workbook.defer_source_package_for_test().unwrap();
+    let drawn = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        pairs(&space.unwrap())
+    };
+    assert_eq!(drawn(&workbook), "[ | -]");
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+    type_in(&mut workbook, "B5", "11");
+    assert_eq!(drawn(&workbook), "[Q1=11 Q3=30 | -]");
+}
+
+/// Whether a chart came in with its own points is asked once, not with every key typed.
+#[test]
+fn an_edit_elsewhere_reads_no_part_of_an_updated_chart_again() {
+    let mut workbook = charted_workbook_with_chart(&labelled_chart());
+    type_in(&mut workbook, "B6", "");
+    let shown = [Some(10.0), None, Some(30.0)];
+    assert_shows(&workbook, &shown, "cleared");
+    xlsx_parse::reset_chart_counters();
+    type_in(&mut workbook, "D1", "1");
+    let sheet = &workbook.model.sheets[0];
+    let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+    assert!(space.unwrap().plot_groups[0].series[0].values[1].is_nan());
+    assert_eq!(xlsx_parse::chart_counters(), (0, 0));
+}
+
 /// The chart keeps its stored values where every value of a series is gone, and then as a whole.
 #[test]
 fn a_chart_with_a_series_cleared_throughout_stays_as_stored() {
@@ -1593,6 +1678,8 @@ fn a_large_series_with_a_blank_label_leaves_the_others_drawn() {
         bare(0, "Sheet1!$A$2:$A$3", "Sheet1!$B$2:$B$3"),
         bare(1, "Sheet1!$C$2:$C$212", "Sheet1!$D$2:$D$212"),
     ];
-    let [drawn, ..] = everywhere(&file_with_chart(&series, &cells, ("", "")));
-    assert_eq!(drawn, "[Spring=100 Summer=200 | -] [ | -]");
+    let mut workbook = file_with_chart(&series, &cells, ("", ""));
+    type_on(&mut workbook, 0, "B2", "101");
+    let [drawn, ..] = everywhere(&workbook);
+    assert_eq!(drawn, "[Spring=101 Summer=200 | -] [ | -]");
 }

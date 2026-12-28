@@ -8580,18 +8580,20 @@ impl Workbook {
             );
             (plan, Some(bytes))
         };
+        // a workbook nobody edited is saved as it was read, so its charts are drawn as stored
+        let file = || self.edited_since_open.then(|| self.chart_file())?;
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
         {
-            let plan = ChartRefreshPlan::new(&bytes);
-            let refresh = plan.refresh_with_file(&self.model, owner, || self.chart_file(chart));
-            let space = plan
+            let moved = ChartRefreshPlan::new(&bytes);
+            let refresh = moved.refresh_with_file(&plan, &self.model, owner, file);
+            let space = moved
                 .chart_space(&refresh, &bytes, theme)
                 .map(|space| Arc::new(self.with_user_shapes(chart, space)));
             cache.edited.insert(key, space.clone());
             return space.ok_or_else(failed);
         }
-        let refresh = plan.refresh_with_file(&self.model, owner, || self.chart_file(chart));
+        let refresh = plan.refresh_with_file(&plan, &self.model, owner, file);
         if let Some(hit) = cache.spaces.get_mut(&key)
             && refresh == hit.refresh
             && hit.theme == *theme
@@ -8624,22 +8626,17 @@ impl Workbook {
         Ok(space)
     }
 
-    /// The package `chart` was read from, where its sheets, rows and columns are now, and the
-    /// chart's part in it.
+    /// The package the charts were read from, and where its sheets, rows and columns are now.
     #[allow(clippy::type_complexity)]
     fn chart_file(
         &self,
-        chart: &SheetChart,
     ) -> Option<(
         &xlsx_parse::PreservedPackage,
         &[Option<usize>],
         &[Option<xlsx_parse::SheetAxes>],
-        &[u8],
     )> {
-        let part = self.chart_part(chart).ok()?;
         let package = self.source_package.as_ref()?.materialize().ok()?;
-        let preserved = &self.preserved;
-        Some((package, &preserved.origins, &preserved.axes, part))
+        Some((package, &self.preserved.origins, &self.preserved.axes))
     }
 
     /// `space` with the shapes of the chart's `c:userShapes` part.

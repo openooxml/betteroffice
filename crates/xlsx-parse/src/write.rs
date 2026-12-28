@@ -1066,8 +1066,8 @@ fn patch_chart_parts(
         } else {
             source.to_vec()
         };
-        let file = (package, origins, sheet_axes, source);
-        if let Some(bytes) = refreshed_chart_bytes(&rewritten, &claims, wb, file)
+        let file = (package, origins, sheet_axes);
+        if let Some(bytes) = refreshed_chart_bytes(&rewritten, source, &claims, wb, file)
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));
@@ -1143,11 +1143,14 @@ fn followed_drawings<'a>(
 
 fn refreshed_chart_bytes(
     source: &[u8],
+    opened: &[u8],
     claims: &[ChartClaim<'_>],
     wb: &Workbook,
     file: crate::chart::ChartFile<'_>,
 ) -> Option<Vec<u8>> {
     let plan = crate::chart::ChartRefreshPlan::new(source);
+    let opened = (source != opened).then(|| crate::chart::ChartRefreshPlan::new(opened));
+    let opened = opened.as_ref().unwrap_or(&plan);
     let edited = claims.iter().any(|claim| claim.chart.raw_xml.is_some());
     let mut refresh = plan
         .save_refresh(wb, &file.0.original_workbook)
@@ -1175,7 +1178,7 @@ fn refreshed_chart_bytes(
         }
         references.push(claim.original_refs.as_ref());
         let bytes = (!edited)
-            .then(|| plan.saved_with_gaps(wb, claim.sheet, file))
+            .then(|| plan.saved_with_gaps(opened, wb, claim.sheet, file))
             .flatten()
             .or_else(|| {
                 refresh.refresh_changed(
