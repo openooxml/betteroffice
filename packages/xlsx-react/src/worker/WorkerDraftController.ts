@@ -434,7 +434,7 @@ export class WorkerDraftController {
       const ticket = this.coordinator.submit(draft, { selection: this.options.selectionTarget(), after: draft.after });
       this.options.committed(ticket, draft);
     } else this.options.navigate();
-    if (move || (source === 'cell' && !(to && this.options.leaves?.(to)))) this.options.focus();
+    if (move || (source === 'cell' && !(to && to !== this.formulaInput && this.options.leaves?.(to)))) this.options.focus();
   }
 
   cancel = (): void => {

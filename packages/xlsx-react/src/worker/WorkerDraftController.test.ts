@@ -609,6 +609,16 @@ test('the sheet leaves the keyboard where a click put it, and takes it back from
   expect(focus).toHaveBeenCalledTimes(3);
 });
 
+test('the sheet takes the keyboard back from any formula bar', () => {
+  const { controller, edits, focus } = setup(undefined, { leaves: () => true });
+  controller.formulaInput = document.createElement('input');
+  controller.open('9');
+  controller.commit('cell', undefined, false, controller.formulaInput);
+  expect(edits.map(({ value }) => value)).toEqual(['9']);
+  expect(controller.getSnapshot()).toMatchObject({ cell: null, formula: null });
+  expect(focus).toHaveBeenCalledTimes(1);
+});
+
 describe('a composition that ends empty', () => {
   async function endEmpty(before: string, focused = true) {
     const bench = setup();
