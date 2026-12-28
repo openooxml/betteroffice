@@ -2,7 +2,7 @@
 //! equivalent ast.
 
 use crate::TableSpec;
-use crate::functions::Func;
+use crate::functions::{Func, omitted};
 use crate::lexer::is_unquoted_sheet;
 use crate::parser::{BinaryOp, Expr, UnaryOp};
 use xlsx_model::sheet_qualifier::sheet_token;
@@ -128,10 +128,20 @@ impl Expr {
                 format!("({})", inner.join(","))
             }
             Expr::FuncCall { name, args, .. } => {
-                let inner: Vec<String> = args.iter().map(|a| a.print(0)).collect();
+                let inner: Vec<String> = args.iter().map(argument).collect();
                 format!("{}({})", name, inner.join(","))
             }
         }
+    }
+}
+
+/// print one argument of a call. an omitted one stays a gap: written as `""` it
+/// would be text, which `OFFSET(a,,2)` answers with `#VALUE!`.
+fn argument(arg: &Expr) -> String {
+    if omitted(arg) {
+        String::new()
+    } else {
+        arg.print(0)
     }
 }
 
@@ -247,6 +257,25 @@ mod tests {
             "(A1,B1)+1",
         ] {
             assert_eq!(parse_formula(src).unwrap().to_formula(), src);
+        }
+    }
+
+    #[test]
+    fn prints_omitted_arguments_as_gaps() {
+        for src in [
+            "OFFSET(A1,,2)",
+            "OFFSET(A1,,,2,)",
+            "INDEX(A1:C9,,2)",
+            "IF(A1>0,B1,)",
+            "IF(A1,,)",
+            "TEXTJOIN(\"/\",,A1:C1)",
+            "_xlfn.XLOOKUP(A1,B1:B9,C1:C9,,-1)",
+            "SUM(INDEX(A1:C9,,2),(A1+B1))",
+            "IF(A1=\"\",\"\",)",
+        ] {
+            let ast = crate::parser::parse_formula_for_rewrite(src).unwrap();
+            assert_eq!(ast.to_formula(), src);
+            round_trips(src);
         }
     }
 

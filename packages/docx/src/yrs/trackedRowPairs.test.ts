@@ -9,7 +9,6 @@ const DEPTH = 2;
 type Row = { label: string; ins?: string; del?: string };
 const rules = {
   insert: { label: '', ins: 'Alice' },
-  suggestDeletion: (row: Row, author: string) => ({ ...row, del: author }),
   acceptIns: ({ label, del }: Row) => [{ label, del }],
   rejectIns: () => [],
   acceptDel: () => [],
@@ -25,7 +24,7 @@ const starts: Record<string, Row> = {
   same: { label: 'B', ins: 'Alice', del: 'Alice' },
 };
 const marked = (row: Row) => row.ins || row.del;
-type Op = Exclude<keyof typeof rules, 'suggestDeletion'> | 'deleteAlice' | 'deleteCarol' | 'undo' | 'redo' | 'reopen';
+type Op = keyof typeof rules | 'deleteAlice' | 'deleteCarol' | 'undo' | 'redo' | 'reopen';
 type Step = { op: Op; rows: Row[] };
 
 function* sequences(rows: Row[], path: Step[] = [], undo: Row[][] = [], redo: Row[][] = []): Generator<Step[]> {
@@ -36,8 +35,12 @@ function* sequences(rows: Row[], path: Step[] = [], undo: Row[][] = [], redo: Ro
   const middle = rows.slice(1, -1)[0];
   if (middle) {
     const replace = (op: Op, ...next: Row[]) => edits.push({ op, rows: [rows[0]!, ...next, ...rows.slice(2)] });
-    replace('deleteAlice', rules.suggestDeletion(middle, 'Alice'));
-    replace('deleteCarol', rules.suggestDeletion(middle, 'Carol'));
+    for (const del of ['Alice', 'Carol'] as const) {
+      const op = `delete${del}` as const;
+      if (!middle.del) replace(op, { ...middle, del });
+      // An earlier suggestion stays, so this step changes nothing and undo skips it.
+      else yield* sequences(rows, [...path, { op, rows }], undo, redo);
+    }
     if (middle.ins) for (const op of ['acceptIns', 'rejectIns'] as const) replace(op, ...rules[op](middle));
     if (middle.del) for (const op of ['acceptDel', 'rejectDel'] as const) replace(op, ...rules[op](middle));
   }

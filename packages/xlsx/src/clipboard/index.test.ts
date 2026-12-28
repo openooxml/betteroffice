@@ -78,6 +78,16 @@ describe('fromTsv', () => {
     expect(fromTsv('"say ""hi"""')).toEqual([['say "hi"']]);
   });
 
+  it('keeps quotes that do not start a field', () => {
+    const formula = '=IF(F1>0,"a,b","c")';
+    expect(fromTsv(formula)).toEqual([[formula]]);
+    expect(fromTsv(`${formula}\t="x"&"y"\r\n="z"`)).toEqual([[formula, '="x"&"y"'], ['="z"']]);
+    expect(fromTsv('5" nail\t10\n6" nail\t20')).toEqual([['5" nail', '10'], ['6" nail', '20']]);
+    expect(fromTsv('one,"two,three",four')).toEqual([['one,"two,three",four']]);
+    expect(fromTsv('a\t"b\tc\r\n""d"""\te"')).toEqual([['a', 'b\tc\r\n"d"', 'e"']]);
+    expect(fromTsv('\t""\t"x"')).toEqual([['', '', 'x']]);
+  });
+
   it('keeps empty trailing fields', () => {
     expect(fromTsv('a\t')).toEqual([['a', '']]);
   });
@@ -101,6 +111,17 @@ describe('round-trip', () => {
   it('round-trips a real formula back to its = text', () => {
     const cells: CellInput[][] = [[{ input: '=A1*2', isFormula: true }]];
     expect(fromTsv(toTsv(cells))).toEqual([['=A1*2']]);
+  });
+
+  it('round-trips quotes, tabs and line breaks anywhere in a cell', () => {
+    const inputs = ['=IF(F1>0,"a,b","c")', '5" nail', '"quoted"', '"', '""', 'tab\t"x"', 'line\r\n"y"', ''];
+    for (const left of inputs) {
+      for (const right of inputs) {
+        const cells = [[left, right, 'end'], [right, left, 'end']];
+        const grid = cells.map((row) => row.map((input) => ({ input, isFormula: input[0] === '=' })));
+        expect(fromTsv(toTsv(grid))).toEqual(cells);
+      }
+    }
   });
 
   it('round-trips defanged text with its guard quote intact', () => {
