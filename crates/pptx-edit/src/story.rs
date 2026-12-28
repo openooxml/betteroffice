@@ -1218,11 +1218,9 @@ impl DeckSession {
                     (first <= index && index <= last).then(|| Any::String(key.into()))
                 })
                 .collect();
-            let record = markers.last().unwrap().1.insert(
-                &mut txn,
-                self.next_id("join"),
-                MapPrelim::default(),
-            );
+            let marker = &markers.last().unwrap().1;
+            let join_id = self.next_free_id("join", marker, &txn);
+            let record = marker.insert(&mut txn, join_id, MapPrelim::default());
             for (key, value) in values {
                 record.insert(&mut txn, key, value);
             }

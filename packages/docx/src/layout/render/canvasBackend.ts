@@ -531,7 +531,7 @@ function drawGlyphRun(
           ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
           if (italicShear) ctx.transform(1, 0, italicShear, 1, 0, 0);
           ctx.scale(scale, -scale);
-          const modernOutline = effects?.textOutline;
+          const modernOutline = effects?.textOutline?.noFill ? undefined : effects?.textOutline;
           if (run.textOutline || modernOutline) {
             ctx.strokeStyle = modernOutline?.color ?? run.color;
             const strokeWidth = modernOutline?.width ?? Math.max(0.5, run.size / 16);
