@@ -1527,7 +1527,9 @@ impl InlineInsertion {
         INLINE_RESEEDS.set(INLINE_RESEEDS.get() + 1);
         let seed = EditingDoc::new(0);
         let bytes = index.bytes();
-        crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits).ok()?;
+        index
+            .as_opened(|| crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits))
+            .ok()?;
         let baseline = seed.yrs_doc().transact();
         let story = crate::story_text(&baseline, BODY_STORY)?;
         let mut expected = story.diff(&baseline, YChange::identity).into_iter();
@@ -1570,12 +1572,14 @@ impl InlineInsertion {
             let bytes = ooxml_opc::rezip_parts_preserving(&parts, &source).ok()?;
             #[cfg(test)]
             INLINE_REOPENS.set(INLINE_REOPENS.get() + 1);
-            let (mut reopened, saved_parts) =
-                crate::seed::parse_docx_package_with_digest_and_limits(
-                    &bytes,
-                    index.package_digest().to_owned(),
-                    &index.parse_limits,
-                )
+            let (mut reopened, saved_parts) = index
+                .as_opened(|| {
+                    crate::seed::parse_docx_package_with_digest_and_limits(
+                        &bytes,
+                        index.package_digest().to_owned(),
+                        &index.parse_limits,
+                    )
+                })
                 .ok()?;
             normalize_inline_runs(&mut reopened.document.package, ordinal, kind)?;
             if reopened.document.package == projected && saved_parts == parts {
@@ -2255,9 +2259,15 @@ impl EditingDoc {
             source_ordinals: true,
             ..Default::default()
         };
-        let (parsed, reopened) =
-            docx_parse::parse_docx_s9_wire_parts_with_limits(&saved, options, &source.parse_limits)
-                .ok()?;
+        let (parsed, reopened) = source
+            .as_opened(|| {
+                docx_parse::parse_docx_s9_wire_parts_with_limits(
+                    &saved,
+                    options,
+                    &source.parse_limits,
+                )
+            })
+            .ok()?;
         let paragraph = source_paragraph(&parsed.document.package.document.content, ordinal)?;
         let offsets = paragraph.content.iter().filter_map(|item| match item {
             ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) => {
@@ -2277,7 +2287,11 @@ impl EditingDoc {
             return None;
         }
         let fresh = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits)
+            })
+            .ok()?;
         self.verify_bookmark_segments(&fresh, key, allocated, new, &renumbered)?;
         Some(SessionSave {
             bytes: saved,
@@ -2366,7 +2380,14 @@ impl EditingDoc {
         let length = utf16_len(&text);
         let at = self.bookmark_insert_offset(key, width, length)?;
         let seeded = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(
+                    &seeded,
+                    &source.bytes(),
+                    &source.parse_limits,
+                )
+            })
             .ok()?;
         let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         if text.is_empty() {

@@ -28229,6 +28229,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     fn resident_stateful_preview_matches_cold_full(kind: &str) {
+        docx_parse::xml::read_fields_in_changes(true);
         use super::lowering_fixture::{Package, para, run};
 
         for instruction in ["REF mark", "PAGEREF mark"] {

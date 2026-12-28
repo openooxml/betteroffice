@@ -1562,6 +1562,7 @@ fn move_range_starts_round_trip_author_and_date() -> Result<(), Box<dyn Error>> 
 
 #[test]
 fn tracked_opener_keeps_its_text_when_rewritten() -> Result<(), Box<dyn Error>> {
+    docx_parse::xml::read_fields_in_changes(true);
     let empty = r#"<w:ins w:id="17" w:author="Reviewer" w:date="2000-01-01T00:00:00Z">"#;
     let revision = format!(
         "{empty}{}{}</w:ins>",

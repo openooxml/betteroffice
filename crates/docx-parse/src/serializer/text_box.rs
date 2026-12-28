@@ -144,18 +144,25 @@ fn same_text(
         };
         model.push_str(&xml);
     }
+    // The model may have been read either way.
+    [false, true].into_iter().any(|fields| {
+        crate::xml::with_fields_in_changes(fields, || source_text(container, context))
+            .is_some_and(|source| source == model)
+    })
+}
+
+/// The XML the source paragraphs of one text box are written as.
+fn source_text(container: &XmlElement, context: &SerializerContext) -> Option<String> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    let Ok(mut ids) = crate::paragraph::HexIdAllocator::from_sha256(&"0".repeat(64)) else {
-        return false;
-    };
+    let mut ids = crate::paragraph::HexIdAllocator::from_sha256(&"0".repeat(64)).ok()?;
     let mut scratch = context.clone();
     let mut source = String::new();
     for child in container.child_elements() {
         if child.local_name() != "p" {
-            return false;
+            return None;
         }
-        let Ok(paragraph) = crate::paragraph::parse_paragraph(
+        let paragraph = crate::paragraph::parse_paragraph(
             child,
             None,
             None,
@@ -168,18 +175,12 @@ fn same_text(
             None,
             false,
             0,
-        ) else {
-            return false;
-        };
-        let Ok(xml) = serialize_block_content(
-            &BlockContent::Paragraph(std::sync::Arc::new(paragraph)),
-            &mut scratch,
-        ) else {
-            return false;
-        };
-        source.push_str(&xml);
+        )
+        .ok()?;
+        let block = BlockContent::Paragraph(std::sync::Arc::new(paragraph));
+        source.push_str(&serialize_block_content(&block, &mut scratch).ok()?);
     }
-    model == source
+    Some(source)
 }
 
 pub(super) fn replay(

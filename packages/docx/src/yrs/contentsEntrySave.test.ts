@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 import { yrsBodyToDocumentWithRevisionIds } from './yrsToDocument';
 import { TIMEOUT, closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 import { storyPlainText } from './storyPlainText';
 
 afterEach(closeCommandEngines);
+afterEach(() => readFieldsInChanges?.(false));
+const alone = readFieldsInChanges ? test : test.skip;
 
 const run = (text: string, bold = false) => `<w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t>${text}</w:t></w:r>`;
 const character = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
@@ -219,7 +222,8 @@ test.each([['', ''], ['', 'X'], [' ', ''], ['Z', 'X']] as const)('two page refer
   expect(plain(await savedXml(bytes, engine.encodeState()))).toEqual(plain(body('2', '3', typed + between && run(typed + between))));
 }, TIMEOUT);
 
-test.each([['with', complex('First', '1')], ['without', '']])('typing into the first line of a contents inside a tracked insertion, %s a page reference, keeps the contents', async (_name, field) => {
+alone.each([['with', complex('First', '1')], ['without', '']])('typing into the first line of a contents inside a tracked insertion, %s a page reference, keeps the contents', async (_name, field) => {
+  readFieldsInChanges!(true);
   const code = open('TOC \\h').replace('</w:instrText></w:r>', '</w:instrText></w:r><w:r><w:noBreakHyphen/><w:instrText xml:space="preserve">3 </w:instrText></w:r>');
   const body = (text: string, front = '') =>
     `<w:p>${front}<w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${code}${run(text)}${field}</w:ins></w:p>` +
@@ -234,7 +238,8 @@ test.each([['with', complex('First', '1')], ['without', '']])('typing into the f
   }
 }, TIMEOUT);
 
-test('a contents inside a tracked insertion does not come back, and its page reference stays whole, once the change is resolved', async () => {
+alone('a contents inside a tracked insertion does not come back, and its page reference stays whole, once the change is resolved', async () => {
+  readFieldsInChanges!(true);
   const bytes = makeDocx(`<w:p><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${open('TOC \\h')}${run('First')}${complex('First', '1')}</w:ins></w:p>` +
     `<w:p>${run('Last')}${character('end')}</w:p><w:p>${run('After')}</w:p>`);
   for (const [step, words, ends] of [['acceptChange', 'First1', 1], ['rejectChange', '', 0]] as const) {

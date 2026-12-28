@@ -101,6 +101,7 @@ const PANIC_HOOK: Internal = { reason: 'panic-hook installer; runs once when the
 
 const DOCX_WASM_ONLY = {
   'EditSession.prototype.section_save_plan_json': { reason: 'test-only section save plan parity export', runtimeOnly: true },
+  read_fields_in_changes: { reason: 'the editor worker, which runs on the wasm engine, sets it for documents opened alone', runtimeOnly: true },
 } as const satisfies Record<string, Extra>;
 
 /** Formats whose wasm glue and native binding export install_panic_hook. */

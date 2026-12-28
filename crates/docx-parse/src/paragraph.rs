@@ -606,7 +606,10 @@ fn parse_paragraph_contents(
         {
             normalized = normalize_deletion_element(child);
             &normalized
-        } else if tracked_context == TrackedContext::Deletion && child.local_name() == "hyperlink" {
+        } else if tracked_context == TrackedContext::Deletion
+            && child.local_name() == "hyperlink"
+            && (budget.reads_fields_in_changes() || !holds_field(child))
+        {
             let mut link = child.clone();
             normalize_deleted_link(&mut link);
             normalized = link;
@@ -792,7 +795,8 @@ fn parse_paragraph_contents(
                             ) => Some(node),
                             ParagraphContent::Inline(
                                 node @ (InlineNode::SimpleField(_) | InlineNode::ComplexField(_)),
-                            ) => fields.is_empty().then_some(node),
+                            ) => (budget.reads_fields_in_changes() && fields.is_empty())
+                                .then_some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));
                                 node.has_tracked_control(false, true).then_some(node)
@@ -871,7 +875,7 @@ fn parse_paragraph_contents(
         let completed = field.finish();
         if let Some(parent) = fields.last_mut() {
             parent.absorb_nested(completed);
-        } else if in_control || !is_revision(element) {
+        } else if in_control || !is_revision(element) || !budget.reads_fields_in_changes() {
             output.push(ParagraphContent::Inline(InlineNode::ComplexField(
                 Box::new(completed),
             )));
@@ -1194,6 +1198,16 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+fn holds_field(element: &XmlElement) -> bool {
+    matches!(
+        element.local_name(),
+        "fldSimple" | "fldChar" | "instrText" | "delInstrText"
+    ) || element
+        .children
+        .iter()
+        .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
 }
 
 fn is_revision(element: &XmlElement) -> bool {

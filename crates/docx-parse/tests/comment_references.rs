@@ -151,6 +151,7 @@ fn a_new_comment_saves_one_reference_and_both_range_markers() {
 
 #[test]
 fn an_existing_comment_reference_is_preserved_without_a_duplicate() {
+    docx_parse::xml::read_fields_in_changes(true);
     let reference = json!({
         "type": "run", "formatting": { "styleId": "CommentReference", "bold": true },
         "content": [{ "type": "commentReference", "id": 7 }]

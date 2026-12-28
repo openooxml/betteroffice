@@ -520,6 +520,9 @@ pub(crate) struct SourceIndex {
     bytes: PackageBytes,
     #[serde(skip)]
     pub(crate) parse_limits: docx_parse::ParseLimits,
+    /// How the document was opened; see [`docx_parse::xml::read_fields_in_changes`].
+    #[serde(skip)]
+    fields_in_changes: bool,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -924,6 +927,7 @@ impl SourceIndex {
             package_sha256,
             bytes,
             parse_limits: docx_parse::ParseLimits::default(),
+            fields_in_changes: docx_parse::xml::reads_fields_in_changes(),
             occupied,
             parts,
             roots,
@@ -1094,12 +1098,19 @@ impl SourceIndex {
             .get_or_init(|| crate::seed::package_digest(&self.bytes) == self.package_sha256)
     }
 
+    /// Runs `read` so that it reads a package as this one was read when it was opened.
+    pub(crate) fn as_opened<R>(&self, read: impl FnOnce() -> R) -> R {
+        docx_parse::xml::with_fields_in_changes(self.fields_in_changes, read)
+    }
+
     fn reseeded(&self, selective: bool) -> SeedStates {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
-        {
+        let seeded = self.as_opened(|| {
+            crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits)
+        });
+        if seeded.is_err() {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();

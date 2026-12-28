@@ -156,6 +156,7 @@ fn tracked_control_children_preserve_fields_and_math() {
 
 #[test]
 fn deleted_links_and_simple_fields_write_deleted_text() {
+    docx_parse::xml::read_fields_in_changes(true);
     let content = format!(
         "{}{}{}",
         run("Deleted", true),
@@ -280,6 +281,7 @@ fn a_moved_away_field_in_a_control_keeps_its_instruction_tag() {
 
 #[test]
 fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
+    docx_parse::xml::read_fields_in_changes(true);
     let complex = format!(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
         run("41", true)
@@ -341,6 +343,7 @@ fn a_text_box_in_a_deleted_link_keeps_its_live_text() {
 
 #[test]
 fn a_field_in_a_revision_round_trips() {
+    docx_parse::xml::read_fields_in_changes(true);
     for (tag, kind) in REVISIONS {
         let deleted = tag == "del";
         let code = if deleted { "delInstrText" } else { "instrText" };
@@ -372,6 +375,7 @@ fn a_field_in_a_revision_round_trips() {
 
 #[test]
 fn a_field_that_ends_outside_its_revision_keeps_only_its_text() {
+    docx_parse::xml::read_fields_in_changes(true);
     let open = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
     let close = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
     let model = parse(&package(&format!(
@@ -385,6 +389,7 @@ fn a_field_that_ends_outside_its_revision_keeps_only_its_text() {
 
 #[test]
 fn a_field_in_a_revision_is_kept_when_it_ends_there_and_else_only_its_text() {
+    docx_parse::xml::read_fields_in_changes(true);
     let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
     let open = |code: &str, result: &str| {
         format!(
@@ -432,4 +437,31 @@ fn a_field_in_a_revision_is_kept_when_it_ends_there_and_else_only_its_text() {
         ]),
         [vec!["1"], vec!["DATE"]]
     );
+}
+
+#[test]
+fn a_deleted_link_holding_a_field_is_read_as_before() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>"#,
+        run("Linked", true),
+        run("1", true)
+    );
+    let model = parse(&package(&tracked("del", &link))).to_string();
+    assert!(!model.contains("SEQ"), "{model}");
+    assert!(!model.contains("Linked"), "{model}");
+}
+
+#[test]
+fn a_field_in_a_revision_is_left_out_unless_the_document_is_opened_alone() {
+    for (tag, _) in REVISIONS {
+        let field = format!(
+            r#"<w:fldSimple w:instr="PAGE">{}</w:fldSimple>"#,
+            run("7", tag == "del")
+        );
+        let original = package(&tracked(tag, &field));
+        let read = |enabled| docx_parse::xml::with_fields_in_changes(enabled, || parse(&original));
+        assert!(!read(false).to_string().contains("PAGE"));
+        assert!(read(true).to_string().contains("PAGE"));
+        assert!(!parse(&original).to_string().contains("PAGE"));
+    }
 }

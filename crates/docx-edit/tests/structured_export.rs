@@ -487,6 +487,7 @@ fn atoms_tabs_and_surrogates_follow_the_offset_contract() {
 
 #[test]
 fn a_break_in_the_text_of_a_tracked_field_hides_no_other_break() {
+    docx_parse::xml::read_fields_in_changes(true);
     let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
     let field = format!(
         r#"<w:ins w:id="41" w:author="Grace"><w:fldSimple w:instr="REF a">{}<w:r><w:br w:type="column"/></w:r>{}</w:fldSimple></w:ins>"#,

@@ -291,11 +291,17 @@ impl EditSessionCore {
                 .borrow()
                 .clone()
                 .unwrap_or_else(|| crate::seed::package_digest(source));
-            let (envelope, _) = crate::seed::parse_docx_package_with_digest_and_limits(
-                source,
-                digest,
-                &self.parse_limits.borrow(),
-            )?;
+            let read = || {
+                crate::seed::parse_docx_package_with_digest_and_limits(
+                    source,
+                    digest,
+                    &self.parse_limits.borrow(),
+                )
+            };
+            let (envelope, _) = match self.engine.doc().source_index() {
+                Some(index) => index.as_opened(read),
+                None => read(),
+            }?;
             let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
             Ok(Some(json))
         })

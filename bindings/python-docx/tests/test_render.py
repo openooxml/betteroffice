@@ -301,23 +301,6 @@ def test_read_pages_warns_once_about_missing_fonts(font_bytes: bytes) -> None:
         document.read_pages()
 
 
-def test_read_pages_reads_a_field_inside_a_tracked_insertion() -> None:
-    def character(kind: str) -> str:
-        return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
-
-    field = (
-        f'{character("begin")}<w:r><w:instrText xml:space="preserve"> REF a </w:instrText></w:r>'
-        f'{character("separate")}<w:r><w:t>Chapter</w:t></w:r>{character("end")}'
-    )
-    document = (
-        f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t xml:space="preserve">See </w:t></w:r>'
-        f'<w:ins w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z">{field}</w:ins></w:p>'
-        "<w:sectPr/></w:body></w:document>"
-    )
-    (page,) = Document.open(_package({**PARTS, "word/document.xml": document})).read_pages()
-    assert page.text == "See Chapter"
-
-
 def test_read_pages_reads_chart_values_as_numbers(minimal_bytes: bytes) -> None:
     def cache(tag: str, points: "list[str | None]", code: str = "") -> str:
         kind = "num" if code else "str"

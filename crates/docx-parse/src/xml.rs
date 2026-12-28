@@ -1,5 +1,6 @@
 //! Bounded, resolver-free OOXML event/tree core.
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
@@ -80,10 +81,46 @@ impl Default for ParseLimits {
     }
 }
 
+thread_local! {
+    static FIELDS_IN_CHANGES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets whether packages this thread reads from now on keep the links and fields inside their
+/// tracked changes, and returns what was set before.
+///
+/// Off, they are left out, as earlier versions leave them out: a shared document can be open in
+/// both, and the one that saves takes what it does not find there for deleted. Only a document
+/// that nobody else can hold may turn it on, for its opening and for every later reading of its
+/// source.
+#[doc(hidden)]
+pub fn read_fields_in_changes(enabled: bool) -> bool {
+    FIELDS_IN_CHANGES.replace(enabled)
+}
+
+/// What [`read_fields_in_changes`] set.
+#[doc(hidden)]
+pub fn reads_fields_in_changes() -> bool {
+    FIELDS_IN_CHANGES.get()
+}
+
+/// Runs `read` under [`read_fields_in_changes`] and sets it back after.
+#[doc(hidden)]
+pub fn with_fields_in_changes<R>(enabled: bool, read: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            read_fields_in_changes(self.0);
+        }
+    }
+    let _restore = Restore(read_fields_in_changes(enabled));
+    read()
+}
+
 /// One package-wide budget shared across every XML part.
 #[derive(Clone, Debug)]
 pub struct ParseBudget<'a> {
     limits: &'a ParseLimits,
+    fields_in_changes: bool,
     xml_bytes: usize,
     xml_events: usize,
     xml_text_bytes: usize,
@@ -113,6 +150,7 @@ impl<'a> ParseBudget<'a> {
     pub fn new(limits: &'a ParseLimits) -> Self {
         Self {
             limits,
+            fields_in_changes: reads_fields_in_changes(),
             xml_bytes: 0,
             xml_events: 0,
             xml_text_bytes: 0,
@@ -185,6 +223,11 @@ impl<'a> ParseBudget<'a> {
     /// [`XmlElement::paragraph_ordinal`].
     pub fn record_source_ordinals(&mut self) {
         self.source_ordinals = true;
+    }
+
+    /// Whether the fields inside tracked changes are read; see [`read_fields_in_changes`].
+    pub(crate) fn reads_fields_in_changes(&self) -> bool {
+        self.fields_in_changes
     }
 
     pub(crate) fn records_source_ordinals(&self) -> bool {

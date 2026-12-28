@@ -54,6 +54,7 @@ import { projectResidentComments, type ResidentCommentRecoveryState, type Reside
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
+import * as editEngine from '../wasm/engineEdit';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
@@ -355,6 +356,21 @@ function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragr
     ? placeOf({ ...paragraph, offset: 0 }) : Number.MAX_SAFE_INTEGER }))
     .filter((entry): entry is typeof entry & { place: number } => entry.place !== null)
     .sort((left, right) => left.place - right.place).map(({ paragraph }) => paragraph);
+}
+
+/**
+ * Runs `open` with the engine keeping the links and fields inside tracked changes. A shared document leaves them out:
+ * it can be open in an earlier version too, which does not read them, and the version that saves takes what the other
+ * did not read for deleted.
+ */
+function readingFieldsInChanges<T>(enabled: boolean, open: () => T): T {
+  const { read_fields_in_changes: read } = editEngine as { read_fields_in_changes?: (enabled: boolean) => void };
+  read?.(enabled);
+  try {
+    return open();
+  } finally {
+    read?.(false);
+  }
 }
 
 function residentEngineSession(clientId: number): ResidentEngineSession {
@@ -1111,7 +1127,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     openSourceDocx: (bytes, options) => {
       session.set_media_tokens(options.mediaTokens === true);
       const state = options.state ?? options.initialUpdate;
-      const json = resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const shared = options.initialUpdate !== undefined || ('collaboration' in options && options.collaboration !== undefined);
+      const json = readingFieldsInChanges(!shared, () =>
+        resident.openDocx(bytes, options.digest, options.generation, state === undefined));
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);

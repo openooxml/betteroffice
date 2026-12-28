@@ -898,6 +898,7 @@ fn accepts_and_rejects_source_revisions() {
 
 #[test]
 fn a_field_in_a_source_insertion_is_kept_or_refused() {
+    docx_parse::xml::read_fields_in_changes(true);
     let field = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>7</w:t></w:r></w:fldSimple>"#;
     let tracked = TRACKED.replace("<w:r><w:t>added</w:t></w:r>", field);
     assert_ne!(tracked, TRACKED);

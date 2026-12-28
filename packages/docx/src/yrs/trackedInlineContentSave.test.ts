@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx';
@@ -6,6 +6,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -302,7 +303,9 @@ describe('a line break and a comment reference inside a tracked change', () => {
   });
 });
 
-describe('a field inside a tracked change', () => {
+(readFieldsInChanges ? describe : describe.skip)('a field inside a tracked change', () => {
+  beforeEach(() => readFieldsInChanges!(true));
+  afterEach(() => readFieldsInChanges!(false));
   const char = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
   const complex = (deleted: boolean, result = '7') => {
     const code = deleted ? 'delInstrText' : 'instrText';
@@ -605,7 +608,8 @@ describe('a field inside a tracked change', () => {
     }
   });
 
-  it('both seeders read the same field', async () => {
+  it('both seeders leave the field out of a document that may be shared', async () => {
+    readFieldsInChanges!(false);
     for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
       const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));
       const engine = await createYrsSession({ clientId: (clientId += 1) });
@@ -614,7 +618,7 @@ describe('a field inside a tracked change', () => {
       engine.seedFromDocx(bytes);
       documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
       const read = (session: YrsSession) => session.storySegments('body').filter(segment => segment.kind === 'embed');
-      expect(read(engine)).toHaveLength(1);
+      expect(read(engine)).toHaveLength(0);
       expect(read(projected)).toEqual(read(engine));
     }
   });
