@@ -1,9 +1,11 @@
-import { afterEach, beforeAll, expect, test } from 'bun:test';
+import { afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { parseDocx } from '../docx';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import * as editEngine from '../wasm/engineEdit';
 import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
@@ -152,25 +154,52 @@ const comment = (id: number, content: string) => `<w:comment w:id="${id}" w:auth
 const LINKED = `<w:hyperlink w:anchor="a" w:tgtFrame="_blank">${run('one ')}<w:ins w:id="8" w:author="Ada" w:date="2026-01-01T00:00:00Z">${run('two ')}</w:ins>${run('three')}</w:hyperlink>`;
 const line = (id: number, content: string) => `<w:p w14:paraId="1A00000${id}" w:rsidR="00AA11BB">${content}</w:p>`;
 const NESTED = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${line(3, `<w:bookmarkStart w:id="9" w:name="inside"/>${run('Cell')}<w:bookmarkEnd w:id="9"/>`)}</w:tc></w:tr></w:tbl>${line(4, '')}`;
-for (const shared of [false, true]) for (const [name, content] of [['a field', line(1, `${run('See ')}${FIELD}`)], ['a link', line(1, LINKED)], ['a field and a table with a bookmark', `${line(1, FIELD)}${NESTED}`]] as const)
-  (shared ? test : alone)(`a comment with ${name} in a tracked insertion stays as it is when another comment is added, ${shared ? 'shared' : 'alone'}`, async () => {
+const COMMENTED = [
+  ['a field', line(1, `${run('See ')}${FIELD}`)], ['a link', line(1, LINKED)], ['a field and a table with a bookmark', `${line(1, FIELD)}${NESTED}`],
+] as const;
+const anchor = (id: number, text: string) => `<w:commentRangeStart w:id="${id}"/>${run(text)}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
+
+/** A document with `comments`, whose paragraphs carry ids as Word writes them, and a letter typed into it. */
+async function commented(comments: string[], shared: boolean) {
+  const parts = new Map(Object.entries(unzipContainer(makeDocx(`<w:p>${anchor(0, 'First')}${anchor(1, 'Second')}</w:p><w:p>${run('Third')}</w:p>`, comments.join('')))));
+  parts.set('word/comments.xml', toBytes(`<w:comments ${W} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${comments.join('')}</w:comments>`));
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
+  const worker = start(87);
+  const client = new DocxSourceWorkerClient(worker);
+  const { document } = await client.openSource({ bytes: bytes.slice(), ...(shared ? { collaboration: { clientId: 87 } } : ALONE) });
+  const engine = worker.sessions[0]!;
+  const { start: third } = engine.geometryReader.locateParagraph('body', engine.paragraphs('body')[1]!.paraId);
+  return { bytes, client, engine, third, comments: document.package.document.comments ?? [] };
+}
+
+const added: Comment = { id: 2, author: 'Bob', date: '2026-01-02T00:00:00Z', content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'text', text: 'New' }] }] }] };
+const commentsOf = (saved: ArrayBuffer | Uint8Array) => new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/comments.xml']);
+
+for (const shared of [false, true]) for (const [name, content] of COMMENTED) for (const host of [false, true])
+  (shared ? test : alone)(`a comment with ${name} in a tracked insertion stays as it is, ${shared ? 'shared' : 'alone'}${host ? ', with comments the application read itself' : ''}`, async () => {
     const kept = [comment(0, content), comment(1, line(2, run('Plain')))];
-    const anchor = (id: number, text: string) => `<w:commentRangeStart w:id="${id}"/>${run(text)}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
-    const parts = new Map(Object.entries(unzipContainer(makeDocx(`<w:p>${anchor(0, 'First')}${anchor(1, 'Second')}</w:p><w:p>${run('Third')}</w:p>`, kept.join('')))));
-    parts.set('word/comments.xml', toBytes(`<w:comments ${W} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${kept.join('')}</w:comments>`));
-    const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
-    const worker = start(87);
-    const client = new DocxSourceWorkerClient(worker);
-    const { document } = await client.openSource({ bytes: bytes.slice(), ...(shared ? { collaboration: { clientId: 87 } } : ALONE) });
-    const engine = worker.sessions[0]!;
-    const { start: third } = engine.locateParagraph('body', engine.paragraphs('body')[1]!.paraId);
+    const { bytes, client, engine, third, comments } = await commented(kept, shared);
+    const given = host ? (await parseDocx(bytes.slice().buffer, { preloadFonts: false })).package.document.comments ?? [] : comments;
+    const source = host ? { commentsSource: 'host' as const } : {};
+    engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
+    expect(commentsOf((await client.save({ comments: given, ...source })).bytes)).toBe(commentsOf(bytes));
     engine.applyRawOps('body', [{ op: 'setComment', id: '2', ranges: [[third, third + 5]], author: 'Bob', date: '2026-01-02T00:00:00Z' }]);
-    const added: Comment = { id: 2, author: 'Bob', date: '2026-01-02T00:00:00Z', content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'text', text: 'New' }] }] }] };
-    const saved = await client.save({ comments: [...document.package.document.comments ?? [], added] });
-    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(saved.bytes))['word/comments.xml']);
+    const xml = commentsOf((await client.save({ comments: [...given, added], ...source })).bytes);
     for (const one of kept) expect(xml).toContain(one);
     expect(xml).toContain('New');
   });
+
+alone('with an engine from an earlier version a document opened alone is read and saved as before', async () => {
+  const read = spyOn(editEngine as unknown as { read_fields_in_changes(enabled: boolean): void }, 'read_fields_in_changes').mockImplementation(() => { throw new TypeError('not a function'); });
+  try {
+    const { session, paragraph, body } = await opened(ALONE);
+    expect(fields(session)).toBe(0);
+    session.insertText(paragraph(1), 'X');
+    expect((await body()).split('</w:p>')[0]).toBe(source.split('</w:p>')[0]);
+  } finally {
+    read.mockRestore();
+  }
+});
 
 test('a session a program opens itself, whose state it may share, reads as earlier versions do, also after a document opened alone', async () => {
   await opened(ALONE);

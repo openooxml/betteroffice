@@ -54,7 +54,7 @@ import { projectResidentComments, type ResidentCommentRecoveryState, type Reside
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
-import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
+import { engineReadsFieldsInChanges, fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
@@ -1114,7 +1114,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const state = options.state ?? options.initialUpdate;
       const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
       // Only the editor that keeps the document to itself asks for them; a program may share the state it gets.
-      const alone = collaboration === undefined && fieldsInChanges === true;
+      const alone = collaboration === undefined && fieldsInChanges === true && engineReadsFieldsInChanges();
       const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
       const json = alone ? readingFieldsInChanges(open) : open();
       if (alone) fieldsInChangesSessions.add(session);

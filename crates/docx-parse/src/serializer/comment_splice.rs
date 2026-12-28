@@ -765,6 +765,30 @@ fn block_paragraph_ids<'a>(block: &'a BlockContent, ids: &mut Vec<Option<&'a str
     }
 }
 
+/// Whether `comments` are the source's as they are read now.
+pub(super) fn untouched(
+    parts: &[(String, Vec<u8>)],
+    seed: &str,
+    comments: &[Comment],
+) -> Result<bool, ParseError> {
+    let original = source_comments(parts, seed)?;
+    if original.len() != comments.len() {
+        return Ok(false);
+    }
+    for (source, comment) in original.iter().zip(comments) {
+        if js_number(source.id) != js_number(comment.id)
+            || source.para_id != comment.para_id
+            || source.done != comment.done
+            || source.parent_id != comment.parent_id
+            || source_metadata_changed(source, comment)
+            || !unchanged(source, comment)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn unchanged(source: &Comment, written: &Comment) -> Result<bool, ParseError> {
     Ok(source.author == written.author
         && source.initials == written.initials
