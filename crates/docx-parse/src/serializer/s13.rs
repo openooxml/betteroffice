@@ -2280,6 +2280,7 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        super::paragraph_settings::keep(source, &mut written, &mut serialized);
         if !written.conflict && !part.replaced.is_empty() {
             written.conflict =
                 super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
@@ -2447,6 +2448,7 @@ impl StoryParts<'_> {
             serialized = whole;
             if let Some(mut written) = written {
                 super::permissions::keep(source, part, &mut written, &mut serialized);
+                super::paragraph_settings::keep(source, &mut written, &mut serialized);
             }
         }
         for &ordinal in patched.keys() {

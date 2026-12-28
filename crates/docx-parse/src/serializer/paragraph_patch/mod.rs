@@ -45,6 +45,8 @@ use crate::paragraph_patch::{
     result_sha256, unit_sha256,
 };
 
+pub(super) use properties::paragraph_rank;
+
 pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
