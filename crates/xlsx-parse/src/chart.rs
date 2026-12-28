@@ -388,7 +388,7 @@ impl ChartRefreshPlan {
     }
 
     /// Whether the caches store the points of these cells, none missing and none left over, and
-    /// if `exact` also one for every cell with something in it, in the cell's own format.
+    /// if `exact` their number formats too.
     fn stores_points_of(&self, workbook: &xlsx_model::Workbook, owner: &str, exact: bool) -> bool {
         let Some(source) = &self.source else {
             return false;
@@ -406,9 +406,11 @@ impl ChartRefreshPlan {
                 return false;
             };
             cells.iter().enumerate().all(|(index, (value, code))| {
-                let stored = stored.get(&index).map(String::as_str);
-                cache.is_stored(value, code, stored, workbook.date_system)
-                    && (!exact || cache.is_exact(value, code, stored))
+                let stored = stored.get(&index);
+                let text = stored.map(|(text, _)| text.as_str());
+                let format = stored.and_then(|(_, format)| format.as_deref());
+                cache.is_stored(value, code, text, workbook.date_system)
+                    && (!exact || cache.has_format(value, code, format))
             }) && stored.keys().all(|index| *index < cells.len())
         })
     }
@@ -1256,8 +1258,11 @@ struct CacheSite {
     /// populated cache can be recognized and declined.
     authored_points: usize,
     /// the stored points by their index, read on first use.
-    stored: OnceLock<Option<HashMap<usize, String>>>,
+    stored: OnceLock<Option<StoredPoints>>,
 }
+
+/// The text of each stored point, and its number format where it has one of its own.
+type StoredPoints = HashMap<usize, (String, Option<String>)>;
 
 impl CacheSite {
     fn can_be_rebuilt(&self) -> bool {
@@ -1265,7 +1270,7 @@ impl CacheSite {
     }
 
     /// The stored points by their index, from the part's `text`.
-    fn stored_points(&self, text: &str) -> Option<&HashMap<usize, String>> {
+    fn stored_points(&self, text: &str) -> Option<&StoredPoints> {
         let read = || {
             let content = text.get(self.span.clone()?)?;
             let name = format!("{}{}", self.prefix, self.local);
@@ -1282,21 +1287,18 @@ impl CacheSite {
                 .map(|point| {
                     let index = point.attribute(None, "idx")?.parse().ok()?;
                     let value = crate::read::unescape_name(&point.child("v")?.text_content());
-                    Some((index, value))
+                    let format = point.attribute(None, "formatCode");
+                    Some((index, (value, format.map(crate::read::unescape_name))))
                 })
                 .collect()
         };
         self.stored.get_or_init(read).as_ref()
     }
 
-    /// Whether a cell with something in it has a `stored` point, and a number its own format.
-    fn is_exact(&self, value: &CellValue, code: &str, stored: Option<&str>) -> bool {
-        let format = self.format_code.as_deref().unwrap_or("General");
-        match value {
-            CellValue::Empty => true,
-            CellValue::Number { .. } if self.numeric => format == code,
-            _ => stored.is_some(),
-        }
+    /// Whether a number is stored with the format of its cell, `own` being that of its point.
+    fn has_format(&self, value: &CellValue, code: &str, own: Option<&str>) -> bool {
+        let format = own.or(self.format_code.as_deref()).unwrap_or("General");
+        !self.numeric || !matches!(value, CellValue::Number { .. }) || format == code
     }
 
     /// Whether `stored` is the point of a cell with this value, or neither has one.

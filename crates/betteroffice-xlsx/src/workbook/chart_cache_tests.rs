@@ -1151,6 +1151,42 @@ fn an_unedited_chart_with_a_gap_leaves_the_package_deferred() {
     assert!(!workbook.source_package_is_unmaterialized_for_test());
 }
 
+/// Nor after an edit elsewhere, where the cells of the chart still give what it stores.
+fn assert_an_edit_elsewhere_leaves_the_package(workbook: &mut Workbook, expected: &str) {
+    workbook.defer_source_package_for_test().unwrap();
+    type_in(workbook, "D1", "1");
+    let sheet = &workbook.model.sheets[0];
+    let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+    assert_eq!(pairs(&space.unwrap()), expected);
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+}
+
+#[test]
+fn a_word_among_the_numbers_leaves_the_package_deferred() {
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "10"), (0, "B6", "pending"), (0, "B7", "30")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q3=30 | General]");
+}
+
+#[test]
+fn a_point_with_a_format_of_its_own_leaves_the_package_deferred() {
+    let values = three("numCache", ["10", "", "30"]);
+    let values = values.replace("General", "$#,##0");
+    let values = values.replace(r#"idx="2""#, r##"idx="2" formatCode="#,##0""##);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    format_cell(&mut workbook, "B5", "$#,##0");
+    format_cell(&mut workbook, "B7", "#,##0");
+    let mut workbook = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert!(saved_chart(&workbook).contains(r##"formatCode="#,##0""##));
+    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q3=30 | $#,##0]");
+}
+
 /// Each series as label=value pairs, with the labels the drawing takes: the first series'.
 fn pairs(space: &ChartSpace) -> String {
     let series = &space.plot_groups[0].series;
@@ -1537,26 +1573,6 @@ fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
         format_cell(&mut workbook, address, "0%");
     }
     assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
-}
-
-/// A chart that stores no points has none to compare, yet nobody edited it.
-#[test]
-fn an_unedited_chart_without_stored_points_leaves_the_package_deferred() {
-    let labels = ("Sheet1!$A$5:$A$7", String::new());
-    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", String::new()));
-    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
-    let cells = [values, QUARTERS].concat();
-    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
-    workbook.defer_source_package_for_test().unwrap();
-    let drawn = |workbook: &Workbook| {
-        let sheet = &workbook.model.sheets[0];
-        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
-        pairs(&space.unwrap())
-    };
-    assert_eq!(drawn(&workbook), "[ | -]");
-    assert!(workbook.source_package_is_unmaterialized_for_test());
-    type_in(&mut workbook, "B5", "11");
-    assert_eq!(drawn(&workbook), "[Q1=11 Q3=30 | -]");
 }
 
 /// Whether a chart came in with its own points is asked once, not with every key typed.

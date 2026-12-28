@@ -8580,8 +8580,7 @@ impl Workbook {
             );
             (plan, Some(bytes))
         };
-        // a workbook nobody edited is saved as it was read, so its charts are drawn as stored
-        let file = || self.edited_since_open.then(|| self.chart_file())?;
+        let file = || self.chart_file();
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
         {
