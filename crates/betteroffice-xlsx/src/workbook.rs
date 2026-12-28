@@ -6261,6 +6261,9 @@ impl Workbook {
         }
         for op in ops {
             match *op {
+                // the text an emptied cell gets back by undo is the source's own
+                Op::SetCell { ref cell, .. }
+                    if cell.value == CellValue::Empty && cell.formula.is_none() => {}
                 Op::SetCell { sheet, at, .. } => self.invalidate_text_source(sheet, at),
                 Op::AddSheet { index, .. } => self.preserved.insert(index),
                 Op::RemoveSheet { index } => self.preserved.remove(index),
