@@ -303,6 +303,7 @@ export function createPeerlessWorkerInputCoordinator(
   let admittedReadOnly: boolean | null = null;
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
+  let nestedAfter: (() => NonNullable<typeof admittedAfter>) | undefined;
 
   const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
   const sessionKey = (value: PeerlessWorkerCommandSession | null) => value
@@ -744,15 +745,17 @@ export function createPeerlessWorkerInputCoordinator(
       void result.promise.then(() => pendingGates.delete(result), () => pendingGates.delete(result));
       const lease = cycle;
       const readOnly = localReadOnly;
-      const after = { last: last ?? null, boundary: boundary ?? null };
-      const seal = reservedInput ? { pendingInput: reservedInput } as PeerlessWorkerInputSeal : hooks.seal();
+      // Started by an operation of the queue: input that came after that operation stands behind it.
+      const nested = sending !== undefined && !reservedInput;
+      const after = nested && nestedAfter ? nestedAfter() : { last: last ?? null, boundary: boundary ?? null };
+      const seal: PeerlessWorkerInputSeal = reservedInput ? { pendingInput: reservedInput } : nested ? {} : hooks.seal();
       if (seal.refused) throw new XlsxCommandAdmissionError(seal.refused);
-      const previousInput = inputBarrier;
+      const previousInput = nested ? undefined : inputBarrier;
       const waiting = seal.pendingInput?.ready ?? seal.composition;
       const snapshot = seal.pendingInput?.draft ?? seal.compositionDraft;
       const existing = seal.pendingInput?.ticket;
       const composition = !existing && waiting !== previousInput?.composition ? waiting : undefined;
-      if (!waiting) hooks.sync();
+      if (!waiting && !nested) hooks.sync();
       const completed = previousInput?.compositionDraft?.() ?? previousInput?.pendingTarget;
       const changed = completed && draft && !sameDraft(completed, draft);
       const input: PeerlessInputBarrier = !composition && previousInput?.composition && !changed ? previousInput :
@@ -791,7 +794,7 @@ export function createPeerlessWorkerInputCoordinator(
         if (seal.pendingInput) { seal.pendingInput.ticket = ticket; last = boundary = ticket; }
       } else if (!input.composition) {
         if (waiting && !existing) hooks.sync();
-        if (draft && (!existing || !sameDraft(draft, seal.pendingInput!.target))) {
+        if (draft && !nested && (!existing || !sameDraft(draft, seal.pendingInput!.target))) {
           inputBarrier = input;
           sealed = submit(draft, { after: previousInput?.ticket ?? existing });
           retainInput(sealed);
@@ -810,13 +813,20 @@ export function createPeerlessWorkerInputCoordinator(
         check();
         const previous = admittedReadOnly;
         const previousAfter = admittedAfter;
+        const previousNested = nestedAfter;
         const previousSending = sending;
         const previousPreceding = preceding;
         admittedReadOnly = readOnly;
         sending = sent;
         preceding = before();
         const dependency = sealed ?? input.ticket ?? previousInput?.ticket;
-        admittedAfter = dependency ? { last: dependency, boundary: dependency } : after;
+        const own = dependency ? { last: dependency, boundary: dependency } : after;
+        admittedAfter = own;
+        nestedAfter = () => {
+          const earlier = [...(dependency ? [] : gates.flatMap((gate) => gate.sent)), ...sent].filter(({ ticket }) => !ticket.failure);
+          return { last: earlier[earlier.length - 1]?.ticket ?? own.last,
+            boundary: earlier.filter((entry) => entry.fence).pop()?.ticket ?? own.boundary };
+        };
         try {
           const value = operation();
           void lease.wait(value).then((value) => {
@@ -824,7 +834,7 @@ export function createPeerlessWorkerInputCoordinator(
             result.resolve(value);
           }, result.reject);
           return fence === true || fence === 'settled' || fence === 'read' ? Promise.resolve(value).then(() => {}) : undefined;
-        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; sending = previousSending; preceding = previousPreceding; }
+        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; nestedAfter = previousNested; sending = previousSending; preceding = previousPreceding; }
       };
       const fencedInvoke = async () => {
         const earlier = [...ahead, ...outstanding.values()];

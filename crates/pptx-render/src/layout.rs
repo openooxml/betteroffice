@@ -71,6 +71,8 @@ const DEFAULT_FONT_SIZE_PT: f32 = 18.0;
 const SCRIPT_SIZE_RATIO: f32 = 0.58;
 /// `p:bgRef/@idx` counts `a:bgFillStyleLst` entries from here.
 const BACKGROUND_FILL_BASE: u32 = 1_001;
+/// The `a:fillRef` index that, like 0, names no fill.
+const BACKGROUND_FILL_NONE: u32 = 1_000;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -2293,48 +2295,39 @@ impl<'a> LayoutBuilder<'a> {
         }
     }
 
+    /// As in PowerPoint, a node's own value beats its style reference, and both
+    /// beat what the node inherits. A reference to slot 0 names no style.
     fn resolved_effects(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeEffects> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| node_effects(node))
-            .cloned()
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.effect.as_ref())?;
-                style_effects(self.format_scheme, reference, self.theme)
-            })
+        nodes.iter().flatten().find_map(|node| {
+            if let Some(direct) = node_effects(node) {
+                return Some(Some(direct.clone()));
+            }
+            let reference = named_style(node_style(node)?.effect.as_ref())?;
+            Some(style_effects(self.format_scheme, reference, self.theme))
+        })?
     }
 
     fn resolved_fill(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeFill> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| {
-                if node_style(node).is_some_and(|style| style.fill_disabled) {
-                    Some(ShapeFill::named("none"))
-                } else {
-                    node_fill(node).cloned()
-                }
-            })
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.fill.as_ref())?;
+        nodes.iter().flatten().find_map(|node| {
+            let style = node_style(node);
+            if style.is_some_and(|style| style.fill_disabled) {
+                return Some(ShapeFill::named("none"));
+            }
+            node_fill(node).cloned().or_else(|| {
+                let reference = named_style(style?.fill.as_ref())?;
                 Some(style_fill(self.format_scheme, reference, self.theme))
             })
+        })
     }
 
     fn resolved_outline(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeOutline> {
-        let mut outline = nodes.iter().flatten().find_map(|node| {
-            let reference = node_style(node)?.line.as_ref()?;
-            Some(style_outline(self.format_scheme, reference, self.theme).unwrap_or_default())
-        });
+        let mut outline = None;
         for node in nodes.iter().rev().flatten() {
-            if node_style(node).is_some_and(|style| style.line_disabled) {
+            let style = node_style(node);
+            if let Some(reference) = named_style(style.and_then(|style| style.line.as_ref())) {
+                outline = style_outline(self.format_scheme, reference, self.theme);
+            }
+            if style.is_some_and(|style| style.line_disabled) {
                 outline = Some(ShapeOutline::default());
             }
             if let Some(direct) = node_outline(node) {
@@ -8276,6 +8269,10 @@ fn node_fill(node: &ShapeNode) -> Option<&ShapeFill> {
         ShapeNode::Picture(shape) => shape.fill.as_ref(),
         ShapeNode::GraphicFrame(_) | ShapeNode::Group(_) => None,
     }
+}
+
+fn named_style(reference: Option<&StyleReference>) -> Option<&StyleReference> {
+    reference.filter(|reference| !matches!(reference.index, 0 | BACKGROUND_FILL_NONE))
 }
 
 fn node_style(node: &ShapeNode) -> Option<&ShapeStyle> {
