@@ -806,7 +806,9 @@ export function createPeerlessWorkerInputCoordinator(
       }
       const sent: PeerlessEntry[] = [];
       const queued = queue.slice(0, insertion ?? queue.length);
-      const gates = [blocked, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
+      // What the operation that starts this entry sends afterwards stands behind it.
+      const running = nested && blocked && !('ticket' in blocked) ? { ...blocked, sent: [...blocked.sent] } : blocked;
+      const gates = [running, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
       const ahead: PeerlessSent[] =
         [...outstanding.values(), ...queued.filter((entry): entry is PeerlessEntry => 'ticket' in entry)];
       if (input.ticket) ahead.push({ ticket: input.ticket });

@@ -456,6 +456,32 @@ describe('prefill refusals and seals', () => {
       expect((sent[1] as { afterSeq?: number }).afterSeq).toBe(sent[0].seq);
     });
 
+    test('a paste started inside an operation that waited for a composition goes before what the operation sends next', async () => {
+      const { coordinator, state, sent, draft, ack } = peerlessHarness();
+      const undone = deferred<void>();
+      coordinator.subscribe((event) => {
+        if (event.type !== 'dispatched' || event.seq === null) return;
+        const { seq, command } = event;
+        queueMicrotask(() => ack(seq));
+        if (command?.kind === 'undo') undone.resolve();
+      });
+      const ended = deferred<boolean>();
+      coordinator.setDraft(draft('漢'));
+      state.seal = { composition: ended.promise };
+      const pasted = coordinator.runAfterPendingInput(() => {
+        const inner = coordinator.runAfterPendingInput(() =>
+          coordinator.clipboard(() => Promise.resolve('text'), () => ({ kind: 'redo', payload: { args: [] } })).result);
+        coordinator.command({ kind: 'undo', payload: { args: [] } });
+        return inner;
+      });
+      state.seal = {};
+      ended.resolve(true);
+      await undone.promise;
+      expect(sent.map((command) => command.kind)).toEqual(['editCell', 'redo', 'undo']);
+      await pasted;
+      await coordinator.save();
+    });
+
     test('typed before the save is in its file', async () => {
       const bench = setup();
       const written = files(bench);
