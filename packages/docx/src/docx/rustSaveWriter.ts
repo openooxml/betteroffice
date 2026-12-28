@@ -33,7 +33,7 @@ export async function writeDocumentWithRustOrdinals(
   selective?: RustSelectiveSave,
   determinism?: RustSaveDeterminism,
   paragraphIds?: RustParagraphIds,
-  skipMutations = false,
+  skipMutations: boolean | 'check' = false,
   yieldSave?: () => Promise<void>,
   bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> }
 ): Promise<RustSaveResult> {
@@ -96,15 +96,16 @@ export async function writeDocumentWithRustOrdinals(
   engineProgress();
   const buffer = exactArrayBuffer(bytes);
   if (yieldSave) await yieldSave();
-  if (!selective && !skipMutations) applyRustSaveMutations(document, originalBuffer, buffer);
+  if (!selective && skipMutations !== true) applyRustSaveMutations(document, originalBuffer, buffer, skipMutations === 'check');
   return { buffer, determinism: fixed, warnings: [...(document.warnings ?? []), ...warnings] };
 }
 
-/** Applies saved relationship IDs to bound model nodes. */
+/** Refuses a save that did not register every new picture. Applies saved relationship IDs to bound model nodes unless `checkOnly`. */
 function applyRustSaveMutations(
   document: Document,
   originalBuffer: ArrayBuffer,
-  savedBuffer: ArrayBuffer
+  savedBuffer: ArrayBuffer,
+  checkOnly = false
 ): void {
   const originalParts = unzipContainer(new Uint8Array(originalBuffer));
   const savedParts = unzipContainer(new Uint8Array(savedBuffer));
@@ -126,6 +127,7 @@ function applyRustSaveMutations(
           `${images.length} model images, ${newImageIds.length} relationships`
       );
     }
+    if (checkOnly) continue;
     images.forEach((image, index) => {
       image.rId = newImageIds[index];
     });
@@ -148,6 +150,7 @@ function applyRustSaveMutations(
     }
   }
 
+  if (checkOnly) return;
   const headers = document.package.headers;
   const relationships = document.package.relationships;
   if (!headers || !relationships) return;
