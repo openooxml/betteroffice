@@ -9,6 +9,7 @@ import { releaseNotes, releaseTag } from './held-npm-packages.mjs';
 import { platformPackageVersions } from './native-bindings.mjs';
 import { publishedCrates, publishedPackageVersions, workspaceEntries } from './published-packages.mjs';
 import { RUST_PUBLISH_CRATES } from './rust-crates.mjs';
+import { scratchDirectory } from './test-scratch';
 
 const script = fileURLToPath(new URL('./check-publish-targets.mjs', import.meta.url));
 const releaseWorkflow = fileURLToPath(new URL('../.github/workflows/release.yml', import.meta.url));
@@ -1343,15 +1344,29 @@ describe('release wiring', () => {
     });
 
     test.each(['full', 'shallow'])('compares the release SHA with current main in a %s checkout', (checkout) => {
-      const directory = mkdtempSync(join(tmpdir(), 'publisher-files-'));
+      const gitDeadline = performance.now() + SPAWN_BUDGET_MS - 5_000;
+      const directory = scratchDirectory('publisher-files-');
       fixtureDirectories.push(directory);
       const origin = join(directory, 'origin');
       const repo = join(directory, 'release');
       const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
 
+      function run(cwd: string, file: string, args: string[], environment: NodeJS.ProcessEnv = env) {
+        const command = `${file} ${args.join(' ')}`;
+        const timeout = Math.min(SPAWN_BUDGET_MS / 2, Math.floor(gitDeadline - performance.now()));
+        if (timeout <= 0) throw new Error(`No time left to run ${command}`);
+        const result = spawnSync(file, args, { cwd, env: environment, encoding: 'utf8', timeout });
+        const error: NodeJS.ErrnoException | undefined = result.error;
+        if (error?.code === 'ETIMEDOUT') throw new Error(`${command} timed out after ${timeout} ms`);
+        return result;
+      }
+
       function git(cwd: string, ...args: string[]) {
-        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
-        expect(result.status, result.stderr).toBe(0);
+        const result = run(cwd, 'git', args);
+        if (result.status !== 0) {
+          const reason = result.signal ? `signal ${result.signal}` : result.error?.message ?? `status ${result.status}`;
+          throw new Error(`git ${args.join(' ')} failed with ${reason}: ${result.stderr}`);
+        }
         return result.stdout.trim();
       }
 
@@ -1385,7 +1400,7 @@ describe('release wiring', () => {
         git(directory, 'clone', remote, repo);
       }
       expect(git(repo, 'rev-parse', '--is-shallow-repository')).toBe(String(checkout === 'shallow'));
-      const check = () => spawnSync('bash', [guard], { cwd: repo, env: { ...env, GITHUB_SHA: sha }, encoding: 'utf8' });
+      const check = () => run(repo, 'bash', [guard], { ...env, GITHUB_SHA: sha });
 
       const identical = check();
       expect(identical.status, identical.stderr).toBe(0);
@@ -1409,7 +1424,7 @@ describe('release wiring', () => {
         expect(movedHead.status).toBe(1);
         expect(movedHead.stdout + movedHead.stderr).toContain(`::error::Publisher file differs from main: ${publisher}`);
       }
-    });
+    }, SPAWN_BUDGET_MS);
   });
 
   test('each guard runs only on its publish path', () => {

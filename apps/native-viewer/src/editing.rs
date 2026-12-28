@@ -551,30 +551,28 @@ impl DocxEditor {
         let start_index = self.story_index(&start)?;
         let end_index = self.story_index(&end)?;
         let context = EditCtx::local("", "");
-        if start_index == end_index {
-            self.engine
-                .doc()
-                .insert_text(
-                    &context,
-                    Position::new(BODY_STORY, start_index),
-                    text,
-                    FormatPolicy::Inherit,
-                )
-                .map_err(anyhow::Error::msg)?;
+        let doc = self.engine.doc();
+        let receipt = if start_index == end_index {
+            doc.insert_text(
+                &context,
+                Position::new(BODY_STORY, start_index),
+                text,
+                FormatPolicy::Inherit,
+            )
         } else {
-            self.engine
-                .doc()
-                .replace_range(
-                    &context,
-                    StoryRange::new(BODY_STORY, start_index, end_index),
-                    text,
-                )
-                .map_err(anyhow::Error::msg)?;
+            doc.replace_range(
+                &context,
+                StoryRange::new(BODY_STORY, start_index, end_index),
+                text,
+            )
         }
-        let caret_index = start_index
-            .checked_add(utf16_len(text))
-            .context("caret position overflow")?;
-        self.finish_edit_at_index(caret_index).map(Some)
+        .map_err(anyhow::Error::msg)?;
+        let end = receipt.range.context("missing text edit range")?.end;
+        self.finish_edit_at_loc(TextLoc {
+            para_id: end.para,
+            offset: end.offset,
+        })
+        .map(Some)
     }
 
     pub fn delete(&mut self, direction: DeleteDirection) -> Result<Option<SceneChange>> {
@@ -2697,6 +2695,32 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{paragraphs}</w:body></w:document>"#
         );
         ooxml_opc::rezip_parts(&[("word/document.xml".to_owned(), document.into_bytes())]).unwrap()
+    }
+
+    #[test]
+    #[allow(irrefutable_let_patterns)]
+    fn caret_follows_only_inserted_text() {
+        let bytes = crate::test_fixtures::editing_docx(
+            r#"<w:p w14:paraId="11111111"><w:r><w:t>abcd</w:t></w:r></w:p>"#,
+        );
+        let source = crate::test_fixtures::write_docx("filtered-caret", &bytes);
+        let document = crate::document::load_document(&source, 0, 8_192).unwrap();
+        fs::remove_file(source).unwrap();
+        let crate::document::ReferenceDocument::Docx(mut reference) = document.reference else {
+            panic!("expected DOCX");
+        };
+        let editor = &mut reference.editor;
+        let at = |offset| TextLoc {
+            para_id: "11111111".to_owned(),
+            offset,
+        };
+        editor.select_point(at(1), false, false).unwrap();
+        editor.insert_text("😀\u{1}").unwrap();
+        assert_eq!(editor.selection.as_ref().unwrap().head, at(3));
+        editor.extend_to(at(5)).unwrap();
+        editor.insert_text("\u{c}x").unwrap();
+        assert_eq!(editor.selection.as_ref().unwrap().head, at(4));
+        assert_eq!(editor.spans[0].text, "a😀xd");
     }
 
     #[test]

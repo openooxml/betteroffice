@@ -22,6 +22,19 @@ function peerEditor(page: Page, index: number): Locator {
 }
 
 test.describe('XlsxEditor two-peer worker collaboration', () => {
+  test('keyboard paste edits only the clicked peer while delivery is paused', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-write']);
+    await openCollaborativeEditors(page);
+    await page.evaluate(() => window.__xlsxWorkerEditor.pauseDelivery());
+    await page.evaluate(() => navigator.clipboard.writeText('second peer'));
+    const cell = (await peerEditor(page, 1).getByTestId('xlsx-selection').boundingBox())!;
+    await page.mouse.click(cell.x + 8, cell.y + 8);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect.poll(() => page.evaluate(() => Promise.all([
+      window.__xlsxWorkerEditor.cell(0), window.__xlsxWorkerEditor.cell(1),
+    ]))).toEqual(['initial', 'second peer']);
+  });
+
   test('mounts two collaborative editors on the worker route with no main-thread engine', async ({
     page,
   }) => {

@@ -543,6 +543,10 @@
     "tableDeleted": "表が削除されました"
   },
   "pasteOptions": {
+    "menu": "貼り付けのオプション",
+    "pasteTextOnly": "テキストのみ貼り付け",
+    "clipboardUnsupported": "このブラウザーではクリップボードを読み取れません。",
+    "clipboardDenied": "クリップボードの読み取りが許可されていません。",
     "button": "貼り付けオプション (Ctrl)",
     "keepSource": "元の書式を保持",
     "merge": "書式を結合",
@@ -567,7 +571,8 @@
     "addComment": "コメントを追加",
     "resizeImage": "画像のサイズ変更",
     "moveImage": "画像の移動",
-    "columnWidth": "列の幅"
+    "columnWidth": "列の幅",
+    "updatePageNumbers": "ページ番号を更新"
   },
   "documentOutline": {
     "ariaLabel": "ドキュメントのアウトライン",

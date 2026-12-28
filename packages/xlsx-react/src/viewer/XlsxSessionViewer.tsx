@@ -312,7 +312,7 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
     let cancelled = false;
     const navigation = run.navigation;
     const a1 = address(selection.focus);
-    void run.session.call.cellInputs(active, a1).then((result) => {
+    void run.session.call.cellInputs(active, a1, { decimal: '.', group: ',' }).then((result) => {
       if (!cancelled && run.current && run.navigation === navigation) setFocusedCell(result.cells[0]?.[0] ?? null);
     }).catch((error) => {
       if (!cancelled && run.current && run.navigation === navigation) reportError(error);

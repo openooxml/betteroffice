@@ -7,6 +7,8 @@ use crate::block::BlockContent;
 use crate::inline::{InlineNode, Run, RunContent};
 use crate::paragraph::{Paragraph, ParagraphContent};
 
+use super::paragraph::{Within, link_writes, written_link_children};
+
 /// Where a paragraph sits in the stories given to [`normalize_comment_references`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParagraphLocation {
@@ -17,6 +19,7 @@ pub(crate) struct ParagraphLocation {
     /// Whether the paragraph is nested inside that block rather than being it.
     pub nested: bool,
     pub para_id: Option<String>,
+    pub source_ordinal: Option<u32>,
 }
 
 /// Normalizes the comment references of the paragraphs a save writes from `stories`, those
@@ -109,6 +112,7 @@ fn collect_block(
                     block: index,
                     nested,
                     para_id: paragraph.para_id.clone(),
+                    source_ordinal: paragraph.source_ordinal,
                 },
                 ends: paragraph
                     .content
@@ -205,7 +209,7 @@ fn each_reference(paragraph: &Paragraph, found: &mut impl FnMut(f64)) {
         match value {
             InlineNode::Run(child) => run(child, found),
             InlineNode::Hyperlink(link) => {
-                link.children.iter().for_each(|child| node(child, found))
+                written_link_children(link, Within::default()).for_each(|child| node(child, found))
             }
             InlineNode::SimpleField(field) => {
                 field.content.iter().for_each(|child| run(child, found))
@@ -278,7 +282,12 @@ impl Remover<'_> {
     fn node(&mut self, node: &mut InlineNode) -> bool {
         match node {
             InlineNode::Run(run) => return self.run(run),
-            InlineNode::Hyperlink(link) => self.nodes(&mut link.children),
+            InlineNode::Hyperlink(link) => {
+                let within = Within::default();
+                within
+                    .link_children_mut(link)
+                    .retain_mut(|child| !link_writes(child, within) || !self.node(child));
+            }
             InlineNode::SimpleField(field) => self.runs(&mut field.content),
             InlineNode::ComplexField(field) => {
                 self.runs(&mut field.field_code);

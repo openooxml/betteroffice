@@ -4,7 +4,7 @@ import type {
 } from '@betteroffice/pptx';
 import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { Translations } from '@betteroffice/pptx-i18n';
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type MouseEvent, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
 import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
@@ -97,6 +97,9 @@ export interface PptxTextSelectionTarget {
   start: number;
   end: number;
 }
+
+/** Where a followed link leads; `slide` is 1-based. */
+export type PptxLink = { kind: 'url'; href: string } | { kind: 'slide'; slide: number };
 
 export type PptxPointPosition = HitTestResult & { slide: number; slideId: string };
 
@@ -212,6 +215,10 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
+  /** Shows the slide panel; defaults to true, and it still appears while a proposal is previewed. */
+  showSlidePanel?: boolean;
+  /** Shows the speaker notes field; defaults to true. Read-only slides without notes never show it. */
+  showNotes?: boolean;
   /**
    * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
    * @experimental
@@ -267,6 +274,11 @@ export interface PptxAsyncPresentationProps {
    * renders no chrome: host chrome reads `onSaveState`.
    */
   autosave?: boolean | AutosavePolicy;
+  /**
+   * Called before a link in slide text is followed; `event.preventDefault()` keeps the editor from
+   * opening it. Runs on the default worker editor only.
+   */
+  onLinkClick?: (link: PptxLink, event: MouseEvent<HTMLElement>) => void;
   /** Receives every autosave transition, for host chrome such as a status chip. */
   onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */

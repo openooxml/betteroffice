@@ -200,6 +200,21 @@ test('a published frame refines a position before its queries render, only once'
   scroller.remove();
 });
 
+test('an alignment on an unbuilt page is judged from where the reader was', () => {
+  for (const [start, block, expected] of [
+    [0, 'start', 6852], [0, 'center', 6684], [0, 'nearest', 6516], [6700, 'nearest', 6700], [8000, 'nearest', 6852],
+  ] as const) {
+    const { pageNavigation, publish } = fakePageNavigation();
+    const t = revealApi(pageNavigation);
+    t.scroller.scrollTop = start;
+    act(() => t.result.current.revealPositionImpl(500, undefined, { block, offset: 48 }));
+    act(() => publish(unbuiltQueries(true, t.match)));
+    expect(t.scroller.scrollTop).toBe(expected);
+    t.unmount();
+    t.scroller.remove();
+  }
+});
+
 test('a user scroll withdraws the page request and ignores later frames', () => {
   const { pageNavigation, builds, publish } = fakePageNavigation();
   const { result, scroller, scrolls, match } = revealApi(pageNavigation);

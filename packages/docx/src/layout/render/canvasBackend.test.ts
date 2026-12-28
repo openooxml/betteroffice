@@ -741,6 +741,49 @@ describe('Canvas substitute widths', () => {
     expect(run.glyphs[0].advance).toBe(16);
   });
 
+  it('shears synthetic-italic outlines around each glyph origin', async () => {
+    const glyphPath = { width: 2048, height: 2048 } as unknown as Path2D;
+    const glyphCache = { get: () => ({ path: glyphPath, upem: 2048 }) } as unknown as GlyphCache;
+    const run: GlyphRunPrimitive = {
+      kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: '楷',
+      glyphs: [{ id: 1, x: 10, y: 20, cluster: 0, advance: 16 }],
+    };
+    const scale = run.size / 2048;
+    const normal = recordingContext(new Map());
+    const normalCalls: unknown[][] = [];
+    const origNormalTranslate = normal.ctx.translate.bind(normal.ctx);
+    const origNormalScale = normal.ctx.scale.bind(normal.ctx);
+    Object.assign(normal.ctx, {
+      translate: (x: number, y: number) => { normalCalls.push(['translate', x, y]); origNormalTranslate(x, y); },
+      transform: (...args: number[]) => { normalCalls.push(['transform', ...args]); },
+      scale: (x: number, y: number) => { normalCalls.push(['scale', x, y]); origNormalScale(x, y); },
+    });
+    const synthetic = recordingContext(new Map());
+    const syntheticCalls: unknown[][] = [];
+    const origSyntheticTranslate = synthetic.ctx.translate.bind(synthetic.ctx);
+    const origSyntheticScale = synthetic.ctx.scale.bind(synthetic.ctx);
+    Object.assign(synthetic.ctx, {
+      translate: (x: number, y: number) => { syntheticCalls.push(['translate', x, y]); origSyntheticTranslate(x, y); },
+      transform: (...args: number[]) => { syntheticCalls.push(['transform', ...args]); },
+      scale: (x: number, y: number) => { syntheticCalls.push(['scale', x, y]); origSyntheticScale(x, y); },
+    });
+    await drawPrimitive(normal.ctx, run, { glyphCache });
+    await drawPrimitive(synthetic.ctx, { ...run, syntheticItalic: true }, { glyphCache });
+    expect(normalCalls).toEqual([
+      ['translate', 10, 20],
+      ['scale', scale, -scale],
+    ]);
+    expect(syntheticCalls).toEqual([
+      ['translate', 10, 20],
+      ['transform', 1, 0, -0.21, 1, 0, 0],
+      ['scale', scale, -scale],
+    ]);
+    expect(synthetic.paints).toHaveLength(1);
+    expect(synthetic.paints[0]).toEqual(normal.paints[0]);
+    expect(run.glyphs[0].x).toBe(10);
+    expect(run.glyphs[0].advance).toBe(16);
+  });
+
   it('strokes and fills the widened glyph with a modern text outline', async () => {
     const regularPath = { width: 2048, height: 2048 } as unknown as Path2D;
     const widenedPath = { width: 2176, height: 2176 } as unknown as Path2D;
@@ -774,6 +817,24 @@ describe('Canvas substitute widths', () => {
       expect(stroke.mock.calls[0][0]).toBe(widenedPath);
       expect(fill).toHaveBeenCalledTimes(fillEnabled ? 1 : 0);
       if (fillEnabled) expect(fill.mock.calls[0][0]).toBe(widenedPath);
+    }
+  });
+
+  it('draws no outline around glyphs whose outline has no fill', async () => {
+    const path = { width: 2048, height: 2048 } as unknown as Path2D;
+    const glyphCache = { get: () => ({ path, upem: 2048 }) } as unknown as GlyphCache;
+    for (const textFill of [undefined, { kind: 'none' as const }]) {
+      const { ctx } = recordingContext(new Map());
+      const stroke = spyOn(ctx, 'stroke');
+      const fill = spyOn(ctx, 'fill');
+      const run: GlyphRunPrimitive = {
+        kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'a',
+        glyphs: [{ id: 1, x: 10, y: 20, cluster: 0, advance: 16 }],
+        modernEffects: { textOutline: { width: 1, noFill: true }, textFill },
+      };
+      await drawPrimitive(ctx, run, { glyphCache });
+      expect(stroke).not.toHaveBeenCalled();
+      expect(fill).toHaveBeenCalledTimes(textFill ? 0 : 1);
     }
   });
 

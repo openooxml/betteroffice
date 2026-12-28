@@ -73,6 +73,35 @@ impl<'a> Utf16Index<'a> {
         (at == unit).then_some(byte)
     }
 
+    /// `String::from_utf16_lossy` of `[start, end)` in UTF-16 units, matching
+    /// an encode-then-slice of the whole text (a bound inside a surrogate
+    /// pair leaves an orphan half, which becomes U+FFFD) without encoding the
+    /// text ahead of `start`.
+    pub(crate) fn lossy_slice(&self, start: usize, end: usize) -> String {
+        let start = start.min(self.units);
+        let end = end.max(start).min(self.units);
+        let mut units: Vec<u16> = Vec::with_capacity(end - start);
+        if start == end {
+            return String::new();
+        }
+        let (at, byte) = self.floor(start);
+        let mut skip = start - at;
+        for ch in self.text[byte..].chars() {
+            let mut buf = [0u16; 2];
+            for &unit in ch.encode_utf16(&mut buf).iter() {
+                if skip > 0 {
+                    skip -= 1;
+                } else if units.len() < end - start {
+                    units.push(unit);
+                }
+            }
+            if skip == 0 && units.len() >= end - start {
+                break;
+            }
+        }
+        String::from_utf16_lossy(&units)
+    }
+
     /// The scalars lying wholly inside `[start, end)` in UTF-16 units: a
     /// bound inside a surrogate pair drops that pair rather than splitting it.
     pub(crate) fn whole_scalars(&self, start: usize, end: usize) -> &'a str {

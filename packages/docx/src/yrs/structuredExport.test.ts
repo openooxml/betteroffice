@@ -115,6 +115,10 @@ describe('structured export', () => {
       const markdown = await exportDocxMarkdown(principal(), options);
       expect(markdown.markdown).toBe(golden(`principal.${view}.md`));
       expect(await renderDocxMarkdown(content)).toEqual(markdown);
+      const unmarked = await exportDocxMarkdown(principal(), options, { blockMarkers: false });
+      expect(unmarked).toMatchObject({ anchors: [], diagnostics: markdown.diagnostics });
+      expect(unmarked.markdown).not.toContain('docx-export:');
+      expect(await renderDocxMarkdown(content, { blockMarkers: false })).toEqual(unmarked);
     }
   });
 
@@ -183,6 +187,9 @@ describe('structured export', () => {
         expect(read.version).toBe(version);
         expect(read.content.anchorScope).toBe('session');
         expect(session.exportMarkdown({ revisionView: view, stories: ALL }).ok).toBe(true);
+        expect(
+          session.exportMarkdown({ revisionView: view, stories: ALL }, { blockMarkers: false })
+        ).toMatchObject({ ok: true, version, content: { anchors: [] } });
         expect(session.exportStructured({ revisionView: view, maxBytes: 1_024 }).ok).toBe(true);
       }
       expect(session.version()).toBe(version);

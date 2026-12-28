@@ -31,15 +31,14 @@ pub(crate) fn reader(data: &[u8]) -> Reader<&[u8]> {
     r
 }
 
-/// pull one owned event, maintaining nesting depth and rejecting input past
-/// `MAX_DEPTH`.
-pub(crate) fn next_event(
-    reader: &mut Reader<&[u8]>,
-    buf: &mut Vec<u8>,
+/// pull one event borrowed from the input, maintaining nesting depth and
+/// rejecting input past `MAX_DEPTH`. nothing is copied: callers that keep a
+/// slice past the next event own it themselves.
+pub(crate) fn next_event<'a>(
+    reader: &mut Reader<&'a [u8]>,
     depth: &mut usize,
-) -> Result<Event<'static>, ParseError> {
-    buf.clear();
-    let ev = reader.read_event_into(buf).map_err(xml_err)?;
+) -> Result<Event<'a>, ParseError> {
+    let ev = reader.read_event().map_err(xml_err)?;
     match &ev {
         Event::Start(_) => {
             *depth += 1;
@@ -50,20 +49,19 @@ pub(crate) fn next_event(
         Event::End(_) => *depth = depth.saturating_sub(1),
         _ => {}
     }
-    Ok(ev.into_owned())
+    Ok(ev)
 }
 
 /// collect all descendant text of the element whose start was just read,
 /// flattening nested markup. `depth` must already reflect that start element.
 pub(crate) fn collect_text(
     reader: &mut Reader<&[u8]>,
-    buf: &mut Vec<u8>,
     depth: &mut usize,
 ) -> Result<String, ParseError> {
     let target = *depth;
     let mut out = String::new();
     loop {
-        match next_event(reader, buf, depth)? {
+        match next_event(reader, depth)? {
             Event::Text(t) => out.push_str(&t.xml10_content().map_err(xml_err)?),
             Event::CData(t) => out.push_str(&t.xml10_content().map_err(xml_err)?),
             Event::GeneralRef(r) => {
@@ -250,7 +248,7 @@ pub(crate) fn take_name_probes() -> usize {
     NAME_PROBES.replace(0)
 }
 
-/// Part names in the order first seen, each kept once.
+/// Part names in the order first seen, each kept once whatever its ASCII case.
 #[derive(Default)]
 pub(crate) struct PartNames {
     order: Vec<String>,
@@ -262,7 +260,7 @@ impl PartNames {
     pub(crate) fn push(&mut self, name: String) -> bool {
         #[cfg(test)]
         count_name_probe();
-        let new = self.seen.insert(name.clone());
+        let new = self.seen.insert(name.to_ascii_lowercase());
         if new {
             self.order.push(name);
         }
@@ -286,11 +284,57 @@ impl FromIterator<String> for PartNames {
 
 /// find a part by name, tolerating a leading slash on either side.
 pub(crate) fn find_part<'a>(parts: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
-    let want = name.trim_start_matches('/');
+    find_entry(parts, name).map(|(_, bytes)| bytes)
+}
+
+/// [`find_part`] with the name the package itself gives the part. Part names are
+/// equal without regard to ASCII case, so a reference may spell one differently.
+pub(crate) fn find_entry<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    let same = |(own, _): &(&str, &[u8])| own.eq_ignore_ascii_case(name.trim_start_matches('/'));
+    find_exact(parts, name).or_else(|| as_long_as(parts, name).find(same))
+}
+
+/// [`find_entry`] for a usual name nothing refers to. Spelled in another case it may be
+/// any other part, so only the exact name counts.
+pub(crate) fn find_exact<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    as_long_as(parts, name).find(|(own, _)| *own == name.trim_start_matches('/'))
+}
+
+/// The entries with a name as long as `name`. The others are passed over unread, since a
+/// package can hold thousands.
+fn as_long_as<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+    let length = name.trim_start_matches('/').len();
     parts
         .iter()
-        .find(|(n, _)| n.trim_start_matches('/') == want)
-        .map(|(_, b)| b.as_slice())
+        .filter(move |(own, _)| own.len() >= length)
+        .map(|(own, bytes)| (own.trim_start_matches('/'), bytes.as_slice()))
+        .filter(move |(own, _)| own.len() == length)
+}
+
+/// `name` as the package spells it, unchanged when no part answers to it.
+pub(crate) fn own_part_name(parts: &[(String, Vec<u8>)], name: String) -> String {
+    match find_entry(parts, &name) {
+        Some((own, _)) => in_own_case(own, name),
+        None => name,
+    }
+}
+
+/// `name` in the case of the entry `own` it was found under, unchanged when that is its own.
+pub(crate) fn in_own_case(own: &str, name: String) -> String {
+    if name.trim_start_matches('/') == own {
+        name
+    } else {
+        own.to_owned()
+    }
 }
 
 pub(crate) fn xml_err<E: core::fmt::Display>(e: E) -> ParseError {

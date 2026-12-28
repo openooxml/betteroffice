@@ -1258,6 +1258,10 @@ fn push_notes(target: &mut Vec<Value>, notes: Option<&[docx_parse::Note]>, note_
 }
 
 #[cfg(all(test, feature = "docx", feature = "xlsx", feature = "pptx"))]
+#[path = "../../../crates/docx-edit/tests/support/page_end.rs"]
+mod page_end;
+
+#[cfg(all(test, feature = "docx", feature = "xlsx", feature = "pptx"))]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1824,6 +1828,16 @@ mod tests {
         assert!(local.docx_insert_text("X").unwrap());
         assert_eq!(docx_paragraph_text(&local, "11111111"), "ZZZZZABCDX");
         std::fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn loads_final_empty_paragraph_with_and_without_a_footnote() {
+        for (bytes, _, pages) in page_end::cases() {
+            let path = test_fixtures::write_docx("final-empty-paragraph", &bytes);
+            let document = load_document(&path, 0, 8_192).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(document.pages.len(), pages);
+        }
     }
 
     #[test]

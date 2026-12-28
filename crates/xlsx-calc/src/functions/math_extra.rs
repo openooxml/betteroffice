@@ -950,7 +950,11 @@ fn date_argument(
 ) -> Result<(i64, i64, i64), ErrorValue> {
     let value = evaluate(&args[index], ctx);
     let parsed = match &value {
-        CellValue::Text { value } => datetime::parse_date_text(value, ctx),
+        CellValue::Text { value }
+            if crate::coercion::CurrencyCoercion::grouped_number(value.trim()).is_none() =>
+        {
+            datetime::parse_date_text(value, ctx)
+        }
         _ => None,
     };
     let serial = match parsed {

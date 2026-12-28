@@ -38,6 +38,9 @@ pub struct S13ParagraphIds {
     /// write loses from them is the edit's, and only what it loses elsewhere is reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched_parts: Vec<S13TouchedPart>,
+    /// New page numbers, written into the source before this save reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_numbers: Option<super::page_numbers::S13PageNumbers>,
 }
 
 /// A part of [`S13ParagraphIds::touched_parts`], with the ordinals of those paragraphs.
@@ -80,6 +83,9 @@ pub struct S13SplicedPart {
     /// The source paragraphs the model no longer holds.
     #[serde(default)]
     pub removed: Vec<u32>,
+    /// `(removed source ordinal, first new session key)` for a cell with one source paragraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<(u32, String)>,
     /// Edit scripts for changed paragraphs, applied to their source XML instead of
     /// re-serializing them.
     #[serde(default)]

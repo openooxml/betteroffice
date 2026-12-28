@@ -20,7 +20,7 @@ import {
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { createStyleResolver } from '@betteroffice/docx/styles';
 import { isMacPlatform } from '../../../commands/descriptors';
-import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
+import type { DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PagedEditorRef } from '../PagedEditor';
 import { createCommentIdAllocator } from '../commentFactories';
 import { awaitWorkerOpenReplica, requestWorkerOpenReplica, workerOpenReplicaStarted } from '../internals/workerOpenReplica';
@@ -73,7 +73,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function zeroLengthBodyComment(): Uint8Array {
+function zeroLengthBodyComment(header?: string, table = ''): Uint8Array {
   const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
     'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
   const office = 'application/vnd.openxmlformats-officedocument';
@@ -90,11 +90,11 @@ function zeroLengthBodyComment(): Uint8Array {
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="${rel}/header" Target="header1.xml"/><Relationship Id="rIdC" Type="${rel}/comments" Target="comments.xml"/></Relationships>`);
   set('word/comments.xml', `<w:comments ${ns}><w:comment w:id="1" w:author="Host" w:date="2026-09-29T12:00:00Z">` +
     paragraph('0000C001', 'Zero-length comment') + '</w:comment></w:comments>');
-  set('word/header1.xml', `<w:hdr ${ns}>${paragraph('0000A001', 'Header text')}</w:hdr>`);
+  set('word/header1.xml', `<w:hdr ${ns}>${header ?? paragraph('0000A001', 'Header text')}</w:hdr>`);
   set('word/document.xml', `<w:document ${ns} xmlns:r="${rel}"><w:body>` +
     '<w:p w14:paraId="0000B001"><w:commentRangeStart w:id="1"/><w:commentRangeEnd w:id="1"/>' +
     '<w:r><w:commentReference w:id="1"/><w:t>Alpha beta gamma.</w:t></w:r></w:p>' +
-    paragraph('0000B002', 'Delta epsilon zeta.') + paragraph('0000B003', 'Eta theta iota.') +
+    paragraph('0000B002', 'Delta epsilon zeta.') + table + paragraph('0000B003', 'Eta theta iota.') +
     '<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr></w:body></w:document>');
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -114,6 +114,7 @@ async function workerOpened(
     return open.apply(this, args);
   });
   const saved: ArrayBuffer[] = [];
+  const onSave = mock((buffer: ArrayBuffer, _info?: DocxEditorSaveInfo) => { saved.push(buffer); });
   const errors: Error[] = [];
   const opens: boolean[] = [];
   const bootstraps: Parameters<YrsSession['bootstrapPeer']>[] = [];
@@ -199,7 +200,7 @@ async function workerOpened(
       resolveImage: () => null,
       comments: host?.document.package.document.comments ?? [],
       documentName: undefined,
-      onSave: (buffer) => saved.push(buffer),
+      onSave,
       onSaveRequest,
       downloadOnSave: false,
       onOpen: undefined,
@@ -279,7 +280,7 @@ async function workerOpened(
     capture.mockRestore();
   }
   const session = hook.result.current.core.session!;
-  return { hook, session, client, worker: workers.at(-1)!, saved, errors, opens, bootstraps, snapshots, flush, project };
+  return { hook, session, client, worker: workers.at(-1)!, saved, onSave, errors, opens, bootstraps, snapshots, flush, project };
 }
 
 function expectPeerBootstrap(opened: Awaited<ReturnType<typeof workerOpened>>) {
@@ -944,6 +945,56 @@ test('a viewer with a main-thread selection surface still refuses a missing work
   expect(opened.project).not.toHaveBeenCalled();
   expect(opened.flush).not.toHaveBeenCalled();
   expect(workerOpenReplicaStarted(opened.session)).toBe(false);
+});
+
+test('worker saves write a row deletion suggested on an inserted row beside the insertion', async () => {
+  const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>' +
+    '<w:tr><w:trPr><w:ins w:id="32" w:author="Alice" w:date="2026-01-05T10:00:00Z"/></w:trPr>' +
+    '<w:tc><w:p w14:paraId="0000D001"><w:r><w:t>Inserted</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:p w14:paraId="0000D002"><w:r><w:t>Existing</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+  const { hook, session, worker, onSave } = await workerOpened(false, false, zeroLengthBodyComment(undefined, table));
+  await act(async () => { await requestWorkerOpenReplica(session); });
+  const { core, io } = hook.result.current;
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const deletion = session.deleteRow({ anchor: at, head: at }, { name: 'Carol', date: '2026-01-07T10:00:00Z' });
+  const savedMarks = async () => {
+    core.publishDirectInput('body');
+    const buffer = await io.handleSave();
+    if (!buffer) throw new Error('Expected the worker to save');
+    expect(onSave.mock.calls.at(-1)).toStrictEqual([buffer]);
+    const xml = await (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string');
+    const properties = xml.match(/<w:trPr>.*?<\/w:trPr>/s)?.[0] ?? '';
+    return [...properties.matchAll(/<w:(ins|del)\b[^>]*w:author="([^"]*)"/g)].map(([, tag, author]) => [tag, author]);
+  };
+  expect(await savedMarks()).toEqual([['ins', 'Alice'], ['del', 'Carol']]);
+  session.rejectChange({ revisionId: deletion.revisionIds[0]! });
+  expect(await savedMarks()).toEqual([['ins', 'Alice']]);
+  expect(worker.requests.filter(type => type === 'save')).toHaveLength(2);
+});
+
+test('worker saves pass only the buffer to onSave unless the header loses its smart tag', async () => {
+  const header = '<w:p w14:paraId="0000A001"><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Near </w:t></w:r>' +
+    '<w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="place"><w:r><w:t>Place</w:t></w:r></w:smartTag></w:p>';
+  const { hook, session, worker, onSave } = await workerOpened(false, false, zeroLengthBodyComment(header));
+  await act(async () => { await requestWorkerOpenReplica(session); });
+  const { core, io, host } = hook.result.current;
+  const first = await io.handleSave();
+  if (!first) throw new Error('Expected the worker to save the original header');
+  expect(onSave.mock.calls[0]).toStrictEqual([first]);
+  const story = 'hf:rIdH1';
+  const paraId = '0000A001';
+  session.clearFormatting({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 5 } });
+  core.publishDirectInput(story);
+  const body = host!.document.package.document;
+  body.finalSectionProperties = { ...body.finalSectionProperties, marginTop: 2000 };
+  const second = await io.handleSave();
+  if (!second) throw new Error('Expected the worker to save the formatted header');
+  expect(worker.requests.filter(type => type === 'save')).toHaveLength(2);
+  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(onSave.mock.calls[1]?.[0]).toBe(second);
+  expect(onSave.mock.calls[1]?.[1]?.structureDropped).toContainEqual(
+    expect.objectContaining({ part: 'word/header1.xml', dropped: ['w:smartTag'] })
+  );
 });
 
 test('worker saves read current host metadata without projecting or changing the host package', async () => {

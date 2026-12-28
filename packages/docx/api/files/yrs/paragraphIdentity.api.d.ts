@@ -168,6 +168,7 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
             after: number;
         }>;
         removed?: number[];
+        replaced?: Array<[number, string]>;
         /** The changed paragraphs whose run formatting alone changed. */
         formatOnly?: number[];
     }>;

@@ -1,7 +1,8 @@
+import { EDITOR_WAIT_BUDGET_MS, budgetedTest } from '../../../../shared/office-session/testing/loadBudget';
 import { gestureFor, trackPluginGestures } from '../../../../shared/plugin-host/gesture';
 import { LEGACY_SYNC_API_PROP } from '../components/DocxEditor/peerless/contracts';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import JSZip from 'jszip';
@@ -86,7 +87,7 @@ const mount = (props: Partial<DocxEditorBaseProps> = {}) => mountEditor(props, f
 const MOD = isMacPlatform() ? { metaKey: true } : { ctrlKey: true };
 
 const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
-const { settle, until } = testScope(act);
+const { settle, until } = testScope(act, EDITOR_WAIT_BUDGET_MS);
 
 const FIXTURE = resolve(
   import.meta.dir,
@@ -125,6 +126,7 @@ beforeAll(async () => {
   console.error = () => {};
   console.warn = () => {};
 }, 30_000);
+const test = budgetedTest();
 afterEach(async () => {
   cleanup();
   takePreloadedResidentEngineWorker()?.destroy();
@@ -499,7 +501,7 @@ describe.each(editorEngines)('DocxEditor plugins (%s engine)', (_engine, experim
         editing.mockRestore(); clock.restore();
         bounds.mockRestore(); canvasContext.mockRestore();
       }
-    }, 15_000);
+    });
   }
 
   test('plugins receive the resolved locale and one event when it changes', async () => {
@@ -2616,7 +2618,7 @@ describe('DocxEditor plugins (peer-less engine)', () => {
       await settle(700);
       expect(events.filter((event) => event.type === 'selection-settle')).toHaveLength(1);
     } finally { hold = false; release(); geometry.mockRestore(); }
-  }, 15_000);
+  });
 
   test('the default worker receives the locale and one change after rerender', async () => {
     const contexts: DocxPluginContext<null>[] = [];
@@ -3628,7 +3630,7 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       await act(async () => { h.ref.current!.blur(); });
       expect(document.activeElement).toBe(outside);
     } finally { outside.remove(); h.dispose(); }
-  }, 15_000);
+  });
 
   for (const [location, story, paraId] of [
     ['body', 'body', '00000001'],
@@ -3687,7 +3689,7 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       expect(changes.at(-1)!.event.selection).toEqual(h.context().snapshot.selection);
       expect(h.events.filter(event => event.type === 'selection-settle')).toEqual([]);
     } finally { h.dispose(); }
-  }, 15_000);
+  });
 
   if (engine !== 'DP') test('a plugin command invoked synchronously after host setSelection sees the new selection', async () => {
     const h = await matrixEditor(engine, documentBytes(), undefined, true);
@@ -4175,7 +4177,8 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
         } else if (family === 'keyboard navigation') {
           fireEvent.keyDown(h.input(), { key: 'ArrowRight' });
         } else if (family === 'pointer') {
-          const target = h.view.container.querySelector<HTMLElement>('[data-page-index="0"] canvas, canvas[data-page-index="0"]')!;
+          // a pointer lands on the page box; the page bitmap sits beneath it in a layer that takes no pointer events
+          const target = h.view.container.querySelector<HTMLElement>('.canvas-page[data-page-index="0"]')!;
           expect(target).not.toBeNull();
           const root = h.view.container.querySelector<HTMLElement>(controller ? '[data-docx-worker-editor]' : '.paged-editor');
           expect(root).not.toBeNull();
@@ -4611,7 +4614,7 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       await h.quiet(700);
       expect(h.settles).toHaveLength(1);
     } finally { h.dispose(); }
-  }, 15_000);
+  });
 });
 
 

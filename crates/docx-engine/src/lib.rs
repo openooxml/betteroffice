@@ -23,6 +23,18 @@ pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<St
     docx_edit::session::free::export_docx_markdown_json(bytes, options)
 }
 
+pub fn export_docx_markdown_json_with_options(
+    bytes: &[u8],
+    options: &str,
+    markdown_options: &str,
+) -> EngineResult<String> {
+    docx_edit::session::free::export_docx_markdown_json_with_options(
+        bytes,
+        options,
+        markdown_options,
+    )
+}
+
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     docx_edit::session::free::list_docx_content_controls_json(bytes, options)
 }

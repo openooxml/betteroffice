@@ -76,6 +76,7 @@ test.each([
   ['infinite rectangle height', 'setShapeRect', { rect: { ...rect, height: Number.NEGATIVE_INFINITY } }],
   ['infinite stroke width', 'setShapeStroke', { stroke: { widthPt: Number.POSITIVE_INFINITY } }],
   ['NaN adjustment value', 'setShapeAdjust', { adjustments: { adj: Number.NaN } }],
+  ['NaN rotation', 'setShapeRotation', { degrees: Number.NaN }],
   ['non-finite range start', 'replaceText', { start: Number.POSITIVE_INFINITY }],
   ['non-finite range end', 'replaceText', { end: Number.NaN }],
 ])('%s is refused without closing the command connection', async (_, type, fields) => {
@@ -371,14 +372,33 @@ test('insertion_preflight_refuses_without_mutation', async () => {
       { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: 1_000_000_000_000_001 } },
       { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: -1 } },
       { name: 'box', rect, text: 'hi', style: {}, autofit: 'invalid' as never },
+      { name: 'box', rect, text: 'hi', style: {}, textAnchor: 'middle' as never },
     ]) {
       state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId, draft } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+      expect(state.version).toBe(session.state.version);
+    }
+    for (const fields of [
+      { textAnchor: 'ctr' as const },
+      { style: { bold: true } },
+      { text: 'ok', textAnchor: 'middle' as never },
+      { text: 'ok', style: { bold: 1 } as never },
+    ]) {
+      state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+        draft: { name: 'shape', geometry: 'roundRect', rect, ...fields } } });
       expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
       expect(state.version).toBe(session.state.version);
     }
     state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
       draft: { name: 'box', rect, text: 'ok', style: {}, autofit: 'normal', textInsets: { left: 0, top: 0, right: 0, bottom: 0 } } } });
     expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+      draft: { name: 'card', geometry: 'roundRect', rect, text: 'Node', style: { fontSizePt: 14 }, textAnchor: 'ctr' } } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+      draft: { name: 'empty card', geometry: 'roundRect', rect, text: '', style: { bold: true, fontSizePt: 20 } } } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(state.editState.toolbar.formatting).toMatchObject({ bold: true, fontSizePt: 20 });
     state = await session.command(state, ++seq, { kind: 'setReadOnly', payload: { ...input, readOnly: true } });
     state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
       draft: { name: 'box', rect, text: '', style: {} } } });

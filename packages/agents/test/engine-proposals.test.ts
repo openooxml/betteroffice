@@ -170,6 +170,8 @@ test('attached DOCX Markdown preserves foreign tracked changes', async () => {
     const pending = await doc.exportMarkdown();
     const markup = await doc.exportMarkdown({ revisionView: 'markup' });
     if (!pending.ok || !markup.ok) throw new Error('Expected Markdown');
+    expect(pending.content.anchors.length).toBeGreaterThan(0);
+    expect(await doc.exportMarkdown({}, { blockMarkers: false })).toMatchObject({ ok: true, content: { anchors: [] } });
     expect(pending.content.markdown).toContain('Revenue slid strongly');
     expect(markup.content.markdown).toMatch(/<del[^>]*>grew<\/del>/);
     expect(markup.content.markdown).toMatch(/<ins[^>]*>slid<\/ins>/);

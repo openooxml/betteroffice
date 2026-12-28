@@ -71,7 +71,7 @@ Atoms:	*tabbed*\
 <!-- docx-unsupported: bofx:block -->
 
 <!-- docx-export:34 -->
-Shape <!-- docx-unsupported: wps:wsp -->Process arrow, equation <!-- docx-unsupported: m:oMath -->x=1, unread chart <!-- docx-unsupported: w:drawing -->end
+Shape <!-- docx-unsupported: wps:wsp -->Process arrow, equation $x=1$, unread chart <!-- docx-unsupported: w:drawing -->end
 
 <!-- docx-export:35 -->
 Moved <del data-move="from" data-author="Cy" data-date="2026-01-06T00:00:00Z">from here</del><ins data-move="to" data-author="Cy" data-date="2026-01-06T00:00:00Z">to here</ins>

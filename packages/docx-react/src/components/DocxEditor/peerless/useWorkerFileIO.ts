@@ -1,5 +1,7 @@
 import { useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import type { DocxInput } from '@betteroffice/docx/utils';
+import { oversizedPicture } from '../internals/pictureSize';
 import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
 import type { DocxCommandId, DocxCommandResult } from '../../../commands/types';
 import { useTranslation } from '../../../i18n';
@@ -74,6 +76,10 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result !== 'string') return;
+      if (latest.current.props.collaboration && oversizedPicture(reader.result)) {
+        toast(latest.current.t('commands.reasons.commandFailed'));
+        return;
+      }
       const image = new Image();
       image.onload = () => {
         let width = image.naturalWidth;

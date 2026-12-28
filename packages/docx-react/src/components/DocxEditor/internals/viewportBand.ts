@@ -32,6 +32,15 @@ export function scrollViewport(scroller: HTMLElement): ScrollViewport {
   };
 }
 
+/** How much CSS transforms scale the element evenly on screen: 1 for mere rounding, a skew or a rotation. */
+function transformScale(element: HTMLElement): number {
+  const rect = element.getBoundingClientRect();
+  const height = rect.height / effectiveZoom(element);
+  const scale = height / element.offsetHeight;
+  const even = Math.abs(rect.width / effectiveZoom(element) / element.offsetWidth / scale - 1) < 0.01;
+  return even && Math.abs(height - element.offsetHeight) > 1 ? scale : 1;
+}
+
 /**
  * The viewport band over `column`, in the column's layout pixels measured from
  * the client origin: the band starts `top - columnTop` down the column.
@@ -44,11 +53,12 @@ export function viewportColumnBand(
   const viewport = scroller
     ? scrollViewport(scroller)
     : { top: 0, height: window.innerHeight, zoom: 1 };
-  const zoom = effectiveZoom(column);
+  const zoom = effectiveZoom(column) * transformScale(column);
+  const shown = viewport.height * viewport.zoom * (scroller ? transformScale(scroller) : 1);
   return {
     columnTop: column.getBoundingClientRect().top / zoom,
     top: viewport.top / zoom,
-    height: (viewport.height * viewport.zoom) / zoom,
+    height: shown / zoom,
   };
 }
 

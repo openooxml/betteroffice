@@ -5,7 +5,7 @@
  */
 import type { TableFormatting, TableRowFormatting, TableCellFormatting } from '../formatting';
 import type { BlockContent } from './section';
-import type { TablePropertyChange, TableRowPropertyChange, TableCellPropertyChange, TableStructuralChangeInfo } from './trackedChange';
+import type { TablePropertyChange, TableRowPropertyChange, TableCellPropertyChange, TableStructuralChangeInfo, TrackedChangeInfo } from './trackedChange';
 /**
  * Table cell (`w:tc`). Holds nested block content (paragraphs and nested
  * tables), cell-level formatting (borders, shading, vertical merge),
@@ -42,6 +42,9 @@ export interface TableRow {
     propertyChanges?: TableRowPropertyChange[];
     /** Tracked structural changes (row insert/delete) */
     structuralChange?: TableStructuralChangeInfo;
+    /** Tracked deletion of a row whose `structuralChange` is a `tableRowInsertion`.
+     * A deletion alone goes in `structuralChange`. */
+    structuralDeletion?: TrackedChangeInfo;
     /** Cells in this row */
     cells: TableCell[];
     /** Bookmark boundaries between the previous row (or the table start) and this row, as source XML */

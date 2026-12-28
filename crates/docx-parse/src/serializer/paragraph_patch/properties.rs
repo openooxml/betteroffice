@@ -297,6 +297,27 @@ pub(super) fn run_properties(
     )?)
 }
 
+pub(super) fn turn_off_twin(source: &str, child: &'static str, inherited: bool) -> Option<String> {
+    let xml = property_xml(source).ok()?;
+    if let Some(at) = xml.child(0, child).ok()? {
+        let node = &xml.nodes[at];
+        if !node.children.is_empty() {
+            return None;
+        }
+        if !node.attributes.is_empty() {
+            let value = node.attr(source, "w:val")?;
+            if node.attributes.len() != 1 || crate::xml::parse_on_off(&value) != Some(true) {
+                return None;
+            }
+        }
+    } else if !inherited {
+        return None;
+    }
+    let mut change = Change::default();
+    change.attributes.insert("w:val", Some("0".to_owned()));
+    write_child(source, "rPr", child, &change).ok()
+}
+
 pub(super) fn paragraph_properties(
     source: &str,
     deltas: &[AttrDeltaV1],

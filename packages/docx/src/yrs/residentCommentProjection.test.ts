@@ -25,6 +25,21 @@ test('comment insertion ranges start at the match after a tracked deletion', asy
   expect(readCommentInsertionRange(resident, second!, 'ef')).toEqual({ story: 'body', start: at(second!, 2), end: at(second!, 4) });
 }, TIMEOUT);
 
+test('comment insertion ranges take the page number of a contents line whole', async () => {
+  const run = (inner: string) => `<w:r>${inner}</w:r>`;
+  const page = `${run('<w:fldChar w:fldCharType="begin"/>')}${run('<w:instrText> PAGEREF One \\h </w:instrText>')}` +
+    `${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:t>42</w:t>')}${run('<w:fldChar w:fldCharType="end"/>')}`;
+  const { engine, resident } = await openCommandEngine([], { bodyXml:
+    `<w:p w14:paraId="00000001">${deletion(1)}<w:hyperlink w:anchor="One">${run('<w:t>Intro 4</w:t>')}${run('<w:tab/>')}${page}</w:hyperlink>${run('<w:t xml:space="preserve"> end</w:t>')}</w:p>` });
+  const { paraId } = engine.paragraphs('body')[0]!;
+  const read = (search: string) => readCommentInsertionRange(resident, paraId, search);
+  expect(read('42')).toEqual({ story: 'body', start: at(paraId, 10), end: at(paraId, 11) });
+  expect(read('4\t42 e')).toEqual({ story: 'body', start: at(paraId, 8), end: at(paraId, 13) });
+  expect(read('end')).toEqual({ story: 'body', start: at(paraId, 12), end: at(paraId, 15) });
+  for (const cut of ['2 end', '\t4', '43']) expect(read(cut)).toEqual({ status: 'refused', reason: 'missing-target' });
+  expect(read('4')).toEqual({ status: 'refused', reason: 'ambiguous-target' });
+}, TIMEOUT);
+
 test('saved comment ids keep source and free numeric ids and number the rest after the source ids', () => {
   expect([...savedCommentIds([], [{ id: '5' }, { id: '9201:0' }])]).toEqual([['5', 5], ['9201:0', 1]]);
   expect([...savedCommentIds([1], [{ id: '9201:0' }, { id: '5' }, { id: '1' }, { id: '01' }])])

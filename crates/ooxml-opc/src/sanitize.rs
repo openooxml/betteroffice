@@ -270,6 +270,14 @@ pub struct ContentTypes {
 }
 
 impl ContentTypes {
+    #[doc(hidden)]
+    pub fn declares(&self, content_type: &str) -> bool {
+        self.overrides
+            .values()
+            .chain(self.defaults.values())
+            .any(|value| media_type(value).eq_ignore_ascii_case(content_type))
+    }
+
     pub fn content_type_for(&self, part_name: &str) -> Option<&str> {
         let part_name = normalize_part_name(part_name);
         if let Some(content_type) = self.overrides.get(part_name.as_ref()) {
@@ -955,7 +963,7 @@ fn sanitize_relationships(
                 if remove {
                     skip_depth = 1;
                 } else {
-                    write_start(&mut writer, start.into_owned(), false, path)?;
+                    write_start(&mut writer, start, false, path)?;
                 }
             }
             Event::Empty(start) => {
@@ -967,7 +975,7 @@ fn sanitize_relationships(
                         path,
                     );
                 if !remove {
-                    write_start(&mut writer, start.into_owned(), true, path)?;
+                    write_start(&mut writer, start, true, path)?;
                 }
             }
             Event::DocType(_) => return Err(format!("DTD is forbidden in {path}")),
@@ -1514,7 +1522,7 @@ fn neutralize_fields(
                 let output = if local == "fldSimple" {
                     neutralize_instruction_attribute(&reader, start, path)?
                 } else {
-                    start.into_owned()
+                    start
                 };
                 stack.push(local);
                 write_start(&mut writer, output, false, path)?;
@@ -1527,7 +1535,7 @@ fn neutralize_fields(
                 let output = if local.as_ref() == b"fldSimple" {
                     neutralize_instruction_attribute(&reader, start, path)?
                 } else {
-                    start.into_owned()
+                    start
                 };
                 write_start(&mut writer, output, true, path)?;
             }
@@ -1861,11 +1869,15 @@ fn is_xml_part(path: &str) -> bool {
     path.ends_with(".xml") || path.ends_with(".vml")
 }
 
-fn is_xml_content_type(content_type: &str) -> bool {
-    let content_type = content_type
+fn media_type(content_type: &str) -> &str {
+    content_type
         .split_once(';')
-        .map_or(content_type, |(content_type, _)| content_type)
-        .trim();
+        .map_or(content_type, |(media_type, _)| media_type)
+        .trim()
+}
+
+fn is_xml_content_type(content_type: &str) -> bool {
+    let content_type = media_type(content_type);
     content_type.eq_ignore_ascii_case("application/xml")
         || content_type.eq_ignore_ascii_case("text/xml")
         || content_type.to_ascii_lowercase().ends_with("+xml")

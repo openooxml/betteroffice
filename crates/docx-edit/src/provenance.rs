@@ -4,10 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::branch::{Branch, BranchID};
 use yrs::types::text::YChange;
-use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
+use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -366,7 +365,7 @@ impl Provenance {
 }
 
 pub(crate) fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
-    Sha256::digest(crate::deterministic::encode_state_as_update_v1(
+    crate::sha256::digest(crate::deterministic::encode_state_as_update_v1(
         txn,
         &StateVector::default(),
     ))
@@ -636,6 +635,18 @@ pub(crate) struct ProvenEdit {
 }
 
 impl Provenance {
+    pub(crate) fn single_body_insertion(&self, doc: &EditingDoc) -> Option<(&str, Proof)> {
+        if self.entries.len() != 1 {
+            return None;
+        }
+        let (key, _) = self.entries.first_key_value()?;
+        let proof = self.prove(doc, &doc.yrs_doc().transact(), "body", key)?;
+        let [edit] = proof.edits.as_slice() else {
+            return None;
+        };
+        (edit.from == edit.to && edit.live_from < edit.live_to).then_some((key, proof))
+    }
+
     pub(crate) fn prove(
         &self,
         doc: &EditingDoc,
@@ -779,9 +790,17 @@ fn lock_touched(touched: &Mutex<Touched>) -> MutexGuard<'_, Touched> {
     })
 }
 
+/// Whether the attributes suggest to insert or to delete the text they are on.
+fn suggests(attrs: &Attrs) -> bool {
+    let active = |key| attrs.get(key).is_some_and(|value| *value != Any::Null);
+    active(crate::INS) || active(crate::DEL)
+}
+
 #[derive(Default)]
 struct StoryBounds {
     paragraphs: Vec<ParaBounds>,
+    /// The starts of the paragraphs that hold a suggested insertion or deletion.
+    suggested: BTreeSet<u32>,
     blocks: Vec<u32>,
 }
 
@@ -791,6 +810,9 @@ impl StoryBounds {
         let (mut start, mut at) = (0u32, 0u32);
         for diff in story.diff(txn, YChange::identity) {
             let end = at.checked_add(crate::out_len(&diff.insert))?;
+            if diff.attributes.as_deref().is_some_and(suggests) {
+                bounds.suggested.insert(start);
+            }
             if let Out::YMap(map) = diff.insert {
                 if is_block_map(&map, txn) {
                     bounds.blocks.push(at);
@@ -1110,10 +1132,27 @@ fn collect_text_touches(
                 let old_end = was.checked_add(*len)?;
                 let new_end = is.checked_add(*len)?;
                 if let Some(attrs) = attrs.as_ref().filter(|_| *len != 0) {
-                    if attrs.contains_key(crate::INS) || attrs.contains_key(crate::DEL) {
+                    if suggests(attrs) {
                         touched.range(old, was, old_end - 1);
                         touched.range(now, is, new_end - 1);
-                    } else if kind == WatchKind::History {
+                    } else if attrs.contains_key(crate::INS) || attrs.contains_key(crate::DEL) {
+                        // An edit that writes the end of a suggestion anew is reported as taking
+                        // the suggestion from all text behind it, also from text that had none.
+                        for bounds in overlapping(old, was, old_end - 1) {
+                            if before.suggested.contains(&bounds.start) {
+                                touched.add(&bounds.para_id);
+                            }
+                        }
+                        for bounds in overlapping(now, is, new_end - 1) {
+                            if !old_keys.contains(bounds.para_id.as_str()) {
+                                touched.add(&bounds.para_id);
+                            }
+                        }
+                    }
+                    let formats = attrs
+                        .keys()
+                        .any(|key| !crate::ops::SUGGESTIONS.contains(&key.as_ref()));
+                    if formats && kind == WatchKind::History {
                         touched.recorded_range(old, was, old_end - 1);
                         touched.recorded_range(now, is, new_end - 1);
                     }
@@ -1290,7 +1329,7 @@ impl EditingDoc {
         proof.outgoing = Some(Outgoing {
             epoch: self.committed_epoch(),
             base,
-            digest: Sha256::digest(update).into(),
+            digest: crate::sha256::digest(update).into(),
         });
     }
 
@@ -1334,7 +1373,7 @@ impl EditingDoc {
         if txn.has_missing_updates() {
             return Vec::new();
         }
-        let digest = Sha256::digest(bytes).into();
+        let digest = crate::sha256::digest(bytes).into();
         let base = match base {
             Some(base) if base.len() <= OPENING_BYTES => {
                 let Ok(vector) = StateVector::decode_v1(base) else {
@@ -1457,7 +1496,7 @@ fn encode_sidecar(
             entries,
         };
         serde_json::to_writer(&mut bytes, &sidecar).ok()?;
-        let checksum = Sha256::digest(&bytes);
+        let checksum = crate::sha256::digest(&bytes);
         bytes.extend_from_slice(&checksum);
         Some(bytes)
     };
@@ -1491,12 +1530,12 @@ fn decode_sidecar(txn: &impl ReadTxn, bytes: &[u8], sidecar: &[u8]) -> Option<In
         return None;
     }
     let (data, checksum) = sidecar.split_at(sidecar.len().checked_sub(CHECKSUM_BYTES)?);
-    if data.is_empty() || &Sha256::digest(data)[..] != checksum {
+    if data.is_empty() || &crate::sha256::digest(data)[..] != checksum {
         return None;
     }
     let incoming: Incoming = serde_json::from_slice(&data[1..]).ok()?;
     if generation(txn)?.as_str() != incoming.generation
-        || incoming.digest != <[u8; CHECKSUM_BYTES]>::from(Sha256::digest(bytes))
+        || incoming.digest != <[u8; CHECKSUM_BYTES]>::from(crate::sha256::digest(bytes))
         || txn.store().pending_update().is_some()
         || txn.store().pending_ds().is_some()
         || incoming.entries.iter().any(|(key, entry)| {
@@ -1555,5 +1594,46 @@ mod tests {
         let proof = lock_provenance(&proof);
         assert!(proof.unproven("paragraph"));
         assert!(!proof.unproven("neighbor"));
+    }
+
+    #[test]
+    fn only_paragraphs_that_held_a_suggestion_can_lose_one() {
+        let paragraph = |id: &str, start: u32| ParaBounds {
+            para_id: id.to_owned(),
+            start,
+            pilcrow: start + 4,
+        };
+        let now = ["a", "b", "c"]
+            .into_iter()
+            .zip([0, 5, 10])
+            .map(|(id, start)| paragraph(id, start))
+            .collect::<Vec<_>>();
+        let before = StoryBounds {
+            paragraphs: now.clone(),
+            suggested: BTreeSet::from([5]),
+            blocks: Vec::new(),
+        };
+        let doc = Doc::new();
+        let txn = doc.transact_mut();
+        let found = |kind: WatchKind, marks: &[(&str, Any)]| {
+            let marks = marks
+                .iter()
+                .map(|(key, value)| (Arc::from(*key), value.clone()));
+            let deltas = [Delta::Retain(15, Some(Box::new(marks.collect())))];
+            let mut touched = Touched {
+                recorded: BTreeSet::from(["c".to_owned()]),
+                ..Touched::default()
+            };
+            collect_text_touches(&txn, &deltas, &before, &now, kind, &mut touched).unwrap();
+            touched.keys.into_iter().collect::<Vec<_>>()
+        };
+        let gone = (crate::INS, Any::Null);
+        let plain = ("bold", Any::Null);
+        let stamped = (crate::INS, Any::from("stamp"));
+        assert_eq!(found(WatchKind::Unpaired, &[gone.clone()]), ["b"]);
+        assert_eq!(found(WatchKind::Unpaired, &[stamped]), ["a", "b", "c"]);
+        // Undo looks at every note about text whose formatting changes, also in the same report.
+        assert_eq!(found(WatchKind::History, &[gone.clone()]), ["b"]);
+        assert_eq!(found(WatchKind::History, &[gone, plain]), ["b", "c"]);
     }
 }

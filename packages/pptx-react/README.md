@@ -28,8 +28,12 @@ export function Presentation({ file, fontBytes }: {
 }
 ```
 
-`fonts` is required. Byte faces supply a family name and the bytes of a TTF or OTF file, for example
-fetched from your server or loaded with `loadBundledFontBytes` from
+`fonts` is optional: without it, the default editor uses the faces in `@betteroffice/fonts`, which is
+installed with this package, also with `readOnly`. On screen, the deprecated `legacySyncApi` editors and viewer,
+`experimentalWorkerOpen={false}` and the fallback without a worker use only the fonts you pass.
+In the browser, font packs that are not installed load from jsDelivr;
+[turn that off](https://docs.betteroffice.dev/docs/fonts#font-network-access) with `configureFontCdn`. Byte faces supply a family name and the bytes of a TTF or
+OTF file, for example fetched from your server or loaded with `loadBundledFontBytes` from
 [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts).
 You can also pass a bundled face from `@betteroffice/fonts` as a descriptor; the editor decodes it in its
 worker without loading the main-thread decoder. The face serves the font it substitutes
@@ -45,14 +49,13 @@ const arial = resolveMetricCompatFace('Arial', false, false)!;
 
 ## Key options
 
-The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are
-optional except `fonts`.
+The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are optional.
 
 | prop | type | description |
 | --- | --- | --- |
 | `file` | `Uint8Array \| ArrayBuffer` | Presentation bytes to open. |
-| `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Font bytes or bundled face descriptors for text layout. |
-| `readOnly` | `boolean` | Block user edits while retaining navigation and selection. |
+| `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Your own font bytes, or bundled face descriptors, for text layout. |
+| `readOnly` | `boolean` | Block user edits while retaining navigation and selection; clicking a link follows it. |
 | `initialSlide` | `number` | Initial slide, numbered from 1 and clamped to the deck. |
 | `fileName` | `string` | Download name; defaults to `presentation.pptx`. |
 | `className` | `string` | Class for the editor container. |
@@ -69,8 +72,11 @@ optional except `fonts`.
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
 | `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
+| `onLinkClick` | `(link: PptxLink, event: MouseEvent<HTMLElement>) => void` | Called before a link in slide text is followed; `event.preventDefault()` cancels it. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
+| `showSlidePanel` | `boolean` | Show the slide panel; defaults to `true`, and it still appears while a proposal is previewed. |
+| `showNotes` | `boolean` | Show the speaker notes field; defaults to `true`. |
 | `collaboration` | `PptxAsyncCollaborationOptions` | Shared seed, replica callback, and presence options. |
 | `plugins` | `readonly PptxPlugin[]` | Host-owned tools, panels, and overlays. |
 | `pluginGrants` | `Readonly<Record<string, PptxPluginGrant>>` | Permissions keyed by plugin ID. |
@@ -88,9 +94,9 @@ props stay available through 0.x and are planned for removal in 1.0.0.
 `onReady` receives `PptxAsyncEditorApi`. Await `save()` to serialize the presentation (`saveAsync()` is a
 deprecated alias), and await
 `handleAsync()` for asynchronous document access, including `snapshot()`, `exportStructured()`, and
-`exportMarkdown()`. Reads and exports through that access object return promises; the API also has
-`exportStructured()` and `exportMarkdown()` directly. Work that cannot run against its input or
-target rejects with `PptxCommandAdmissionError`.
+`exportMarkdown(options?, markdownOptions?)`. Reads and exports through that access object return
+promises. Both export methods are also available directly on the API. Work that cannot run against
+its input or target rejects with `PptxCommandAdmissionError`.
 
 `flushPendingInput()` waits for accepted input. `goToSlide(slide)` and `selectText(target)` return
 promises; slide numbers are 1-based and text offsets use UTF-16. `getPositionAtPoint(clientX, clientY)`

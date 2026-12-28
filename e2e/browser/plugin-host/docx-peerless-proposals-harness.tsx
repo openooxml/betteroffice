@@ -9,19 +9,71 @@ import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regul
 import '../../../packages/docx-react/src/styles/editor.css';
 
 type Context = DocxPluginContext<DocxProposalSnapshot | null>;
-const arm = new URLSearchParams(location.search).get('arm') ?? 'worker';
+const params = new URLSearchParams(location.search);
+const arm = params.get('arm') ?? 'worker';
+const sidebarCase = params.has('sidebar');
+const ready = Promise.withResolvers<{ editor: DocxEditorRef }>();
+const projected = Promise.withResolvers<number>();
+const cleared = Promise.withResolvers<number>();
+const editable = Promise.withResolvers<void>();
+if (sidebarCase) {
+  let seen = false;
+  const observe = (revisions: number, entries: number) => {
+    if (revisions) {
+      seen = true;
+      projected.resolve(entries);
+    } else if (seen) cleared.resolve(entries);
+  };
+  Object.assign(window, { __proposalSidebar: observe });
+}
 setGoogleFontsEnabled(false);
 const probe = {
   editor: null as DocxEditorRef | null,
   context: null as Context | null,
   events: [] as { generation: string; version: string; previewVersion: number }[],
   errors: [] as string[],
+  sidebar: [] as boolean[],
+  enableEditing() {},
+  async withdrawAfterDelivery() {
+    const { editor } = await ready.promise;
+    const result = await this.propose();
+    if (!result.ok) throw new Error(result.failure.message);
+    const { version, proposals } = result.snapshot;
+    const entries = await projected.promise;
+    const withdrawn = await editor.withdrawProposals({ expectVersion: version, ids: proposals.map(p => p.id) });
+    if (!withdrawn.ok) throw new Error(withdrawn.failure.message);
+    const remaining = await cleared.promise;
+    return { projected: entries, remaining, sidebar: this.sidebar, open: editor.commands.getState('commentsSidebar').active };
+  },
+  async insertRevision() {
+    this.enableEditing();
+    await editable.promise;
+    const editor = this.editor!;
+    const { paragraphs } = await editor.getParagraphIdentities();
+    const { paraId } = paragraphs.find(p => p.session?.story === 'body')!.session!;
+    const { version } = await editor.readRevisions();
+    if (this.sidebar.length) throw new Error('Sidebar changed before the user edit');
+    const card = new Promise<void>(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.docx-tracked-change-card')) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    const result = await editor.applyEdits({ expectVersion: version, steps: [{
+      op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId }, at: 'end', text: ' added',
+      suggest: { author: 'User', date: '2026-10-01T00:00:00Z' },
+    }] });
+    if (result.ok && result.applied) await card;
+    return result;
+  },
   history: [] as { id: string; state: DocxProposalState }[][],
   async propose() {
     const editor = this.editor!;
     const identities = await editor.getParagraphIdentities();
     const body = identities.paragraphs.filter(paragraph => paragraph.persisted?.story.kind === 'body');
-    const anchors = [body[1]!, body[3]!, body[13]!, body[15]!].map(paragraph => paragraph.persisted!);
+    const anchors = (sidebarCase ? [body[1]!] : [body[1]!, body[3]!, body[13]!, body[15]!]).map(paragraph => paragraph.persisted!);
     const resolved = await editor.resolveParagraphAnchors(anchors);
     return editor.proposeChanges({ expectVersion: resolved.version, proposals: anchors.map((paragraph, index) => ({
       id: `change-${index}`, paragraph, op: 'replaceText', search: 'Original', replaceWith: `Reviewed ${index + 1}`,
@@ -88,9 +140,15 @@ const measurementFontProvider = { resolve: () => async () => (await fetch(fontUr
 
 function Harness() {
   const [buffer, setBuffer] = useState<ArrayBuffer | null>(null);
+  const [readOnly, setReadOnly] = useState(sidebarCase);
+  probe.enableEditing = () => setReadOnly(false);
+  useEffect(() => { if (!readOnly) editable.resolve(); }, [readOnly]);
   useEffect(() => { void pagedDocx(3, 12).then(setBuffer); }, []);
   return buffer && <DocxEditor ref={attachEditor} documentBuffer={buffer} {...(arm === 'hybrid' ? { legacySyncApi: true } : {}) as Record<never, never>}
-    allowHostProposals showHostProposalsInSidebar commentsSidebarOpen plugins={plugins} fonts={fonts}
+    allowHostProposals showHostProposalsInSidebar={!sidebarCase} commentsSidebarOpen={sidebarCase ? undefined : true}
+    readOnly={readOnly} plugins={plugins} fonts={fonts}
+    pluginSidebarItems={sidebarCase && arm === 'hybrid' ? [{ id: 'note', anchorPos: 1, render: () => <div>Host note</div> }] : undefined}
+    onReady={editor => ready.resolve({ editor })} onCommentsSidebarOpenChange={open => probe.sidebar.push(open)}
     measurementFontProvider={measurementFontProvider} showToolbar={false}
     onError={error => probe.errors.push(error.message)} onPluginError={error => probe.errors.push(String(error.error))} />;
 }

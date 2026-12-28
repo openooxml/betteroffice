@@ -176,7 +176,7 @@
       "invalidArguments": "Valore non valido.",
       "inputFailed": "Impossibile salvare l'immissione di cella precedente.",
       "editUnsupported": "Questa modifica non può essere applicata qui. La cartella di lavoro non è cambiata.",
-      "editUnsupportedChart": "Questa modifica non può essere applicata: un grafico usa celle che sposterebbe. La cartella di lavoro non è cambiata.",
+      "editUnsupportedChart": "Questa modifica non può essere applicata: un grafico, un'immagine o una forma usa celle che sposterebbe. La cartella di lavoro non è cambiata.",
       "editUnsupportedTable": "Questa modifica non può essere applicata: una tabella usa celle che sposterebbe. La cartella di lavoro non è cambiata.",
       "editUnsupportedPivot": "Questa modifica non può essere applicata: una tabella pivot usa celle che sposterebbe. La cartella di lavoro non è cambiata.",
       "editUnsupportedFill": "Questo riempimento non può essere applicato: modificherebbe celle con collegamenti, note o regole. La cartella di lavoro non è cambiata.",

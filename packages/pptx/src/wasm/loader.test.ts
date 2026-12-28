@@ -571,6 +571,12 @@ describe('PPTX wasm boundary', () => {
     expect(shapeSnapshot(receipt.shapeId).adjustValues.adj).toBeCloseTo(0.16667);
     expect(handle.redo().applied).toBe(true);
 
+    expect(handle.setShapeRotation(slide.id, receipt.shapeId, -45)).toMatchObject({ before: 0, after: 315 });
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(315);
+    expect(handle.undo().applied).toBe(true);
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(0);
+    expect(handle.redo().applied).toBe(true);
+
     const primitive = handle.layoutSlide(0).primitives.find(
       (candidate): candidate is ShapePrimitive =>
         candidate.kind === 'shape' && candidate.shapeId === receipt.shapeId
@@ -708,6 +714,55 @@ describe('PPTX wasm boundary', () => {
       try {
         const shapes = reopened.snapshot().slides[0]!.shapes;
         expect(shapes.map(({ name, autofit, textInsets }) => ({ name, autofit, textInsets }))).toEqual([...boxes]);
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      source.dispose();
+    }
+  });
+
+  test('added embedded-text shape and textAnchor survive saving and reopening', async () => {
+    const source = openPresentation(await singleSlideFixture(''));
+    try {
+      const slideId = source.snapshot().slides[0]!.id;
+      const card = source.addShape(slideId, {
+        name: 'Service Card',
+        geometry: 'roundRect',
+        rect: { x: 100_000, y: 200_000, width: 2_400_000, height: 1_000_000 },
+        fill: '#EEF2FF',
+        text: 'Service Node',
+        style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
+        textAnchor: 'ctr',
+      });
+      const footer = source.addTextBox(slideId, {
+        name: 'Footer',
+        rect: { x: 100_000, y: 1_400_000, width: 2_400_000, height: 400_000 },
+        text: 'Bottom aligned',
+        style: {},
+        textAnchor: 'b',
+      });
+      const live = source.snapshot().slides[0]!.shapes;
+      const liveCard = live.find((shape) => shape.id === card.shapeId)!;
+      expect(liveCard.textBox).toBeUndefined();
+      expect(liveCard.textAnchor).toBe('ctr');
+      expect(liveCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
+      expect(live.find((shape) => shape.id === footer.shapeId)!.textAnchor).toBe('b');
+
+      const saved = source.save();
+      const zip = await JSZip.loadAsync(saved);
+      const slideXml = await zip.file('ppt/slides/slide1.xml')!.async('string');
+      expect(slideXml).toContain('<a:bodyPr anchor="ctr"/>');
+      expect(slideXml).toContain('<a:bodyPr anchor="b"/>');
+
+      const reopened = openPresentation(saved);
+      try {
+        const shapes = reopened.snapshot().slides[0]!.shapes;
+        const reopenedCard = shapes.find((shape) => shape.name === 'Service Card')!;
+        expect(reopenedCard.textAnchor).toBe('ctr');
+        expect(reopenedCard.resolvedFillColor).toBe('#EEF2FF');
+        expect(reopenedCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
+        expect(shapes.find((shape) => shape.name === 'Footer')!.textAnchor).toBe('b');
       } finally {
         reopened.dispose();
       }
@@ -1582,6 +1637,9 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
         tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
       },
     });
+    expect(() => source.addLine(slideId, {
+      from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, fromSide: 'right', toSide: 'left', detour: NaN,
+    })).toThrow('detour');
     const lineSnap = shapeSnapshotFrom(source, line.shapeId);
     expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
       .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);

@@ -42,9 +42,11 @@ export const peerlessCheckpointTimer = {
   },
 };
 
+const IDLE_TIMEOUT_MS = 500;
+
 function idle(callback: () => void): () => void {
   if (typeof window.requestIdleCallback === 'function') {
-    const id = window.requestIdleCallback(callback);
+    const id = window.requestIdleCallback(callback, { timeout: IDLE_TIMEOUT_MS });
     return () => window.cancelIdleCallback(id);
   }
   const id = window.setTimeout(callback, 0);

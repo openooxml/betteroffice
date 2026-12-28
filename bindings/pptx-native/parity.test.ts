@@ -65,6 +65,7 @@ describe('pptx native/wasm package parity', () => {
       presentation.resizeShape(slideId, added.shapeId, 2500000, 1800000);
       presentation.setShapeRect(slideId, added.shapeId, { x: 900000, y: 1000000, width: 2600000, height: 1900000 });
       presentation.setShapeAdjust(slideId, added.shapeId, { adj: 25000 });
+      presentation.setShapeRotation(slideId, added.shapeId, 30);
       const story = presentation.story(storyId);
       return {
         length: story.length,
@@ -73,7 +74,7 @@ describe('pptx native/wasm package parity', () => {
     });
   });
 
-  test('lines and dashed/arrowed strokes match wasm', async () => {
+  test('lines, dashed/arrowed strokes, and embedded-text shapes match wasm', async () => {
     await compare((presentation) => {
       const slideId = presentation.snapshot().slides[0].id;
       const straight = presentation.addLine(slideId, {
@@ -99,15 +100,80 @@ describe('pptx native/wasm package parity', () => {
         dash: 'lgDash',
         headEnd: { type: 'diamond', width: 'sm', length: 'sm' },
       });
+      const card = presentation.addShape(slideId, {
+        name: 'Parity card',
+        geometry: 'roundRect',
+        rect: { x: 800_000, y: 600_000, width: 2_400_000, height: 1_000_000 },
+        fill: '#EEF2FF',
+        text: 'Service Node',
+        style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
+        textAnchor: 'ctr',
+      });
       const shapes = presentation.snapshot().slides[0].shapes.filter(
-        (shape) => shape.id === straight.shapeId || shape.id === bent.shapeId
+        (shape) => shape.id === straight.shapeId || shape.id === bent.shapeId || shape.id === card.shapeId
       );
       const primitives = presentation.layoutSlide(0).primitives.filter(
-        (primitive) => primitive.kind === 'shape' && (
-          primitive.shapeId === straight.shapeId || primitive.shapeId === bent.shapeId
+        (primitive) => (primitive.kind === 'shape' || primitive.kind === 'textBox') && (
+          primitive.shapeId === straight.shapeId || primitive.shapeId === bent.shapeId || primitive.shapeId === card.shapeId
         )
       );
       return { shapes, primitives };
+    });
+  });
+
+  test('connectors routed between given sides match wasm', async () => {
+    await compare((presentation) => {
+      const slideId = presentation.snapshot().slides[0].id;
+      const turned = presentation.addLine(slideId, {
+        from: { x: 400_000, y: 200_000 },
+        to: { x: 600_000, y: 500_000 },
+        fromSide: 'right',
+        toSide: 'right',
+        detour: 200_000,
+      });
+      const placed = presentation.addLine(slideId, {
+        from: { x: 200_000, y: 200_000 },
+        to: { x: 600_000, y: 500_000 },
+        geometry: 'bentConnector3',
+        fromSide: 'bottom',
+        toSide: 'top',
+        adjustValues: { adj1: 1.75 },
+      });
+      const cornered = presentation.addLine(slideId, {
+        from: { x: 200_000, y: 200_000 },
+        to: { x: 600_000, y: 500_000 },
+        fromSide: 'bottom',
+        toSide: 'left',
+      });
+      const ids = [turned.shapeId, placed.shapeId, cornered.shapeId];
+      const shapes = presentation.snapshot().slides[0].shapes.filter((shape) => ids.includes(shape.id));
+      expect(shapes.map((shape) => [shape.geometry, shape.rotationDeg, shape.adjustValues])).toEqual([
+        ['bentConnector3', 0, { adj1: 2 }],
+        ['bentConnector3', 90, { adj1: 1.75 }],
+        ['bentConnector2', 90, {}],
+      ]);
+      const drawn = presentation.layoutSlide(0).primitives;
+      const primitives = ids.map((id) =>
+        drawn.filter((primitive) => primitive.kind === 'shape' && primitive.shapeId === id)
+      );
+      expect(primitives.map((own) => own.length)).toEqual([1, 1, 1]);
+      return { shapes, primitives };
+    });
+  });
+
+  test('Markdown without block markers matches wasm', async () => {
+    const options = { includeNotes: true };
+    const markdownOptions = { blockMarkers: false, maxBytes: 1_024 };
+    const snapshot = await native.exportPptxMarkdown(fixture, options, markdownOptions);
+    expect(snapshot.anchors).toEqual([]);
+    expect(snapshot.markdown).not.toContain('<!-- pptx-export:');
+    expect(Buffer.byteLength(snapshot.markdown)).toBeLessThanOrEqual(markdownOptions.maxBytes);
+    expect(snapshot).toEqual(await wasm.exportPptxMarkdown(fixture, options, markdownOptions));
+    await compare((presentation) => {
+      const read = presentation.exportMarkdown(options, markdownOptions);
+      if (!read.ok) throw new Error(read.failure.message);
+      expect(read.content.markdown).toBe(snapshot.markdown);
+      return read.content;
     });
   });
 

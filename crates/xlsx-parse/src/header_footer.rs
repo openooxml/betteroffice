@@ -202,10 +202,9 @@ pub fn parse_header_footer(source: &[u8]) -> Option<SheetHeaderFooter> {
     let mut first_header: Option<String> = None;
     let mut first_footer: Option<String> = None;
     let mut reader = reader(source);
-    let mut buf = Vec::new();
     let mut depth = 0usize;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth) {
+        match next_event(&mut reader, &mut depth) {
             Ok(Event::Start(element)) => {
                 let name = local_name(&element);
                 let target = match name.as_slice() {
@@ -217,7 +216,7 @@ pub fn parse_header_footer(source: &[u8]) -> Option<SheetHeaderFooter> {
                     b"firstFooter" => &mut first_footer,
                     _ => continue,
                 };
-                *target = Some(collect_text(&mut reader, &mut buf, &mut depth).ok()?);
+                *target = Some(collect_text(&mut reader, &mut depth).ok()?);
             }
             Ok(Event::Eof) => break,
             Ok(_) => {}

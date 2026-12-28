@@ -84,7 +84,7 @@ function nextSheetName(prefix: string, sheets: readonly string[]): string {
   }
 }
 
-function deniedClipboard(error: unknown): boolean {
+export function deniedClipboard(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError';
 }
 

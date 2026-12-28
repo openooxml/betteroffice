@@ -1,9 +1,10 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, test } from 'bun:test';
 import type { DisplayListQueries, TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import type { DocxSidebarRead, DocxDocumentRead, ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import { stampWorkerFrameVersion } from '../internals/layoutProvenance';
 import type { ViewerCommentRanges } from '../internals/viewerSidebarReads';
+import { useSidebarProjection } from './useHostProposalRevisions';
 import { useViewerSidebarAnchors } from './useViewerSidebarAnchors';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -34,12 +35,13 @@ function setup(read: ResidentEngineWorkerClient['documentRead']) {
     host.append(canvas);
   }
   const tracked: TrackedChangesResult[] = [];
+  const scope = { deliver(result: TrackedChangesResult) { tracked.push(result); } };
   const positions: Map<string, number>[] = [];
   const ranges: ViewerCommentRanges[] = [];
   const options = {
     read, zoom: 1, commentIds: [7],
     canvasHostRef: { current: host }, pagesContainerRef: { current: null }, overlayTarget: target,
-    onTracked: (result: TrackedChangesResult) => { tracked.push(result); },
+    beginTrackedChangesRead: () => scope,
     onPositions: (result: Map<string, number>) => { positions.push(result); },
     onRanges: (result: ViewerCommentRanges) => { ranges.push(result); },
   };
@@ -74,6 +76,27 @@ test('viewer anchors emit ranges and positions and reproject more pages from the
   expect(requests).toHaveLength(1);
   expect(view.tracked).toHaveLength(1);
   expect(view.ranges.at(-1)).toBe(view.ranges[0]);
+});
+
+test('a viewer read started before withdrawal cannot deliver after it', async () => {
+  const started = Promise.withResolvers<DocxDocumentRead>();
+  const pending = Promise.withResolvers<{ version: string; value: DocxSidebarRead }>();
+  const view = setup(((request: DocxDocumentRead) => {
+    started.resolve(request);
+    return pending.promise;
+  }) as ResidentEngineWorkerClient['documentRead']);
+  const { result } = renderHook(useSidebarProjection);
+  const beginTrackedChangesRead = mock(result.current.beginRead);
+  const frame = queries('A');
+  renderHook(() => useViewerSidebarAnchors({ ...view.options, queries: frame, beginTrackedChangesRead }));
+  expect(await started.promise).toMatchObject({ kind: 'sidebar', expectVersion: 'A' });
+  expect(beginTrackedChangesRead).toHaveBeenCalled();
+  act(() => result.current.withdraw(['revision-11']));
+  await act(async () => pending.resolve({ version: 'A', value }));
+  expect(result.current.result.entries).toEqual([]);
+  expect(result.current.withdrawn.has('revision-11')).toBe(true);
+  expect(view.ranges).toEqual([]);
+  expect(view.positions).toEqual([]);
 });
 
 test('a cancelled run cannot publish a delayed sidebar reply', async () => {

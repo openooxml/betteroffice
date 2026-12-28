@@ -110,6 +110,10 @@ export type DocxDocumentRead = {
     kind: 'validateEdits';
     request: DocxEditRequest;
 } | {
+    kind: 'isInContents';
+    story: string;
+    paraId: string;
+} | {
     kind: 'contentControlHandles';
 } | {
     kind: 'partSnapshot';
@@ -290,6 +294,7 @@ export interface DocxDocumentReadValues {
     collabDiffChunks: Uint8Array[];
     collabPresence: DocxPresenceGeometry | null;
     validateEdits: DocxValidationResult;
+    isInContents: boolean;
     contentControlHandles: ResidentControlSnapshot;
     partSnapshot: {
         metadata: ResidentPartMetadata;

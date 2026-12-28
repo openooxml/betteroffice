@@ -162,7 +162,7 @@ fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     paint.anti_alias = true;
 
     // tiny-skia mask clipping costs O(pixmap) per run; runs inside the clip
-    // paint directly, overflowing runs paint into a clip-sized scratch and blit.
+    // paint directly, overflowing runs paint into a scratch and blit.
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
@@ -178,11 +178,7 @@ fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
         return;
     }
 
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
         return;
     };
     paint_run(
@@ -232,6 +228,9 @@ fn paint_rotated_text_with_face(
     number_format: Option<&NumberFormatLayout>,
     face: RunFace<'_>,
 ) {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
+        return;
+    };
     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
     let (segments, run_width) = match number_format {
         Some(layout) => {
@@ -290,13 +289,6 @@ fn paint_rotated_text_with_face(
     };
     let cx = bbox_left + bbox_w / 2.0;
     let cy = bbox_top + bbox_h / 2.0;
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
-        return;
-    };
     let mut paint = Paint::default();
     paint.set_color(run.color);
     paint.anti_alias = true;

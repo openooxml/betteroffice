@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DisplayListQueries, TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import type { DocxSidebarRead, ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
@@ -26,26 +26,27 @@ export function useViewerSidebarAnchors(options: {
   overlayTarget?: HTMLElement | null;
   document?: Document | null;
   onPositions?: (positions: Map<string, number>) => void;
-  onTracked?: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead?: () => { deliver(result: TrackedChangesResult): void };
   onRanges?: (ranges: ViewerCommentRanges) => void;
 }) {
   const latest = useRef(options);
   latest.current = options;
-  const reads = useMemo(() => options.read ? new ViewerSidebarReads(options.read) : null, [options.read]);
+  const cache = useRef<{ read: typeof options.read; scope?: object; reads: ViewerSidebarReads } | null>(null);
   const lastPositions = useRef<Map<string, number> | null>(null);
   const lastRanges = useRef<{ value: DocxSidebarRead; ranges: ViewerCommentRanges } | null>(null);
   const commentIdsKey = JSON.stringify(options.commentIds.map(String));
   const lastEmitAt = useRef(0);
   const rangesVersion = useRef<string | null>(null);
   useEffect(() => {
-    const { queries, canvasHostRef, pagesContainerRef, overlayTarget, zoom, document } = options;
+    const { read, queries, canvasHostRef, pagesContainerRef, overlayTarget, zoom, document } = options;
     const commentIds = JSON.parse(commentIdsKey) as string[];
     const version = presentedWorkerVersion(queries);
     if (rangesVersion.current !== null && rangesVersion.current !== version) {
       rangesVersion.current = null;
       latest.current.onRanges?.(new Map());
     }
-    if (!reads || !queries || version === null) return;
+    if (!read) cache.current = null;
+    if (!read || !queries || version === null) return;
     let cancelled = false;
     let frame: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -60,10 +61,15 @@ export function useViewerSidebarAnchors(options: {
       }
       const target = overlayTarget ?? host.parentElement;
       if (!target) return;
+      const scope = options.beginTrackedChangesRead?.();
+      if (!cache.current || cache.current.read !== read || cache.current.scope !== scope) {
+        cache.current = { read, scope, reads: new ViewerSidebarReads(read) };
+      }
+      const { reads } = cache.current;
       const value = await reads.sidebar(version, commentIds, () =>
         presentedWorkerVersion(latest.current.queries));
-      if (!value || !current()) return;
-      reads.deliver(version, value, latest.current.onTracked);
+      if (!value || !current() || scope !== latest.current.beginTrackedChangesRead?.()) return;
+      reads.deliver(version, value, scope?.deliver);
       if (lastRanges.current?.value !== value) {
         lastRanges.current = { value, ranges: viewerCommentRanges(value) };
       }
@@ -103,7 +109,7 @@ export function useViewerSidebarAnchors(options: {
       if (frame !== null) cancelAnimationFrame(frame);
       if (timer !== null) clearTimeout(timer);
     };
-  }, [reads, options.read, options.queries, commentIdsKey, options.zoom,
+  }, [options.read, options.queries, commentIdsKey, options.zoom,
     options.canvasHostRef, options.pagesContainerRef, options.overlayTarget, options.document,
-    options.onPositions, options.onTracked, options.onRanges]);
+    options.onPositions, options.beginTrackedChangesRead, options.onRanges]);
 }

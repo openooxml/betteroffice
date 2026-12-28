@@ -22,7 +22,7 @@ test('a DOCX with fonts that are not bundled makes no Google Fonts request by de
   await page.goto('http://127.0.0.1:4186/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'remote-fonts.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await documentBytes() });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 60000 });
   await expect(page.locator('.paged-editor__page .canvas-page-mirror').first()).toContainText('Roboto sample text');
   await page.waitForTimeout(3000);

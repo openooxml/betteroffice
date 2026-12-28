@@ -15,7 +15,7 @@ async function open(page: Page, count: number, near = false) {
     '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>');
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'control-pages.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   if (count <= 12) {
     await expect(page.locator('.paged-editor__page')).toHaveCount(count, { timeout: 60_000 });
     return;
@@ -73,6 +73,6 @@ test('a checkbox on a page built by scrolling a long document gets its handle ov
   }))).toBe(true);
   await expect(far, `precondition: page ${count} must not be mounted before scrolling, or this test cannot exercise the viewport build`).toHaveCount(0);
   await page.locator('[data-docx-caret-host]').evaluate(n => n.scrollIntoView({ block: 'end' }));
-  await expect(far.locator('canvas')).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.locator(`canvas[data-page-index="${count - 1}"]`)).toHaveCount(1, { timeout: 30_000 });
   await expectOverControl(handleFor(page, 'Far flag'), far);
 });

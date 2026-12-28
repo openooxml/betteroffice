@@ -27,6 +27,7 @@ import {
 } from '../InlineHeaderFooterEditor';
 import { UnifiedSidebar } from '../UnifiedSidebar';
 import { CommentMarginMarkers } from '../CommentMarginMarkers';
+import { editorStyles } from './internals/editorStyles';
 import { useCanvasOverlayTarget } from './internals/useCanvasOverlayTarget';
 import { CanvasCellSelectionOverlay } from './overlays/CanvasCellSelectionOverlay';
 import { CanvasPartSelectionOverlay } from './overlays/CanvasPartSelectionOverlay';
@@ -38,7 +39,6 @@ import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import type { ReactSidebarItem } from '../../plugin-api/types';
 import type { RenderedDomContext } from '../../plugin-api/types';
 import type { YrsToolbarSelection } from './yrsToolbar';
-import type { TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import type { DocxEditorCollaborationOptions } from './types';
 import type { YrsCoreSession } from './hooks/useYrsCoreSession';
 import { partEditStory, type NoteEdit, type PartEdit, type PartEditTarget } from './partEdit';
@@ -114,7 +114,7 @@ export function DocxEditorPagedArea({
   sidebarItems,
   anchorPositions,
   onAnchorPositionsChange,
-  onYrsTrackedChangesChange,
+  beginTrackedChangesRead,
   onViewerCommentRangesChange,
   viewerSidebarActive,
   pluginRenderedDomContext,
@@ -224,7 +224,7 @@ export function DocxEditorPagedArea({
   sidebarItems: ReactSidebarItem[];
   anchorPositions: Map<string, number>;
   onAnchorPositionsChange: (positions: Map<string, number>) => void;
-  onYrsTrackedChangesChange: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead: PagedEditorProps['beginTrackedChangesRead'];
   onViewerCommentRangesChange?: PagedEditorProps['onViewerCommentRangesChange'];
   viewerSidebarActive?: boolean;
   pluginRenderedDomContext: RenderedDomContext | null | undefined;
@@ -480,7 +480,7 @@ export function DocxEditorPagedArea({
         reservations={reservations}
         reservationSets={reservationSets}
         collaboration={collaboration}
-        styles={document?.package.styles}
+        styles={editorStyles(document)}
         theme={document?.package.theme || theme}
         sectionProperties={initialSectionProperties}
         finalSectionProperties={finalSectionProperties}
@@ -526,7 +526,7 @@ export function DocxEditorPagedArea({
         commentsSidebarOpen={sidebarOpen}
         onAnchorPositionsChange={onAnchorPositionsChange}
         sidebarCommentIds={sidebarCommentIds}
-        onYrsTrackedChangesChange={onYrsTrackedChangesChange}
+        beginTrackedChangesRead={beginTrackedChangesRead}
         onViewerCommentRangesChange={onViewerCommentRangesChange}
         viewerSidebarActive={viewerSidebarActive}
         onTotalPagesChange={onTotalPagesChange}

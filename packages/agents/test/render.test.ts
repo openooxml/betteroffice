@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { openDocx, type DocumentRenderer } from '../src';
 import { renderDocxPage } from '../src/render';
 import { fixture } from './fixture';
+import pageEnd from '../../../crates/docx-edit/tests/fixtures/page-end.json';
 
 const configureDefaultFonts = async (options: Parameters<typeof import('@betteroffice/docx/layout').configureDefaultFonts>[0]) => (await engines.load('docx')).module.layout.configureDefaultFonts(options);
 
@@ -92,6 +93,18 @@ for (const embedded of [false, true]) {
     } finally { register.mockRestore(); doc.close(); await configureDefaultFonts({}); }
   });
 }
+
+test('renders the final empty paragraph with and without a footnote', async () => {
+  for (const { footnotes, pages } of pageEnd.cases) {
+    const zip = new JSZip();
+    for (const [name, xml] of Object.entries(pageEnd.parts)) zip.file(name, xml);
+    zip.file('word/footnotes.xml', footnotes);
+    const doc = await openDocx(await zip.generateAsync({ type: 'uint8array' }), { renderer: canvasRenderer });
+    try {
+      expect((await doc.render(1)).pageCount).toBe(pages);
+    } finally { doc.close(); }
+  }
+});
 
 test('renders actual before/after pages without changing the live document', async () => {
   const doc = await openDocx(await fixture(), { renderer: renderDocxPage });

@@ -30,6 +30,11 @@ export type ResolveDocxSelectionIntentResult = {
     range: YrsStoryRange;
     goalX?: number;
     cells?: YrsTableRange | null;
+    /** The note the press itself landed in, and the page it was pressed on. */
+    note?: {
+        story: string;
+        pageIndex: number;
+    };
 };
 export declare function releaseResidentSelectionReads(engine: DocxWorkerCommandEngine): void;
 export declare function selectResidentPartPage(engine: DocxWorkerCommandEngine, story: string, pageIndex: number): void;

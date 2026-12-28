@@ -1,6 +1,7 @@
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import type { HeaderFooter, NumberingDefinitions, Paragraph, Relationship } from '../types/document';
+import { xmlText } from '../utils/xmlText';
 import type { YrsSession } from './index';
 
 /** The `w:numId` and `w:abstractNumId` a save gives a list definition the editor created. */
@@ -218,25 +219,6 @@ const unescapeXml = (value: string) =>
     }
     return ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' } as Record<string, string>)[lower] ?? entity;
   });
-
-/** `value` without the characters XML 1.0 does not allow, unpaired surrogates included. */
-function xmlText(value: string): string {
-  let result = '';
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        result += value.slice(index, index + 2);
-        index += 1;
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x9 || code === 0xa || code === 0xd || (code >= 0x20 && code <= 0xfffd)) result += value[index];
-  }
-  return result;
-}
 
 const attributeValue = (value: string | number) => escapeXml(xmlText(String(value)));
 

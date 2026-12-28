@@ -14,6 +14,7 @@ import {
   encodeSyncStep2,
   encodeUpdateFrame,
   stripReservedSyncEntries,
+  TOP_LEVEL_SYNC,
   type ParsedAwarenessEntry,
 } from "./frames";
 
@@ -21,6 +22,11 @@ import {
 export interface RelaySocket {
   send(data: Uint8Array): unknown;
   close(code?: number, reason?: string): unknown;
+  /** Ends the connection at once and gives up what is still queued. */
+  terminate?(): unknown;
+  ping?(data?: Uint8Array): unknown;
+  /** Bytes accepted by send() that have not left the process yet. */
+  getBufferedAmount?(): number;
   readonly readyState?: number;
   data?: RelaySocketData;
 }
@@ -36,10 +42,25 @@ export interface ResolvedHandle {
   user: UserSession;
 }
 
+const BACKPRESSURE_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024;
+const CONTROL_FRAME_HEADROOM_BYTES = 64 * 1024;
+const MAX_FRAME_HEADER_BYTES = 10;
+/**
+ * Document data for one connection from the first frame that had to wait. A page with more than
+ * MAX_COLLABORATION_FRAME_BYTES of unfinished work disconnects for good; closing before lets it come back.
+ */
+const SLOW_DATA_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES - 1024 * 1024;
+/** This long after the last of it has left, the count starts anew. A page that reconnects waits as long. */
+const SLOW_DATA_REST_MS = 250;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
 export const MAX_AWARENESS_CLIENTS_PER_SOCKET = 8;
+/** How long a closing socket may stand still: before anything left its queue, and after that. */
+const CLOSING_STALL_MS = 16_000;
+const CLOSING_PAUSE_MS = 104_000;
+/** Payload of the ping behind the last byte: its pong says that the client has read everything. */
+const DELIVERED = new TextEncoder().encode("delivered");
 
 interface SocketState {
   ws: RelaySocket;
@@ -53,6 +74,29 @@ interface SocketState {
   connectionId: string | null;
   appliedSeq: number;
   sequenceFailed: boolean;
+  /** What waits for an empty queue: the state for the newest state vector asked for, and everybody's newest cursor. */
+  owedSync: Uint8Array | null;
+  owesAwareness: boolean;
+  /** Bytes of document data since the first such frame that had to wait, that one included. */
+  slowData: number;
+  /** When the last frame of it that had to wait left the queue; Infinity while it waits. */
+  slowDataAt: number;
+}
+
+/** A socket out of its room that closes once the client has read its queue. */
+interface ClosingSocket {
+  userId: string;
+  fileKey: string;
+  code: number;
+  reason: string;
+  timer: ReturnType<typeof setTimeout>;
+  /** The least that was queued since the close; only less than that is progress. */
+  queued: number;
+  pinged: boolean;
+}
+
+function queuedBytes(ws: RelaySocket): number {
+  return ws.getBufferedAmount?.() ?? 0;
 }
 
 function safeReason(reason: string): string {
@@ -88,6 +132,7 @@ export class CollabRelay {
   #byUser = new Map<string, SocketState>();
   #bySocket = new Map<RelaySocket, SocketState>();
   #rooms = new Map<string, Set<SocketState>>();
+  #closing = new Map<RelaySocket, ClosingSocket>();
   #subscribed = new Set<FileSession>();
 
   constructor(registry: SessionRegistry) {
@@ -109,19 +154,21 @@ export class CollabRelay {
       try { ws.close(4409, "rejoin from source"); } catch {}
       return null;
     }
+    const others = new Set([...(this.#rooms.get(resolved.session.fileKey) ?? [])].map((state) => state.user.id));
+    for (const [socket, entry] of this.#closing) {
+      if (entry.userId === resolved.user.id) this.#terminate(socket);
+      else if (entry.fileKey === resolved.session.fileKey) others.add(entry.userId);
+    }
+    others.delete(resolved.user.id);
     const previous = this.#byUser.get(resolved.user.id);
-    const sockets = this.#rooms.get(resolved.session.fileKey);
-    const others = sockets ? sockets.size - (previous && sockets.has(previous) ? 1 : 0) : 0;
-    if (others >= resolved.session.maxEditorsPerFile) {
+    if (others.size >= resolved.session.maxEditorsPerFile) {
       try { ws.close(1013, "too many editors"); } catch {}
       return null;
     }
     const generation = resolved.session.connect(resolved.user.id);
     if (previous && previous.ws !== ws) {
       this.#remove(previous, true);
-      try {
-        previous.ws.close(1000, "replaced");
-      } catch {}
+      this.#close(previous, 1000, "replaced");
     }
     if (!this.#subscribed.has(resolved.session)) {
       this.#subscribed.add(resolved.session);
@@ -156,6 +203,10 @@ export class CollabRelay {
       connectionId: null,
       appliedSeq: 0,
       sequenceFailed: false,
+      owedSync: null,
+      owesAwareness: false,
+      slowData: 0,
+      slowDataAt: 0,
     };
     this.#byUser.set(resolved.user.id, state);
     this.#bySocket.set(ws, state);
@@ -245,16 +296,95 @@ export class CollabRelay {
 
   #close(state: SocketState, code: number, reason: string): void {
     state.sequenceFailed = true;
+    const { ws } = state;
+    if (this.#closing.has(ws)) return;
+    if (queuedBytes(ws) > 0) {
+      this.#closing.set(ws, {
+        userId: state.user.id,
+        fileKey: state.session.fileKey,
+        code,
+        reason: safeReason(reason),
+        timer: setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS).unref(),
+        queued: queuedBytes(ws),
+        pinged: false,
+      });
+      this.detach(ws);
+      return;
+    }
     try {
-      state.ws.close(code, safeReason(reason));
+      ws.close(code, safeReason(reason));
     } catch {}
+  }
+
+  #forgetClosing(ws: RelaySocket): ClosingSocket | undefined {
+    const closing = this.#closing.get(ws);
+    if (closing) clearTimeout(closing.timer);
+    this.#closing.delete(ws);
+    return closing;
+  }
+
+  #terminate(ws: RelaySocket): void {
+    this.#forgetClosing(ws);
+    try {
+      ws.terminate?.();
+    } catch {}
+  }
+
+  /** Answers what a socket is owed; asks the client of a closing one, once its queue is empty, whether everything has arrived. */
+  drained(ws: RelaySocket): void {
+    const closing = this.#closing.get(ws);
+    if (!closing) {
+      const state = this.#bySocket.get(ws);
+      if (!state || !this.#authorize(state)) return;
+      if (state.slowDataAt === Infinity && queuedBytes(ws) === 0) state.slowDataAt = Date.now();
+      this.#answer(state);
+      return;
+    }
+    if (closing.pinged) return;
+    const queued = queuedBytes(ws);
+    if (queued >= closing.queued) return;
+    closing.queued = queued;
+    clearTimeout(closing.timer);
+    if (queued > 0) {
+      closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
+      return;
+    }
+    closing.pinged = true;
+    closing.timer = setTimeout(() => this.#finish(ws), CLOSING_PAUSE_MS).unref();
+    try {
+      ws.ping?.(DELIVERED);
+    } catch {}
+  }
+
+  #finish(ws: RelaySocket): void {
+    const closing = this.#forgetClosing(ws);
+    if (!closing) return;
+    try {
+      if (queuedBytes(ws) > 0) ws.terminate?.();
+      else ws.close(closing.code, closing.reason);
+    } catch {}
+  }
+
+  #pong(ws: RelaySocket, data?: Uint8Array): void {
+    if (data && this.#closing.get(ws)?.pinged && Buffer.from(DELIVERED).equals(data)) this.#finish(ws);
+    else this.ping(ws);
   }
 
   #send(state: SocketState, frame: Uint8Array): boolean {
     if (!this.#authorize(state)) return false;
+    const bytes = frame.byteLength;
+    const isData = frame[0] === TOP_LEVEL_SYNC;
     try {
-      const sent = state.ws.send(frame.slice());
-      if (sent !== 0 && sent !== -1) return true;
+      const held = queuedBytes(state.ws) + (state.owedSync?.byteLength ?? 0);
+      const fits = held === 0 || held + bytes + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES;
+      if (held === 0 && Date.now() - state.slowDataAt >= SLOW_DATA_REST_MS) state.slowData = 0;
+      const pageTakes = !isData || state.slowData === 0 || state.slowData + bytes <= SLOW_DATA_LIMIT_BYTES;
+      if (fits && pageTakes) {
+        const sent = state.ws.send(frame.slice());
+        if (isData && (sent === -1 || state.slowData > 0)) state.slowData += bytes;
+        if (isData && sent === -1) state.slowDataAt = Infinity;
+        if (sent !== 0 && (sent !== -1 || state.slowData <= SLOW_DATA_LIMIT_BYTES)) return true;
+      }
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");
     this.detach(state.ws);
@@ -273,6 +403,22 @@ export class CollabRelay {
     if (!room) return;
     for (const peer of [...room]) {
       if (peer !== from) this.#send(peer, frame);
+    }
+  }
+
+  /** Cursors go out of date: a socket that is behind gets at once only who has gone, and the newest cursors after its queue and the answers it waits for. */
+  #broadcastAwareness(from: SocketState, entries: ParsedAwarenessEntry[]): void {
+    const room = this.#rooms.get(from.session.fileKey);
+    if (!room) return;
+    const gone = entries.filter((entry) => entry.isNull);
+    const frame = encodeAwarenessFrameRaw(entries);
+    const goneFrame = encodeAwarenessFrameRaw(gone);
+    for (const peer of [...room]) {
+      if (peer === from) continue;
+      const behind = queuedBytes(peer.ws) > 0 || peer.owedSync !== null || peer.owesAwareness;
+      if (behind && gone.length < entries.length) peer.owesAwareness = true;
+      if (!behind) this.#send(peer, frame);
+      else if (gone.length > 0) this.#send(peer, goneFrame);
     }
   }
 
@@ -295,6 +441,41 @@ export class CollabRelay {
     if (state.bucketTokens < 1) return false;
     state.bucketTokens -= 1;
     return true;
+  }
+
+  /** Sends the state and the awareness a socket asked for, each once its queue is empty. */
+  #answer(state: SocketState): void {
+    const { ws, session, owedSync } = state;
+    if (owedSync && queuedBytes(ws) === 0) {
+      state.owedSync = null;
+      const { replica } = session;
+      if (!replica) {
+        this.#close(state, 1011, "session is not open");
+        return;
+      }
+      try {
+        if (!this.#send(state, encodeSyncStep2(replica.encodeStateAsUpdate(owedSync)))) return;
+        if (this.#canWrite(state)) this.#send(state, encodeSyncStep1(replica.encodeStateVector()));
+      } catch {
+        this.#close(state, 1011, "sync failed");
+        return;
+      }
+    }
+    if (!state.owesAwareness || queuedBytes(ws) > 0) return;
+    state.owesAwareness = false;
+    const sent = new Set<number>();
+    for (const peer of this.#rooms.get(session.fileKey) ?? []) {
+      if (peer === state) continue;
+      for (const [clientId, payload] of peer.awarenessFrames) {
+        if (sent.has(clientId)) continue;
+        sent.add(clientId);
+        if (!this.#send(state, bytesForAwareness(payload))) return;
+      }
+    }
+  }
+
+  #canWrite({ user, session }: SocketState): boolean {
+    return user.canWrite && !session.viewOnly && session.isUserTokenValid(user.id);
   }
 
   /** Handles one incoming frame. */
@@ -353,22 +534,17 @@ export class CollabRelay {
       return;
     }
     const replica = state.session.replica;
-    const canWrite =
-      state.user.canWrite && !state.session.viewOnly && state.session.isUserTokenValid(state.user.id);
+    const canWrite = this.#canWrite(state);
     for (const message of classified.messages) {
       if (!this.#bySocket.has(ws)) return;
       if (message.type === "sync-step-1") {
-        if (!replica) {
-          this.#close(state, 1011, "session is not open");
+        const vector = stripReservedSyncEntries(message.stateVector);
+        if (queuedBytes(ws) + vector.byteLength > BACKPRESSURE_LIMIT_BYTES) {
+          this.#close(state, 1013, "delivery dropped, reconnect");
           return;
         }
-        try {
-          if (!this.#send(state, encodeSyncStep2(replica.encodeStateAsUpdate(stripReservedSyncEntries(message.stateVector))))) return;
-          if (canWrite) this.#send(state, encodeSyncStep1(replica.encodeStateVector()));
-        } catch {
-          this.#close(state, 1011, "sync failed");
-          return;
-        }
+        state.owedSync = new Uint8Array(vector);
+        this.#answer(state);
       } else if (message.type === "sync-step-2" || message.type === "update") {
         if (isEmptyUpdate(message.update)) continue;
         if (!canWrite) {
@@ -432,20 +608,10 @@ export class CollabRelay {
           }
           accepted.push(entry);
         }
-        if (accepted.length > 0) this.#broadcast(state, encodeAwarenessFrameRaw(accepted));
+        if (accepted.length > 0) this.#broadcastAwareness(state, accepted);
       } else if (message.type === "query-awareness") {
-        const room = this.#rooms.get(state.session.fileKey);
-        if (room) {
-          const sent = new Set<number>();
-          for (const peer of room) {
-            if (peer === state) continue;
-            for (const [clientId, payload] of peer.awarenessFrames) {
-              if (sent.has(clientId)) continue;
-              sent.add(clientId);
-              if (!this.#send(state, bytesForAwareness(payload))) return;
-            }
-          }
-        }
+        state.owesAwareness = true;
+        this.#answer(state);
       }
     }
     if (sequence && !state.sequenceFailed) {
@@ -458,6 +624,7 @@ export class CollabRelay {
   get websocket() {
     return {
       maxPayloadLength: MAX_COLLABORATION_FRAME_BYTES + 4096,
+      backpressureLimit: BACKPRESSURE_LIMIT_BYTES + CONTROL_FRAME_HEADROOM_BYTES,
       open: (ws: RelaySocket) => {
         const handle = ws.data?.handle;
         const resolved = handle ? this.resolve(handle) : null;
@@ -472,14 +639,19 @@ export class CollabRelay {
       message: (ws: RelaySocket, message: Uint8Array | ArrayBuffer | string) => {
         this.handleMessage(ws, message);
       },
+      drain: (ws: RelaySocket) => {
+        // Bun does not end the TCP connection for a close() inside this handler.
+        setTimeout(() => this.drained(ws), 0);
+      },
       close: (ws: RelaySocket) => {
+        this.#forgetClosing(ws);
         this.detach(ws);
       },
       ping: (ws: RelaySocket) => {
         this.ping(ws);
       },
-      pong: (ws: RelaySocket) => {
-        this.ping(ws);
+      pong: (ws: RelaySocket, data?: Uint8Array) => {
+        this.#pong(ws, data);
       },
     };
   }

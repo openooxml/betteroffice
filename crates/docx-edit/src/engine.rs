@@ -50,6 +50,7 @@ use serde::Serialize;
 use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
+mod refresh;
 mod retain;
 
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
@@ -665,6 +666,12 @@ fn reservation_options(reserved: &OrderedMap<u32, f64>) -> Option<BTreeMap<Strin
     })
 }
 
+fn reserve_preview_notes(options: &mut docx_layout::types::LayoutOptions) {
+    // Page zero disables minimum-row moves without taking space.
+    let heights = options.footnote_reserved_heights.get_or_insert_default();
+    heights.entry("0".to_owned()).or_insert(0.0);
+}
+
 fn layout_error_message(error: docx_layout::LayoutError) -> String {
     match error {
         docx_layout::LayoutError::Unsupported(_) => "UNSUPPORTED".to_owned(),
@@ -973,6 +980,7 @@ fn initial_float_page_geometry(
 /// mark depends on whether a section break follows it, so no prefix ends just
 /// before one, or just before a mark that precedes one. A keep-with-next run
 /// is placed by its height through its follower, so no prefix ends inside one.
+/// Include a bare mark's page break and any block that disqualifies it.
 fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
     let breaks_at = |index: usize| matches!(blocks.get(index), Some(LayoutBlock::SectionBreak(_)));
     let keeps_with_next = |index: usize| {
@@ -982,8 +990,24 @@ fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
                 if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true)
         )
     };
+    let break_after_empty = |index: usize| {
+        index > 0
+            && matches!(blocks[index], LayoutBlock::PageBreak(_))
+            && matches!(&blocks[index - 1], LayoutBlock::Paragraph(p) if p.runs.is_empty())
+    };
+    let disqualifies_break = |block: &LayoutBlock| match block {
+        LayoutBlock::Paragraph(p) => {
+            p.attrs.as_ref().and_then(|a| a.page_break_before_run) == Some(true)
+        }
+        LayoutBlock::Table(_) | LayoutBlock::SectionBreak(_) => false,
+        _ => true,
+    };
     while end < blocks.len()
-        && (breaks_at(end) || breaks_at(end + 1) || (end > 0 && keeps_with_next(end - 1)))
+        && (breaks_at(end)
+            || breaks_at(end + 1)
+            || (end > 0 && keeps_with_next(end - 1))
+            || break_after_empty(end)
+            || (end > 0 && break_after_empty(end - 1) && disqualifies_break(&blocks[end])))
     {
         end += 1;
     }
@@ -3164,6 +3188,20 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn snapshot_line_marks(&mut self) -> Vec<LineMarks> {
+        let layout = self.layout.as_mut().expect("retained region layout");
+        layout
+            .pages
+            .iter_mut()
+            .map(|page| {
+                let marks = page.take_line_marks();
+                let snapshot = marks.clone();
+                page.put_line_marks(marks);
+                snapshot
+            })
+            .collect()
+    }
+
     fn invalidate_measured_reuse(&mut self) {
         self.note_passes = None;
         self.measured_with = None;
@@ -3451,6 +3489,7 @@ struct FontDependencyWork {
 /// different document generation.
 pub struct EngineSession {
     doc: EditingDoc,
+    contents: RefCell<Option<crate::page_references::Contents>>,
     doc_epoch: Rc<Cell<u64>>,
     typing_epoch: Cell<Option<u64>>,
     /// The document epoch a plain paragraph split through
@@ -3514,11 +3553,15 @@ impl Drop for RelayoutTriggerReset<'_> {
     }
 }
 
+/// The styles `blocks` need that `measurement` has no chain for, or only a stand-in for.
 fn missing_font_chains<'a>(
     measurement: &serde_json::Value,
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
 ) -> Vec<String> {
     let chains = measurement.get("fontChains");
+    let stand_ins = measurement
+        .get("standInFonts")
+        .and_then(serde_json::Value::as_array);
     let defaults = measurement.get("defaults").cloned().unwrap_or_default();
     docx_layout::measure_blocks::collect_measured_font_requirements(
         blocks,
@@ -3527,6 +3570,9 @@ fn missing_font_chains<'a>(
     .into_iter()
     .filter(|requirement| {
         !chains
+            .filter(|_| {
+                !stand_ins.is_some_and(|keys| keys.iter().any(|key| *key == requirement.key))
+            })
             .and_then(|chains| chains.get(&requirement.key))
             .and_then(serde_json::Value::as_array)
             .is_some_and(|ids| {
@@ -5938,14 +5984,38 @@ fn position_deltas(previous: &LayoutInput, next: &LayoutInput) -> HashMap<String
         .collect()
 }
 
+/// Whether every block before `index` is where it was, and the text in its cells
+/// too. Their pages are kept as they are, and typing in hidden text moves what
+/// follows without changing a block.
+fn blocks_before_stay(previous: &LayoutInput, next: &LayoutInput, index: usize) -> bool {
+    fn cell_blocks(table: &docx_layout::types::TableBlock) -> impl Iterator<Item = &LayoutBlock> {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        cells.flat_map(|cell| &cell.blocks)
+    }
+    fn stays(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+        let starts = previous.pm_start().zip(next.pm_start());
+        starts.is_none_or(|(previous, next)| previous == next)
+            && match (previous, next) {
+                (LayoutBlock::Table(previous), LayoutBlock::Table(next)) => cell_blocks(previous)
+                    .zip(cell_blocks(next))
+                    .all(|(previous, next)| stays(previous, next)),
+                _ => true,
+            }
+    }
+    previous.measured[..index]
+        .iter()
+        .zip(&next.measured[..index])
+        .all(|(previous, next)| stays(&previous.block, &next.block))
+}
+
 fn incremental_eligible_plain(
     previous: &PaginationState,
     next: &LayoutInput,
     next_options_fingerprint: u64,
-    next_fingerprints: Option<&[Fingerprint]>,
+    next_fingerprints: &[Fingerprint],
 ) -> bool {
     previous.options_fingerprint == next_options_fingerprint
-        && incremental_structure_eligible(previous, next, next_fingerprints)
+        && incremental_structure_eligible(previous, next, Some(next_fingerprints))
 }
 
 fn incremental_eligible(
@@ -6045,6 +6115,7 @@ const MAX_RETAINED_DISPLAY_REBUILT_PAGES: usize = 256;
 
 struct RegionPlacementPasses {
     previous: Vec<RegionPlacementState>,
+    primary_line_marks: Vec<LineMarks>,
     next: Vec<RegionPlacementState>,
     eligible: bool,
     allow_coupled: bool,
@@ -6068,14 +6139,29 @@ struct RegionPlacementState {
     compact: Option<CompactRegionPlacement>,
 }
 
-#[derive(Debug)]
+type LineMarks = HashMap<(serde_json::Value, usize, usize), Vec<bool>>;
+
 struct CompactRegionPlacement {
     page_runs: Vec<(usize, docx_layout::types::Page)>,
+    line_marks: Vec<(usize, LineMarks)>,
     fragment_pages: Vec<(usize, Rc<Vec<Fragment>>)>,
     reservations: Option<Arc<BTreeMap<String, f64>>>,
     checkpoints: Vec<(usize, LayoutCheckpoint)>,
     fingerprints: Vec<(usize, Fingerprint)>,
     coupled_blocks: Vec<usize>,
+}
+
+impl fmt::Debug for CompactRegionPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactRegionPlacement")
+            .field("page_runs", &self.page_runs)
+            .field("fragment_pages", &self.fragment_pages)
+            .field("reservations", &self.reservations)
+            .field("checkpoints", &self.checkpoints)
+            .field("fingerprints", &self.fingerprints)
+            .field("coupled_blocks", &self.coupled_blocks)
+            .finish()
+    }
 }
 
 struct RegionPlacementBudget(usize);
@@ -6098,6 +6184,7 @@ impl RegionPlacementState {
             + self.rebuilt_page_ranges.len()
             + self.compact.as_ref().map_or(0, |compact| {
                 compact.page_runs.len()
+                    + compact.line_marks.len()
                     + compact.fragment_pages.len()
                     + compact.checkpoints.len()
                     + compact.fingerprints.len()
@@ -6115,8 +6202,8 @@ impl RegionPlacementState {
             .is_ok()
     }
 
-    fn compact(&mut self, primary: &PaginationState) -> bool {
-        let Some(layout) = primary.layout.as_ref() else {
+    fn compact(&mut self, primary: &mut PaginationState) -> bool {
+        let Some(layout) = primary.layout.as_mut() else {
             return false;
         };
         if self.layout.pages.len() != layout.pages.len()
@@ -6127,22 +6214,31 @@ impl RegionPlacementState {
             return false;
         }
         let mut page_runs: Vec<(usize, docx_layout::types::Page)> = Vec::new();
+        let mut line_marks = Vec::new();
         let mut previous_shell = String::new();
-        for (index, (page, base)) in self.layout.pages.iter().zip(&layout.pages).enumerate() {
+        let pages = self.layout.pages.iter_mut().zip(&mut layout.pages);
+        for (index, (page, base)) in pages.enumerate() {
             if page.number != base.number {
                 return false;
             }
-            let mut page = page.clone();
+            let marks = page.take_line_marks();
+            let base_marks = base.take_line_marks();
+            if marks != base_marks {
+                line_marks.push((index, marks.clone()));
+            }
+            base.put_line_marks(base_marks);
             page.number = 0;
             let shell = format!("{page:?}");
             if shell == previous_shell {
                 page_runs.last_mut().expect("previous page shell").0 = index + 1;
             } else {
-                page_runs.push((index + 1, page));
+                page_runs.push((index + 1, page.clone()));
                 previous_shell = shell;
-                if page_runs.len() > MAX_RETAINED_REGION_ENTRIES {
-                    return false;
-                }
+            }
+            page.number = base.number;
+            page.put_line_marks(marks);
+            if page_runs.len() + line_marks.len() > MAX_RETAINED_REGION_ENTRIES {
+                return false;
             }
         }
         let reservations = self
@@ -6203,37 +6299,58 @@ impl RegionPlacementState {
             .filter_map(|(index, &coupled)| coupled.then_some(index))
             .take(MAX_RETAINED_REGION_ENTRIES + 1)
             .collect();
-        let fragment_pages = std::mem::take(&mut self.fragment_pages)
-            .into_iter()
+        let pages = std::mem::take(&mut self.layout.pages);
+        let mut fragments = std::mem::take(&mut self.fragment_pages);
+        let shared = std::mem::take(&mut self.shared_fragment_pages);
+        let original_checkpoints = std::mem::take(&mut self.checkpoints);
+        let original_fingerprints = std::mem::take(&mut self.fingerprints);
+        let original_coupled = std::mem::take(&mut self.coupled_blocks);
+        let fragment_pages = fragments
+            .iter_mut()
             .enumerate()
-            .filter_map(|(index, fragments)| fragments.map(|fragments| (index, fragments)))
+            .filter_map(|(index, page)| page.take().map(|page| (index, page)))
             .collect();
-        self.layout.pages = Vec::new();
-        self.shared_fragment_pages = Vec::new();
-        self.checkpoints = Vec::new();
-        self.fingerprints = Vec::new();
-        self.coupled_blocks = Vec::new();
         self.compact = Some(CompactRegionPlacement {
             page_runs,
+            line_marks,
             fragment_pages,
             reservations,
             checkpoints,
             fingerprints,
             coupled_blocks,
         });
-        self.within_budget()
+        if self.within_budget() {
+            return true;
+        }
+        let compact = self.compact.take().expect("staged region placement");
+        for (index, page) in compact.fragment_pages {
+            fragments[index] = Some(page);
+        }
+        self.layout.pages = pages;
+        self.fragment_pages = fragments;
+        self.shared_fragment_pages = shared;
+        self.checkpoints = original_checkpoints;
+        self.fingerprints = original_fingerprints;
+        self.coupled_blocks = original_coupled;
+        false
     }
 
-    fn restore_metadata(&mut self, primary: &PaginationState) {
+    fn restore_metadata(&mut self, primary: &PaginationState, primary_line_marks: &[LineMarks]) {
         let Some(compact) = self.compact.take() else {
             return;
         };
         let layout = primary.layout.as_ref().expect("retained region layout");
+        let mut line_marks = compact.line_marks.into_iter().peekable();
         for (end, page) in compact.page_runs {
             while self.layout.pages.len() < end {
-                let base = &layout.pages[self.layout.pages.len()];
+                let index = self.layout.pages.len();
                 let mut page = page.clone();
-                page.number = base.number;
+                page.number = layout.pages[index].number;
+                if let Some((_, marks)) = line_marks.next_if(|(i, _)| *i == index) {
+                    page.put_line_marks(marks);
+                } else {
+                    page.put_line_marks(primary_line_marks[index].clone());
+                }
                 self.layout.pages.push(page);
             }
         }
@@ -6366,6 +6483,7 @@ fn compact_region_placements(primary: &mut PaginationState) -> Result<(), String
         pass.rebuilt_page_ranges.shrink_to_fit();
         if let Some(compact) = &mut pass.compact {
             compact.page_runs.shrink_to_fit();
+            compact.line_marks.shrink_to_fit();
             compact.fragment_pages.shrink_to_fit();
             compact.checkpoints.shrink_to_fit();
             compact.fingerprints.shrink_to_fit();
@@ -6757,7 +6875,7 @@ fn place_region_pass(
                 .map(|index| passes.previous.remove(index))
         });
     if let Some(retained) = &mut retained {
-        retained.restore_metadata(previous);
+        retained.restore_metadata(previous, &passes.primary_line_marks);
     }
     let mut incremental = false;
     let mut restored_fragment_pages = Vec::new();
@@ -6939,7 +7057,10 @@ struct PreviewLocality {
 
 impl EngineSession {
     pub fn new(client_id: u64) -> Self {
-        let doc = EditingDoc::new(client_id);
+        Self::from_doc(EditingDoc::new(client_id))
+    }
+
+    fn from_doc(doc: EditingDoc) -> Self {
         let doc_epoch = Rc::new(Cell::new(0_u64));
         let measurement_patch_invalidated = Rc::new(Cell::new(false));
         let relayout_trigger = Rc::new(Cell::new(RelayoutTrigger::Open));
@@ -6980,6 +7101,7 @@ impl EngineSession {
         });
         Self {
             doc,
+            contents: RefCell::default(),
             doc_epoch,
             typing_epoch: Cell::new(None),
             split_epoch: Cell::new(None),
@@ -7208,7 +7330,11 @@ impl EngineSession {
     /// first blocks: such a document's layouts count only its own pages, so
     /// they render NUMPAGES empty.
     pub fn set_partial_document(&self, partial: bool) {
-        self.partial_document.set(partial);
+        if self.partial_document.replace(partial) && !partial {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.invalidate_checkpoints();
+            pagination.region_placements.clear();
+        }
     }
 
     /// Stories with header and footer visibility from the current complete layout.
@@ -9437,6 +9563,10 @@ impl EngineSession {
         })
     }
 
+    fn has_note_stories(&self) -> bool {
+        self.doc.has_notes()
+    }
+
     /// Whether nothing outside the body can make a prefix's pages differ from
     /// the whole document's: no notes, columns or continuous sections, and
     /// headers and footers whose blocks all pass [`exact_prefix_block`].
@@ -9447,7 +9577,6 @@ impl EngineSession {
         notes: &docx_layout::footnotes::NoteLayoutInput,
         env: &RenderEnv,
     ) -> bool {
-        use yrs::ReadTxn;
         let single_column =
             |columns: Option<&ColumnLayout>| columns.is_none_or(|columns| columns.count == 1.0);
         if !notes.contents.is_empty()
@@ -9458,17 +9587,8 @@ impl EngineSession {
                 section.section_start == Some(SectionBreakType::Continuous)
                     || !single_column(section.columns.as_ref())
             })
+            || self.has_note_stories()
         {
-            return false;
-        }
-        let notes_present = {
-            let txn = self.doc.yrs_doc().transact();
-            txn.get_map(crate::STORIES).is_some_and(|stories| {
-                crate::live_stories(&stories, &txn)
-                    .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-            })
-        };
-        if notes_present {
             return false;
         }
         let mut stories = BTreeSet::new();
@@ -9826,6 +9946,12 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        input.options.document_has_notes =
+            Some(self.has_note_stories() || !notes.contents.is_empty());
+        let partial = self.partial_document.get();
+        if partial && self.has_note_stories() {
+            reserve_preview_notes(&mut input.options);
+        }
         let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
@@ -10041,12 +10167,20 @@ impl EngineSession {
                                 .map(|_| BodySections::new(&blocks, &input.options));
                             let sections =
                                 exact.then(|| BodySections::new(&blocks, &input.options));
-                            let through = |last: usize| match &sections {
+                            let section_options = |last: usize| match &sections {
                                 Some(sections) => sections.through(last),
                                 None => wrapped_sections.as_ref().map_or_else(
                                     || options_through_section(&request_options, &regions, last),
                                     |sections| sections.through(last),
                                 ),
+                            };
+                            let has_notes = !partial && !exact && self.has_note_stories();
+                            let through = |last| {
+                                let mut options = section_options(last);
+                                if has_notes {
+                                    reserve_preview_notes(&mut options);
+                                }
+                                options
                             };
                             let (mut measures, mut dependencies) = measure_page_prefix(
                                 &mut blocks,
@@ -11004,16 +11138,23 @@ impl EngineSession {
             || input.measured.iter().any(|measured| {
                 matches!(&measured.block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
             })) && incremental_structure_eligible(&self.pagination.borrow(), &input, None);
-        let mut placement_passes = RegionPlacementPasses {
-            eligible: passes_eligible,
-            allow_coupled: {
-                let previous = self.pagination.borrow();
-                previous.doc_epoch != self.doc_epoch()
-                    && previous.revision_preview_key == revision_preview_key
-            },
-            previous: std::mem::take(&mut self.pagination.borrow_mut().region_placements),
-            next: Vec::new(),
-            placed_blocks: 0,
+        let mut placement_passes = {
+            let mut pagination = self.pagination.borrow_mut();
+            let previous = std::mem::take(&mut pagination.region_placements);
+            let primary_line_marks = if previous.iter().any(|pass| pass.compact.is_some()) {
+                pagination.snapshot_line_marks()
+            } else {
+                Vec::new()
+            };
+            RegionPlacementPasses {
+                eligible: passes_eligible,
+                allow_coupled: pagination.doc_epoch != self.doc_epoch()
+                    && pagination.revision_preview_key == revision_preview_key,
+                previous,
+                primary_line_marks,
+                next: Vec::new(),
+                placed_blocks: 0,
+            }
         };
         let mut arena_reshaped = resident_body
             && self
@@ -12341,9 +12482,10 @@ impl EngineSession {
 
     fn layout_document_value_with_spacing(
         &self,
-        input: LayoutInput,
+        mut input: LayoutInput,
         measured_spacing: Vec<BlockSpacing>,
     ) -> Result<(), String> {
+        input.options.document_has_notes = Some(self.has_note_stories());
         let trigger = self.relayout_trigger.get();
         self.consume_relayout_trigger();
         let block_fingerprints = measured_fingerprints(&input)?;
@@ -12473,8 +12615,7 @@ impl EngineSession {
                 previous,
                 input,
                 input_options_fingerprint,
-                (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                    .then_some(&*block_fingerprints),
+                block_fingerprints,
             )
             && let moved = (resident && previous.doc_epoch == self.doc_epoch())
                 .then(|| self.preview_changed_paragraphs(&previous.revision_preview, preview))
@@ -12648,10 +12789,14 @@ impl EngineSession {
                         &previous,
                         &input,
                         input_options_fingerprint,
-                        (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                            .then_some(block_fingerprints.as_slice()),
+                        &block_fingerprints,
                     )
                 }
+                && blocks_before_stay(
+                    previous.input.as_ref().expect("eligibility checked input"),
+                    &input,
+                    dirty_index,
+                )
                 && (!trigger.uses_region_path()
                     || (previous.doc_epoch != self.doc_epoch()
                         && revision_preview
@@ -12974,6 +13119,7 @@ impl EngineSession {
             .input
             .as_mut()
             .ok_or_else(|| "resident pagination input is not built".to_owned())?;
+        let document_has_notes = Some(self.has_note_stories());
         let previous_fingerprints = &pagination.block_fingerprints;
         let paragraph_merge = blocks.len().checked_add(1) == Some(previous.measured.len());
         // Only the region path measures a paragraph without a retained template.
@@ -13099,7 +13245,10 @@ impl EngineSession {
         Ok(ResidentLayoutInput {
             input: LayoutInput {
                 measured,
-                options: previous.options.clone(),
+                options: docx_layout::types::LayoutOptions {
+                    document_has_notes,
+                    ..previous.options.clone()
+                },
             },
             block_fingerprints,
             measured_spacing: (0..blocks.len())
@@ -15110,6 +15259,38 @@ impl EngineSession {
     }
 
     #[doc(hidden)]
+    pub fn read_pages(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<crate::page_read::DocumentPages, String> {
+        let pagination = self.pagination.borrow();
+        let layout = pagination
+            .layout
+            .as_ref()
+            .ok_or("missing retained layout")?;
+        let input = pagination.input.as_ref().ok_or("missing measured blocks")?;
+        let capture = self.capture.borrow();
+        let capture = capture.as_ref().ok_or("missing region layout capture")?;
+        let regions = self.regions.borrow();
+        let regions = regions.as_ref().ok_or("missing region state")?;
+        let headings = self.page_text_headings()?;
+        crate::page_read::read_pages(
+            docx_layout::placement::PlacementInput {
+                layout,
+                measured: &input.measured,
+                headers_footers: capture.headers_footers.as_deref(),
+                bands_composed: regions.headers_footers.is_some(),
+                notes: &capture.notes,
+            },
+            &headings,
+            self.doc().source_metadata().as_deref(),
+            start,
+            limit,
+        )
+    }
+
+    #[doc(hidden)]
     pub fn retained_pages_display_list(
         &self,
         font_chains: &BTreeMap<String, Vec<u32>>,
@@ -15857,14 +16038,21 @@ impl EngineSession {
 
     /// A fingerprint of the fonts, fallback order and measurement defaults of `request`, by font
     /// content rather than store ids. `None` when a font it names is not registered. The face
-    /// of the tracked paragraph mark is left out: it moves no text.
+    /// of the tracked paragraph mark is left out: it moves no text. So are stand-in styles, which
+    /// no exported text can use.
     fn font_set_fingerprint(&self, request: &serde_json::Value) -> Option<String> {
         let measurement = request.get("measurement").cloned().unwrap_or_default();
         let store = docx_layout::measure_store_id();
         let mut chains = BTreeMap::new();
         if let Some(serde_json::Value::Object(font_chains)) = measurement.get("fontChains") {
             let mark = docx_layout::display_list::PARAGRAPH_MARK_FACE;
-            for (key, ids) in font_chains.iter().filter(|(key, _)| key.as_str() != mark) {
+            let stand_ins = measurement
+                .get("standInFonts")
+                .and_then(serde_json::Value::as_array);
+            for (key, ids) in font_chains.iter().filter(|(key, _)| {
+                key.as_str() != mark
+                    && !stand_ins.is_some_and(|keys| keys.iter().any(|stand_in| stand_in == *key))
+            }) {
                 let mut faces = Vec::new();
                 for id in ids.as_array().into_iter().flatten() {
                     let id = u32::try_from(id.as_u64()?).ok()?;
@@ -15973,6 +16161,23 @@ mod tests {
 
         assert!(plain.is_some());
         assert_eq!(marked, plain);
+    }
+
+    #[test]
+    fn a_stand_in_style_leaves_the_font_set_fingerprint_alone() {
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = EngineSession::new(7);
+        let fingerprint = |measurement: serde_json::Value| {
+            engine.font_set_fingerprint(&json!({ "measurement": measurement }))
+        };
+        let one = fingerprint(json!({"fontChains": {"calibri|0|0": [font]}}));
+        let chains = json!({"calibri|0|0": [font], "calibri|1|0": [font]});
+        let stand_in = fingerprint(json!({"fontChains": chains, "standInFonts": ["calibri|1|0"]}));
+        let registered = fingerprint(json!({"fontChains": chains}));
+
+        assert!(one.is_some());
+        assert_eq!(stand_in, one);
+        assert_ne!(registered, one);
     }
 
     fn table_wrap_section(content_width: f64, columns: serde_json::Value) -> serde_json::Value {
@@ -17689,6 +17894,161 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn bulk_edit_resumes_compacted_footnote_passes() {
+        let engine = EngineSession::new(3914);
+        let mut request = note_area_layout_request();
+        request["options"]["pageSize"]["h"] = json!(300);
+        let mut paragraph = request["measured"][0].clone();
+        paragraph["block"]["runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("footnoteRefId");
+        let measured = request["measured"].as_array_mut().unwrap();
+        let mut note = measured.pop().unwrap();
+        note["block"]["attrs"] = json!({"pageBreakBefore": true});
+        for index in 0..36 * 14 {
+            paragraph["block"]["id"] = json!(format!("body-{index}"));
+            measured.push(paragraph.clone());
+        }
+        let start = measured.len() * 3;
+        note["block"]["pmStart"] = json!(start);
+        note["block"]["pmEnd"] = json!(start + 2);
+        note["block"]["runs"][0]["pmStart"] = json!(start + 1);
+        note["block"]["runs"][0]["pmEnd"] = json!(start + 2);
+        measured.push(note);
+        for (text, incremental) in [("x", false), ("y", true)] {
+            request["measured"][27 * 14]["block"]["runs"][0]["text"] = json!(text);
+            engine
+                .layout_regions_for_trigger(&request.to_string(), None, RelayoutTrigger::Bulk)
+                .unwrap();
+            let pagination = engine.pagination.borrow();
+            assert_eq!(pagination.region_placements.len(), 2);
+            for pass in &pagination.region_placements {
+                assert!(pass.compact.is_some());
+                assert_eq!(pass.incremental, incremental);
+                if incremental {
+                    assert!(pass.rebuilt_page_start > 0);
+                }
+            }
+        }
+    }
+
+    fn marked_region_pass() -> (PaginationState, RegionPlacementState) {
+        let mut layout = docx_layout::compute_layout(
+            r#"{"measured":[],"options":{"pageSize":{"w":600,"h":600}}}"#,
+        )
+        .unwrap();
+        layout.pages = vec![layout.pages[0].clone(); 4];
+        for (index, page) in layout.pages.iter_mut().enumerate() {
+            page.number = index as u32 + 1;
+        }
+        let primary = PaginationState {
+            layout: Some(layout.clone()),
+            ..Default::default()
+        };
+        for (index, page) in layout.pages.iter_mut().take(3).enumerate() {
+            page.put_line_marks(HashMap::from([(
+                (json!(index), index, index + 2),
+                vec![true, index == 1],
+            )]));
+        }
+        let pass = RegionPlacementState {
+            phase: RegionPlacementPhase::Body,
+            options: json!(null),
+            layout,
+            fragment_pages: Vec::new(),
+            shared_fragment_pages: Vec::new(),
+            checkpoints: Vec::new(),
+            fingerprints: Vec::new(),
+            coupled_blocks: Vec::new(),
+            incremental: false,
+            rebuilt_page_start: 0,
+            rebuilt_page_end: 0,
+            rebuilt_page_ranges: Vec::new(),
+            compact: None,
+        };
+        (primary, pass)
+    }
+
+    fn page_marks(layout: &Layout) -> Vec<LineMarks> {
+        layout
+            .pages
+            .iter()
+            .map(|page| page.clone().take_line_marks())
+            .collect()
+    }
+
+    #[test]
+    fn retained_region_compaction_restores_per_page_line_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        let expected = page_marks(&pass.layout);
+        assert!(pass.compact(&mut primary));
+        assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 1);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(page_marks(&pass.layout), expected);
+    }
+
+    #[test]
+    fn region_compaction_counts_only_differing_line_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        primary.layout = Some(pass.layout.clone());
+        assert!(pass.compact(&mut primary));
+        assert!(pass.compact.as_ref().unwrap().line_marks.is_empty());
+        let entries = pass.retained_entries();
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(
+            page_marks(&pass.layout),
+            page_marks(primary.layout.as_ref().unwrap())
+        );
+
+        pass.layout.pages[1].take_line_marks();
+        let expected = page_marks(&pass.layout);
+        assert!(pass.compact(&mut primary));
+        assert_eq!(
+            pass.compact.as_ref().unwrap().line_marks,
+            [(1, HashMap::new())]
+        );
+        assert_eq!(pass.retained_entries(), entries + 1);
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(page_marks(&pass.layout), expected);
+    }
+
+    #[test]
+    fn line_marks_preserve_region_compaction_budget() {
+        let budget = |with_marks: bool| {
+            let (mut primary, mut pass) = marked_region_pass();
+            if with_marks {
+                primary.layout = Some(pass.layout.clone());
+            } else {
+                pass.layout = primary.layout.as_ref().unwrap().clone();
+            }
+            for page in &mut pass.layout.pages[2..] {
+                page.section_id = Some("b".to_owned());
+            }
+            assert!(pass.compact(&mut primary));
+            (
+                pass.compact.as_ref().unwrap().page_runs.len(),
+                pass.retained_entries(),
+                format!("{pass:?}").len(),
+            )
+        };
+        assert_eq!(budget(true), budget(false));
+    }
+
+    #[test]
+    fn rejected_region_budget_preserves_pages_and_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        pass.rebuilt_page_ranges = vec![0..1; MAX_RETAINED_REGION_ENTRIES - 1];
+        let before = format!("{pass:?}");
+        let marks = page_marks(&pass.layout);
+        assert!(!pass.compact(&mut primary));
+        assert_eq!(format!("{pass:?}"), before);
+        assert_eq!(page_marks(&pass.layout), marks);
+    }
+
+    #[test]
     fn retained_region_compaction_preserves_float_bits() {
         let mut input: LayoutInput = serde_json::from_value(note_area_layout_request()).unwrap();
         let run = docx_layout::place::layout_document_checkpointed(&mut input).unwrap();
@@ -17698,7 +18058,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ..Default::default()
         };
         primary.checkpoints = vec![primary.checkpoints[0].clone(); 2];
-        let make_pass = || {
+        let make_pass = |primary: &PaginationState| {
             let mut checkpoints = primary.checkpoints.clone();
             for checkpoint in &mut checkpoints {
                 checkpoint.flow.footnote_reserved_heights = Some(Arc::new(BTreeMap::from([
@@ -17723,10 +18083,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             }
         };
 
-        let mut pass = make_pass();
-        assert!(pass.compact(&primary));
+        let mut pass = make_pass(&primary);
+        assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().checkpoints.is_empty());
-        pass.restore_metadata(&primary);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1]
                 .flow
@@ -17737,21 +18098,24 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             0x7ff8_0000_0000_0001
         );
 
-        let mut pass = make_pass();
+        let mut pass = make_pass(&primary);
         pass.checkpoints[1].flow.leading_spacing_spent = -0.0;
         assert_eq!(primary.checkpoints[1].flow.leading_spacing_spent, 0.0);
-        assert!(pass.compact(&primary));
+        assert!(pass.compact(&mut primary));
         let checkpoints = &pass.compact.as_ref().unwrap().checkpoints;
         assert_eq!(checkpoints.len(), 1);
         assert_eq!(checkpoints[0].0, 1);
-        pass.restore_metadata(&primary);
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1].flow.leading_spacing_spent.to_bits(),
             (-0.0_f64).to_bits()
         );
 
         for (key, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
-            let mut pass = make_pass();
+            let mut pass = make_pass(&primary);
+            pass.layout.pages[0].put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
+            let pages = format!("{:?}", pass.layout.pages);
+            let marks = page_marks(&pass.layout);
             Arc::make_mut(
                 pass.checkpoints[1]
                     .flow
@@ -17760,8 +18124,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     .unwrap(),
             )
             .insert(key.to_owned(), height);
-            assert!(!pass.compact(&primary));
+            assert!(!pass.compact(&mut primary));
             assert!(pass.compact.is_none());
+            assert_eq!(format!("{:?}", pass.layout.pages), pages);
+            assert_eq!(page_marks(&pass.layout), marks);
         }
     }
 
@@ -20028,8 +20394,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &previous,
                         &next,
                         options_fingerprint(&next).unwrap(),
-                        (engine.certified_measurement_epoch.get() == Some(engine.doc_epoch()))
-                            .then_some(fingerprints.as_slice()),
+                        fingerprints,
                     ) {
                     docx_layout::place::layout_document_incremental_ranges(
                         &mut next,
@@ -24882,6 +25247,218 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 );
             }
         }
+    }
+
+    #[test]
+    fn unpatched_typing_before_neighbouring_shapes_updates_in_part() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let section = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
+        let left = INSIDE_SHAPE
+            .replace("relativeFrom=\"margin\"", "relativeFrom=\"column\"")
+            .replace("<wp:align>inside</wp:align>", "<wp:align>left</wp:align>");
+        let right = left
+            .replace("<wp:align>left</wp:align>", "<wp:align>right</wp:align>")
+            .replace("cx=\"1828800\"", "cx=\"914400\"")
+            .replace("id=\"1\"", "id=\"2\"");
+        for two_sections in [false, true] {
+            let mut body = String::new();
+            for index in 0..40 {
+                let mut content = String::new();
+                if two_sections && index == 31 {
+                    content.push_str(&format!("<w:pPr>{section}</w:pPr>"));
+                } else if index > 0 && index % 8 == 0 {
+                    content.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
+                }
+                content.push_str(&preview_fixture::run(&format!("Text {index}.")));
+                if index == 19 {
+                    content.push_str(&left);
+                    content.push_str(&right);
+                }
+                body.push_str(&preview_fixture::paragraph(index + 1, &content));
+            }
+            body.push_str(section);
+            let bytes = preview_fixture::document(&body);
+            let engine = EngineSession::new(9636);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(false);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            let cached = || {
+                let display = engine.display.borrow();
+                let input = format!("{:?}", display.resident_input.as_ref().unwrap());
+                input.split(',').next().unwrap().to_owned()
+            };
+            let names = || {
+                let pagination = engine.pagination.borrow();
+                let measured = &pagination.input.as_ref().unwrap().measured;
+                measured
+                    .iter()
+                    .filter_map(|measured| match &measured.block {
+                        LayoutBlock::Shape(shape) => Some(shape.id.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = cached();
+            for text in [Some("x"), Some("y"), Some("z"), None, None] {
+                let old = names();
+                let offset = certified_float_offset(&engine, 17);
+                engine
+                    .edit_resident_text(
+                        crate::StoryRange::new("body", offset, offset + u32::from(text.is_none())),
+                        text,
+                        true,
+                    )
+                    .unwrap();
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert!(engine.certified_measurement_epoch.get().is_none());
+                let new = names();
+                assert_eq!(new.len(), 2);
+                if text.is_some() {
+                    assert_eq!(new[0], old[1]);
+                } else {
+                    assert_eq!(new[1], old[0]);
+                }
+                assert!(
+                    engine.pagination.borrow().last_incremental,
+                    "two_sections={two_sections} {text:?}"
+                );
+                assert_certified_float_cold(&engine, &request, &mut retained);
+                assert_eq!(cached(), before, "two_sections={two_sections} {text:?}");
+            }
+
+            let mut offset = 0;
+            let mut stored = None;
+            for segment in engine.doc().story_segments("body").unwrap() {
+                match segment.content {
+                    crate::SegmentContent::Text(text) => {
+                        offset += text.encode_utf16().count() as u32;
+                    }
+                    crate::SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                        stored = Some(payload["shapeJson"].to_string());
+                        break;
+                    }
+                    _ => offset += 1,
+                }
+            }
+            let stored = stored.unwrap();
+            assert!(stored.contains("1828800"));
+            engine
+                .doc()
+                .set_embed_attrs(
+                    &crate::EditCtx::local("", "2030-01-02T03:04:05Z"),
+                    crate::Position::new("body", offset),
+                    vec![(
+                        "shapeJson".to_owned(),
+                        yrs::Any::from(stored.replace("1828800", "1371600")),
+                    )],
+                )
+                .unwrap();
+            let offset = certified_float_offset(&engine, 17);
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", offset, offset),
+                    Some("w"),
+                    true,
+                )
+                .unwrap();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            assert!(engine.pagination.borrow().last_incremental);
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            assert_eq!(cached(), before, "two_sections={two_sections} resized");
+        }
+    }
+
+    /// Runs `edits` (story, paragraph, typed text or a deletion) as one layout,
+    /// twice, in five pages with hidden paragraphs, one of them in a table cell.
+    fn assert_hidden_edits_match_cold(shape: bool, edits: &[(&str, u32, Option<&str>)]) {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let hidden = |id: u32| {
+            preview_fixture::paragraph(
+                id,
+                "<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden.</w:t></w:r>",
+            )
+        };
+        let visible = |id: u32, properties: &str, more: &str| {
+            let text = preview_fixture::run(&format!("Text {id}."));
+            preview_fixture::paragraph(id, &format!("{properties}{text}{more}"))
+        };
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}{}</w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            hidden(101),
+            visible(102, "", ""),
+            visible(103, "", ""),
+        );
+        let mut body = String::new();
+        for id in 1..=40 {
+            body.push_str(&match id {
+                3 | 21 => hidden(id),
+                9 | 17 | 25 | 33 => visible(id, "<w:pPr><w:pageBreakBefore/></w:pPr>", ""),
+                36 if shape => visible(id, "", INSIDE_SHAPE),
+                _ => visible(id, "", ""),
+            });
+            if id == 5 {
+                body.push_str(&table);
+                body.push_str(&hidden(41));
+            }
+        }
+        body.push_str(r#"<w:sectPr><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#);
+        let bytes = preview_fixture::document(&body);
+        for local in [false, true] {
+            let engine = EngineSession::new(9637);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(local);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            for _ in 0..2 {
+                for &(story, id, text) in edits {
+                    let index = engine.doc().paragraph_index(story).unwrap();
+                    let start = index.para_span(&format!("{id:08X}")).unwrap().0 + 1;
+                    let end = start + u32::from(text.is_none());
+                    engine
+                        .edit_resident_text(crate::StoryRange::new(story, start, end), text, true)
+                        .unwrap();
+                }
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert_certified_float_cold(&engine, &request, &mut retained);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_shape() {
+        assert_hidden_edits_match_cold(true, &[("body", 3, Some("x"))]);
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_later_edit() {
+        assert_hidden_edits_match_cold(false, &[("body", 3, Some("x")), ("body", 34, Some("y"))]);
+    }
+
+    #[test]
+    fn hidden_edits_that_cancel_out_move_the_pages_between_them() {
+        let edits = [
+            ("body", 3, Some("x")),
+            ("body", 21, None),
+            ("body", 34, Some("y")),
+        ];
+        assert_hidden_edits_match_cold(false, &edits);
+    }
+
+    #[test]
+    fn typing_in_hidden_text_of_a_cell_moves_the_other_cells() {
+        let cell = ("body:t0:r0c0", 101, Some("x"));
+        assert_hidden_edits_match_cold(true, &[cell]);
+        let edits = [cell, ("body", 41, None), ("body", 34, Some("y"))];
+        assert_hidden_edits_match_cold(false, &edits);
     }
 
     #[test]
@@ -30508,6 +31085,20 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(prefix_boundary(&blocks, 1), 1);
         assert_eq!(prefix_boundary(&blocks, 2), 4);
         assert_eq!(prefix_boundary(&blocks, 3), 4);
+
+        let page_break = |id: &str| {
+            serde_json::from_value(serde_json::json!({"kind": "pageBreak", "id": id})).unwrap()
+        };
+        let blocks = [paragraph(false), page_break("a"), paragraph(false)];
+        assert_eq!(prefix_boundary(&blocks, 1), 2);
+        assert_eq!(prefix_boundary(&blocks, 2), 2);
+        let blocks = [
+            paragraph(false),
+            page_break("a"),
+            page_break("b"),
+            paragraph(false),
+        ];
+        assert_eq!(prefix_boundary(&blocks, 2), 3);
     }
 
     #[test]
@@ -32174,6 +32765,20 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(stats.pagination_calls, 3);
         assert_eq!(stats.incremental_pagination_calls, 2);
         assert_eq!(stats.display_builds, 3);
+
+        let has_notes = || {
+            let resident = engine.resident_layout_input("body").unwrap();
+            resident.input.options.document_has_notes
+        };
+        assert_eq!(has_notes(), Some(false));
+        for story in ["fn:1", "fn:1:t0:r0c0"] {
+            engine.doc().create_story(story, "Note", "", "").unwrap();
+            assert_eq!(has_notes(), Some(true));
+        }
+        engine.doc().delete_story("fn:1").unwrap();
+        assert_eq!(has_notes(), Some(true));
+        engine.doc().delete_story("fn:1:t0:r0c0").unwrap();
+        assert_eq!(has_notes(), Some(false));
         docx_layout::clear_measure_fonts();
     }
 
@@ -33007,7 +33612,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let styles = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
 {styles_body}
 </w:styles>"#
         );

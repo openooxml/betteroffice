@@ -614,6 +614,30 @@ test('keepSelectionInPlace suppresses scrolling for one selection', async () => 
   expect(scroller.scrollTop).toBeGreaterThan(scrollTop);
 });
 
+test('a settled caret view does not scroll for the local layout it was settled on', async () => {
+  const { input, scroller, view, inputFor, expectCaret } = await mount(false, true);
+  const scrollTop = scroller.scrollTop;
+  let settled = false;
+  const ref = (handle: YrsInputRef | null) => {
+    input.current = handle;
+    if (!handle || settled) return;
+    settled = true;
+    handle.setSelectionFromDisplay(2);
+    handle.settleCaretView!();
+  };
+  view.rerender(inputFor({ layoutCommit: 2, layoutUpdateOrigin: 'local', ref } as Partial<YrsInputProps>));
+  expectCaret(1);
+  expect(scroller.scrollTop).toBe(scrollTop);
+});
+
+test('a settled caret view lets the next local layout scroll to the caret', async () => {
+  const { input, scroller, view, inputFor } = await mount(false, true, true, { layoutCommit: 1 });
+  act(() => input.current!.settleCaretView!());
+  scroller.scrollTop = 0;
+  view.rerender(inputFor({ layoutCommit: 2, layoutUpdateOrigin: 'local' }));
+  expect(scroller.scrollTop).toBeGreaterThan(0);
+});
+
 test('read-only, a first selection set on a replica without a caret scrolls into view', async () => {
   const { session, input, scroller, scrollTop, expectCaret } = await mount(true, false);
   expect(session.selection()).toBeNull();

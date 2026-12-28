@@ -1,10 +1,12 @@
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
+import { clipboardPictureFiles } from '../../../../shared/clipboard-picture';
 import type {
   PresentationCommandAck,
   PresentationCommandSelected,
   PresentationCommandSelection,
 } from '@betteroffice/pptx/worker';
 import { peerlessKnownState } from './peerlessViewStore';
+import type { capturePeerlessPicturePaste } from './peerlessPicturePaste';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 function sameSelection(
@@ -57,8 +59,44 @@ export async function peerlessClipboard(run: PeerlessPresentation, cut: boolean,
     text: '', inputTime: performance.now(), undoGroup: 'cut' } });
 }
 
+async function readPaste(clipboard: Clipboard) {
+  let items: ClipboardItem[];
+  try {
+    items = await clipboard.read();
+  } catch (error) {
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'NotAllowedError') throw error;
+    return clipboard.readText();
+  }
+  let plain: ClipboardItem | undefined;
+  let rich: ClipboardItem | undefined;
+  let picture: { type: string; read(): Promise<Blob> } | undefined;
+  for (const item of items) {
+    for (const type of item.types) {
+      if (type === 'text/plain') plain ??= item;
+      else if (type === 'text/html') rich ??= item;
+      else if (type === 'image/png' || type === 'image/jpeg') picture ??= { type, read: async () => item.getType(type) };
+    }
+  }
+  const text = plain ? await (await plain.getType('text/plain')).text() : '';
+  if (!picture) return text;
+  let html = '';
+  if (rich) {
+    try { html = await (await rich.getType('text/html')).text(); }
+    catch (error) {
+      if (plain) return text;
+      throw error;
+    }
+  }
+  if (!clipboardPictureFiles({ files: [picture], getData: type => type === 'text/plain' ? text : html }).length) return text;
+  const { type, read } = picture;
+  const file = read().then(blob => new File([blob], type === 'image/png' ? 'image.png' : 'image.jpg', { type })).catch(() => null);
+  return () => file;
+}
+
+export type CapturePicturePaste = () => ReturnType<typeof capturePeerlessPicturePaste>;
+
 /** @internal */
-export async function peerlessPaste(run: PeerlessPresentation) {
+export async function peerlessPaste(run: PeerlessPresentation, capturePicturePaste?: CapturePicturePaste) {
   run.require();
   if (typeof navigator === 'undefined' || typeof navigator.clipboard?.readText !== 'function')
     throw new DOMException('Clipboard unavailable', 'NotAllowedError');
@@ -67,7 +105,13 @@ export async function peerlessPaste(run: PeerlessPresentation) {
   if (!selection || selection.kind === 'object' || selection.kind === 'shape' || view.composition)
     throw new PptxCommandAdmissionError('target-changed');
   const version = run.client.state.version;
-  const text = await navigator.clipboard.readText();
+  const pastePicture = capturePicturePaste?.();
+  const text = capturePicturePaste && typeof navigator.clipboard.read === 'function'
+    ? await readPaste(navigator.clipboard) : await navigator.clipboard.readText();
+  if (typeof text !== 'string') {
+    if (!pastePicture) throw new PptxCommandAdmissionError('target-changed');
+    return pastePicture(text);
+  }
   await run.store.fence();
   run.require();
   if (run.store.getSnapshot().composition || !run.inputEnabled || !peerlessKnownState(run.store) ||

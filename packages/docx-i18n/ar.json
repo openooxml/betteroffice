@@ -543,6 +543,10 @@
     "tableDeleted": "تم حذف جدول"
   },
   "pasteOptions": {
+    "menu": "خيارات اللصق",
+    "pasteTextOnly": "لصق النص فقط",
+    "clipboardUnsupported": "لا يستطيع هذا المتصفح قراءة الحافظة.",
+    "clipboardDenied": "رُفض إذن قراءة الحافظة.",
     "button": "خيارات اللصق (Ctrl)",
     "keepSource": "الاحتفاظ بتنسيق المصدر",
     "merge": "دمج التنسيق",
@@ -567,7 +571,8 @@
     "addComment": "تعليق",
     "resizeImage": "تغيير حجم الصورة",
     "moveImage": "نقل الصورة",
-    "columnWidth": "عرض العمود"
+    "columnWidth": "عرض العمود",
+    "updatePageNumbers": "تحديث أرقام الصفحات"
   },
   "documentOutline": {
     "ariaLabel": "مخطط المستند التفصيلي",

@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use xlsx_model::addr::MAX_ROWS;
 use xlsx_model::{CellRef, CellValue, Color, RichRun, RunBaseline, RunStyle, RunUnderline};
 
-use crate::read::{parse_index, unescape_name};
+use crate::read::{SheetRows, unescape_name};
 use crate::xml::{attr, local_name, next_event, reader, resolve_entity, xml_err};
 use crate::{ParseError, PreservedPackage};
 
@@ -125,7 +124,6 @@ impl RichTextIndex {
 
     fn read_shared(&mut self, bytes: &[u8], strings: &[String], budget: &mut Budget) {
         let mut xml = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut item = 0;
         let result = (|| -> Result<(), ParseError> {
@@ -133,14 +131,12 @@ impl RichTextIndex {
                 if budget.exhausted {
                     break;
                 }
-                match next_event(&mut xml, &mut buffer, &mut depth)? {
+                match next_event(&mut xml, &mut depth)? {
                     Event::Start(start) if local_name(&start) == b"si" => {
                         let Some(text) = strings.get(item) else {
                             break;
                         };
-                        if let Some(runs) =
-                            read_item(&mut xml, &mut buffer, &mut depth, text, budget)?
-                        {
+                        if let Some(runs) = read_item(&mut xml, &mut depth, text, budget)? {
                             self.shared.insert(item, runs);
                         }
                         item += 1;
@@ -164,27 +160,27 @@ impl RichTextIndex {
         budget: &mut Budget,
     ) -> Result<(), ParseError> {
         let mut xml = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut cell = None;
-        let mut row: Option<u32> = None;
+        let mut rows = SheetRows::default();
         let mut col = 0;
         loop {
             if budget.exhausted {
                 break;
             }
-            match next_event(&mut xml, &mut buffer, &mut depth)? {
+            match next_event(&mut xml, &mut depth)? {
+                Event::Start(start) if local_name(&start) == b"sheetData" => {
+                    rows.enter_data(depth);
+                }
                 Event::Start(start) if local_name(&start) == b"row" => {
-                    row = Some(match attr(&start, b"r")? {
-                        Some(value) => parse_index(&value, MAX_ROWS)?,
-                        None => row.map_or(0, |row| row + 1),
-                    });
-                    col = 0;
+                    if rows.enter(&start, depth)?.is_some() {
+                        col = 0;
+                    }
                 }
                 Event::Start(start) if local_name(&start) == b"c" => {
                     cell = match attr(&start, b"r")? {
                         Some(value) => CellRef::parse_a1(&value).ok(),
-                        None => Some(CellRef::new(row.unwrap_or(0), col)),
+                        None => Some(CellRef::new(rows.last.unwrap_or(0), col)),
                     };
                     if let Some(at) = cell {
                         col = at.col;
@@ -204,8 +200,7 @@ impl RichTextIndex {
                     else {
                         continue;
                     };
-                    if let Some(runs) = read_item(&mut xml, &mut buffer, &mut depth, value, budget)?
-                    {
+                    if let Some(runs) = read_item(&mut xml, &mut depth, value, budget)? {
                         self.inline.insert((sheet, at.row, at.col), runs);
                     } else {
                         self.inline.remove(&(sheet, at.row, at.col));
@@ -215,7 +210,9 @@ impl RichTextIndex {
                     cell = None;
                     col += 1;
                 }
-                Event::End(end) if end.local_name().as_ref() == b"row" => row = None,
+                Event::End(end) if matches!(end.local_name().as_ref(), b"row" | b"sheetData") => {
+                    rows.leave(depth);
+                }
                 Event::Eof => break,
                 _ => {}
             }
@@ -226,7 +223,6 @@ impl RichTextIndex {
 
 fn read_item(
     xml: &mut Reader<&[u8]>,
-    buffer: &mut Vec<u8>,
     depth: &mut usize,
     expected: &str,
     budget: &mut Budget,
@@ -243,7 +239,7 @@ fn read_item(
     let mut saw_properties = false;
     let mut pending = String::new();
     loop {
-        match next_event(xml, buffer, depth)? {
+        match next_event(xml, depth)? {
             Event::Start(element) => {
                 let name = local_name(&element);
                 let parent = stack.last().map(Vec::as_slice);

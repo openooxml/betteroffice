@@ -156,6 +156,8 @@ pub struct ShapeSnapshot {
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_box: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_insets: Option<TextInsets>,
@@ -379,6 +381,27 @@ pub struct TextReceipt {
     pub text: String,
 }
 
+/// Vertical text alignment (`a:bodyPr/@anchor`) for a text body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TextVerticalAnchor {
+    #[serde(rename = "t")]
+    Top,
+    #[serde(rename = "ctr")]
+    Center,
+    #[serde(rename = "b")]
+    Bottom,
+}
+
+impl TextVerticalAnchor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "t",
+            Self::Center => "ctr",
+            Self::Bottom => "b",
+        }
+    }
+}
+
 /// Text autofit mode (`a:normAutofit` or `a:noAutofit`) for an added text box.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -424,6 +447,8 @@ pub struct ShapeDraft {
     pub text: String,
     pub style: TextStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_insets: Option<TextInsets>,
@@ -434,6 +459,16 @@ pub struct ShapeDraft {
 pub struct ShapePoint {
     pub x: i64,
     pub y: i64,
+}
+
+/// The side of a box a routed connector leaves or arrives at.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectorSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -447,6 +482,33 @@ pub struct LineDraft {
     pub geometry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<ShapeStroke>,
+    /// With `to_side`, routes a bent connector; the route picks the `bentConnector` preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_side: Option<ConnectorSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_side: Option<ConnectorSide>,
+    /// How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<i64>,
+    /// Bend positions of a bent connector as fractions of its frame, replacing the computed ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust_values: Option<BTreeMap<String, f64>>,
+}
+
+impl Default for LineDraft {
+    fn default() -> Self {
+        Self {
+            name: default_line_name(),
+            from: ShapePoint::default(),
+            to: ShapePoint::default(),
+            geometry: None,
+            stroke: None,
+            from_side: None,
+            to_side: None,
+            detour: None,
+            adjust_values: None,
+        }
+    }
 }
 
 fn default_line_name() -> String {
@@ -460,6 +522,12 @@ pub struct PresetShapeDraft {
     pub geometry: String,
     pub rect: ShapeRect,
     pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -534,6 +602,16 @@ pub struct ShapeAdjustReceipt {
     pub shape_id: String,
     pub before: BTreeMap<String, f64>,
     pub after: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeRotationReceipt {
+    pub slide_id: String,
+    pub shape_id: String,
+    /// Clockwise degrees.
+    pub before: f64,
+    pub after: f64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

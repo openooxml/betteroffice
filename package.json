@@ -55,6 +55,8 @@
     "test": "bun run build:xlsx-wasm && bun run build:docx-wasm && bun test --isolate packages shared apps/relay/test apps/web/app apps/web/lib apps/demo/lib apps/fidelity/src apps/evals/src apps/wopi/src apps/wopi/test apps/wopi/web/src eval/formats scripts e2e",
     "build:wasm": "bun run build:xlsx-wasm && bun run build:docx-wasm && bun run build:pptx-wasm && bun run build:vsdx-wasm",
     "pretest:e2e": "bun run build:wasm && bun run build:fonts",
+    "test:coverage": "bun scripts/coverage-domain-packages.ts",
+    "pretest:coverage": "bun run build:wasm && bun run build:fonts",
     "test:e2e": "bun e2e/run.ts",
     "pretest:e2e:record": "bun run build:wasm && bun run build:fonts",
     "test:e2e:record": "bun e2e/run.ts record",
@@ -80,6 +82,7 @@
     "pretest:e2e:browser": "bun run build:packages && bun run --filter @betteroffice/desktop build",
     "test:e2e:browser": "playwright test --config e2e/browser/playwright.config.ts",
     "test:e2e:browser:plugins": "playwright test --config e2e/browser/plugin-host/playwright.config.ts",
+    "test:e2e:browser:baseline": "BETTEROFFICE_BROWSER_BASELINE=1 playwright test --config e2e/browser/playwright.config.ts && bun e2e/browser/baseline.ts",
     "pretypecheck:e2e": "bun run build:fonts",
     "typecheck:e2e": "tsc -p e2e/tsconfig.json && tsc -p e2e/browser/plugin-host/tsconfig.json",
     "typecheck:shared": "tsc --noEmit -p shared/office-session/tsconfig.json && tsc --noEmit -p shared/editor-host/tsconfig.typecheck.json && tsc --noEmit -p shared/autosave/tsconfig.json"

@@ -105,7 +105,16 @@ impl Workbook {
                 | Op::SetDefinedName { .. }
                 | Op::DeleteDefinedName { .. }
                 | Op::SetDefinedNames { .. }
-                | Op::SetTables { .. } => {}
+                | Op::SetTables { .. }
+                | Op::RestoreTable { .. } => {}
+                Op::AddTable { sheet, range, .. } => {
+                    delta
+                        .sheets
+                        .entry(*sheet)
+                        .or_default()
+                        .rows
+                        .insert(range.start.row);
+                }
                 // a move reorders tracks rather than shifting them, so every
                 // cached row height, column width and extent on the sheet is
                 // suspect; only a full rebuild of its geometry is exact

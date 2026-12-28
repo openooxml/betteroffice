@@ -49,6 +49,7 @@ type StickyAnchorsRead = Awaited<ReturnType<typeof ResidentEngineWorkerClient.pr
 export interface WorkerProposalAuthority {
   /** The session mirrors the worker registry and version. */
   readonly initialized: boolean;
+  readonly removingRevisions?: boolean;
   restart(): void;
   save<T>(task: () => Promise<T>): Promise<T>;
   residentOperation<T>(task: () => Promise<T>): Promise<T>;
@@ -187,6 +188,7 @@ export function registerWorkerProposalAuthority(
   let failure: { error: unknown } | null = null;
   const pendingCalls = new Set<(error: unknown) => void>();
   let initialized = false;
+  let removingRevisions = false;
   let mirror: ResidentProposalReply['mirror'] | null = null;
   let geometry: ProposalGeometryMirror | null = null;
   let anchorTargets: {
@@ -292,7 +294,12 @@ export function registerWorkerProposalAuthority(
       (op.kind === 'setStates' && reply.result?.ok)
     ) holdsState = true;
     hooks.projectionChanged?.(reply.projectionStories ?? []);
-    store(reply);
+    removingRevisions = op.kind === 'withdraw' && !op.request.keepRevisions && reply.result?.ok === true;
+    try {
+      store(reply);
+    } finally {
+      removingRevisions = false;
+    }
     if (
       reply.changedStories.length > 0 ||
       JSON.stringify(proposalRevisionPreview(session.getProposals())) !== previousPreview
@@ -323,6 +330,7 @@ export function registerWorkerProposalAuthority(
   };
   const authority: RegisteredAuthority = {
     get initialized() { return initialized; },
+    get removingRevisions() { return removingRevisions; },
     residentOperation: (task) => enqueue(async () => {
       const result = await task();
       assertCurrent();

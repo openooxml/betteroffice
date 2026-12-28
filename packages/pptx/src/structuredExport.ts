@@ -91,7 +91,10 @@ export interface PptxExportSlide {
   comments: PptxExportComment[];
 }
 
-/** `unknown` is a shape-tree element only the source holds, anchored by its source location. */
+/**
+ * `unknown` is a shape-tree element only the source holds, anchored by its source location.
+ * Text around equations can appear here with read-only `sourcePart` anchors.
+ */
 export type PptxExportShapeKind = 'shape' | 'picture' | 'graphicFrame' | 'group' | 'unknown';
 
 export interface PptxExportShape {
@@ -146,7 +149,11 @@ export type PptxExportMark =
   | { kind: 'bold' | 'italic' | 'superscript' | 'subscript' | 'smallCaps' | 'allCaps' }
   | { kind: 'underline'; style: string };
 
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
   anchor: PptxAnchor;
   /** `null` when the export excludes formatting. */
@@ -154,10 +161,19 @@ export type PptxExportRun = {
   /** A click hyperlink: an external URL, or the part an internal link jumps to. */
   link: { href: string; external: boolean } | null;
 } & (
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; text: string; displayText?: string }
   | { kind: 'lineBreak' }
   /** A field's cached result; fields are never evaluated. */
-  | { kind: 'field'; fieldType: string | null; text: string }
+  | { kind: 'field'; fieldType: string | null; text: string; displayText?: string }
+  | {
+      kind: 'equation';
+      /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+      latex: string | null;
+      /** Its letters in reading order, without their structure. */
+      text: string;
+      /** On a line of its own. */
+      display: boolean;
+    }
   | { kind: 'unsupported'; element: string }
 );
 
@@ -246,7 +262,8 @@ export type PptxExportDiagnostic = ExportDiagnostic<PptxExportDiagnosticCode, Pp
  * What to export. Hidden slides and shapes, notes and comments are excluded unless requested, and
  * formatting is included unless turned off. `maxBlocks` defaults to 10,000 (at most 1,000,000;
  * every slide, shape, paragraph, notes story and comment counts) and `maxBytes` to 8,388,608
- * (1,024 to 67,108,864, measured on the compact JSON).
+ * (1,024 to 67,108,864). `maxBytes` counts UTF-8 bytes of compact JSON for structured exports
+ * and of the Markdown text, including anchor markers, for Markdown exports.
  */
 export interface PptxExportOptions {
   includeHiddenSlides?: boolean;
@@ -258,9 +275,11 @@ export interface PptxExportOptions {
   maxBytes?: number;
 }
 
-/** `maxBytes` bounds the Markdown text; the default and range are the export's. */
+/** The smaller supplied `maxBytes` limits Markdown UTF-8 bytes. Defaults to 8 MiB. */
 export interface PptxMarkdownOptions {
   maxBytes?: number;
+  /** Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty. */
+  blockMarkers?: boolean;
 }
 
 /**

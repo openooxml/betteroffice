@@ -11,18 +11,26 @@ import {
 } from './useWorkerPropertyDialogs';
 import type { WorkerShellController } from './workerProperties';
 import { useWorkerRulerControls } from './workerPropertyControls';
+import type { DocxCommandSelection } from '@betteroffice/docx/yrs';
+import { unzipContainer } from '../../../../../docx/src/wasm/opc';
+import { makeDocx } from '../../../../../docx/src/yrs/__fixtures__/structureKeptDocx';
+import { createYrsSession, saveYrsDocx } from '../../../../../docx/src/yrs/index';
+import { closeCommandEngines, command, execute, openCommandEngine, TIMEOUT } from '../../../../../docx/src/yrs/residentCommandTestSupport';
+import { readResidentProperties, type ResidentPropertyTarget } from '../../../../../docx/src/yrs/residentProperties';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 const { act, cleanup, fireEvent, render, renderHook } = await import('@testing-library/react');
-afterEach(cleanup);
+afterEach(() => { cleanup(); closeCommandEngines(); });
 afterAll(async () => { await new Promise(resolve => setTimeout(resolve, 10)); if (ownsDom) GlobalRegistrator.unregister(); });
+
+const info = (selectedText: string, paragraphText = selectedText) => ({ paraId: 'p', selectedText, paragraphText, before: '', after: '' });
 
 function fixture() {
   const selection = { anchor: { story: 'body', paraId: 'p', offset: 1 }, focus: { story: 'body', paraId: 'p', offset: 4 } };
   const state = { status: 'ready', view: { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1, workerSelection: selection, geometry: null } };
   const applyQuery = mock(async (_query: unknown, _intent: unknown) => ({ ok: true, status: 'executed' }));
-  const readAt = mock(async () => ({ selectedText: 'Old' }));
+  const readAt = mock(async () => info('Old'));
   const submit = mock(async (_intent: unknown) => ({ ok: true, status: 'executed' }));
   const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 5 } };
   const controller = { subscribe: () => () => {}, getSnapshot: () => state,
@@ -128,6 +136,94 @@ test('caret link opens expanded, editable, and submits display text', async () =
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 
+test.each([
+  ['keeps its page number under the same text', 'Intro\t42', undefined, 6],
+  ['shows another text instead', 'Intro 42', 'Intro 42', 8],
+] as const)('a contents line whose link is edited %s', async (_, typed, displayText, offset) => {
+  const { hook, applyQuery, readAt, range, submit } = fixture();
+  readAt.mockResolvedValue(info('Intro\t42', 'Intro\t\uFFFC'));
+  range.end.offset = 6;
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  expect(dialog.props.initialData.displayText).toBe('Intro\t42');
+  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText: typed }); });
+  expect((applyQuery.mock.calls[0]![1] as { payload: { displayText?: string } }).payload.displayText).toBe(displayText);
+  const end = { story: 'body', paraId: 'p', offset };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
+});
+
+test('editing the link of a contents line in a file keeps the page number and its reference', async () => {
+  const run = (inner: string) => `<w:r>${inner}</w:r>`;
+  const mark = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
+  const bytes = makeDocx(`<w:p><w:hyperlink w:anchor="One">${run('<w:t>Intro</w:t>')}${run('<w:tab/>')}${mark('begin')}` +
+    `${run('<w:instrText xml:space="preserve"> PAGEREF One \\h </w:instrText>')}${mark('separate')}${run('<w:t>42</w:t>')}${mark('end')}</w:hyperlink></w:p>`);
+  const arm = await openCommandEngine([], { bytes });
+  const { hook, controller, selection } = fixture();
+  const caret = { story: 'body', paraId: arm.engine.paragraphs('body')[0]!.paraId, offset: 2 };
+  Object.assign(selection, { anchor: caret, focus: caret });
+  const results: unknown[] = [];
+  Object.assign(controller, {
+    query: async ({ target }: { target: ResidentPropertyTarget }) =>
+      ({ version: arm.engine.proposalEngine.version(), selection, value: readResidentProperties(arm.resident, target) }),
+    readAt: async ({ selection: { anchor, focus } }: { selection: DocxCommandSelection }) =>
+      arm.resident.selectionText({ story: anchor.story, start: anchor, end: focus }),
+    applyQuery: async (_query: unknown, { payload }: { payload: Parameters<typeof command<'setHyperlink'>>[2] }) => {
+      results.push(execute(arm, command(arm, 'setHyperlink', payload)).status);
+      return { ok: true, status: 'executed' };
+    },
+  });
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  expect(dialog.props.initialData).toMatchObject({ url: '#One', displayText: 'Intro\t42' });
+  await act(async () => { await dialog.props.onSubmit({ bookmark: 'Two', displayText: 'Intro\t42' }); });
+  expect(results).toEqual(['applied']);
+  const session = await createYrsSession();
+  try {
+    session.openDocx(bytes, false);
+    session.loadState(arm.engine.encodeState());
+    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+    const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+    expect(xml).toMatch(/<w:hyperlink[^>]* w:anchor="Two"/);
+    expect(xml).toContain('PAGEREF One');
+    expect([...xml.matchAll(/<w:t[ >][^<]*|<w:tab\/>/g)].map(([text]) => text.replace(/^<[^>]*>/, ''))).toEqual(['Intro', '', '42']);
+  } finally {
+    session.destroy();
+  }
+}, TIMEOUT);
+
+test.each([
+  ['source symbol', 'A\u0001B', 'A\u0001B', 3],
+  ['new label', 'Old', 'x\fy', 2],
+] as const)('link dialog caret for a %s', async (_, selectedText, displayText, offset) => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  readAt.mockResolvedValue(info(selectedText));
+  range.end.offset = selectedText.length;
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  const href = 'https://example.com/new';
+  await act(async () => { await dialog.props.onSubmit({ url: href, displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText, hyperlink: { href } } });
+  const end = { story: range.story, ...range.start, offset };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
+});
+
+test('known_limit link dialog leaves the caret one unit short when a pending deletion hides a symbol', async () => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  range.start.offset = selection.anchor.offset;
+  range.end.offset = range.start.offset + 'A\u0001'.length;
+  readAt.mockResolvedValue(info('A'));
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  expect(dialog.props.initialData.displayText).toBe('A');
+  const displayText = 'X\u0001Y';
+  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText } });
+  const caret = { story: range.story, ...range.start, offset: range.start.offset + 2 };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: caret, focus: caret } } });
+});
+
 test('link dialog keeps edited values across worker view updates', async () => {
   const { hook } = fixture();
   await act(async () => { await hook.result.current.openLink(); });
@@ -144,12 +240,12 @@ test('link dialog keeps edited values across worker view updates', async () => {
 
 test('link dialog keeps edited values when an earlier open resolves late', async () => {
   const { hook, controller } = fixture();
-  let resolveText!: (value: { selectedText: string }) => void;
-  const pendingText = new Promise<{ selectedText: string }>(resolve => { resolveText = resolve; });
+  let resolveText!: (value: ReturnType<typeof info>) => void;
+  const pendingText = new Promise<ReturnType<typeof info>>(resolve => { resolveText = resolve; });
   controller.readAt = mock(() => pendingText) as never;
   let earlier!: ReturnType<typeof hook.result.current.openLink>;
   await act(async () => { earlier = hook.result.current.openLink(); });
-  controller.readAt = mock(async () => ({ selectedText: 'Old' })) as never;
+  controller.readAt = mock(async () => info('Old')) as never;
   await act(async () => { await hook.result.current.openLink(); });
   const opened = hook.result.current.element.props.children[2];
   const view = render(hook.result.current.element);
@@ -157,7 +253,7 @@ test('link dialog keeps edited values when an earlier open resolves late', async
   const url = view.getByLabelText('URL', { exact: true }) as HTMLInputElement;
   fireEvent.change(text, { target: { value: 'Changed' } });
   fireEvent.change(url, { target: { value: 'https://example.com/changed' } });
-  await act(async () => { resolveText({ selectedText: 'Old' }); await earlier; });
+  await act(async () => { resolveText(info('Old')); await earlier; });
   view.rerender(hook.result.current.element);
   expect(text.value).toBe('Changed');
   expect(url.value).toBe('https://example.com/changed');
@@ -171,16 +267,16 @@ test('link dialog keeps edited values when an earlier open resolves late', async
 
 test('changing the worker session invalidates unfinished link opens', async () => {
   const { hook, controller } = fixture();
-  let resolveText!: (value: { selectedText: string }) => void;
-  const pendingText = new Promise<{ selectedText: string }>(resolve => { resolveText = resolve; });
+  let resolveText!: (value: ReturnType<typeof info>) => void;
+  const pendingText = new Promise<ReturnType<typeof info>>(resolve => { resolveText = resolve; });
   controller.readAt = mock(() => pendingText) as never;
   let pending!: ReturnType<typeof hook.result.current.openLink>;
   await act(async () => { pending = hook.result.current.openLink(); });
   controller.getSnapshot().view!.identity.epoch++;
   hook.rerender();
-  await act(async () => { resolveText({ selectedText: 'Old' }); await pending; });
+  await act(async () => { resolveText(info('Old')); await pending; });
   expect(hook.result.current.element.props.children[2]).toBeNull();
-  controller.readAt = mock(async () => ({ selectedText: 'Old' })) as never;
+  controller.readAt = mock(async () => info('Old')) as never;
   await act(async () => { await hook.result.current.openLink(); });
   expect(hook.result.current.element.props.children[2].props.initialData.displayText).toBe('Old');
 });
@@ -208,7 +304,7 @@ test('bare caret link uses the URL as its text and places the caret after it', a
   selection.focus.offset = selection.anchor.offset;
   controller.query = (async () => ({ version: 'captured-native', selection, value: { kind: 'hyperlink',
     range: { story: 'body', start: selection.anchor, end: selection.focus }, hyperlink: null } })) as never;
-  controller.readAt = mock(async () => ({ selectedText: '' })) as never;
+  controller.readAt = mock(async () => info('')) as never;
   await act(async () => { await hook.result.current.openLink(); });
   await act(async () => { await hook.result.current.element.props.children[2].props.onSubmit({ url: href, displayText: '' }); });
   expect(applyQuery.mock.calls[0]![1]).toEqual({ kind: 'setHyperlink', payload: { selection,

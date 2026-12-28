@@ -2,7 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 
 interface PeerlessProposalProbe {
-  editor: { getTotalPages(): number; readSelectionInfo(): Promise<unknown> } | null;
+  editor: { getTotalPages(): number; readSelectionInfo(): Promise<unknown>; getEditorRef(): unknown } | null;
   propose(): Promise<{ ok: boolean }>;
   decide(ids: string[], state: 'proposed' | 'accepted' | 'rejected'): Promise<{ ok: boolean }>;
   undoDecision(): Promise<{ ok: boolean }>;
@@ -10,10 +10,33 @@ interface PeerlessProposalProbe {
   savedText(): Promise<string>;
   events: { generation: string; version: string; previewVersion: number }[];
   errors: string[];
+  sidebar: boolean[];
+  withdrawAfterDelivery(): Promise<{ projected: number; remaining: number; sidebar: boolean[]; open: boolean }>;
+  insertRevision(): Promise<{ ok: boolean; applied?: boolean }>;
 }
 
 type ProbeWindow = Window & { __peerlessProposalProbe: PeerlessProposalProbe };
 const ids = ['change-0', 'change-1', 'change-2', 'change-3'];
+
+for (const arm of ['worker', 'hybrid']) {
+  test(`${arm} withdrawal keeps the sidebar closed until a user revision arrives`, async ({ page }) => {
+    await page.goto(`/docx-peerless-proposals.html?arm=${arm}&sidebar`);
+    const result = await pinnedEvaluate(page, () =>
+      (window as unknown as ProbeWindow).__peerlessProposalProbe.withdrawAfterDelivery());
+    expect(result).toEqual({ projected: arm === 'worker' ? 0 : 1, remaining: 0, sidebar: [], open: false });
+    expect(await page.locator('[data-docx-worker-editor]').count()).toBe(arm === 'worker' ? 1 : 0);
+    if (arm === 'hybrid') {
+      expect(await page.evaluate(() =>
+        (window as unknown as ProbeWindow).__peerlessProposalProbe.editor!.getEditorRef() === null)).toBe(true);
+    }
+    const edited = await pinnedEvaluate(page, () =>
+      (window as unknown as ProbeWindow).__peerlessProposalProbe.insertRevision());
+    expect(edited).toMatchObject({ ok: true, applied: true });
+    expect(await page.locator('.docx-tracked-change-card').count()).toBe(1);
+    expect(await page.evaluate(() => (window as unknown as ProbeWindow).__peerlessProposalProbe.sidebar)).toEqual([true]);
+    expect(await page.evaluate(() => (window as unknown as ProbeWindow).__peerlessProposalProbe.errors)).toEqual([]);
+  });
+}
 
 async function overlays(page: Page) {
   const marks = page.locator('[data-proposal-id]');

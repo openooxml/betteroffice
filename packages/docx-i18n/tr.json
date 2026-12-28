@@ -543,6 +543,10 @@
     "tableDeleted": "Silinen tablo"
   },
   "pasteOptions": {
+    "menu": "Yapıştırma seçenekleri",
+    "pasteTextOnly": "Yalnızca metni yapıştır",
+    "clipboardUnsupported": "Bu tarayıcı panoyu okuyamıyor.",
+    "clipboardDenied": "Panoyu okuma izni reddedildi.",
     "button": "Yapıştırma Seçenekleri (Ctrl)",
     "keepSource": "Kaynak Biçimlendirmesini Koru",
     "merge": "Biçimlendirmeyi Birleştir",
@@ -567,7 +571,8 @@
     "addComment": "Yorum ekle",
     "resizeImage": "Resmi yeniden boyutlandır",
     "moveImage": "Resmi taşı",
-    "columnWidth": "Sütun genişliği"
+    "columnWidth": "Sütun genişliği",
+    "updatePageNumbers": "Sayfa numaralarını güncelle"
   },
   "documentOutline": {
     "ariaLabel": "Belge ana hattı",

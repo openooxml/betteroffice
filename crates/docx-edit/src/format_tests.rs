@@ -1853,3 +1853,104 @@ fn formatted_change_has_a_change_bar_and_decisions_remove_it() {
         assert_eq!(formatted, decision.is_none());
     }
 }
+
+/// A line of a contents list in a link: `Chapter`, a tab and the page number 7 with `properties`.
+fn contents_line(properties: &str) -> EngineSession {
+    let body = format!(
+        r#"<w:p><w:hyperlink w:anchor="target"><w:r><w:t>Chapter</w:t><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF target </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr>{properties}</w:rPr><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#,
+    );
+    let engine = EngineSession::new(9319);
+    let bytes = document_with_styles(&body, WORD_HYPERLINK_STYLE);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    engine
+}
+
+/// The formatting of the page number of [`contents_line`].
+fn page_number(engine: &EngineSession) -> Value {
+    let segments = engine.doc().story_segments("body").unwrap();
+    let number = segments
+        .into_iter()
+        .find(|segment| matches!(segment.content, crate::SegmentContent::OtherEmbed { .. }))
+        .unwrap();
+    serde_json::to_value(number.attributes).unwrap()
+}
+
+#[test]
+fn clearing_a_contents_line_keeps_its_formatted_page_number() {
+    let engine = contents_line("<w:b/>");
+    let doc = engine.doc();
+    let before = doc.encode_state_as_update_v1();
+    let (_, kept) = doc
+        .clear_formatting_keeping(&EditCtx::local("", ""), StoryRange::new("body", 0, 9))
+        .unwrap();
+    assert_eq!(kept.values().sum::<u32>(), 1);
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
+fn the_selection_state_reads_a_linked_page_number_as_text() {
+    use crate::TriState::{Mixed, Off, On};
+    let engine = contents_line(r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/>"#);
+    for (from, to, bold) in [(8, 9, On), (9, 9, On), (0, 9, Mixed), (0, 8, Off)] {
+        let range = StoryRange::new("body", from, to);
+        let context = engine.doc().selection_context(&range).unwrap();
+        assert_eq!(context.bold, bold, "{from}..{to}");
+        if bold == On {
+            assert_eq!(context.font_family.as_deref(), Some("Arial"));
+        }
+    }
+}
+
+#[test]
+fn a_new_link_gives_a_linked_page_number_its_look() {
+    let engine = contents_line("<w:b/>");
+    assert!(page_number(&engine)["runStyle"].is_null());
+    for target in [None, Some(link_target())] {
+        let line = StoryRange::new("body", 0, 9);
+        engine
+            .doc()
+            .set_hyperlink(&EditCtx::local("", ""), line, target)
+            .unwrap();
+    }
+    let number = page_number(&engine);
+    assert_eq!(number["runStyle"]["styleId"], "Hyperlink");
+    assert_eq!(number["bold"], true);
+}
+
+#[test]
+fn a_suggested_link_writes_a_linked_page_number_as_text() {
+    let engine = contents_line("<w:b/>");
+    let before = page_number(&engine);
+    let target = Any::from_json(r##"{"href":"#other"}"##).unwrap();
+    let receipt = engine
+        .doc()
+        .set_hyperlink(&suggesting(), StoryRange::new("body", 0, 9), Some(target))
+        .unwrap();
+    let written: Vec<_> = attrs(&engine)
+        .into_iter()
+        .filter(|(_, attrs)| !attrs["ins"].is_null())
+        .collect();
+    let text: String = written.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(text, "Chapter\t7");
+    for (_, attrs) in &written {
+        assert_eq!(attrs["hyperlink"]["href"], "#other");
+    }
+    let revision = ChangeTarget::Revision(receipt.revision_ids[0].clone());
+    engine
+        .doc()
+        .reject_change(&suggesting(), &revision)
+        .unwrap();
+    assert_eq!(page_number(&engine), before);
+}
+
+#[test]
+fn text_typed_over_a_linked_page_number_takes_its_look() {
+    let engine = contents_line("<w:b/>");
+    engine
+        .doc()
+        .replace_range(&EditCtx::local("", ""), StoryRange::new("body", 8, 9), "8")
+        .unwrap();
+    let runs = attrs(&engine);
+    let typed = runs.iter().find(|(text, _)| text == "8").unwrap();
+    assert_eq!(typed.1["bold"], true);
+}

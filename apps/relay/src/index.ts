@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES } from "../../../shared/collaboration-limits";
+import { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES, ROOM_FULL_REASON } from "../../../shared/collaboration-limits";
 import {
   classifyFrame,
   RetainedUpdateLog,
@@ -143,7 +143,7 @@ export class CollaborationRoom extends DurableObject<Env> {
         mutation = kind === "document" ? this.updates.retain(bytes) : null;
       } catch (error) {
         closeSocket(socket, error instanceof RoomCapacityError ? 1009 : 1002,
-          error instanceof RoomCapacityError ? "Room checkpoint limit reached" : "Invalid document update");
+          error instanceof RoomCapacityError ? ROOM_FULL_REASON : "Invalid document update");
         return;
       }
       if (mutation) await persistMutation(this.ctx.storage, mutation);

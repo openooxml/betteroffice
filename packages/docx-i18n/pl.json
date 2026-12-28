@@ -543,6 +543,10 @@
     "tableDeleted": "Usunięto tabelę"
   },
   "pasteOptions": {
+    "menu": "Opcje wklejania",
+    "pasteTextOnly": "Wklej tylko tekst",
+    "clipboardUnsupported": "Ta przeglądarka nie może odczytać schowka.",
+    "clipboardDenied": "Odmówiono uprawnień do odczytu schowka.",
     "button": "Opcje wklejania (Ctrl)",
     "keepSource": "Zachowaj formatowanie źródłowe",
     "merge": "Scal formatowanie",
@@ -567,7 +571,8 @@
     "addComment": "Dodaj komentarz",
     "resizeImage": "Zmień rozmiar obrazu",
     "moveImage": "Przenieś obraz",
-    "columnWidth": "Szerokość kolumny"
+    "columnWidth": "Szerokość kolumny",
+    "updatePageNumbers": "Aktualizuj numery stron"
   },
   "documentOutline": {
     "ariaLabel": "Konspekt dokumentu",

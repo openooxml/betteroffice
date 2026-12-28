@@ -13,6 +13,7 @@ use crate::parser::Expr;
 
 use xlsx_model::numfmt;
 
+use super::criteria::{has_wildcard, wildcard_find};
 use super::nth_int;
 
 pub(crate) fn len(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
@@ -243,7 +244,7 @@ pub(crate) fn find(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, true)
 }
 
-/// SEARCH(find_text, within_text, [start]): case-insensitive.
+/// SEARCH(find_text, within_text, [start]): case-insensitive, with wildcards.
 pub(crate) fn search(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, false)
 }
@@ -453,7 +454,7 @@ fn windows_1252_code(c: char) -> u32 {
 /// VALUE(text): parse text to a number; a trailing `%` scales by 1/100.
 pub(crate) fn value(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     match one_text(args, ctx) {
-        Ok(s) => match ctx.parse_number(&s) {
+        Ok(s) => match ctx.numeric_operand(&s) {
             Some(n) => num(n),
             None => err(ErrorValue::Value),
         },
@@ -820,6 +821,8 @@ fn locate(args: &[Expr], ctx: &EvalContext<'_>, case_sensitive: bool) -> CellVal
     let tail: String = hay[start - 1..].iter().collect();
     let offset = if case_sensitive {
         char_index_of(&tail, &needle)
+    } else if has_wildcard(&needle) {
+        wildcard_find(&needle, &tail)
     } else {
         case_insensitive_char_index_of(&tail, &needle)
     };

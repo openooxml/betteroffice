@@ -8,7 +8,7 @@ import { isSessionRevisionInfo } from '../docx/sessionRevisionIds';
 import type {
   BlockContent, Document, ParagraphContent, RunContent, Shape, StructuredFieldContent, StructuredFieldTree,
 } from '../types/document';
-import { preloadEditWasm } from '../wasm/edit';
+import { createEditSession as createRoutedEditSession, preloadEditWasm } from '../wasm/edit';
 import initProjectionWasm, { EditSession } from '../wasm/generated/edit/docx_edit.js';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import type { YrsSession } from './index';
@@ -33,6 +33,28 @@ export async function preloadProjectionWasm(): Promise<void> {
 
 export function createEditSession(clientId: number): EditSession {
   return new EditSession(clientId);
+}
+
+export function expectCellSpacing(
+  session: Pick<YrsSession, 'encodeState'>,
+  expected?: { styleId: string; inherited: boolean }
+): void {
+  const state = Buffer.from(session.encodeState());
+  const key = 'cellEdgeContextualSpacing';
+  if (!expected) {
+    expect(state.includes(key)).toBe(false);
+    return;
+  }
+  const marker = createRoutedEditSession(1);
+  try {
+    marker.seed_opaque_sequences(JSON.stringify({ opaqueSequences: [], [key]: expected }));
+    // Strip the v1 update's single-client count and empty delete set.
+    const entry = Buffer.from(marker.encode_state()).subarray(1, -1);
+    expect(entry.includes(key)).toBe(true);
+    expect(state.includes(entry)).toBe(true);
+  } finally {
+    marker.free();
+  }
 }
 
 const PACKAGE_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

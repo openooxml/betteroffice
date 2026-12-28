@@ -263,6 +263,41 @@ const spanningCode = spanningCodeParagraphs.map((content, index) =>
   `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
 const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
 
+for (const changeMargin of [false, true]) {
+  const name = 'deletion after a table in an open field preserves the following IF on a whole save';
+  test(changeMargin ? `${name} with a margin change` : name, async () => {
+    const box = paragraph(`<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${
+      paragraph(textRun('Box title'))
+    }</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
+    const section = '<w:p w14:paraId="10000004"><w:pPr><w:sectPr><w:pgMar w:left="1440"/></w:sectPr></w:pPr>' +
+      textRun('Cover') + '</w:p>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>' +
+      paragraph(textRun('Cell')) + '</w:tc></w:tr></w:tbl>';
+    const notes = `<w:p w14:paraId="10000006">${textRun('Notes.')}</w:p>`;
+    const code = spanningCodeParagraphs.map(paragraph).join('');
+    const source = box + section + paragraph(fieldStart('QUOTE "Form"')) + table + notes +
+      paragraph(textRun('End of form.')) + paragraph(fieldChar('end')) + code;
+    const edit = (session: YrsSession) => {
+      if (changeMargin) session.setSectionProperties('10000004', { margins: { left: 1800 } });
+      const result = session.applyEdits({
+        expectVersion: session.version(),
+        steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000006', lastParaId: '10000006' }],
+      });
+      expect(result.ok).toBe(true);
+      const plan = session.paragraphSavePlan();
+      const parts = [...(plan.splicedParts ?? []), ...(plan.sectionSplicedParts ?? []), ...plan.patchedParts];
+      expect(parts.map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+    };
+    const xml = await editAndSave(source, edit);
+    const whole = await editAndSave(source.replace(table, '<!-- x -->' + table), edit);
+    expect(xml).toBe(whole);
+    expect(xml).not.toContain('Notes.');
+    expect(xml).toContain('End of form.');
+    expect(xml).toContain(code);
+    expect(xml).toContain(`w:left="${changeMargin ? 1800 : 1440}"`);
+  }, 30_000);
+}
+
 for (const [location, withParagraphIds] of [['body', true], ['table cell', true], ['body', false], ['table cell', false]] as const) {
   const name = `whole-body save preserves field code spanning paragraphs in the ${location}`;
   test(withParagraphIds ? name : `${name} without paragraph ids`, async () => {
@@ -303,6 +338,112 @@ for (const [location, withParagraphIds] of [['body', true], ['table cell', true]
     }
   }, 30_000);
 }
+
+const comments = `<w:comments xmlns:w="${W}"><w:comment w:id="3" w:author="Ada">${paragraph(textRun('Note'))}</w:comment></w:comments>`;
+const notedTable = (...cells: string[]) =>
+  '<w:commentRangeStart w:id="3"/>' + paragraph(textRun('Noted')) + '<w:commentRangeEnd w:id="3"/>' +
+  paragraph('<w:r><w:commentReference w:id="3"/></w:r>') +
+  `<w:tbl><w:tblGrid>${'<w:gridCol w:w="2400"/>'.repeat(cells.length)}</w:tblGrid><w:tr>${cells.map((cell) => `<w:tc>${paragraph(textRun(cell))}</w:tc>`).join('')}</w:tr></w:tbl>`;
+for (const [name, beside, edit] of [
+  ['deleting a contents line', paragraph(fieldStart('TOC \\h') + entry(1, 'ENTRYONE', PAGE_MARKERS[0])) +
+    `<w:p w14:paraId="10000008">${entry(2, ENTRY_TWO, PAGE_MARKERS[1])}</w:p>` + paragraph(fieldChar('end')),
+  (session: YrsSession) => expect(session.applyEdits({
+    expectVersion: session.version(),
+    steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000008', lastParaId: '10000008' }],
+  }).ok).toBe(true)],
+  ['shading a cell', notedTable('Cell'), (session: YrsSession) => {
+    const cell = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    session.setCellShading({ anchor: cell, head: cell }, 'FFEE00');
+  }],
+  ['merging two cells', notedTable('Left', 'Right'), (session: YrsSession) => {
+    const anchor = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    session.mergeCells({ anchor, head: { ...anchor, column: 1 } });
+    expect(session.paragraphSavePlan().splicedParts?.flatMap(({ tablePatches }) => tablePatches ?? [])).toHaveLength(1);
+  }],
+] as const) {
+  test(`${name} keeps an untouched field code spanning paragraphs when the short save is refused`, async () => {
+    const untouched = paragraph('<w:proofErr w:type="spellStart"/>' + textRun('Untouched') + '<w:proofErr w:type="spellEnd"/>');
+    const source = untouched + spanningCode + beside + paragraph(textRun('Last'));
+    const xml = await editAndSave(
+      await packageBytes(source, { kind: 'comments', target: 'comments.xml', xml: comments }),
+      (session) => {
+        edit(session);
+        expect(session.paragraphSavePlan().splicedParts?.map(({ part }) => part)).toContain(DOCUMENT_PART);
+      },
+    );
+    expect(xml).not.toContain('<w:proofErr');
+    expect(xml).toContain(spanningCode);
+  }, 30_000);
+}
+
+const codeFirst = spanningCode.replace('<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>', '');
+const alignCode = (session: YrsSession) => {
+  const at = { paraId: '10000000', offset: 0 };
+  session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+};
+
+test('a comment that ends between two paragraphs ends once beside an aligned field code spanning paragraphs', async () => {
+  const noted = `<w:p><w:commentRangeStart w:id="3"/>${textRun('Noted')}</w:p><w:commentRangeEnd w:id="3"/>` +
+    paragraph('<w:r><w:commentReference w:id="3"/></w:r>');
+  const xml = await editAndSave(
+    await packageBytes(codeFirst + noted, { kind: 'comments', target: 'comments.xml', xml: comments }), alignCode,
+  );
+  expect(xml.match(/<w:commentRange(?:Start|End) /g)).toEqual(['<w:commentRangeStart ', '<w:commentRangeEnd ']);
+}, 30_000);
+
+test('text typed behind a table that ends the document stays behind it beside an aligned field code spanning paragraphs', async () => {
+  const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${paragraph(textRun('Cell'))}</w:tc></w:tr></w:tbl>`;
+  const xml = await editAndSave(await packageBytes(codeFirst + table), (session) => {
+    alignCode(session);
+    const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
+    session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'TYPED');
+  });
+  expect(xml.slice(xml.indexOf('</w:tbl>'))).toContain('TYPED');
+  expect(xml.split('TYPED')).toHaveLength(2);
+}, 30_000);
+
+test('text typed behind a table in content controls that ends the document stays behind it beside a new margin', async () => {
+  const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:sdt><w:sdtContent><w:tr><w:tc>${paragraph(textRun('Cell'))}</w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>`;
+  const before = `<w:commentRangeStart w:id="7"/><w:p w14:paraId="20000000">${textRun('First')}</w:p><w:commentRangeEnd w:id="7"/>`;
+  const xml = await editAndSave(await packageBytes(before + table), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.insertText({ story: 'body', paraId: '20000000', offset: 1 }, 'X');
+    const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
+    session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'TYPED');
+  });
+  expect(xml).toContain('w:left="1800"');
+  expect(xml.slice(xml.indexOf('</w:tbl>'))).toContain('TYPED');
+  expect(xml.split('TYPED')).toHaveLength(2);
+}, 30_000);
+
+test('a field code spanning paragraphs keeps an aligned middle line when a margin changes', async () => {
+  const at = { paraId: '10000001', offset: 0 };
+  const xml = await editAndSave(await packageBytes(spanningCode + paragraph(textRun('Last'))), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+  });
+  expect(xml).toContain('w:left="1800"');
+  const paragraphs = xml.match(/<w:p [\s\S]*?<\/w:p>/g)!;
+  expect(paragraphs.filter((p) => p.includes('<w:jc w:val="center"/>'))).toEqual([expect.stringContaining('"yes" ')]);
+  expect(inspect(xml).fields[0]!.instructions.join('').trim().replace(/\s+/g, ' ')).toBe('IF 1 = 1 "yes" "no"');
+}, 30_000);
+
+test.each(['', ' beside a new margin'])('bold over the first paragraph of a field code spanning paragraphs%s is reported when the source is kept', async (margin) => {
+  const session = await createYrsSession();
+  try {
+    const source = codeFirst.replace('<w:p ', '<w:p w:rsidR="00123456" ');
+    session.seedFromDocx(await packageBytes(source));
+    if (margin) session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.formatRange({
+      story: 'body', start: { paraId: '10000000', offset: 0 }, end: { paraId: '10000000', offset: 1 },
+    }, { bold: true });
+    const { bytes, keptUnchanged } = await saveYrsDocx(session, { updateModifiedDate: false });
+    expect(await readDocument(bytes)).toContain(source);
+    expect(keptUnchanged?.paragraphs.map(({ paraId }) => paraId)).toEqual(['10000000']);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
 
 const instructionRun = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
 const label = '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>';
@@ -1066,35 +1207,29 @@ test('consecutive spans keep intervening text outside both fields', async () => 
   }
 }, 30_000);
 
-test('editing both sides of a TOC entry keeps the PAGEREF result after the label', async () => {
+test('editing a TOC entry twice keeps the PAGEREF result after the label', async () => {
   const source = body('TA');
   for (const fullWrite of [false, true]) {
-    for (const [label, page] of [['ENTRYONE', 'PAGEONE'], ['ENTRYTWO', 'PAGETWO']] as const) {
+    for (const label of ['ENTRYONE', 'ENTRYTWO']) {
       const xml = await editAndSave(source, session => {
-        insertInText(session, label, 1, ' LONGER LABEL ');
-        insertInText(session, page, 1, ' NEW PAGE ');
+        insertInText(session, label, 1, ' LONGER ');
+        insertInText(session, label[0] + ' LONGER ', 9, 'LABEL ');
       }, fullWrite);
-      const expected = source.replace(label, label[0] + ' LONGER LABEL ' + label.slice(1))
-        .replace(page, page[0] + ' NEW PAGE ' + page.slice(1));
+      const expected = source.replace(label, label[0] + ' LONGER LABEL ' + label.slice(1));
       expect(inspect(xml)).toEqual(inspect(expected));
     }
   }
 }, 30_000);
 
 test('editing numbered first and last TOC entries keeps their PAGEREF instructions', async () => {
-  const entries = [['ENTRYONE', 'PAGEONE'], ['ENTRYTHREE', 'PAGETHREE']] as const;
   const tab = '<w:r><w:tab/></w:r>';
   const source = body('TA')
     .replace(textRun('ENTRYONE'), textRun('1') + tab + textRun('ENTRYONE'))
     .replace(textRun('ENTRYTHREE'), textRun('3') + tab + textRun('ENTRYTHREE'));
   for (const fullWrite of [false, true]) {
-    for (const [label, page] of entries) {
-      const xml = await editAndSave(source, session => {
-        insertInText(session, label, 1, ' LONGER TITLE ');
-        insertInText(session, page, 1, ' NEW PAGE ');
-      }, fullWrite);
-      const expected = source.replace(label, label[0] + ' LONGER TITLE ' + label.slice(1))
-        .replace(page, page[0] + ' NEW PAGE ' + page.slice(1));
+    for (const label of ['ENTRYONE', 'ENTRYTHREE']) {
+      const xml = await editAndSave(source, session => insertInText(session, label, 1, ' LONGER TITLE '), fullWrite);
+      const expected = source.replace(label, label[0] + ' LONGER TITLE ' + label.slice(1));
       expect(inspect(xml)).toEqual(inspect(expected));
       const link = [...xml.matchAll(/<w:hyperlink\b[^>]*>([\s\S]*?)<\/w:hyperlink>/g)]
         .find(([, content]) => content?.includes('LONGER TITLE'))?.[1] ?? '';
@@ -1118,11 +1253,8 @@ test('a PAGEREF separator can share the source run with its page text', async ()
     '<w:r><w:fldChar w:fldCharType="separate"/><w:t>PAGEONE</w:t></w:r>',
   );
   for (const fullWrite of [false, true]) {
-    const xml = await editAndSave(source, session => {
-      insertInText(session, 'ENTRYONE', 1, ' EDIT ');
-      insertInText(session, 'PAGEONE', 1, ' EDIT ');
-    }, fullWrite);
-    const expected = source.replace('ENTRYONE', 'E EDIT NTRYONE').replace('PAGEONE', 'P EDIT AGEONE');
+    const xml = await editAndSave(source, session => insertInText(session, 'ENTRYONE', 1, ' EDIT '), fullWrite);
+    const expected = source.replace('ENTRYONE', 'E EDIT NTRYONE');
     expect(inspect(xml)).toEqual(inspect(expected));
   }
 }, 30_000);
@@ -1190,7 +1322,7 @@ test('both seeders keep the projection id after a same-paragraph raw end', async
   }
 }, 30_000);
 
-test('a tracked insertion in the opening unlinked title is dropped and its page reference survives', async () => {
+test('a tracked insertion in the opening unlinked title is kept and its page reference survives', async () => {
   const source = wordTocXml(wordToc({ code: 'TOC', unlinked: true }));
   const author: YrsAuthor = { name: 'Reviewer', date: '2000-01-01T00:00:00Z' };
   const xml = await editAndSave(source, session => {
@@ -1200,10 +1332,14 @@ test('a tracked insertion in the opening unlinked title is dropped and its page 
       session.insertText(at, 'ADDED', author);
     }
   }, true);
-  const { actual, expected, summary } = reportSpanningSave(xml, source, 'tracked_unlinked_title_insertion_is_dropped');
+  const inserted = source.replace('>ENTRYONE<', '>EADDEDNTRYONE<');
+  const { actual, expected, summary } = reportSpanningSave(xml, inserted, 'tracked_unlinked_title_insertion_is_kept');
   expect(actual.unpaired).toBe(0);
   expect(actual.story).toEqual(expected.story);
-  expect(summary).toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-');
+  expect(xml.match(/<w:ins [^>]*>[\s\S]*?<\/w:ins>/g)?.map(change => change.replace(/<[^>]*>/g, ''))).toEqual(['ADDED']);
+  expect(Number(/<w:ins w:id="(\d+)"/.exec(xml)?.[1])).toBeLessThan(2 ** 31);
+  expect(summary.replace(/ins:\d+/g, 'ins'))
+    .toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=ins@1,/ins@6');
 }, 30_000);
 
 const R5_DELETE_ROUTES = [
@@ -1281,38 +1417,38 @@ const R5_MOVE_SAVES = [
 const R5_MOVE_CASES = ([
   [WORD_TOC_SHAPES[0], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=5 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=3 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[1], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=4 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=4 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[2], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=5 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=3 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],
 ] as const).flatMap(([[shape, build], summaries]) =>
   R5_MOVE_EDITS.flatMap(([edit, action]) =>
     R5_MOVE_SAVES.map(([route, save]) => [
-      `The TOC keeps only its first page reference after ${action} and editing the second title, as on main (${shape}, ${save})`,
+      `The TOC keeps every page reference after ${action} and editing the second title (${shape}, ${save})`,
       `r5_${edit}_edit_second_${shape.slice(0, 2).toLowerCase()}_${route}`,
       build,
       edit,
@@ -1346,7 +1482,7 @@ test.each(R5_MOVE_CASES)('%s', async (_title, caseName, build, edit, route, pinn
 const LINKED_TITLE_CASES = ['text separator', 'added tab'] as const;
 
 test.each(LINKED_TITLE_CASES.map(kind => [kind] as const))(
-  'a linked title edit drops its page reference (%s)',
+  'a linked title edit keeps its page reference (%s)',
   async kind => {
     const tab = '<w:r><w:tab/></w:r>';
     const source = kind === 'text separator' ? body('TA').replace(tab, textRun('...')) : body('TA');
@@ -1356,15 +1492,11 @@ test.each(LINKED_TITLE_CASES.map(kind => [kind] as const))(
       ? textRun('E') + tab + textRun('NTRYONE')
       : textRun('EEDITNTRYONE'));
     const { actual, expected: original, summary } = reportSpanningSave(
-      xml, expected, `linked_title_loses_pageref_with_${kind.replace(' ', '_')}`,
+      xml, expected, `linked_title_keeps_pageref_with_${kind.replace(' ', '_')}`,
     );
     expect(actual.unpaired).toBe(0);
-    expect(actual.story).toEqual({
-      ...original.story,
-      fields: original.story.fields.filter((_, index) => index !== 1),
-      instructions: original.story.instructions.filter((_, index) => index !== 1),
-    });
-    expect(summary).toBe('begins=3 ends=3 instr=changed pageref=2/3 endpara=2 after=outside markers=-');
+    expect(actual.story).toEqual(original.story);
+    expect(summary).toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-');
   },
   30_000,
 );

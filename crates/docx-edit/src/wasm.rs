@@ -2584,9 +2584,15 @@ impl EditSession {
 
     /// [`EditSession::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
-    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
+    /// `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
+    pub fn export_markdown_json(
+        &self,
+        options: &str,
+        markdown_options: Option<String>,
+    ) -> Result<String, JsValue> {
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.core
-            .export_markdown_json(options)
+            .export_markdown_json_with_options(options, markdown_options)
             .map_err(JsValue::from)
     }
 
@@ -2685,6 +2691,8 @@ impl EditSession {
     /// then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
     /// failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
@@ -3062,6 +3070,16 @@ impl EditSession {
 
 #[wasm_bindgen]
 impl EditSession {
+    #[wasm_bindgen(js_name = refreshPageNumbers)]
+    pub fn refresh_page_numbers(&self) -> String {
+        self.core.refresh_page_numbers()
+    }
+
+    #[wasm_bindgen(js_name = isInContents)]
+    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+        self.core.is_in_contents(story, paragraph_id)
+    }
+
     /// Gives every paragraph that saves without a Word paragraph ID a fresh
     /// one and repairs duplicates; see [`EditingDoc::persist_paragraph_ids`].
     /// Receipt: `{"status":"applied","assignments":[{"paragraph",
@@ -3177,10 +3195,17 @@ pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String
     crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
-/// [`export_docx_structured_json`] rendered as Markdown.
+/// [`export_docx_structured_json`] rendered as Markdown; `markdown_options` is
+/// `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
-pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
+pub fn export_docx_markdown_json(
+    bytes: &[u8],
+    options: &str,
+    markdown_options: Option<String>,
+) -> Result<String, JsValue> {
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    crate::session::free::export_docx_markdown_json_with_options(bytes, options, markdown_options)
+        .map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
@@ -3202,14 +3227,14 @@ pub fn find_docx_content_controls_json(
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
-/// `options` is `{"maxBytes"?}`.
+/// `options` is `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
     crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
-/// export and `options` is `{"maxBytes"?,"pageMarkers"?}`.
+/// export and `options` is `{"maxBytes"?,"pageMarkers"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_with_pages_json(
     content: &str,
@@ -4306,7 +4331,10 @@ mod tests {
         );
         let markdown = envelope(
             &session
-                .export_markdown_json(r#"{"revisionView":"markup","includeFormatting":false}"#)
+                .export_markdown_json(
+                    r#"{"revisionView":"markup","includeFormatting":false}"#,
+                    None,
+                )
                 .unwrap(),
         );
         assert_eq!(markdown["ok"], true);
@@ -4659,7 +4687,7 @@ mod tests {
         assert_eq!(exported["content"]["anchorScope"], "snapshot");
         let rendered =
             envelope(&render_docx_markdown_json(&exported["content"].to_string(), "{}").unwrap());
-        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options).unwrap());
+        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options, None).unwrap());
         assert_eq!(rendered, markdown);
         let refused = envelope(
             &render_docx_markdown_json(&exported["content"].to_string(), r#"{"maxBytes":1}"#)

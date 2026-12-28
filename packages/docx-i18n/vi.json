@@ -543,6 +543,10 @@
     "tableDeleted": "Đã xóa bảng"
   },
   "pasteOptions": {
+    "menu": "Tùy chọn dán",
+    "pasteTextOnly": "Chỉ dán văn bản",
+    "clipboardUnsupported": "Trình duyệt này không thể đọc bảng tạm.",
+    "clipboardDenied": "Quyền đọc bảng tạm đã bị từ chối.",
     "button": "Tùy chọn dán (Ctrl)",
     "keepSource": "Giữ định dạng nguồn",
     "merge": "Hợp nhất định dạng",
@@ -567,7 +571,8 @@
     "addComment": "Nhận xét",
     "resizeImage": "Đổi kích cỡ hình ảnh",
     "moveImage": "Di chuyển hình ảnh",
-    "columnWidth": "Độ rộng cột"
+    "columnWidth": "Độ rộng cột",
+    "updatePageNumbers": "Cập nhật số trang"
   },
   "documentOutline": {
     "ariaLabel": "Dàn ý tài liệu",

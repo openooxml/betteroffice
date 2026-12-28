@@ -17,7 +17,7 @@ mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
 mod paragraph;
-mod runs;
+pub(crate) mod runs;
 mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;

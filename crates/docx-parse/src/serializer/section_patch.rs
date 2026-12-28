@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::context::RecordedParagraphs;
 use super::section::serialize_section_properties;
 use super::xml_writer::{escape_xml, int_attr};
+use crate::document::DocumentBody;
 use crate::paragraph_identity::{Tag, tags, unescaped};
 use crate::section::{SectionProperties, parse_section_properties};
 use crate::xml::{ParseBudget, ParseLimits, parse_xml_strict};
@@ -36,16 +37,16 @@ pub struct SectionEdit {
     pub properties: Value,
 }
 
-struct Node<'a> {
-    tag: Tag<'a>,
-    span: Range<usize>,
-    close: usize,
-    parent: Option<usize>,
+pub(super) struct Node<'a> {
+    pub(super) tag: Tag<'a>,
+    pub(super) span: Range<usize>,
+    pub(super) close: usize,
+    pub(super) parent: Option<usize>,
     /// Shared with the parent unless this tag declares a namespace.
-    bindings: Rc<BTreeMap<String, String>>,
+    pub(super) bindings: Rc<BTreeMap<String, String>>,
 }
 
-fn expanded<'a>(
+pub(super) fn expanded<'a>(
     name: &'a str,
     bindings: &'a BTreeMap<String, String>,
     attribute: bool,
@@ -59,7 +60,10 @@ fn expanded<'a>(
     (uri, local)
 }
 
-fn nodes<'a>(xml: &'a str, inherited: &BTreeMap<String, String>) -> Option<Vec<Node<'a>>> {
+pub(super) fn nodes<'a>(
+    xml: &'a str,
+    inherited: &BTreeMap<String, String>,
+) -> Option<Vec<Node<'a>>> {
     let mut result: Vec<Node<'a>> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut root = inherited.clone();
@@ -103,8 +107,40 @@ fn nodes<'a>(xml: &'a str, inherited: &BTreeMap<String, String>) -> Option<Vec<N
     stack.is_empty().then_some(result)
 }
 
+fn is_word(uri: &str) -> bool {
+    uri == W || crate::xml::strict_namespace(W) == Some(uri)
+}
+
 fn is(node: &Node<'_>, local: &str) -> bool {
-    expanded(node.tag.name, &node.bindings, false) == (W, local)
+    let (uri, name) = expanded(node.tag.name, &node.bindings, false);
+    name == local && is_word(uri)
+}
+
+/// The namespace of the element `node` opens: of WordprocessingML, transitional or Strict.
+fn namespace<'a>(node: &'a Node<'_>) -> &'a str {
+    expanded(node.tag.name, &node.bindings, false).0
+}
+
+/// Whether a section came or went: the paragraphs that close one in `document`, in controls and
+/// cells too, are not those that do in `source`, in its order.
+pub(super) fn boundaries_moved(source: &str, document: &DocumentBody) -> bool {
+    let Some(nodes) = nodes(source, &BTreeMap::new()) else {
+        return true;
+    };
+    let before = paragraph_sections(&nodes).map(|(ordinal, ..)| Some(ordinal as u32));
+    let mut after = Vec::new();
+    super::code_spans::positions(&document.content, &mut |_, paragraph| {
+        if paragraph.section_properties.is_some() {
+            after.push(paragraph.source_ordinal);
+        }
+    });
+    !before.eq(after)
+}
+
+/// Whether the body of `source` is of Strict WordprocessingML.
+pub(super) fn is_strict(source: &str) -> bool {
+    nodes(source, &BTreeMap::new())
+        .is_some_and(|nodes| body(&nodes).is_some_and(|body| namespace(&nodes[body]) != W))
 }
 
 fn children(nodes: &[Node<'_>], parent: usize, local: &str) -> Option<Option<usize>> {
@@ -172,26 +208,105 @@ fn section(nodes: &[Node<'_>], ordinal: Option<usize>) -> Option<Option<usize>> 
     }
 }
 
+fn paragraph_section(nodes: &[Node<'_>]) -> Option<usize> {
+    if !is(nodes.first()?, "p") {
+        return None;
+    }
+    let pr = children(nodes, 0, "pPr")??;
+    children(nodes, pr, "sectPr")?
+}
+
+pub(super) fn keep_paragraph_section(
+    source: &str,
+    replacement: &str,
+    properties: &SectionProperties,
+    inherited: &BTreeMap<String, String>,
+) -> Option<String> {
+    let original = nodes(source, inherited)?;
+    let index = paragraph_section(&original)?;
+    let donor = &original[index];
+    let parent = &original[donor.parent?];
+    let changes_scope = |node: &Node<'_>| {
+        node.tag.attributes.iter().any(|(name, _)| {
+            *name == "xmlns"
+                || name.starts_with("xmlns:")
+                || expanded(name, &node.bindings, true).0 == crate::xml::namespaces::MC
+        })
+    };
+    if !parent.tag.attributes.is_empty() || changes_scope(&original[0]) {
+        return None;
+    }
+    for node in original[index..]
+        .iter()
+        .take_while(|node| donor.span.contains(&node.span.start))
+    {
+        let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+        let marker = matches!(
+            local,
+            "permStart" | "permEnd" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
+        ) || local.ends_with("RangeStart")
+            || local.ends_with("RangeEnd");
+        if changes_scope(node) || (is_word(uri) && !node.tag.name.starts_with("w:")) || marker {
+            return None;
+        }
+    }
+    let written = nodes(replacement, inherited)?;
+    let target = &written[paragraph_section(&written)?];
+    if parent.bindings != written[target.parent?].bindings {
+        return None;
+    }
+    let raw = &source[donor.span.clone()];
+    let limits = ParseLimits::default();
+    let parsed = parse_xml_strict(
+        raw.as_bytes(),
+        "word/document.xml",
+        &mut ParseBudget::new(&limits),
+    )
+    .ok()?;
+    if parse_section_properties(Some(parsed.root()?)) != *properties {
+        return None;
+    }
+    let mut kept = replacement.to_owned();
+    kept.replace_range(target.span.clone(), raw);
+    Some(kept)
+}
+
+/// The section each paragraph of `nodes` closes, after the paragraph's ordinal and parent.
+fn paragraph_sections(nodes: &[Node<'_>]) -> impl Iterator<Item = (usize, Option<usize>, usize)> {
+    let mut paragraphs = 0..;
+    let mut own = None;
+    nodes.iter().enumerate().filter_map(move |(index, node)| {
+        if is(node, "p") {
+            own = Some((paragraphs.next()?, index));
+        } else if is(node, "sectPr")
+            && let Some((ordinal, paragraph)) = own
+            && let Some(properties) = node.parent.map(|parent| &nodes[parent])
+            && is(properties, "pPr")
+            && properties.parent == Some(paragraph)
+        {
+            return Some((ordinal, nodes[paragraph].parent, index));
+        }
+        None
+    })
+}
+
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
     let body = body(nodes)?;
-    let mut locations = Vec::new();
-    if let Some(index) = children(nodes, body, "sectPr")? {
-        locations.push((None, index));
-    }
-    for (ordinal, (index, node)) in nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| is(node, "p"))
-        .enumerate()
-    {
-        if node.parent != Some(body) {
+    let mut locations: Vec<_> = children(nodes, body, "sectPr")?
+        .map(|index| (None, index))
+        .into_iter()
+        .collect();
+    for (ordinal, parent, index) in paragraph_sections(nodes) {
+        if parent != Some(body) {
             continue;
         }
-        if let Some(properties) = children(nodes, index, "pPr")?
-            && let Some(section) = children(nodes, properties, "sectPr")?
+        if locations
+            .last()
+            .is_some_and(|(last, _)| *last == Some(ordinal))
         {
-            locations.push((Some(ordinal), section));
+            return None;
         }
+        locations.push((Some(ordinal), index));
     }
     Some(locations)
 }
@@ -372,7 +487,7 @@ fn loses_closing_section(
     )
 }
 
-fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+pub(super) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut output = String::new();
     let mut cursor = 0;
@@ -389,15 +504,16 @@ fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
 }
 
 fn qname(node: &Node<'_>, local: &str) -> Option<String> {
+    let word = namespace(node);
     let prefix = node
         .bindings
         .iter()
-        .find(|(prefix, uri)| !prefix.is_empty() && uri.as_str() == W)?
+        .find(|(prefix, uri)| !prefix.is_empty() && uri.as_str() == word)?
         .0;
     Some(format!("{prefix}:{local}"))
 }
 
-fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
+pub(super) fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
     if node.tag.empty {
         let slash = xml[node.tag.range.clone()].rfind('/')? + node.tag.range.start;
         apply(
@@ -499,11 +615,10 @@ fn patch_properties(
         }
         if let Some(index) = children(&parsed, 0, leaf)? {
             let node = &parsed[index];
-            let mut attrs = node
-                .tag
-                .attributes
-                .iter()
-                .filter(|(name, _)| expanded(name, &node.bindings, true) == (W, attribute));
+            let mut attrs = node.tag.attributes.iter().filter(|(name, _)| {
+                let (uri, local) = expanded(name, &node.bindings, true);
+                local == attribute && uri == namespace(node)
+            });
             let attr = attrs.next();
             if attrs.next().is_some() {
                 return None;
@@ -529,7 +644,7 @@ fn patch_properties(
                 .filter(|node| node.parent == Some(0))
                 .find(|node| {
                     let (uri, local) = expanded(node.tag.name, &node.bindings, false);
-                    uri == W && rank(local) > rank(leaf)
+                    is_word(uri) && rank(local) > rank(leaf)
                 })
                 .map_or(root.close, |node| node.span.start);
             output = insert_child(&output, root, at, &child)?;
@@ -563,6 +678,9 @@ pub(crate) fn patch_sections(source: &str, current: &str, edits: &[SectionEdit])
         let template_parent = donor
             .map(|index| &original[index])
             .unwrap_or(&original[body(&original)?]);
+        if namespace(&parsed[parent]) != namespace(template_parent) {
+            return None;
+        }
         let raw = match donor {
             Some(index) => source[original[index].span.clone()].to_owned(),
             None => format!("<{} />", qname(template_parent, "sectPr")?),
@@ -663,6 +781,24 @@ mod tests {
         assert!(splice_source(&source).is_some());
         let body_extension = source.replace("<w:t>Kept</w:t>", "<z:opaque/><w:t>Kept</w:t>");
         assert!(splice_source(&body_extension).is_none());
+    }
+
+    #[test]
+    fn a_margin_of_a_strict_document_is_patched_in_its_own_namespace() {
+        let transitional = document("<x:p><x:r><x:t>Kept</x:t></x:r></x:p>");
+        let strict = transitional.replace(W, crate::xml::strict_namespace(W).unwrap());
+        let edits = [SectionEdit {
+            paragraph: None,
+            body_paragraphs: None,
+            donor: None,
+            properties: json!({"marginLeft": 1800}),
+        }];
+        assert_eq!(
+            patch_sections(&strict, &strict, &edits),
+            Some(strict.replace("</x:sectPr>", "<x:pgMar x:left=\"1800\"/></x:sectPr>"))
+        );
+        assert_eq!(patch_sections(&strict, &transitional, &edits), None);
+        assert_eq!(patch_sections(&transitional, &strict, &edits), None);
     }
 
     #[test]

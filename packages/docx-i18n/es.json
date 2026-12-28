@@ -543,6 +543,10 @@
     "tableDeleted": "Tabla eliminada"
   },
   "pasteOptions": {
+    "menu": "Opciones de pegado",
+    "pasteTextOnly": "Pegar solo texto",
+    "clipboardUnsupported": "Este navegador no puede leer el portapapeles.",
+    "clipboardDenied": "Se denegó el permiso para leer el portapapeles.",
     "button": "Opciones de pegado (Ctrl)",
     "keepSource": "Mantener formato de origen",
     "merge": "Combinar formato",
@@ -567,7 +571,8 @@
     "addComment": "Comentar",
     "resizeImage": "Cambiar tamaño de la imagen",
     "moveImage": "Mover imagen",
-    "columnWidth": "Ancho de columna"
+    "columnWidth": "Ancho de columna",
+    "updatePageNumbers": "Actualizar números de página"
   },
   "documentOutline": {
     "ariaLabel": "Esquema del documento",
