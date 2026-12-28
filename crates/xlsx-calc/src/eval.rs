@@ -1173,6 +1173,20 @@ struct DefinedNameBinding {
     sheet: SheetId,
 }
 
+/// [`read_defined_name`], but `[0]!Name` keeps its saved result where the
+/// workbook has no such name or its definition cannot be read.
+fn bind_defined_name(
+    key: DefinedNameKey,
+    name: &str,
+    ctx: &EvalContext<'_>,
+) -> Result<DefinedNameBinding, ErrorValue> {
+    let binding = read_defined_name(key, name, ctx);
+    if binding.is_err() && name.starts_with("[0]!") {
+        ctx.record_other_workbook();
+    }
+    binding
+}
+
 /// a name's value is stable for the life of a context, so each one is expanded
 /// at most once per intersection mode: without the memo a chain of `A=B+B`
 /// definitions costs 2^n. a hit replays the engine gap the expansion recorded,
@@ -1226,7 +1240,7 @@ fn defined_name_key(
 }
 
 /// Parses a name's definition, refusing re-entry, and charges the work budget.
-fn bind_defined_name(
+fn read_defined_name(
     key: DefinedNameKey,
     name: &str,
     ctx: &EvalContext<'_>,
