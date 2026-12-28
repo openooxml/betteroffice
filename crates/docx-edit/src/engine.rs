@@ -2021,13 +2021,32 @@ fn placed_column_measurement_frames(
     bands
 }
 
-/// Wrap phases each pinned picture frame adds to the phase budget.
+/// Extra wrap phases after pinning a picture or table frame.
 const PIN_RECOVERY_PHASES: usize = 2;
 
 fn wraps_at_right_margin(block: &LayoutBlock) -> bool {
     matches!(block, LayoutBlock::Table(table)
         if table.floating.as_ref().is_some_and(|f| f.horz_anchor.as_deref().unwrap_or("margin") == "margin")
         && docx_layout::cell_layout::is_right_aligned_float(table))
+}
+
+/// Whether any section of the body can have more than one column.
+fn flows_in_columns<'a>(
+    blocks: impl Iterator<Item = &'a LayoutBlock>,
+    options: &docx_layout::types::LayoutOptions,
+    regions: &DocumentRegions,
+) -> bool {
+    let breaks = blocks.filter_map(|block| match block {
+        LayoutBlock::SectionBreak(section) => section.columns.as_ref(),
+        _ => None,
+    });
+    regions
+        .sections
+        .iter()
+        .filter_map(|section| section.columns.as_ref())
+        .chain(options.columns.as_ref())
+        .chain(breaks)
+        .any(|columns| columns.count > 1.0)
 }
 
 /// Whether wrapping stabilization can remeasure these blocks.
@@ -2039,7 +2058,8 @@ fn flow_wrapping_remeasures<'a>(
     blocks
         .clone()
         .any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))
-        || blocks.clone().any(wraps_at_right_margin)
+        || (blocks.clone().any(wraps_at_right_margin)
+            && flows_in_columns(blocks.clone(), options, regions))
         || unequal_column_blocks(blocks.clone(), options, regions).contains(&true)
         || continuous_pictures(blocks, options)
 }
@@ -2375,7 +2395,8 @@ where
     let geometry = initial_float_page_geometry(input, regions);
     let mut previous_offsets = BTreeMap::new();
     let mut previous_bands = BTreeMap::new();
-    let mut visited = if has_unequal || has_continuous_floats {
+    let track_cycles = !table_indices.is_empty() || has_unequal || has_continuous_floats;
+    let mut visited = if track_cycles {
         vec![(
             previous_offsets.clone(),
             widths.clone(),
@@ -2398,7 +2419,7 @@ where
     };
     let mut pinned = BTreeSet::<usize>::new();
     let mut touched = false;
-    let max_phases = if !table_indices.is_empty() || has_unequal || has_continuous_floats {
+    let max_phases = if track_cycles {
         32 + input.measured.len()
     } else {
         shapes.len() + 2
@@ -2470,9 +2491,30 @@ where
                         && *seen_bands == bands
                         && *seen_frames == next_wrap_frames
                 });
-        let accept =
-            has_unequal && !frames_changed && (repeated.is_some() || phase + 1 == max_phases);
-        if let Some(first) = repeated.filter(|_| has_continuous_floats && !has_unequal) {
+        // A table can alternate between balanced columns as its own wrapping changes the
+        // line count. Pin only moving tables to the rightmost column they visited.
+        let mut table_pinned = false;
+        if let Some(first) = repeated {
+            for &index in table_indices.values() {
+                let frame = next_wrap_frames[index].horizontal_frame;
+                let cycle = &visited[first..];
+                if cycle
+                    .iter()
+                    .any(|(_, _, _, frames)| frames[index].horizontal_frame != frame)
+                {
+                    next_wrap_frames[index].horizontal_frame = cycle
+                        .iter()
+                        .filter_map(|(_, _, _, frames)| frames[index].horizontal_frame)
+                        .max_by(|a, b| a.column_x.total_cmp(&b.column_x));
+                    pinned.insert(index);
+                    table_pinned = true;
+                }
+            }
+        }
+        if table_pinned {
+            visited.clear();
+            recovery += PIN_RECOVERY_PHASES;
+        } else if let Some(first) = repeated.filter(|_| has_continuous_floats && !has_unequal) {
             let cycling = picture_indices
                 .iter()
                 .copied()
@@ -2493,6 +2535,10 @@ where
             visited.clear();
             recovery += PIN_RECOVERY_PHASES;
         }
+        let accept = has_unequal
+            && !table_pinned
+            && !frames_changed
+            && (repeated.is_some() || phase + 1 == max_phases);
         if accept {
             for (index, unequal) in unequal.iter().enumerate() {
                 if !unequal {
@@ -2518,7 +2564,7 @@ where
                 next_widths[index] = narrowest;
             }
         }
-        if has_unequal || has_continuous_floats {
+        if track_cycles {
             visited.push((
                 offsets.clone(),
                 next_widths.clone(),

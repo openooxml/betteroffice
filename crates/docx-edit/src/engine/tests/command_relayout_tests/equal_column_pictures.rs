@@ -316,7 +316,10 @@ pub(super) fn text_end(engine: &EngineSession, id: &str) -> u32 {
 }
 
 /// The measured body of `bytes` as an open lays it out, before wrapping settles.
-fn measured_body(engine: &EngineSession, bytes: &[u8]) -> crate::engine::PreparedRegionLayout {
+pub(super) fn measured_body(
+    engine: &EngineSession,
+    bytes: &[u8],
+) -> crate::engine::PreparedRegionLayout {
     let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
     let request = lowering_pages::region_request(engine, bytes, font).to_string();
     engine.set_local_lowering(true);
