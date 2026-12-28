@@ -1115,9 +1115,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
       // Only the editor that keeps the document to itself asks for them; a program may share the state it gets.
       const alone = collaboration === undefined && fieldsInChanges === true;
-      if (alone) fieldsInChangesSessions.add(session);
       const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
       const json = alone ? readingFieldsInChanges(open) : open();
+      if (alone) fieldsInChangesSessions.add(session);
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);
@@ -1196,6 +1196,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       geometryStories.clear();
       projectionStories.clear();
       forgetMaterializedSource(session);
+      fieldsInChangesSessions.delete(session);
       const opened = session.open_docx(bytes, seedStories, generation, digest);
       const host = decodeDocxHostJson(opened, bytes).document;
       if (seedStories) seedDocxCommentMetadata(session, host.package.document.comments);
