@@ -10,6 +10,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import type { CSSProperties } from 'react';
 import { toast } from 'sonner';
 import { useTranslation } from '../../i18n';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 // ============================================================================
 // TYPES
@@ -291,7 +292,7 @@ export function HyperlinkPopup({
     if (!data) return;
 
     const handlePointerDown = (e: PointerEvent) => {
-      if (popupRef.current && !popupRef.current.contains(e.target as Node)) {
+      if (popupRef.current && !happenedIn(popupRef.current, e)) {
         onClose();
       }
     };

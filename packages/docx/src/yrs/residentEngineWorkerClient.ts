@@ -2,6 +2,7 @@ import { pipeOpBuffers, type PipeOp, type PipeOutputBatch } from '@betteroffice/
 import type { LayoutMetaV1 } from './layoutMeta';
 import { isCommandAck } from '@betteroffice/shared/office-session/commands/types';
 import { SessionFailure } from '@betteroffice/shared/office-session/types';
+import { ENGINE_SILENCE_MS } from '@betteroffice/shared/office-session/engineLoad';
 import { discardCommandPresentation } from './residentCommandPresentation';
 import type {
   DocxCommandAck,
@@ -314,6 +315,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
       }
       this.pending.delete(response.id);
       if (this.pending.size === 0) this.disarmWatchdog();
+      else if (pending.type === 'warm' && response.ok) this.armWatchdog();
       if (response.ok) pending.resolve(response);
       else {
         if (pending.type === 'bootstrap' || pending.type === 'sync') {
@@ -1201,8 +1203,9 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
     ) this.documentSequence += 1;
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      if (this.pending.size === 0) this.armWatchdog();
+      const first = this.pending.size === 0;
       this.pending.set(id, { type: request.type, resolve, reject });
+      if (first || request.type === 'warm') this.armWatchdog();
       this.worker.postMessage({ ...request, id } as DocxEngineWorkerRequest, transfer);
     });
   }
@@ -1239,14 +1242,17 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
   /** Restarted by every message, so a queue of slow but answered requests never trips it. */
   private armWatchdog(): void {
     this.disarmWatchdog();
+    // `warm` only loads the engine, which can take minutes on a slow line.
+    const warming = [...this.pending.values()].some(({ type }) => type === 'warm');
+    const limit = warming ? ENGINE_SILENCE_MS : RESIDENT_WORKER_SILENCE_MS;
     this.watchdog = setTimeout(() => {
       this.watchdog = null;
       const waiting = this.pending.values().next().value?.type ?? 'a request';
-      const message = `Document worker did not answer ${waiting} within ${RESIDENT_WORKER_SILENCE_MS}ms`;
+      const message = `Document worker did not answer ${waiting} within ${limit}ms`;
       this.fail(
         this.commandSession ? new SessionFailure('silence', message) : new ResidentWorkerFailureError(message)
       );
-    }, RESIDENT_WORKER_SILENCE_MS);
+    }, limit);
   }
 
   private disarmWatchdog(): void {
@@ -1460,3 +1466,4 @@ export function takePreloadedResidentEngineWorker(): ResidentEngineWorkerClient 
   clearPreloadedWorkerTimers(worker);
   return worker.client;
 }
+

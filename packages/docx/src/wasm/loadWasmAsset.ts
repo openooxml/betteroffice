@@ -5,8 +5,8 @@
  * never embedded base64.
  *
  * Two ways a module becomes ready:
- *  - `preload()` (async): browsers and workers — passes the asset URL to the
- *    wasm-bindgen glue, which fetches and instantiates it. A `file:` asset is
+ *  - `preload()` (async): browsers and workers — downloads and compiles the
+ *    asset, which the wasm-bindgen glue then instantiates. A `file:` asset is
  *    read from disk instead, since `fetch` may reject that scheme.
  *  - `ensure()` (sync): Node/Bun/SSR — reads the asset from disk via
  *    `process.getBuiltinModule` (no static `node:fs` import, so browser
@@ -22,9 +22,27 @@
  */
 
 import { readWasmSync as readAssetSync } from '@betteroffice/shared/office-session/readWasmAsset';
+import { fetchWasm } from '@betteroffice/shared/office-session/fetchWasm';
 
 export type WasmSyncInput = BufferSource | WebAssembly.Module;
 export type WasmAsyncInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+
+async function compileResponse(response: Response): Promise<WebAssembly.Module> {
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(response);
+    } catch (error) {
+      if (
+        !response.ok ||
+        !['basic', 'cors', 'default'].includes(response.type) ||
+        response.headers.get('Content-Type') === 'application/wasm'
+      ) {
+        throw error;
+      }
+    }
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
 
 /** @internal */
 export async function compileWasm(input: WasmAsyncInput): Promise<WebAssembly.Module> {
@@ -34,24 +52,9 @@ export async function compileWasm(input: WasmAsyncInput): Promise<WebAssembly.Mo
     (typeof Request === 'function' && input instanceof Request) ||
     (typeof URL === 'function' && input instanceof URL)
   ) {
-    input = await fetch(input);
+    return fetchWasm(input, compileResponse);
   }
-  if (typeof Response === 'function' && input instanceof Response) {
-    if (typeof WebAssembly.compileStreaming === 'function') {
-      try {
-        return await WebAssembly.compileStreaming(input);
-      } catch (error) {
-        if (
-          !input.ok ||
-          !['basic', 'cors', 'default'].includes(input.type) ||
-          input.headers.get('Content-Type') === 'application/wasm'
-        ) {
-          throw error;
-        }
-      }
-    }
-    return WebAssembly.compile(await input.arrayBuffer());
-  }
+  if (typeof Response === 'function' && input instanceof Response) return compileResponse(input);
   return WebAssembly.compile(input as BufferSource);
 }
 
@@ -61,7 +64,7 @@ export function readWasmSync(url: URL): Uint8Array | undefined {
 }
 
 /**
- * Default async input. wasm-bindgen fetches URL inputs, but `file:` is served
+ * Default async input. URL inputs are downloaded, but `file:` is served
  * only by Bun's own `fetch` — Node's rejects it, and a DOM shim replaces Bun's
  * with one that rejects it too. So `file:` assets resolve to disk bytes, as
  * `ensure()` already does; http(s) stays a URL for the browser streaming path.
@@ -223,6 +226,12 @@ export function createWasmModuleState(options: {
     return compiled;
   }
 
+  function defaultInput(): WasmAsyncInput | Promise<WasmAsyncInput> {
+    if (options.shareModule) return module();
+    const input = defaultAsyncInput(options.assetUrl());
+    return input instanceof URL ? compileWasm(input) : input;
+  }
+
   function initialize(input: WasmAsyncInput | Promise<WasmAsyncInput>): Promise<void> {
     pending = options.initAsync({ module_or_path: input }).then(
       (output) => {
@@ -259,9 +268,7 @@ export function createWasmModuleState(options: {
       if (typeof WebAssembly !== 'undefined' && input instanceof WebAssembly.Module) {
         compiled = Promise.resolve(input);
       }
-      return initialize(
-        input ?? (options.shareModule ? module() : defaultAsyncInput(options.assetUrl()))
-      );
+      return initialize(input ?? defaultInput());
     },
     preloadFrom(source: Promise<WebAssembly.Module | null>): Promise<void> {
       if (options.engineKind === 'native') {
@@ -277,7 +284,7 @@ export function createWasmModuleState(options: {
             compiled = Promise.resolve(input);
             return input;
           }
-          return options.shareModule ? module() : defaultAsyncInput(options.assetUrl());
+          return defaultInput();
         })
       );
     },
@@ -300,3 +307,4 @@ export function createWasmModuleState(options: {
     },
   };
 }
+

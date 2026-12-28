@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "請重新開啟活頁簿以繼續編輯。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
+    "failedToSave": "無法儲存活頁簿。您的變更還在。",
     "reloadPage": "重新載入頁面",
     "showDetails": "顯示詳細資料",
     "openPrompt": "開啟 XLSX 檔案",

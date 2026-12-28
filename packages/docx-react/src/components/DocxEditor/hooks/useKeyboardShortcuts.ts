@@ -11,6 +11,7 @@ import {
   releaseKeyFromInput,
 } from '@betteroffice/shared/keyboard/nativeGesture';
 import type { PagedEditorRef } from '../PagedEditor';
+import { targetFrom } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 /** Commands whose shortcuts also work while a text field inside the editor has focus. */
 const FIELD_COMMANDS: ReadonlySet<DocxCommandId> = new Set(['save', 'open', 'find', 'replace']);
@@ -105,8 +106,9 @@ export function useKeyboardShortcuts({
       commands.ownsChrome(target);
 
     const handleInputChord = (event: KeyboardEvent) => {
-      if (!isEditorInput(event.target) || !owns(event.target)) return;
-      disarmClipboardGesture(event.target);
+      const target = targetFrom(containerRef?.current, event);
+      if (!isEditorInput(target) || !owns(target)) return;
+      disarmClipboardGesture(target);
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d/.test(event.key)) return;
       const mac = isMacPlatform();
@@ -120,20 +122,22 @@ export function useKeyboardShortcuts({
       if (owner !== fallback) releaseKeyFromInput(event);
       if (fallback === undefined || !CLIPBOARD_ACTIONS.has(fallback)) return;
       if (owner === 'pasteAsPlainText' && PLAIN_PASTE_CHORDS.has(chord)) {
-        armClipboardGesture(event.target, 'plain');
+        armClipboardGesture(target, 'plain');
       } else if (owner !== fallback) {
-        armClipboardGesture(event.target, 'ignore');
+        armClipboardGesture(target, 'ignore');
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      const target = targetFrom(containerRef?.current, event);
+      const inField = isForeignTextField(event.composedPath()[0] ?? target);
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (!owns(event.target)) return;
+      if (!owns(target)) return;
       const { disableFindReplaceShortcuts: noFind, tableSelection: table, shortcuts: map } =
         optionsRef.current;
       const plain = !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
       if (plain && (event.key === 'Delete' || event.key === 'Backspace')) {
-        if (table && table.state.tableIndex !== null && !isForeignTextField(event.target)) {
+        if (table && table.state.tableIndex !== null && !inField) {
           event.preventDefault();
           table.handleAction('deleteTable');
         }
@@ -145,20 +149,20 @@ export function useKeyboardShortcuts({
         const contributed = commands
           .pluginShortcuts()
           .find(({ chord }) => matchesChord(chord, event, mac));
-        if (!contributed || isForeignTextField(event.target)) return;
+        if (!contributed || inField) return;
         event.preventDefault();
-        if (isEditorInput(event.target)) disarmClipboardGesture(event.target);
+        if (isEditorInput(target)) disarmClipboardGesture(target);
         if (!event.repeat) void commands.store.execute(contributed.id, null);
         return;
       }
       const { id, args, chord } = binding;
       if (isNativeGesture(id, chord)) return;
-      if (isForeignTextField(event.target) && !FIELD_COMMANDS.has(id)) return;
+      if (inField && !FIELD_COMMANDS.has(id)) return;
       if (noFind && FIND_REPLACE.has(id) && map?.[id as 'find'] === undefined) return;
       const state = commands.store.getState(id, args as never);
       if (!state.enabled && state.disabledReason.code === 'host-disabled') return;
       event.preventDefault();
-      if (isEditorInput(event.target)) disarmClipboardGesture(event.target);
+      if (isEditorInput(target)) disarmClipboardGesture(target);
       if (event.repeat && !REPEATABLE.has(id)) return;
       void commands.store.execute(id, args as never).then((result) => {
         if (!result.ok && (CLIPBOARD_ACTIONS.has(id) || id === 'selectAll')) {

@@ -8,6 +8,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { CSSProperties, RefObject } from 'react';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export interface UseFixedDropdownOptions {
   isOpen: boolean;
@@ -55,12 +56,11 @@ export function useFixedDropdown({
     if (!isOpen) return;
 
     const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
       if (
         containerRef.current &&
-        !containerRef.current.contains(target) &&
+        !happenedIn(containerRef.current, e) &&
         dropdownRef.current &&
-        !dropdownRef.current.contains(target)
+        !happenedIn(dropdownRef.current, e)
       ) {
         onClose();
       }

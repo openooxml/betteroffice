@@ -8,6 +8,7 @@ import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { requestWasmCompile, supplyWasmFetch } from '@betteroffice/shared/office-session/client';
+import { isEngineLoadError, markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import { fontMode, takePreparedPresentationFontWorker } from './preparedFontWorkers';
 import type { OpenPresentationSessionOptions } from './client';
@@ -112,6 +113,10 @@ export function createPptxWorkerSession(
       cause instanceof PptxResourceLimitError ? cause
       : cause instanceof Error && cause.name === 'PptxResourceLimitError' ? new PptxResourceLimitError(cause.message)
       : new SessionFailure(isWorkerEngineTrap(cause) ? 'trap' : 'crash', message);
+    // Silence while opening, before the worker has shared its engine: the download stalled. A prepared worker shares it earlier.
+    const stalled = !client && !preparedWorker && failure instanceof SessionFailure && failure.code === 'silence' &&
+      cacheUrl && !wasm && !wasmModules.has(cacheUrl);
+    if (stalled || isEngineLoadError(cause)) markEngineLoadError(failure);
     if (client) failedState = { ...client.state, editState: { ...client.state.editState, readOnly: true,
       toolbar: { ...client.state.editState.toolbar, canEditText: false } } };
     rejectEnded(failure);
@@ -259,3 +264,4 @@ export function createPptxWorkerSession(
   if (options.signal?.aborted) abort();
   return session;
 }
+

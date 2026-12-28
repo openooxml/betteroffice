@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import type { YrsContentControlValue } from '@betteroffice/docx/yrs';
 import { useTranslation } from '../../i18n';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 const WIDGET_SELECTOR = '.layout-sdt-widget, .layout-inline-sdt-widget';
 
@@ -158,7 +159,7 @@ export function ContentControlWidgets({
   useEffect(() => {
     if (!popup) return;
     const onMouseDown = (event: MouseEvent) => {
-      if (!popupRef.current?.contains(event.target as Node)) setPopup(null);
+      if (!happenedIn(popupRef.current, event)) setPopup(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setPopup(null);

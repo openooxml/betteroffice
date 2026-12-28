@@ -1,5 +1,6 @@
 import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
+import { markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
@@ -431,6 +432,9 @@ export async function createWorkbookSession(
         'Workbook worker did not retain peer calculation state');
     }
   } catch (error) {
+    // Silence while opening, before the worker has shared its engine: the download stalled.
+    if (error instanceof SessionFailure && error.code === 'silence' && engineKind !== 'native' && !options.worker && !peerSource &&
+      !input.wasm && !wasmModules.has(wasmAssetUrl(input.png !== false).href)) markEngineLoadError(error);
     await client.dispose();
     throw error;
   } finally { signal?.removeEventListener('abort', abort); }
@@ -770,3 +774,4 @@ export async function createWorkbookSession(
   if (recovery) workbookSessionRecovery.set(session, recovery.recovery);
   return session;
 }
+

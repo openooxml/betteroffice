@@ -8,6 +8,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { MaterialSymbol } from './MaterialSymbol';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export interface MenuItem {
   icon?: string;
@@ -298,12 +299,11 @@ export function MenuDropdown({
     if (!isOpen) return;
 
     function handleClickOutside(e: MouseEvent) {
-      const target = e.target as Node;
       if (
         triggerRef.current &&
-        !triggerRef.current.contains(target) &&
+        !happenedIn(triggerRef.current, e) &&
         dropdownRef.current &&
-        !dropdownRef.current.contains(target)
+        !happenedIn(dropdownRef.current, e)
       ) {
         closeMenu();
       }
@@ -328,8 +328,7 @@ export function MenuDropdown({
     }
 
     function handleFocusOutside(e: FocusEvent) {
-      const target = e.target as Node;
-      if (!triggerRef.current?.contains(target) && !dropdownRef.current?.contains(target)) {
+      if (!happenedIn(triggerRef.current, e) && !happenedIn(dropdownRef.current, e)) {
         closeMenu();
       }
     }

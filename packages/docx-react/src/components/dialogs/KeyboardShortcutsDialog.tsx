@@ -27,6 +27,7 @@ import {
 } from './KeyboardShortcutsDialog/data';
 import { localizeKeys, ShortcutItem } from './KeyboardShortcutsDialog/ShortcutItem';
 import { DocxCommandContext } from '../../commands/DocxCommandProvider';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 export { formatKeys as formatShortcutKeys } from './KeyboardShortcutsDialog/ShortcutItem';
 
 // ============================================================================
@@ -208,7 +209,7 @@ export const KeyboardShortcutsDialog: React.FC<KeyboardShortcutsDialogProps> = (
     if (!isOpen) return;
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (dialogRef.current && !dialogRef.current.contains(e.target as Node)) {
+      if (dialogRef.current && !happenedIn(dialogRef.current, e)) {
         onClose();
       }
     };

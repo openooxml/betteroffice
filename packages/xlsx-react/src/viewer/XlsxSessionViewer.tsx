@@ -1,3 +1,4 @@
+import { isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { copiedSelection, selectionDataRequest, selectionHidden, selectionMerges } from '../selectionData';
 import {
   buildA11yGrid, cellAtPoint, chartRegionAtPoint, extendTo, hyperlinkAtCell,
@@ -31,6 +32,7 @@ import { A11yGridTable } from '../components/A11yGridCell';
 import { SheetGrid } from '../components/SheetGrid';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 
+const reloadPage = () => globalThis.location?.reload();
 const BRAND = '#217346';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const visuallyHidden: CSSProperties = {
@@ -583,7 +585,8 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
               {a11yGrid.charts.map((chart, index) =>
                 <div key={`${index}:${chart.label}`} style={visuallyHidden} role="img" aria-label={chart.label} />)}
             </>}
-            {error && <WorkbookFailure kind="open" details={error} />}
+            {error && <WorkbookFailure kind={isEngineLoadError(error) ? 'load' : 'open'} details={error.message}
+              onReload={isEngineLoadError(error) ? reloadPage : undefined} />}
             {sheets.length > 0 && <div data-testid="xlsx-sheet-tabs" role="tablist" aria-label={t('editor.sheetTabsLabel')}
               style={{ display: 'flex', gap: 2, padding: '4px 6px', borderTop: '1px solid #e0e0e0',
                 background: '#fafafa', overflowX: 'auto' }}>

@@ -22,6 +22,7 @@ import { extractEmbeddedFontFaces, sanitizeHref, toArrayBuffer, type DocxInput }
 import { HyperlinkPopup, type HyperlinkPopupData } from '../../ui/HyperlinkPopup';
 import { Toaster, toast } from 'sonner';
 import {
+  ResidentWorkerOutOfMemoryError,
   residentCaretSnapshotForFrame,
   type DocxCommandFrame,
   type DocxCommandPageIdentity,
@@ -99,8 +100,11 @@ import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
 import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
+import { EditorLoadError } from '../../DocxEditorHelpers';
+import { isEngineLoadError, markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
+const reloadPage = () => globalThis.location?.reload();
 const PREVIEW_CUT = { blocks: 200, paragraphBudget: 256 };
 const SIDEBAR_EDGE = 16;
 /** Quiet time after an edit that may need new fonts before the requirements are read again. */
@@ -343,6 +347,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const { controller, search, pluginGeometry, pluginHost } = owned;
   const searchState = useSyncExternalStore(search.subscribe, search.getSnapshot, search.getSnapshot);
   const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null);
+  const { recovered: saveInterrupted, clearFailedSave } = fileIO;
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
   const { paragraphFlash } = navigation;
@@ -694,7 +699,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     try {
       // Loads the font module, not a face, while the worker opens the file.
       if (!settings.current.measurementFontProvider && !hasConfiguredFontSource()) void resolveDefaultFontProvider(client.fontRuntime, true);
-      await client.prewarm();
+      await client.prewarm().catch((error: unknown) => {
+        throw error instanceof ResidentWorkerOutOfMemoryError ? error : markEngineLoadError(error);
+      });
       signal.throwIfAborted();
       const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
@@ -1182,10 +1189,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     },
     onRecovery: (event) => {
       if (event.phase === 'recovered') {
-        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment();
+        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment(); saveInterrupted();
       }
     },
-  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment]);
+  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment, saveInterrupted]);
   const sessionOptions = useMemo<UsePeerlessEditSessionOptions | null>(() => source ? {
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
@@ -1321,8 +1328,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     linkGesture.current += 1;
     openedSource.current = sourceKey;
     pluginGeometry.clear();
+    clearFailedSave();
     if (hasSource) controller.opening(sourceGeneration); else controller.empty();
-  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry]);
+  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry, clearFailedSave]);
   useEffect(() => {
     const request = loadRequest.current;
     if (!request) return;
@@ -1635,7 +1643,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         }}
         onEdit={(displayText, href) => { void propertyDialogs.applyPopupLink(displayText, href, hyperlinkPopup?.tooltip).then(applied => { if (applied) setHyperlinkPopup(null); }); }}
         onRemove={() => { void propertyDialogs.removeLinkAtCaret().then(applied => { if (applied) { setHyperlinkPopup(null); toast(t('editor.linkRemoved')); } }); }} />
-      {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
+      {shellState.status === 'failed' && shellState.error ? !shellState.recoveryFailed && isEngineLoadError(shellState.error)
+        ? <EditorLoadError message={shellState.error.message} onReload={reloadPage} />
+        : <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
           displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
@@ -1669,3 +1679,4 @@ function AutosaveBridge({ props, controller, document, ready, readOnly }: {
   }, document);
   return null;
 }
+

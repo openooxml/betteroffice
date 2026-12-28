@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "ブックを再度開いて編集を続けてください。",
     "loadError": "エディターを読み込めませんでした",
     "loadErrorDescription": "接続を確認してから、ページを再読み込みしてください。",
+    "failedToSave": "ブックを保存できませんでした。変更内容はそのまま残っています。",
     "reloadPage": "ページの再読み込み",
     "showDetails": "詳細を表示",
     "openPrompt": "XLSX ファイルを開く",

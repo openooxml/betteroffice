@@ -24,6 +24,7 @@ import type { Document } from '../types/document';
 import { wasmModuleMemories } from '../wasm/loadWasmAsset';
 import { preloadDocxEngine } from './preloadDocxEngine';
 import { engineKind } from '../wasm/engineEdit';
+import { ENGINE_SILENCE_MS } from '@betteroffice/shared/office-session/engineLoad';
 
 class FakeWorker implements ResidentEngineWorkerPort {
   static instances: FakeWorker[] = [];
@@ -1279,6 +1280,60 @@ describe('watchdog', () => {
     await frame;
     expect(timers.size).toBe(0);
     expect(worker.terminated).toBe(false);
+  });
+
+  test('the engine may take five minutes to load, and a file that hangs afterwards still ends after one', async () => {
+    const { worker, client } = setup();
+    const warm = client.warm();
+    advanceTimers(ENGINE_SILENCE_MS - 1);
+    expect(worker.terminated).toBe(false);
+    worker.reply({ id: worker.lastId(), ok: true });
+    await warm;
+    const frame = client.buildFrame('', 0).then(() => undefined, (error: Error) => error);
+    advanceTimers(RESIDENT_WORKER_SILENCE_MS - 1);
+    expect(worker.terminated).toBe(false);
+    advanceTimers(1);
+    expect((await frame)?.message).toContain('did not answer buildFrame');
+    expect(worker.terminated).toBe(true);
+  });
+
+  test('a request that waits behind the engine has one minute once the engine has loaded', async () => {
+    const { worker, client } = setup();
+    const warm = client.warm();
+    const loading = worker.lastId();
+    const frame = client.buildFrame('', 0).then(() => undefined, (error: Error) => error);
+    expect(armedBudgets()).toEqual([ENGINE_SILENCE_MS]);
+    worker.reply({ id: loading, ok: true });
+    await warm;
+    expect(armedBudgets()).toEqual([RESIDENT_WORKER_SILENCE_MS]);
+    advanceTimers(RESIDENT_WORKER_SILENCE_MS);
+    expect((await frame)?.message).toContain('did not answer buildFrame');
+  });
+
+  test('a request that has to load the engine again after a failed attempt keeps the five minutes', async () => {
+    const { worker, client } = setup();
+    const warm = client.warm().then(() => undefined, (error: Error) => error);
+    const loading = worker.lastId();
+    const frame = client.buildFrame('', 0).then(() => undefined, (error: Error) => error);
+    worker.reply({ id: loading, ok: false, error: 'Failed to fetch' });
+    expect(await warm).toBeInstanceOf(Error);
+    expect(armedBudgets()).toEqual([ENGINE_SILENCE_MS]);
+    advanceTimers(RESIDENT_WORKER_SILENCE_MS + 30_000);
+    expect(worker.terminated).toBe(false);
+    worker.reply({ id: worker.lastId(), ok: false, error: 'done' });
+    expect((await frame)?.message).toBe('done');
+    expect(armedBudgets()).toEqual([]);
+  });
+
+  test('an engine that never loads ends after five minutes, also behind another request', async () => {
+    const { worker, client } = setup();
+    const frame = client.buildFrame('', 0).then(() => undefined, (error: Error) => error);
+    const warm = client.warm().then(() => undefined, (error: Error) => error);
+    expect(armedBudgets()).toEqual([ENGINE_SILENCE_MS]);
+    advanceTimers(ENGINE_SILENCE_MS);
+    expect(await warm).toBeInstanceOf(ResidentWorkerFailureError);
+    expect(await frame).toBeInstanceOf(ResidentWorkerFailureError);
+    expect(worker.terminated).toBe(true);
   });
 
   test('a superseded command frame restarts the silence budget for a pending save', async () => {

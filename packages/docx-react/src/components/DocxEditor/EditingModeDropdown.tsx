@@ -3,6 +3,7 @@ import { useTranslation } from '../../i18n';
 import { MaterialSymbol } from '../ui/Icons';
 import { useDisabledDescription } from '../ui/disabledDescription';
 import { EDITING_MODES, type EditorMode } from './internals/editing-modes';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export function EditingModeDropdown({
   mode,
@@ -49,8 +50,8 @@ export function EditingModeDropdown({
     if (!isOpen) return;
     const close = (e: MouseEvent) => {
       if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !dropdownRef.current?.contains(e.target as Node)
+        !happenedIn(triggerRef.current, e) &&
+        !happenedIn(dropdownRef.current, e)
       ) {
         setIsOpen(false);
       }

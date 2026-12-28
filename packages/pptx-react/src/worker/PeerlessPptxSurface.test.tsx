@@ -12,11 +12,13 @@ import { createSessionHost } from '@betteroffice/shared/office-session/host';
 import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { createPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import { initWasm } from '../../../pptx/src/wasm/loader';
 import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { DeckSnapshot, PptxReadRequest, SlideDisplayList, TextBoxPrimitive } from '@betteroffice/pptx';
+import { en, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import type {
   PptxWorkerSession, PresentationCommandAck, PresentationCommandClient, PresentationCommandFrame,
   PresentationCommandIntent, PresentationCommandOpenResult, PresentationCommandReadResult,
@@ -727,6 +729,58 @@ test('p2_refused_api_proposal_rejects_to_caller_without_onError', async () => {
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', cause: failure });
 });
 
+test('a failed save command says that the changes are still there, unless the session has ended', async () => {
+  const value = session();
+  const errors = mock((_error: Error) => {});
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} onError={errors} onReady={ready}
+    onSave={() => { throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const { commands } = ready.mock.calls[0][0];
+  const save = () => act(async () => { expect(await commands.execute('save', null)).toMatchObject({ ok: false }); });
+  await save();
+  expect(view.getByTestId('pptx-save-failed').textContent)
+    .toBe('The presentation could not be saved. Your changes are still here.');
+  expect(errors).toHaveBeenCalledTimes(1);
+  await act(async () => { value.crash(); });
+  expect(view.queryByTestId('pptx-save-failed')).toBe(null);
+  await save();
+  expect(view.queryByTestId('pptx-save-failed')).toBe(null);
+});
+
+test('a failed save is said in English with a complete translation of the host that lacks the text', async () => {
+  session();
+  const complete: LocaleStrings = { ...en, editor: { ...en.editor, appLabel: 'Own editor' } };
+  Reflect.deleteProperty(complete.editor, 'failedToSave');
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} i18n={complete} onReady={ready}
+    onSave={() => { throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  view.getByRole('application', { name: 'Own editor' });
+  await act(async () => { await ready.mock.calls[0][0].commands.execute('save', null); });
+  expect(view.getByTestId('pptx-save-failed').textContent)
+    .toBe('The presentation could not be saved. Your changes are still here.');
+});
+
+test('the notice of a failed save goes when a save asked for before it works', async () => {
+  session();
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const answers: ((value: boolean) => void)[] = [];
+  let saves = 0;
+  const view = render(<PptxEditor fonts={[]} file={file} onReady={ready}
+    onSaveRequest={() => new Promise<boolean>((resolve) => { answers.push(resolve); })}
+    onSave={() => { if (++saves === 1) throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const { commands } = ready.mock.calls[0][0];
+  await act(async () => { void commands.execute('save', null); void commands.execute('save', null); });
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { answers[0]!(true); });
+  await waitFor(() => expect(view.getByTestId('pptx-save-failed')).toBeTruthy());
+  await act(async () => { answers[1]!(true); });
+  await waitFor(() => expect(view.queryByTestId('pptx-save-failed')).toBe(null), { timeout: 2_000 });
+  expect(saves).toBe(2);
+});
+
 test('a file that never opens shows the open failure with details and no recovery download', async () => {
   const value = session(true);
   const errors = mock((_error: Error) => {});
@@ -742,6 +796,21 @@ test('a file that never opens shows the open failure with details and no recover
   expect(alert.querySelector('pre')?.textContent).toContain('bad zip');
   expect(view.queryByRole('button', { name: 'Download recovered presentation' })).toBeNull();
   expect(view.queryByTestId('pptx-worker-status')).toBeNull();
+});
+
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  const value = session(true);
+  const errors = mock((_error: Error) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
+  await act(async () => { value.refuse(markEngineLoadError(new Error('Load failed'))); });
+  await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+  expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed' });
+  const alert = view.getByTestId('pptx-error');
+  expect(alert.dataset.failure).toBe('load');
+  expect(alert.querySelector('strong')?.textContent).toBe("The editor couldn't load");
+  expect(alert.textContent).toContain('Check your connection, then reload the page.');
+  expect(alert.querySelector('pre')?.textContent).toContain('Load failed');
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeDefined();
 });
 
 test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
@@ -4534,3 +4603,4 @@ for (const transform of ['rotation', 'flipH', 'flipV', 'rotated-group-and-child'
     expect(await geometry.readAnchorGeometries(targets)).toEqual(answers);
   });
 }
+
