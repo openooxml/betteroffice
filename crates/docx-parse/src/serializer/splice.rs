@@ -1859,7 +1859,9 @@ fn carry_field_characters(source: &str, written: &str) -> Option<String> {
 
 /// The tags of `tags`, one `w:p` element, between its start and end tags, with the index ranges
 /// in them of the elements directly inside it. `None` where `tags` is not one paragraph.
-fn paragraph_elements<'t, 'a>(tags: &'t [Tag<'a>]) -> Option<(&'t [Tag<'a>], Vec<Range<usize>>)> {
+pub(super) fn paragraph_elements<'t, 'a>(
+    tags: &'t [Tag<'a>],
+) -> Option<(&'t [Tag<'a>], Vec<Range<usize>>)> {
     let [open, inner @ .., close] = tags else {
         return None;
     };
@@ -1871,7 +1873,7 @@ fn paragraph_elements<'t, 'a>(tags: &'t [Tag<'a>]) -> Option<(&'t [Tag<'a>], Vec
 
 /// The index ranges in `tags` of the elements at its top level. `None` where an end tag in
 /// `tags` closes nothing it opened or an element is left open.
-fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
+pub(super) fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
     let mut elements = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
