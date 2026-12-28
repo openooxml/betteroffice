@@ -1066,8 +1066,8 @@ fn patch_chart_parts(
         } else {
             source.to_vec()
         };
-        if let Some(bytes) =
-            refreshed_chart_bytes(&rewritten, &claims, wb, (package, origins, sheet_axes))
+        let file = (package, origins, sheet_axes, source);
+        if let Some(bytes) = refreshed_chart_bytes(&rewritten, &claims, wb, file)
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));

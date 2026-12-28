@@ -376,17 +376,20 @@ impl ChartRefreshPlan {
     /// Asked before the file, which a workbook may have to read again. A chart too large to
     /// update needs no look at the file either.
     fn shows_stored_points(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
+        let draws_cells = self.sites.iter().any(|site| site.display_cache.is_some());
+        !self.fits_projection() || !draws_cells && self.stores_points_of(workbook, owner)
+    }
+
+    /// Whether the caches store the points of these cells, none missing and none left over.
+    fn stores_points_of(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
-        if !self.fits_projection() {
-            return true;
-        }
         let limit = crate::MAX_PROJECTED_CACHE_POINTS;
         let shape = ReferenceShape::OneDimensional;
         self.sites.iter().all(|site| {
             let Some(cache) = &site.cache else {
-                return site.display_cache.is_none();
+                return true;
             };
             let Ok(cells) = reference_inputs(&site.formula, workbook, owner, limit, shape) else {
                 return true;
@@ -401,11 +404,29 @@ impl ChartRefreshPlan {
         })
     }
 
+    /// Whether the chart stored the points of the file's own cells when it was opened. One that
+    /// came in with others does not say where its values belong, so it is never updated.
+    fn came_in_current(
+        workbook: &xlsx_model::Workbook,
+        owner: &str,
+        (package, origins, _, part): ChartFile<'_>,
+    ) -> bool {
+        let sheets = &workbook.sheets;
+        let index = sheets.iter().position(|sheet| sheet.name == owner);
+        let origin = index.and_then(|index| *origins.get(index)?);
+        let original = &package.original_workbook;
+        let Some(sheet) = origin.and_then(|origin| original.sheets.get(origin)) else {
+            return false;
+        };
+        let opened = Self::new(part);
+        opened.fits_projection() && opened.stores_points_of(original, &sheet.name)
+    }
+
     /// The caches of an edited chart with a gap between its points, for the screen and the save
     /// alike. Labels are drawn once for all series and stand beside the values by their place, so
-    /// the chart is updated as a whole: a range is rebuilt from its cells, or keeps what the file
-    /// stores where that still are the points of these cells, blanks included. `None` for a chart
-    /// without a gap or an edit, and for one with a range that can be neither.
+    /// every range is rebuilt from its cells or none is. `None` for a chart without a gap or an
+    /// edit, for one with a range that cannot be read or rebuilt, and for one that did not store
+    /// the points of its cells when it was opened.
     fn updated_with_gaps<'a>(
         &self,
         workbook: &'a xlsx_model::Workbook,
@@ -423,46 +444,23 @@ impl ChartRefreshPlan {
             let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
             };
-            // a name or a title stands for itself, any other range beside its neighbours
-            let placed = !matches!(site.kind, ChartRefKind::SeriesName | ChartRefKind::Title);
-            let cells = match chart_cells(&site.formula, workbook, owner, file) {
-                Ok(cells) => cells?,
-                Err(_) if placed => return None,
-                Err(_) => continue,
-            };
-            if cells.is_empty() {
-                if placed && cache.authored_points > 0 {
-                    return None;
-                }
-                continue;
-            }
+            let cells = chart_cells(&site.formula, workbook, owner, file).ok()??;
             let gives_point = |cell: &ChartCell<'_>| cache.gives_point(cell.value);
             let last = cells.iter().rposition(gives_point);
             gapped |= last.is_some_and(|last| !cells[..last].iter().all(gives_point));
             let changed = cells.iter().any(ChartCell::is_edited);
             edited |= changed;
-            let inserted = site.display_cache.is_some();
-            if !changed && !inserted {
-                let complete = cache.can_be_rebuilt() && cells.iter().all(gives_point);
-                let keeps = || cache.keeps_points(source, &cells, workbook.date_system);
-                if !complete && (!placed || keeps()) {
-                    continue;
-                }
-            }
-            if changed || !inserted {
-                let emptied = cells.iter().all(|cell| *cell.value == CellValue::Empty);
-                // a cache of numbers has no place for a word among the labels
-                let worded = site.kind == ChartRefKind::Categories
-                    && cells
-                        .iter()
-                        .any(|cell| *cell.value != CellValue::Empty && !gives_point(cell));
-                if !cache.can_be_rebuilt()
-                    || cells.iter().any(|cell| cell.uncalculated)
-                    || (emptied && cache.authored_points > 0)
-                    || worded
-                {
-                    return None;
-                }
+            let emptied = cells.iter().all(|cell| *cell.value == CellValue::Empty);
+            // a cache of numbers has no place for a word among the labels
+            let worded = site.kind == ChartRefKind::Categories
+                && cells
+                    .iter()
+                    .any(|cell| *cell.value != CellValue::Empty && !gives_point(cell));
+            if !cache.can_be_rebuilt()
+                || (emptied && cache.authored_points > 0)
+                || (changed && (worded || cells.iter().any(|cell| cell.uncalculated)))
+            {
+                return None;
             }
             let longest = |cell: &ChartCell<'_>| {
                 let text = match cell.value {
@@ -474,9 +472,9 @@ impl ChartRefreshPlan {
             // one by one, since their sum may not fit the 32 bits of a browser
             let mut costs = cells.iter().map(longest);
             bytes = costs.try_fold(bytes, usize::checked_sub)?;
-            rebuilt.push((cache, cells, inserted));
+            rebuilt.push((cache, cells, site.display_cache.is_some()));
         }
-        if !edited || !gapped {
+        if !edited || !gapped || !Self::came_in_current(workbook, owner, file) {
             return None;
         }
         let mut edits = rebuilt
@@ -573,11 +571,13 @@ impl ChartRefreshPlan {
     }
 }
 
-/// The package a chart was read from, and where each of its sheets, rows and columns is now.
+/// The package a chart was read from, where each of its sheets, rows and columns is now, and the
+/// chart's part in it.
 pub(crate) type ChartFile<'a> = (
     &'a PreservedPackage,
     &'a [Option<usize>],
     &'a [Option<SheetAxes>],
+    &'a [u8],
 );
 
 /// A cell a chart reads, beside the same cell in the file.
@@ -586,9 +586,7 @@ struct ChartCell<'a> {
     format: &'a str,
     /// whether it holds a formula nothing has calculated yet.
     uncalculated: bool,
-    /// where the file has it, `None` for a cell put in since.
-    source: Option<CellRef>,
-    /// its value and format there.
+    /// its value and format in the file, `None` for a cell put in since.
     before: Option<(&'a CellValue, &'a str)>,
 }
 
@@ -599,17 +597,6 @@ impl ChartCell<'_> {
             None => *self.value != CellValue::Empty,
         }
     }
-
-    fn is_reformatted(&self) -> bool {
-        self.before.is_some_and(|(_, format)| format != self.format)
-    }
-
-    /// Whether the file has it right after `previous`.
-    fn follows(&self, previous: &Self) -> bool {
-        previous.source.zip(self.source).is_some_and(|(a, b)| {
-            (a.row + 1, a.col) == (b.row, b.col) || (a.row, a.col + 1) == (b.row, b.col)
-        })
-    }
 }
 
 /// The cells of one reference. `None` where the record of a sheet's rows and columns is lost.
@@ -617,7 +604,7 @@ fn chart_cells<'a>(
     formula: &str,
     workbook: &'a xlsx_model::Workbook,
     owner: &str,
-    (package, origins, axes): ChartFile<'a>,
+    (package, origins, axes, _): ChartFile<'a>,
 ) -> Result<Option<Vec<ChartCell<'a>>>, ParseError> {
     let original = &package.original_workbook;
     let read = |workbook: &'a xlsx_model::Workbook, sheet: &'a xlsx_model::Sheet, at| {
@@ -639,19 +626,17 @@ fn chart_cells<'a>(
             )
         });
         recorded &= before.is_none() || axes.is_some();
-        let place = before.zip(axes).and_then(|(_, axes)| {
+        let before = before.zip(axes).and_then(|(before, axes)| {
             let row = axes.rows.source(at.row)?;
-            Some(CellRef::new(row, axes.cols.source(at.col)?))
+            let at = CellRef::new(row, axes.cols.source(at.col)?);
+            Some(read(original, before, at))
         });
-        let before = before.zip(place);
-        let before = before.map(|(sheet, at)| read(original, sheet, at));
         let (value, format) = read(workbook, sheet, at);
         let formula = sheet.cell(at).is_some_and(|cell| cell.formula.is_some());
         ChartCell {
             value,
             format,
             uncalculated: formula && *value == CellValue::Empty,
-            source: place,
             before,
         }
     })?;
@@ -1305,31 +1290,6 @@ impl CacheSite {
             (None, Some(stored), CellValue::Error { value }) => stored == value.as_str(),
             _ => false,
         }
-    }
-
-    /// Whether the points in the part's `text` still belong to these unedited cells: each cell
-    /// with a point has it stored at its place, and one stored for a blank is kept only where the
-    /// file has the whole range as it is now.
-    fn keeps_points(
-        &self,
-        text: &str,
-        cells: &[ChartCell<'_>],
-        dates: xlsx_model::DateSystem,
-    ) -> bool {
-        let Some(stored) = self.stored_points(text) else {
-            return false;
-        };
-        let in_place = cells.iter().all(|cell| cell.source.is_some())
-            && cells.windows(2).all(|pair| pair[1].follows(&pair[0]));
-        !cells.iter().any(ChartCell::is_reformatted)
-            && cells.iter().enumerate().all(|(index, cell)| {
-                let stored = stored.get(&index).map(String::as_str);
-                if self.gives_point(cell.value) {
-                    self.is_stored(cell.value, cell.format, stored, dates)
-                } else {
-                    stored.is_none() || in_place
-                }
-            })
     }
 
     /// Whether a cache holds a point for a cell with this value.

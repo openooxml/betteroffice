@@ -954,9 +954,10 @@ fn a_chart_follows_its_cells_when_one_between_them_is_cleared() {
     assert_shows(&workbook, &[ten, twenty, thirty], "undone");
 }
 
-/// B1:B4 are blank in the file, but the chart stores numbers for them.
+/// B1:B4 are blank in the file, but the chart stores numbers for them: it says nothing about
+/// where its values belong and stays as it is.
 #[test]
-fn a_gap_of_the_file_keeps_the_stored_points_until_a_cell_of_the_series_is_edited() {
+fn a_chart_with_points_for_blank_cells_stays_as_stored() {
     let chart = MODELLED_CHART
         .replace("$B$5:$B$7", "$B$1:$B$5")
         .replace(r#"<c:ptCount val="3"/>"#, r#"<c:ptCount val="5"/>"#)
@@ -973,8 +974,8 @@ fn a_gap_of_the_file_keeps_the_stored_points_until_a_cell_of_the_series_is_edite
     assert_shows(&workbook, &stored, "a cell of the series formatted");
     assert_eq!(saved_chart(&workbook), chart);
     type_in(&mut workbook, "B5", "11");
-    let live = [None, None, None, None, Some(11.0)];
-    assert_shows(&workbook, &live, "a cell of the series edited");
+    assert_shows(&workbook, &stored, "a cell of the series edited");
+    assert_eq!(saved_chart(&workbook), chart);
 }
 
 /// A row put in takes no part in the number formats of a series and the points around it.
@@ -1363,6 +1364,52 @@ fn stale_labels_of_a_range_that_ends_in_a_blank_follow_the_cells() {
     assert_everywhere(&workbook, expected);
 }
 
+/// Text under labels stored as numbers, and a point stored beyond the end of the range.
+#[test]
+fn a_chart_that_came_in_with_other_points_stays_as_stored() {
+    let numbers = three("numCache", ["1", "2", "3"]);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", numbers);
+    let texts = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let texts = texts.replacen("strRef", "numRef", 2);
+    let values = stored_cache("numCache", 4, &["30", "", "10", "40"]);
+    let labels = ("Sheet1!$A$5:$A$7", three("strCache", ["3", "2", "1"]));
+    let longer = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let cells = [
+        (0, "A5", "'3"),
+        (0, "A6", "'2"),
+        (0, "A7", "'1"),
+        (0, "B5", "30"),
+        (0, "B7", "10"),
+    ];
+    for series in [texts, longer] {
+        let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+        let stored = everywhere(&workbook);
+        type_on(&mut workbook, 0, "B5", "31");
+        assert_everywhere(&workbook, &stored[0]);
+    }
+}
+
+/// The label of a single point stands beside its value too, and a name cannot be read.
+#[test]
+fn values_never_move_under_a_point_label_linked_by_a_name() {
+    let label = three("strCache", ["North", "", ""]);
+    let label = format!("<c:tx><c:strRef><c:f>First</c:f>{label}</c:strRef></c:tx>");
+    let shown = r#"<c:showVal val="1"/>"#;
+    let label = format!(r#"<c:dLbl><c:idx val="0"/>{label}{shown}</c:dLbl>"#);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let labelled = format!("<c:dLbls>{label}</c:dLbls><c:cat>");
+    let series = series.replacen("<c:cat>", &labelled, 1);
+    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+    let cells = [values, QUARTERS].concat();
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    type_on(&mut workbook, 0, "B5", "30");
+    type_on(&mut workbook, 0, "B7", "10");
+    assert_everywhere(&workbook, "[Q1=10 Q3=30 | General]");
+}
+
 /// A row deleted and another put in leave a range as long as the file has it, over other cells.
 #[test]
 fn a_row_put_in_for_a_deleted_one_takes_no_stored_label() {
@@ -1480,7 +1527,7 @@ fn a_cleared_value_shows_after_a_row_was_put_in_above_labels_of_another_sheet() 
 }
 
 #[test]
-fn a_stored_number_stays_beside_a_cleared_label_while_its_formula_has_no_value() {
+fn a_chart_with_a_number_for_a_formula_without_a_value_stays_as_stored() {
     let values = three("numCache", ["12", "7", "9"]);
     let labels = quarters("Sheet1!$A$5:$A$7");
     let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
@@ -1488,7 +1535,7 @@ fn a_stored_number_stays_beside_a_cleared_label_while_its_formula_has_no_value()
     let no_value = ("<f>3+6</f><v>9</v>", "<f>3+6</f>");
     let mut workbook = file_with_chart(&[series], &[values, QUARTERS].concat(), no_value);
     type_on(&mut workbook, 0, "A6", "");
-    assert_everywhere(&workbook, "[Q1=12 =7 Q3=9 | General]");
+    assert_everywhere(&workbook, "[Q1=12 Q2=7 Q3=9 | General]");
 }
 
 /// Formats of the cells reach the chart with an edit, also when a row of it was deleted.

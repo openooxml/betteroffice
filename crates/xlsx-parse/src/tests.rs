@@ -9218,11 +9218,14 @@ fn package_of(workbook: &Workbook) -> crate::PreservedPackage {
     parse_workbook_with_package(&parts).unwrap().package
 }
 
-/// `package` with its one sheet where the file has it.
-fn unmoved(package: &crate::PreservedPackage) -> crate::chart::ChartFile<'_> {
+/// `package` with its one sheet where the file has it, and `part` as its chart.
+fn unmoved<'a>(
+    package: &'a crate::PreservedPackage,
+    part: &'a [u8],
+) -> crate::chart::ChartFile<'a> {
     static AXES: std::sync::LazyLock<[Option<crate::SheetAxes>; 1]> =
         std::sync::LazyLock::new(|| [Some(crate::SheetAxes::default())]);
-    (package, &[Some(0)], &*AXES)
+    (package, &[Some(0)], &*AXES, part)
 }
 
 /// The first series as drawn when the file held the cells of `before`.
@@ -9233,13 +9236,14 @@ fn edited_series(
 ) -> ooxml_drawingml::chart::ChartSeries {
     let package = package_of(before);
     let plan = crate::ChartRefreshPlan::new(part);
-    let refresh = plan.refresh_with_file(workbook, "Data", || Some(unmoved(&package)));
+    let file = || Some(unmoved(&package, part));
+    let refresh = plan.refresh_with_file(workbook, "Data", file);
     let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
     space.unwrap().plot_groups[0].series[0].clone()
 }
 
-/// What a chart stores for a cell the file leaves without a number stays until a cell of the
-/// series holds something else, and a formula nobody calculated yet is not a gap.
+/// A chart that stores a point for a cell the file leaves without a number stays as it is. With no
+/// such point it follows an edit, unless a formula nobody calculated yet leaves the blank.
 #[test]
 fn an_interior_hole_of_the_file_keeps_the_stored_points() {
     let holed = holed_source(CellValue::Empty);
@@ -9270,16 +9274,22 @@ fn an_interior_hole_of_the_file_keeps_the_stored_points() {
         assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
     }
 
-    let plan = crate::ChartRefreshPlan::new(&chart);
-    let saved = |workbook: &Workbook, before: &Workbook| {
-        let part = plan.saved_with_gaps(workbook, "Data", unmoved(&package_of(before)));
+    let saved = |part: &[u8], workbook: &Workbook, before: &Workbook| {
+        let package = package_of(before);
+        let plan = crate::ChartRefreshPlan::new(part);
+        let part = plan.saved_with_gaps(workbook, "Data", unmoved(&package, part));
         part.map(|part| String::from_utf8(part).unwrap())
     };
-    assert!(saved(&holed, &holed).is_none());
-    assert!(saved(&edited, &uncalculated).is_none());
+    let fitting = String::from_utf8(chart.clone()).unwrap();
+    let fitting = fitting.replace(r#"<c:pt idx="1"><c:v>7</c:v></c:pt>"#, "");
+    let fitting = fitting.as_bytes();
+    assert!(saved(&chart, &edited, &uncalculated).is_none());
+    assert!(saved(fitting, &holed, &holed).is_none());
+    assert!(saved(fitting, &edited, &uncalculated).is_none());
     edited.sheets[0].set_cell(CellRef::parse_a1("B3").unwrap(), Cell::default());
+    assert!(saved(&chart, &edited, &holed).is_none());
     assert!(
-        saved(&edited, &holed)
+        saved(fitting, &edited, &holed)
             .unwrap()
             .contains(r#"<c:pt idx="0"><c:v>13</c:v></c:pt><c:pt idx="2">"#)
     );
