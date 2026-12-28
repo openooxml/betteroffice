@@ -5,6 +5,7 @@ import type { PeerlessVisualStore } from './usePeerlessPresentation';
 import { commitComposition, peerlessInputReference } from './peerlessViewStore';
 import { findLine, indexGeometry, type PresentationCommandAck, type PresentationCommandIntent } from '@betteroffice/pptx/worker';
 import { pptxCaretColors } from './caretColor';
+import { takenBack } from '../commands/PptxCommandRefusedError';
 import type { PptxCommandStore } from '../commands/types';
 import { useTranslation } from '../i18n';
 import { formatPeerlessText } from './peerlessTextCommands';
@@ -286,6 +287,6 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
     autoCapitalize="off" spellCheck={false} tabIndex={0} readOnly={view.editState.readOnly}
     style={{ position: 'absolute', left, top, width: 1, height, opacity: 0,
       padding: 0, border: 0, resize: 'none', overflow: 'hidden', pointerEvents: 'none' }} />
-    {view.inputFailure && <div role="alert">{view.inputFailure.message}</div>}
+    {view.inputFailure && <div role="alert">{takenBack(view.inputFailure.outcome) ? t('commands.reasons.commandFailed') : view.inputFailure.message}</div>}
   </>;
 }
