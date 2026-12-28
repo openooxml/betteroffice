@@ -47,6 +47,7 @@ import { EditorChromeContext, PeerlessChromeContext } from '../components/Editor
 import type { BorderStyle } from '../components/Toolbar';
 
 import { ToolbarCommandButton } from '../components/toolbar/ToolbarCommand';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from '../i18n';
 import type { XlsxRevealAlignment } from '../plugins/createPluginClients';
 import { createPeerlessPluginClients } from '../plugins/createPeerlessPluginClients';
@@ -1901,9 +1902,18 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     };
   }, []);
 
+  /** A message that something failed no longer holds once the workbook is saved. */
+  const saved = useCallback(() => setRefusal((shown) => shown?.code === 'command-failed' ? null : shown), []);
   const requestSave = useSaveRequest({
     document: () => ownerRef.current?.current ? ownerRef.current : null,
-    onSaveRequest: props.onSaveRequest, fail: report,
+    onSaveRequest: props.onSaveRequest,
+    fail(error) {
+      if (coordinator.error) return commandReason('command-failed', { translate: t }).message;
+      try { propsRef.current.onError?.(asError(error)); } catch {}
+      const message = t('editor.failedToSave' as string as TranslationKey);
+      setRefusal({ code: 'command-failed', message });
+      return message;
+    },
   });
   usePeerlessWorkerXlsxCommands(commands, {
     requestSave,
@@ -1933,6 +1943,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     fail: (error) => run?.fail(error), afterPaint: () => coordinator.whenPresented().then(() => true, () => false),
     deliver(bytes) {
       if (propsRef.current.onSave) propsRef.current.onSave(bytes);
+      saved();
       if (propsRef.current.downloadOnSave ?? !propsRef.current.onSave) {
         const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: XLSX_MIME }));
         const anchor = document.createElement('a');
@@ -1951,7 +1962,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       anchor.download = `${(propsRef.current.fileName ?? 'workbook.xlsx').replace(/\.xlsx$/i, '')}.png`;
       document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
     },
-    focusGrid: focus, refuse: (reason) => setRefusal(reason.code === 'edit-unsupported'
+    focusGrid: focus, refuse: (reason) => setRefusal(reason.code === 'edit-unsupported' || reason.code === 'command-failed'
       ? { code: reason.code, message: reason.message } : { code: reason.code as XlsxCommandFailureCode }),
     menu: {
       clipboard: menuClipboard,
@@ -2553,14 +2564,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run} saved={saved}
       bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, latest, run, bridge }: {
+function AutosaveBridge({ props, latest, run, saved, bridge }: {
   props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
-  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
+  run: PeerlessWorkbookSession; saved: () => void; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
 }) {
   const postponed = useRef(false);
   useAutosave({
@@ -2579,6 +2590,7 @@ function AutosaveBridge({ props, latest, run, bridge }: {
       const onSave = latest.current.onSave;
       if (!run.current || run.failure || !onSave) return null;
       onSave(bytes);
+      saved();
       return bytes.byteLength;
     },
     subscribe: (changed) => {

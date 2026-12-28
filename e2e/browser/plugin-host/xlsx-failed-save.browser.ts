@@ -1,65 +1,13 @@
 import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
+import { prepareFailingSaves, REFUSED, savesFail } from './failing-saves';
 import type {} from './xlsx-worker-editor-probe';
 
-const REFUSED = 'The file could not be written';
-
-/** Runs in each worker before its own script: its engine fails to write the file while told to, with an error or a trap. */
-function failSaves(refused: string) {
-  let fails: 'refused' | 'trap' | null = null;
-  new BroadcastChannel('saves-fail').onmessage = ({ data, target }) => {
-    if (data === 'heard') return;
-    fails = data;
-    (target as BroadcastChannel).postMessage('heard');
-  };
-  const wrap = (instance: WebAssembly.Instance) => {
-    const write = instance.exports.xlsxdocument_saveBytes as ((...args: unknown[]) => unknown) | undefined;
-    if (write) Object.defineProperty(instance, 'exports', { value: { ...instance.exports,
-      xlsxdocument_saveBytes: (...args: unknown[]) => {
-        if (fails === 'refused') throw new Error(refused);
-        if (fails === 'trap') throw new WebAssembly.RuntimeError('unreachable');
-        return write(...args);
-      } } });
-  };
-  const engine = WebAssembly as unknown as Record<string, (...args: unknown[]) =>
-    Promise<WebAssembly.Instance | WebAssembly.WebAssemblyInstantiatedSource>>;
-  for (const name of ['instantiate', 'instantiateStreaming']) {
-    const load = engine[name]!;
-    engine[name] = async (...args) => {
-      const result = await load.apply(WebAssembly, args);
-      wrap('instance' in result ? result.instance : result);
-      return result;
-    };
-  }
-}
-
 async function open(page: Page, query: string) {
-  await page.addInitScript((before) => {
-    const probe = window as unknown as { savesFailWorkers: number };
-    probe.savesFailWorkers = 0;
-    const script = (source: string) => URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-    const patch = script(before);
-    window.Worker = new Proxy(window.Worker, {
-      construct(target, [url, options]) {
-        probe.savesFailWorkers += 1;
-        return Reflect.construct(target, [
-          script(`import ${JSON.stringify(patch)}; import ${JSON.stringify(new URL(url, location.href).href)};`), options,
-        ]);
-      },
-    });
-  }, `(${failSaves})(${JSON.stringify(REFUSED)})`);
+  await prepareFailingSaves(page);
   await page.goto(`/xlsx-worker-editor.html?${query}`);
   await page.waitForFunction(() => '__xlsxWorkerEditor' in window);
   await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.ready);
-}
-
-async function savesFail(page: Page, how: 'refused' | 'trap' | null) {
-  await page.evaluate((how) => new Promise<void>((resolve) => {
-    let left = (window as unknown as { savesFailWorkers: number }).savesFailWorkers;
-    const channel = new BroadcastChannel('saves-fail');
-    channel.onmessage = ({ data }) => { if (data === 'heard' && --left === 0) { channel.close(); resolve(); } };
-    channel.postMessage(how);
-  }), how);
 }
 
 const errors = (page: Page) => page.evaluate(() => window.__xlsxWorkerEditor.errors);

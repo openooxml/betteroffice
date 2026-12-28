@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "أعد فتح المصنف لمتابعة التحرير.",
     "loadError": "تعذر تحميل المحرر",
     "loadErrorDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "failedToSave": "تعذر حفظ المصنف. لا تزال تغييراتك هنا.",
     "reloadPage": "إعادة تحميل الصفحة",
     "showDetails": "إظهار التفاصيل",
     "openPrompt": "فتح ملف XLSX",

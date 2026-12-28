@@ -343,6 +343,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const { controller, search, pluginGeometry, pluginHost } = owned;
   const searchState = useSyncExternalStore(search.subscribe, search.getSnapshot, search.getSnapshot);
   const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null);
+  const { recovered: saveInterrupted, clearFailedSave } = fileIO;
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
   const { paragraphFlash } = navigation;
@@ -1182,10 +1183,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     },
     onRecovery: (event) => {
       if (event.phase === 'recovered') {
-        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment();
+        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment(); saveInterrupted();
       }
     },
-  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment]);
+  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment, saveInterrupted]);
   const sessionOptions = useMemo<UsePeerlessEditSessionOptions | null>(() => source ? {
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
@@ -1321,8 +1322,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     linkGesture.current += 1;
     openedSource.current = sourceKey;
     pluginGeometry.clear();
+    clearFailedSave();
     if (hasSource) controller.opening(sourceGeneration); else controller.empty();
-  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry]);
+  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry, clearFailedSave]);
   useEffect(() => {
     const request = loadRequest.current;
     if (!request) return;
