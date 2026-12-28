@@ -40,7 +40,8 @@ import { DocxEditorShell } from '../DocxEditorShell';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
 import { DefaultLoadingIndicator, DefaultPlaceholder, ParseError } from '../../DocxEditorHelpers';
-import { clampZoom } from '../../../commands/evaluate';
+import { clampZoom, refusalNotice } from '../../../commands/evaluate';
+import type { DocxCommandResult } from '../../../commands/types';
 import { PluginOverlays } from '../../../plugins/PluginOverlays';
 import { managedSidebarItems, mergeSidebarItems } from '../../../plugins/PluginSidebarItems';
 import { UnifiedSidebar } from '../../UnifiedSidebar';
@@ -1273,8 +1274,19 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const bounds = pluginGeometry.geometry()?.dom.getPageBounds(page.page.pageIndex);
     return { y: (bounds?.y ?? page.bounds.y + 48 / zoom) + rect.y - page.bounds.y, right: bounds ? bounds.x + bounds.width : page.bounds.x + page.bounds.width };
   }, [controller, pluginGeometry, zoom]);
+  // A refused answer stays readable in its notice while its document is open: its card may be gone, and the box with it.
+  const answers = useRef(new Set<string | number>());
+  const notifyComment = useCallback((result: DocxCommandResult, answer?: string) => {
+    if (result.ok) return;
+    const notice = toast(refusalNotice(result.failure, t), answer === undefined ? undefined : { description: answer, duration: Infinity, closeButton: true });
+    if (answer !== undefined) answers.current.add(notice);
+  }, [t]);
+  useLayoutEffect(() => {
+    const told = answers.current;
+    return () => { told.forEach(notice => toast.dismiss(notice)); told.clear(); };
+  }, [shellState.view?.identity.session]);
   const workerComments = useWorkerComments({ controller, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
-    setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError });
+    setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError, notify: notifyComment });
   const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
   useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
   const pictureMoves = useMemo(() => ({
@@ -1569,7 +1581,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       renderDock={(placement, available) => <PluginDock host={pluginHost} placement={placement}
         activations={activations.filter((activation) => activation.plugin.panel?.placement === placement)} available={available} />}
       overlays={<>{contextMenu.element}<PluginOverlays host={pluginHost} activations={activations} target={host.current}
-        layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
+        layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" toastOptions={{ closeButtonAriaLabel: t('common.close') }} /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
         initialSearchText={searchState.initialSearchText}
         onClose={(text, options) => { findRequest.current++; search.close(text, options); focus(); }} currentResult={searchState.result}
         onFind={(text, options) => { void search.find(text, options).catch((error) => reportRecoverableError(error)); return null; }}

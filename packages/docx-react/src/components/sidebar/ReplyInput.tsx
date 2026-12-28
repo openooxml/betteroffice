@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { useTranslation } from '../../i18n';
 
 export interface ReplyInputProps {
-  onSubmit: (text: string) => void;
+  /** `false` when the reply was not added; its text then stays. */
+  onSubmit: (text: string) => void | Promise<boolean>;
 }
 
 export function ReplyInput({ onSubmit }: ReplyInputProps) {
   const [active, setActive] = useState(false);
   const [text, setText] = useState('');
+  const [pending, setPending] = useState(false);
   const { t } = useTranslation();
 
   if (!active) {
@@ -29,6 +31,24 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
   }
 
   const trimmed = text.trim();
+  const submit = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      if (trimmed && (await onSubmit(trimmed)) === false) return;
+      setText('');
+      setActive(false);
+    } catch (error) {
+      console.error('[DocxEditor] reply failed', error);
+    } finally {
+      setPending(false);
+    }
+  };
+  /** Closes the box; a reply on its way keeps its text in case it is refused. */
+  const close = () => {
+    setActive(false);
+    if (!pending) setText('');
+  };
 
   return (
     <div className="docx-review-composer" data-active="true" onClick={(e) => e.stopPropagation()}>
@@ -38,19 +58,17 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
         type="text"
         className="docx-review-input"
         value={text}
+        readOnly={pending}
         onChange={(e) => setText(e.target.value)}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === 'Enter') {
             e.preventDefault();
-            if (trimmed) onSubmit(trimmed);
-            setText('');
-            setActive(false);
+            void submit();
           }
           if (e.key === 'Escape') {
-            setActive(false);
-            setText('');
+            close();
           }
         }}
         placeholder={t('comments.replyPlaceholder')}
@@ -61,8 +79,7 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
           className="docx-review-button"
           onClick={(e) => {
             e.stopPropagation();
-            setActive(false);
-            setText('');
+            close();
           }}
         >
           {t('common.cancel')}
@@ -72,11 +89,9 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
           className="docx-review-button docx-review-button--primary"
           onClick={(e) => {
             e.stopPropagation();
-            if (trimmed) onSubmit(trimmed);
-            setText('');
-            setActive(false);
+            void submit();
           }}
-          disabled={!trimmed}
+          disabled={!trimmed || pending}
         >
           {t('common.reply')}
         </button>

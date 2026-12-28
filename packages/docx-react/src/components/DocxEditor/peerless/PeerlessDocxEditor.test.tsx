@@ -815,6 +815,23 @@ test('real review cards update their data, replies, expansion and positions inde
   view.unmount(); h.controller.dispose();
 });
 
+test('an answer to a thread that is gone stays readable in its notice', async () => {
+  const { h, view } = await reviewCardRenderFixture();
+  const box = () => view.container.querySelector<HTMLInputElement>('[data-comment-id="3"] .docx-review-input')!;
+  fireEvent.click(view.container.querySelector('[data-comment-id="3"]')!);
+  fireEvent.click(box());
+  fireEvent.change(box(), { target: { value: 'My answer' } });
+  const before = toast.getHistory().length;
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  await waitFor(() => expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: 'The command could not be completed.', description: 'My answer', duration: Infinity, closeButton: true })]));
+  expect(box().value).toBe('My answer');
+  const told = () => toast.getToasts().some(entry => 'description' in entry && entry.description === 'My answer');
+  expect(told()).toBe(true);
+  view.rerender(<DocxEditor documentBuffer={Uint8Array.of(7, 8)} showToolbar={false} />);
+  await waitFor(() => expect(told()).toBe(false));
+  view.unmount(); h.controller.dispose();
+});
+
 test('worker tracked change cards accept and reject through worker review commands', async () => {
   const h = proposalHost({ automatic: false });
   h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 },
