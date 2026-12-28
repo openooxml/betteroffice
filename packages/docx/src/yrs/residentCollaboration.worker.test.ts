@@ -8,7 +8,7 @@ import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 import { createDocxCommandConnection } from './residentCommandConnection';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import { createDocxWorkerEditSession } from './createDocxWorkerEditSession';
-import { createYrsSession } from './index';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { closeCommandEngines, openCommandEngine, TIMEOUT } from './residentCommandTestSupport';
 import { MAX_SYNC_CHUNKS_BYTES, MAX_UPDATE_BYTES } from './residentCommandActions';
 import { encodeUpdate, MAX_COLLABORATION_FRAME_BYTES, stateVectorClock } from '../collaboration/protocol';
@@ -1130,3 +1130,146 @@ for (const failure of ['a thrown merge', 'worker death in a merge'] as const) {
     } finally { a.session.dispose(); }
   }, TIMEOUT);
 }
+
+async function openServer(bytes: Uint8Array): Promise<YrsSession> {
+  const server = await createYrsSession({ clientId: 9290 });
+  server.openDocx(bytes.slice(), true);
+  return server;
+}
+
+const savedParts = async (server: YrsSession) => {
+  const files = unzipContainer((await saveYrsDocx(server)).bytes);
+  return (path: string) => files[path] ? new TextDecoder().decode(files[path]) : '';
+};
+
+test('page_setup_leaves_what_was_typed_into_an_existing_header_in_the_server_file', async () => {
+  const bytes = documentBytes('Header');
+  const server = await openServer(bytes), program = await createYrsSession({ clientId: 9291 });
+  try {
+    program.openDocx(bytes.slice(), false);
+    program.loadState(server.encodeState().slice());
+    program.insertText({ story: 'hf:rIdH1', paraId: program.paragraphs('hf:rIdH1')[0]!.paraId, offset: 0 }, 'Typed ');
+    expect(program.applyEdits({ expectVersion: program.version(),
+      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] }).ok).toBe(true);
+    server.applyUpdate(program.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    expect(read('word/header1.xml').replace(/<[^>]*>/g, '')).toBe('Typed Header');
+    expect(read('word/document.xml')).toContain('r:id="rIdH1"');
+    expect(read('word/document.xml')).toContain('w:w="15000"');
+  } finally { program.destroy(); server.destroy(); }
+}, TIMEOUT);
+
+for (const kind of ['header', 'footer'] as const) test(`a_${kind}_added_in_the_page_is_in_the_server_file`, async () => {
+  const bytes = documentBytes();
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const added = await page.session.submit('ensurePart' as 'insertText',
+      { kind, section: 'final', page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+    expect(added.status).toBe('applied');
+    expect((await page.session.submit('insertText', { text: 'Written here' }).ack).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    const id = new RegExp(`<w:${kind}Reference[^>]*r:id="([^"]*)"`).exec(read('word/document.xml'))?.[1];
+    expect(id).toBeString();
+    const target = new RegExp(`<Relationship[^>]*Id="${id}"[^>]*Target="([^"]*)"|<Relationship[^>]*Target="([^"]*)"[^>]*Id="${id}"`).exec(read('word/_rels/document.xml.rels'));
+    const path = `word/${target?.[1] ?? target?.[2]}`;
+    expect(read(path)).toContain('Written here');
+    expect(read('[Content_Types].xml')).toContain(`PartName="/${path}"`);
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('page_setup_leaves_a_header_whose_id_is_written_with_a_character_reference_in_the_server_file', async () => {
+  const files = unzipContainer(documentBytes('Header'));
+  const xml = new TextDecoder().decode(files['word/document.xml']).replace('r:id="rIdH1"', 'r:id="rIdH&#49;"');
+  const server = await openServer(new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files), ['word/document.xml', toBytes(xml)]]))));
+  try {
+    server.setSectionProperties('final', { pageWidth: 15000 });
+    const read = await savedParts(server);
+    expect(read('word/document.xml')).toContain('w:w="15000"');
+    expect(read('word/document.xml')).toMatch(/<w:headerReference[^>]*r:id="rIdH(1|&#49;)"/);
+  } finally { server.destroy(); }
+}, TIMEOUT);
+
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const editedBytes = (bytes: Uint8Array, change: (parts: Record<string, Uint8Array>, read: (path: string) => string) => void) => {
+  const files = unzipContainer(bytes);
+  change(files, path => new TextDecoder().decode(files[path]));
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(files))));
+};
+/** The headers and footers the document names without having them. */
+const danglingHeaders = (read: (path: string) => string) => {
+  const targets = new Map((read('word/_rels/document.xml.rels').match(/<Relationship\b[^>]*>/g) ?? [])
+    .map(tag => [/\bId="([^"]*)"/.exec(tag)![1]!, /\bTarget="([^"]*)"/.exec(tag)![1]!]));
+  return Array.from(read('word/document.xml').matchAll(/<w:(?:header|footer)Reference[^>]*r:id="([^"]*)"/g), match => match[1]!)
+    .filter(id => !targets.has(id) || !read(`word/${targets.get(id)}`));
+};
+const pageSetupByProgram = (page: Awaited<ReturnType<typeof open>>) => page.session.submit('applyEdits', { request: {
+  expectVersion: page.engine.proposalEngine.version(),
+  steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } }).ack;
+const markDraft = (page: Awaited<ReturnType<typeof open>>) => page.session.submit('setWatermark' as 'insertText', {
+  watermark: { kind: 'text', text: 'DRAFT', font: 'Calibri', color: '#C0C0C0', semitransparent: true, layout: 'diagonal' },
+  expectVersion: page.engine.proposalEngine.version() } as never).ack;
+
+test('a_watermark_after_page_setup_by_a_program_leaves_the_typed_header_in_the_server_file', async () => {
+  const bytes = editedBytes(documentBytes('Header'), (parts, read) => {
+    parts['word/document.xml'] = toBytes(read('word/document.xml').replace('</w:sectPr>', '<w:titlePg/></w:sectPr>'));
+  });
+  const server = await openServer(bytes), page = await open(9294, server.encodeState().slice(), undefined, bytes);
+  try {
+    const at = { story: 'hf:rIdH1', paraId: page.engine.paragraphs('hf:rIdH1')[0]!.paraId, offset: 0 };
+    expect((await page.session.submit('insertText', { text: 'Typed ', selection: { anchor: at, focus: at } }).ack).status).toBe('applied');
+    expect((await pageSetupByProgram(page)).status).toBe('applied');
+    expect((await markDraft(page)).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    expect(read('word/header1.xml').replace(/<[^>]*>/g, '')).toBe('Typed Header');
+    expect(danglingHeaders(read)).toEqual([]);
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('a_new_header_does_not_take_the_id_of_a_picture_in_the_server_file', async () => {
+  const bytes = editedBytes(documentBytes('Header'), (parts, read) => {
+    parts['word/media/image1.png'] = Uint8Array.from(atob(PIXEL), character => character.charCodeAt(0));
+    parts['word/_rels/document.xml.rels'] = toBytes(read('word/_rels/document.xml.rels').replace('</Relationships>',
+      `<Relationship Id="rIdWmHdrFirst" Type="${REL}/image" Target="media/image1.png"/></Relationships>`));
+    parts['word/document.xml'] = toBytes(read('word/document.xml').replace('</w:sectPr>', '<w:titlePg/></w:sectPr>'));
+    parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('<Default ', '<Default Extension="png" ContentType="image/png"/><Default '));
+  });
+  const server = await openServer(bytes), page = await open(9295, server.encodeState().slice(), undefined, bytes);
+  try {
+    expect((await pageSetupByProgram(page)).status).toBe('applied');
+    expect((await markDraft(page)).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    expect(read('word/_rels/document.xml.rels').match(/Id="rIdWmHdrFirst"/g)).toHaveLength(1);
+    expect(read('word/_rels/document.xml.rels')).toMatch(/<Relationship[^>]*(?=[^>]*Id="rIdWmHdrFirst")[^>]*Target="media\/image1.png"/);
+    expect(read('word/header1.xml').replace(/<[^>]*>/g, '')).toBe('Header');
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('a_comment_save_after_an_added_header_was_removed_names_no_missing_header_in_the_server_file', async () => {
+  const bytes = documentBytes(), server = await openServer(bytes), page = await open(9296, server.encodeState().slice(), undefined, bytes);
+  const part = (kind: 'ensurePart' | 'removePart') => page.session.submit(kind as 'insertText',
+    { kind: 'header', section: 'final', page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+  const sync = () => server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+  try {
+    expect((await part('ensurePart')).status).toBe('applied');
+    expect((await page.session.submit('insertText', { text: 'Written here' }).ack).status).toBe('applied');
+    sync();
+    const comments = server.listComments(), first = (await saveYrsDocx(server)).bytes;
+    const kept = unzipContainer((await saveYrsDocx(server, { commentBaseline: { bytes: first, comments } })).bytes);
+    expect(Object.entries(kept).some(([path, xml]) => path.startsWith('word/header') && new TextDecoder().decode(xml).includes('Written here'))).toBe(true);
+    const readKept = (path: string) => kept[path] ? new TextDecoder().decode(kept[path]) : '';
+    expect(danglingHeaders(readKept)).toEqual([]);
+    expect(readKept('word/_rels/document.xml.rels').match(/\/header"/g)).toHaveLength(1);
+    expect(readKept('[Content_Types].xml').match(/PartName="\/word\/header/g)).toHaveLength(1);
+    expect((await part('removePart')).status).toBe('applied');
+    sync();
+    const files = unzipContainer((await saveYrsDocx(server, { commentBaseline: { bytes: first, comments } })).bytes);
+    const read = (path: string) => new TextDecoder().decode(files[path]);
+    expect(Object.keys(files).filter(path => path.startsWith('word/header'))).toEqual([]);
+    expect(read('[Content_Types].xml')).not.toContain('word/header');
+    expect(read('word/_rels/document.xml.rels')).not.toContain('/header"');
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);

@@ -3,6 +3,7 @@
 /** Engine operations the package runs on sessions it creates itself; not public API. */
 import type { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import type { YrsSession, YrsTableLoc } from './index';
+import type { ResidentPartMetadata } from './residentParts';
 import type { Document } from '../types/document';
 export interface YrsSessionInternals {
     headerFooterAliases(): ReadonlyMap<string, string>;
@@ -14,6 +15,8 @@ export interface YrsSessionInternals {
     materializedSource(): Readonly<Document> | null;
     /** The `data:` sources this session seeded, as `media:{n}` tokens; empty when none. */
     mediaSources(): string;
+    /** The headers, footers and notes the shared document lists; `null` before anybody added or removed one. */
+    partMetadata(): ResidentPartMetadata | null;
     /** The opened source's note separators, keyed as `noteSeparatorKeys` does. */
     sourceNoteSeparators(): ReturnType<typeof noteSeparatorKeys> | null;
     /** Compares two DOCX packages into the empty session; bridge JSON. */
@@ -31,6 +34,8 @@ export declare function sessionSourcePackage(session: YrsSession): {
     keys: ReturnType<typeof editorSaveKeys>;
 } | null;
 export declare function sessionMaterializedSource(session: YrsSession): Readonly<Document> | null;
+/** @internal */
+export declare function sessionPartMetadata(session: YrsSession): ResidentPartMetadata | null;
 /** The opened source's note separator keys when available. @internal */
 export declare function sessionSourceNoteSeparators(session: YrsSession): ReturnType<typeof noteSeparatorKeys> | null;
 /**
