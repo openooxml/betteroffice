@@ -106,3 +106,35 @@ fn backstop_only_layout_is_unavailable_for_paged_export() {
         .unwrap();
     engine.export_structured_with_pages(&options).unwrap();
 }
+
+#[test]
+fn a_stand_in_style_is_unavailable_for_paged_export() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let bytes = fixture::unrevised_docx();
+    let engine = EngineSession::new(9667);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    let real = docx_layout::register_measure_font_bytes(fixture::FONT).unwrap();
+    let mut request = fixture::region_request(&engine, &bytes, real);
+    let options = PageExportOptions::new(RevisionView::Markup);
+    let key = request["measurement"]["fontChains"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    request["measurement"]["standInFonts"] = json!([key]);
+    engine
+        .layout_document_with_regions_retained_json(&request.to_string())
+        .unwrap();
+    let failure = engine.export_structured_with_pages(&options).unwrap_err();
+    assert_eq!(failure.failure.code, ExportFailureCode::LayoutUnavailable);
+    assert!(failure.failure.message.contains(&key));
+
+    request["measurement"]["standInFonts"] = json!([]);
+    engine
+        .layout_document_with_regions_retained_json(&request.to_string())
+        .unwrap();
+    engine.export_structured_with_pages(&options).unwrap();
+}

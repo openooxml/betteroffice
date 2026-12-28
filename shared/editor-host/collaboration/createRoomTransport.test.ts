@@ -15,10 +15,25 @@ class Socket {
   bufferedAmount = 0;
   onopen!: () => void;
   onclose!: (event: { code: number; reason: string }) => void;
+  onerror?: (event: unknown) => void;
   constructor() { sockets.push(this); }
   send() {}
   close() { this.readyState = 3; }
+  /** What a browser fires when a connection breaks or cannot be opened. */
+  fail() {
+    this.readyState = 3;
+    this.onerror?.(new Event("error"));
+    this.onclose({ code: 1006, reason: "" });
+  }
 }
+
+const replica = {
+  clientId: 1,
+  encodeStateVector: () => Uint8Array.of(0),
+  encodeStateAsUpdate: () => Uint8Array.of(0, 0),
+  applyUpdate() {},
+  onUpdate: () => () => {},
+};
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -49,13 +64,7 @@ test("a full room reports one error and waits for a manual connection", () => {
 
 test("a full room reaches onError once without a transport prefix", () => {
   const transport = createRoomTransport("https://relay.test", "a");
-  const provider = new CollaborationProvider({
-    clientId: 1,
-    encodeStateVector: () => Uint8Array.of(0),
-    encodeStateAsUpdate: () => Uint8Array.of(0, 0),
-    applyUpdate() {},
-    onUpdate: () => () => {},
-  }, transport);
+  const provider = new CollaborationProvider(replica, transport);
   const errors: CollaborationError[] = [];
   provider.onError(error => errors.push(error));
   provider.connect();
@@ -70,6 +79,23 @@ test("a full room reaches onError once without a transport prefix", () => {
   provider.connect();
   sockets[1].onopen();
   expect(provider.status).toBe("connected");
+  provider.destroy();
+});
+
+test("a provider connects again after the network was gone for several attempts", () => {
+  const provider = new CollaborationProvider(replica, createRoomTransport("https://relay.test", "a"));
+  const errors: CollaborationError[] = [];
+  provider.onError(error => errors.push(error));
+  provider.connect();
+  sockets[0].onopen();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    sockets[attempt - 1].fail();
+    jest.advanceTimersByTime(5_000);
+    expect(sockets).toHaveLength(attempt + 1);
+  }
+  sockets[3].onopen();
+  expect(provider.status).toBe("connected");
+  expect(errors).toEqual([]);
   provider.destroy();
 });
 

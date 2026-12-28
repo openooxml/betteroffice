@@ -401,28 +401,155 @@ fn walk<'a>(xml: &'a str, mut visit: impl FnMut(&Tag<'a>, &Scopes<'a>)) -> Optio
 /// Every `w:p` start tag of a part in document order. `None` when the XML
 /// cannot be scanned.
 pub fn paragraph_occurrences(xml: &str) -> Option<Vec<ParagraphOccurrence>> {
+    paragraph_inventory(xml, false).map(|part| part.0)
+}
+
+type BodyInventory = (Vec<ParagraphOccurrence>, Vec<Range<u32>>, (Vec<u32>, bool));
+
+#[doc(hidden)]
+pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
+    use crate::xml::{local_name, namespaces, rebinds_standard_prefix};
     let mut items: Vec<Option<String>> = Vec::new();
-    let mut occurrences = Vec::new();
-    walk(xml, |tag, scopes| match tag.name {
-        "w:comment" | "w:footnote" | "w:endnote" => {
-            if tag.end {
-                items.pop();
-            } else if !tag.empty {
-                items.push(attribute(tag, "w:id").and_then(|range| unescaped(xml, range)));
+    let (mut occurrences, mut ranges) = (Vec::new(), Vec::new());
+    let (mut transfers, mut cells) = (Vec::new(), collect);
+    let mut path = [""; 7];
+    let mut has_cell = false;
+    let (mut valid, mut bodies) = (true, 0);
+    let (mut pending, mut last) = (None, 0);
+    let (mut fields, mut cell) = (0, 0);
+    let (mut prefixes, mut sections) = (HashMap::new(), HashMap::new());
+    walk(xml, |tag, scopes| {
+        let ordinal = occurrences.len() as u32;
+        let depth = scopes.0.len();
+        if collect && !tag.end {
+            let name = tag.name;
+            let bindings = scopes.0.last().unwrap();
+            valid &= !tag.attributes.iter().any(|(key, _)| *key == "xmlns")
+                && bindings.iter().all(|&(prefix, uri)| {
+                    !rebinds_standard_prefix(prefix, uri)
+                        && *prefixes.entry(prefix).or_insert(uri) == uri
+                });
+            if depth == 1 {
+                valid &= name == "w:document" && scopes.resolve("w") == Some(namespaces::W);
+            }
+            bodies += usize::from(local_name(name) == "body");
+            valid &= bodies <= 1;
+            let level = depth.min(path.len());
+            path[level - 1] = name;
+            has_cell |= name == "w:tc";
+            let value = |key| attribute(tag, key).and_then(|r| unescaped(xml, r));
+            cells &= match depth {
+                4 if path[2] == "w:tbl" => matches!(name, "w:tblPr" | "w:tblGrid" | "w:tr"),
+                5 if path[3] == "w:tr" => matches!(name, "w:trPr" | "w:tblPrEx" | "w:tc"),
+                6 if path[4] == "w:tc" => name == "w:p" || name == "w:tcPr" && ordinal == cell,
+                _ => path[2] != "w:tbl" || local_name(name) != "fldChar",
+            };
+            match local_name(name) {
+                "gridSpan" | "gridBefore" | "gridAfter" | "hMerge" | "sdt" | "cellIns"
+                | "cellDel" | "cellMerge" | "oMath" | "oMathPara" => cells = false,
+                "fldChar" => match value("w:fldCharType").as_deref() {
+                    Some("begin") => fields += 1,
+                    Some("end") if fields > 0 => fields -= 1,
+                    Some("separate") => {}
+                    _ => valid = false,
+                },
+                "tbl" => valid &= depth == 3 && path[1] == "w:body",
+                "tr" => valid &= depth == 4 && path[2] == "w:tbl",
+                "tc" if depth == 5 && path[3] == "w:tr" && !tag.empty => cell = ordinal,
+                "p" if name == "w:p" && depth != 3 => {
+                    let nested = path[2] == "w:p" && path[3] != "w:pPr";
+                    valid &= nested || depth == 6 && path[4] == "w:tc";
+                }
+                "pPr" | "sectPr" | "pgSz" | "pgMar" | "type" if depth <= 6 => {
+                    let block = if depth == 3 { 0 } else { last };
+                    valid &= sections.insert((name, depth), block) != Some(block);
+                }
+                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef"
+                | "commentReference" | "footnoteReference" | "endnoteReference" => valid = false,
+                "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => {
+                    cells &= path[2] == "w:p" && local_name(name).starts_with("bookmark");
+                    valid &= tag.empty && attribute(tag, "w:id").is_some();
+                }
+                "proofErr" => match value("w:type").as_deref() {
+                    Some("spellStart" | "spellEnd" | "gramStart" | "gramEnd") => {}
+                    _ => valid = false,
+                },
+                n if n.starts_with("move") || n.starts_with("customXmlMove") => valid = false,
+                n if n.ends_with("RangeStart") || n.ends_with("RangeEnd") => valid = false,
+                n => valid &= !n.ends_with("Change"),
+            }
+            if depth <= 3 {
+                let gap = &xml[last..tag.range.start];
+                let adjacent = || gap.trim_matches([' ', '\t', '\r', '\n']).is_empty();
+                pending = match (depth, path[1], name, pending) {
+                    (3, "w:body", "w:tbl", _) => Some((ordinal, 0)),
+                    (3, _, "w:p", Some((at, n))) if at < ordinal && adjacent() => Some((at, n + 1)),
+                    _ => None,
+                };
+            }
+            pending =
+                pending.filter(|_| table_sequence_tag(&path[2..level], name, !bindings.is_empty()));
+        }
+        cells &= tag.name != "w:tr" || !(tag.end || tag.empty) || std::mem::take(&mut has_cell);
+        valid &= !tag.end || tag.name != "w:tc" || ordinal > cell;
+        pending = pending.filter(|_| depth != 3 || fields == 0);
+        if depth == 3 && (tag.end || tag.empty) {
+            last = tag.range.end;
+            if let Some((start, 0)) = pending.filter(|(start, _)| *start < ordinal) {
+                ranges.push(start..ordinal);
+            }
+            if let Some((start, 2)) = pending {
+                transfers.push(start);
+                pending = None;
             }
         }
-        "w:p" if !tag.end => {
-            ooxml_opc::progress::tick();
-            occurrences.push(ParagraphOccurrence {
-                ordinal: occurrences.len() as u32,
-                para_id: scopes.para_id(tag).and_then(|range| unescaped(xml, range)),
-                item_id: items.last().cloned().flatten(),
-                tag: tag.range.clone(),
-            });
+        match tag.name {
+            "w:comment" | "w:footnote" | "w:endnote" => {
+                if tag.end {
+                    items.pop();
+                } else if !tag.empty {
+                    items.push(attribute(tag, "w:id").and_then(|range| unescaped(xml, range)));
+                }
+            }
+            "w:p" if !tag.end => {
+                ooxml_opc::progress::tick();
+                occurrences.push(ParagraphOccurrence {
+                    ordinal,
+                    para_id: scopes.para_id(tag).and_then(|range| unescaped(xml, range)),
+                    item_id: items.last().cloned().flatten(),
+                    tag: tag.range.clone(),
+                });
+            }
+            _ => {}
         }
-        _ => {}
     })?;
-    Some(occurrences)
+    let checks = valid.then_some((transfers, cells)).unwrap_or_default();
+    Some((occurrences, if valid { ranges } else { Vec::new() }, checks))
+}
+
+fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
+    match crate::xml::local_name(name) {
+        "tbl" => path == ["w:tbl"],
+        "tr" => path == ["w:tbl", "w:tr"],
+        "tc" => path == ["w:tbl", "w:tr", "w:tc"],
+        "p" if path[0] == "w:tbl" => path == ["w:tbl", "w:tr", "w:tc", "w:p"],
+        "AlternateContent" | "Choice" | "Fallback" | "sdt" | "sdtContent" | "customXml"
+        | "smartTag" | "txbx" | "txbxContent" | "textbox" => false,
+        _ if path[0] == "w:tbl" => true,
+        _ if declares || !name.starts_with("w:") => false,
+        "proofErr" | "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" | "oMath"
+        | "oMathPara" => false,
+        "sectPr" | "numberingChange" | "pPrChange" | "rPrChange" | "ins" | "del" | "moveFrom"
+        | "moveTo" | "conflictIns" | "conflictDel" | "pict" | "drawing" | "br" | "cr"
+        | "fldChar" | "fldSimple" | "instrText" => false,
+        "p" => path.len() == 1,
+        _ if matches!(path, [_, "w:pPr", ..] | [_, "w:r", "w:rPr", ..]) => true,
+        _ if matches!(path, [_, "w:r"]) => true,
+        "t" | "tab" | "noBreakHyphen" | "softHyphen" | "sym" | "lastRenderedPageBreak" => {
+            matches!(path, [_, "w:r", _])
+        }
+        _ => false,
+    }
 }
 
 /// Unnested tables outside drawings, textboxes and content controls, merged and
@@ -638,6 +765,314 @@ fn apply(xml: &str, edits: Vec<(Range<usize>, String)>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TABLE: &str = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+
+    fn body_document(body: &str) -> String {
+        use crate::xml::namespaces::{A, W};
+        let strict = crate::xml::strict_namespace(W).unwrap();
+        format!(
+            "<w:document xmlns:w='{W}' xmlns:w14='{W14_NAMESPACE}' xmlns:a='{A}' \
+             xmlns:mc='{MC_NAMESPACE}' xmlns:x='urn:x' xmlns:alias='{W}' xmlns:q='{strict}'>\
+             <w:body>{body}</w:body></w:document>"
+        )
+    }
+
+    fn check_tables(xml: &str, expected: &[(u32, u32)]) {
+        let (occurrences, mut ranges, (transfers, _)) = paragraph_inventory(xml, true).unwrap();
+        ranges.retain(|range| transfers.contains(&range.start));
+        assert_eq!(occurrences, paragraph_occurrences(xml).unwrap(), "{xml}");
+        let expected: Vec<_> = expected.iter().map(|&(start, end)| start..end).collect();
+        assert_eq!(ranges, expected, "{xml}");
+    }
+
+    #[test]
+    fn body_tables_share_occurrence_ordinals_through_the_second_paragraph() {
+        let before = "<w:p><w:txbxContent><w:p/></w:txbxContent></w:p>";
+        let table = TABLE.replace("<w:p/>", "<w:p/><w:p w14:paraId='0000000A'/>");
+        let plain = concat!(
+            "<w:p><w:pPr><w:tabs><w:tab/></w:tabs></w:pPr><w:r><w:rPr><w:b/></w:rPr>",
+            "<w:t>text</w:t><w:tab/><w:noBreakHyphen/><w:softHyphen/><w:sym/>",
+            "<w:lastRenderedPageBreak/></w:r></w:p>"
+        );
+        let first = format!("{before}{table}\n\t{plain} \r<w:p></w:p>");
+        check_tables(&body_document(&first), &[(2, 4)]);
+        let two = format!("{first}{TABLE}<w:p/><w:p/>");
+        check_tables(&body_document(&two), &[(2, 4), (6, 7)]);
+        let reset = format!("{TABLE}<w:p/>{TABLE}<w:p/><w:p/>");
+        check_tables(&body_document(&reset), &[(2, 3)]);
+        check_tables(PART, &[]);
+        for item in ["comment", "footnote", "endnote"] {
+            let xml = format!(
+                "<w:{item}s xmlns:w='{}' xmlns:w14='{W14_NAMESPACE}'>\
+                 <w:{item} w:id='&#55;'><w:p w14:paraId='0000001&#x41;'>\
+                 <w:r><w:pict><w:txbxContent><w:p paraId='0000001&#66;'/></w:txbxContent>\
+                 </w:pict></w:r></w:p></w:{item}>\
+                 <w:{item} w:id='8'><w:p w:paraId='0000001&#67;'/></w:{item}></w:{item}s>",
+                crate::xml::namespaces::W
+            );
+            check_tables(&xml, &[]);
+        }
+        assert_eq!(paragraph_inventory("<w:p", true), None);
+        assert_eq!(paragraph_occurrences("<w:p"), None);
+    }
+
+    #[test]
+    fn cell_tables_need_closed_fields_but_no_following_paragraphs() {
+        let tables = |blocks: &str| {
+            let (_, ranges, checks) = paragraph_inventory(&body_document(blocks), true).unwrap();
+            (ranges, checks)
+        };
+        for tail in ["", "<w:p/>", "<w:p/><w:p/>", TABLE] {
+            let (ranges, (transfers, cells)) = tables(&format!("{TABLE}{tail}"));
+            assert!(cells);
+            assert_eq!(ranges[0], 0..1);
+            if tail == TABLE {
+                assert_eq!(ranges[1], 1..2);
+            }
+            assert_eq!(transfers.len(), usize::from(tail == "<w:p/><w:p/>"));
+        }
+        let begin = "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r></w:p>";
+        let end = "<w:p><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+        for blocks in [
+            format!("{begin}{TABLE}{end}"),
+            format!("{}{end}", TABLE.replace("<w:p/>", begin)),
+            format!("{begin}{}", TABLE.replace("<w:p/>", end)),
+        ] {
+            assert!(tables(&blocks).0.is_empty(), "{blocks}");
+        }
+        for extra in [
+            "<w:tcPr><w:gridSpan w:val='2'/></w:tcPr>",
+            "<w:tcPr><w:hMerge/></w:tcPr>",
+            "<w:tcPr><w:cellIns w:id='2'/></w:tcPr>",
+            "<w:p><w:sdt><w:sdtContent/></w:sdt></w:p>",
+        ] {
+            let other = TABLE.replace("<w:p/>", &format!("{extra}<w:p/>"));
+            let blocks = format!("{TABLE}<w:p/><w:p/>{other}");
+            check_tables(&body_document(&blocks), &[(0, 1)]);
+            let (_, (_, cells)) = tables(&blocks);
+            assert!(!cells, "{extra}");
+        }
+    }
+
+    #[test]
+    fn cell_table_structure_is_checked_across_the_body_independently_of_deletions() {
+        let grid = "<w:tblPr/><w:tblGrid><w:gridCol w:w='1000'/></w:tblGrid>";
+        let row = "<w:tr><w:tblPrEx/><w:trPr/><w:tc><w:tcPr/><w:p/></w:tc></w:tr>";
+        let table = format!("<w:tbl>{grid}{row}</w:tbl>");
+        let tail = "<w:p/><w:p/>";
+        let bookmark = "<w:bookmarkStart w:id='1' w:name='mark'/>";
+        let check = |blocks: &str, expected: &[u32], cells: bool| {
+            let xml = body_document(blocks);
+            let (_, _, (transfers, usable)) = paragraph_inventory(&xml, true).unwrap();
+            assert_eq!(transfers, expected, "{blocks}");
+            assert_eq!(usable, cells, "{blocks}");
+        };
+        check(&format!("{table}{tail}{table}"), &[0], true);
+        for other in [
+            table.replace("</w:tbl>", "<w:tr/></w:tbl>"),
+            table.replace("</w:tbl>", "<w:tr></w:tr></w:tbl>"),
+            table.replace("</w:tbl>", "<w:tr><w:trPr/></w:tr></w:tbl>"),
+            table.replace("<w:tr>", &format!("<w:tr>{bookmark}")),
+            table.replace("<w:tbl>", &format!("<w:tbl>{bookmark}")),
+            table.replace("<w:tr>", "<w:tr><w:unknown/>"),
+            table.replace("<w:tbl>", "<w:tbl><w:unknown/>"),
+            table.replace("<w:tc>", "<w:tc><w:unknown/>"),
+            table.replace("</w:tc>", "<w:tcPr/></w:tc>"),
+        ] {
+            check(&format!("{other}{tail}"), &[0], false);
+            check(&format!("{table}{tail}{other}"), &[0], false);
+        }
+        for other in [
+            table.replace(row, &format!("<w:customXml>{row}</w:customXml>")),
+            table.replace("<w:tc><w:tcPr/><w:p/></w:tc>", "<w:tc/>"),
+            table.replace("<w:p/>", ""),
+        ] {
+            check(&format!("{other}{tail}"), &[], false);
+            check(&format!("{table}{tail}{other}"), &[], false);
+        }
+    }
+
+    #[test]
+    fn body_table_ranges_do_not_cross_complex_fields() {
+        let begin = "<w:p><w:r><w:fldChar w:fldCharType='b&#101;gin'/></w:r></w:p>";
+        let end = "<w:p><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+        let inside = TABLE.replace("<w:p/>", begin);
+        let closing = TABLE.replace("<w:p/>", end);
+        let sequence = format!("{TABLE}<w:p/><w:p/>");
+        for blocks in [
+            format!("{begin}{closing}<w:p/><w:p/>"),
+            format!("{inside}<w:p/><w:p/>{end}"),
+            format!("{begin}{sequence}{end}"),
+            format!("{begin}{begin}{end}{sequence}{end}"),
+            format!("{TABLE}{begin}<w:p/>{end}"),
+            format!("{TABLE}<w:p/>{begin}{end}"),
+            format!("{sequence}{end}"),
+            format!("{sequence}<w:p><w:r><w:fldChar/></w:r></w:p>"),
+            format!("{sequence}<w:p><w:r><w:fldChar w:fldCharType='other'/></w:r></w:p>"),
+        ] {
+            check_tables(&body_document(&blocks), &[]);
+        }
+        let mixed = format!("{begin}{sequence}{end}{sequence}");
+        check_tables(&body_document(&mixed), &[(5, 6)]);
+        let closed = TABLE.replace("<w:p/>", &format!("{begin}{end}"));
+        check_tables(&body_document(&format!("{closed}<w:p/><w:p/>")), &[(0, 2)]);
+    }
+
+    #[test]
+    fn body_table_ranges_require_spliceable_markup_elsewhere_in_the_part() {
+        let sequence = format!("{TABLE}<w:p/><w:p/>");
+        for other in [
+            "<w:p xmlns:y='urn:first'/><w:p xmlns:y='urn:second'/>",
+            "<w:p><w:proofErr/></w:p>",
+            "<w:p><w:proofErr w:type='unknown'/></w:p>",
+            "<w:p><w:bookmarkEnd/></w:p>",
+            "<w:p><w:permStart/></w:p>",
+            "<w:p><w:permStart w:id='2'><w:r/></w:permStart></w:p>",
+            "<w:p><w:customXmlInsRangeStart/></w:p>",
+            "<w:p><w:moveFromRangeEnd w:id='1'/></w:p>",
+            "<w:p><w:commentRangeEnd w:id='01'/></w:p>",
+            "<w:p><w:r><w:footnoteReference w:id='01'/></w:r></w:p>",
+            "<w:p><w:ins w:id='01'><w:r><w:t>added</w:t></w:r></w:ins></w:p>",
+            "<w:p><w:pPr/><w:pPr/></w:p>",
+            "<w:p><w:pPr><w:sectPr><w:p/></w:sectPr></w:pPr></w:p>",
+            "<w:p><w:pPr><w:sectPr><w:pgMar/><w:pgMar/></w:sectPr></w:pPr></w:p>",
+            "<w:sectPr/><w:sectPr/>",
+            "<w:customXml><w:p/></w:customXml>",
+            "<w:tr><w:tc><w:p/></w:tc></w:tr>",
+            "<w:tbl><w:tr><w:tc/></w:tr></w:tbl>",
+            "<w:tbl><w:tr><w:tc><w:tcPr/></w:tc></w:tr></w:tbl>",
+        ] {
+            check_tables(&body_document(&format!("{sequence}{other}")), &[]);
+        }
+        let marked = concat!(
+            "<w:p><w:bookmarkStart w:id='1'/><w:permStart w:id='2'/>",
+            "<w:proofErr w:type='spellStart'/><w:r><w:t>word</w:t></w:r>",
+            "<w:proofErr w:type='spellEnd'/><w:permEnd w:id='2'/><w:bookmarkEnd w:id='1'/>",
+            "<w:r><w:br w:type='page'/></w:r></w:p>"
+        );
+        check_tables(&body_document(&format!("{marked}{sequence}")), &[(1, 2)]);
+    }
+
+    #[test]
+    fn body_tables_require_one_body_and_consistent_bindings_through_the_part_end() {
+        let body = format!("{TABLE}<w:p/><w:p/>");
+        let xml = body_document(&body);
+        check_tables(&xml, &[(0, 1)]);
+        for invalid in [
+            format!(
+                "<w:body xmlns:w='{}'>{body}</w:body>",
+                crate::xml::namespaces::W
+            ),
+            xml.replace("w:document", "x:document"),
+            xml.replace("w:body", "x:body"),
+            xml.replace("</w:body>", "</w:body><w:body/>"),
+            xml.replace("</w:body>", "<w:p><w:body/></w:p></w:body>"),
+            xml.replace("</w:body>", "<x:body/></w:body>"),
+            xml.replace("</w:body>", "<w:p xmlns='urn:default'/></w:body>"),
+            xml.replace("</w:body>", "<w:p xmlns:x='urn:other'/></w:body>"),
+            xml.replace("</w:body>", "<w:p xmlns:wp='urn:other'/></w:body>"),
+            xml.replace("<w:tbl>", "<w:tbl xmlns:w='urn:other'>"),
+            xml.replace(crate::xml::namespaces::W, "urn:other"),
+            xml.replace(
+                crate::xml::namespaces::W,
+                crate::xml::strict_namespace(crate::xml::namespaces::W).unwrap(),
+            ),
+        ] {
+            check_tables(&invalid, &[]);
+        }
+    }
+
+    #[test]
+    fn body_tables_require_direct_unwrapped_rows_cells_and_paragraphs() {
+        check_tables(&body_document(&format!("{TABLE}<w:p/><w:p/>")), &[(0, 1)]);
+        check_tables(&body_document("<w:tbl/><w:p/><w:p/>"), &[]);
+        for element in ["tbl", "tr", "tc", "p"] {
+            let name = format!("w:{element}");
+            for other in [
+                element.to_owned(),
+                format!("x:{element}"),
+                format!("alias:{element}"),
+            ] {
+                let table = TABLE.replace(&name, &other);
+                check_tables(&body_document(&format!("{table}<w:p/><w:p/>")), &[]);
+            }
+        }
+        for wrapper in ["w:tc", "w:txbxContent", "w:drawing", "w:sdt"] {
+            let body = format!("<{wrapper}>{TABLE}<w:p/><w:p/></{wrapper}>");
+            check_tables(&body_document(&body), &[]);
+        }
+        for nested in [
+            "w:tbl",
+            "tbl",
+            "x:tbl",
+            "w:tr",
+            "w:tc",
+            "w:p",
+            "w:txbxContent",
+            "mc:AlternateContent",
+            "mc:Choice",
+            "mc:Fallback",
+            "w:sdt",
+            "w:sdtContent",
+            "w:txbx",
+            "w:textbox",
+            "w:customXml",
+            "w:smartTag",
+        ] {
+            let table = TABLE.replace("<w:p/>", &format!("<w:p><{nested}/></w:p>"));
+            check_tables(&body_document(&format!("{table}<w:p/><w:p/>")), &[]);
+        }
+    }
+
+    #[test]
+    fn body_tables_need_two_adjacent_plain_paragraphs() {
+        check_tables(&body_document(&format!("{TABLE}<w:p/><w:p/>")), &[(0, 1)]);
+        check_tables(&body_document(&format!("{TABLE}<w:p/>")), &[]);
+        for bad in ["<p/>", "<x:p/>", "<alias:p/>", "<w:p xmlns:y='urn:y'/>"] {
+            check_tables(&body_document(&format!("{TABLE}{bad}<w:p/>")), &[]);
+            check_tables(&body_document(&format!("{TABLE}<w:p/>{bad}")), &[]);
+        }
+        for gap in ["<w:bookmarkStart/>", "text", "&#32;", "\u{a0}"] {
+            check_tables(&body_document(&format!("{TABLE}{gap}<w:p/><w:p/>")), &[]);
+            check_tables(&body_document(&format!("{TABLE}<w:p/>{gap}<w:p/>")), &[]);
+        }
+        for content in [
+            "<w:fldSimple/>",
+            "<w:r><w:fldChar/></w:r>",
+            "<w:r><w:drawing/></w:r>",
+            "<w:r><w:br/></w:r>",
+            "<w:r><w:t><w:tab/></w:t></w:r>",
+            "<w:r xmlns:y='urn:y'/>",
+            "<w:pPr><a:x/></w:pPr>",
+            "<w:pPr><a:x><q:del/></a:x></w:pPr>",
+            "<w:pPr><w:p/></w:pPr>",
+            "<w:pPr><w:fldSimple/></w:pPr>",
+            "<w:pPr><w:fldChar/></w:pPr>",
+            "<w:pPr><w:bookmarkEnd w:id='1'/></w:pPr>",
+            "<w:pPr><w:permStart w:id='2'/></w:pPr>",
+            "<w:pPr><w:proofErr w:type='spellStart'/></w:pPr>",
+            "<w:r><w:rPr><w:oMath/></w:rPr></w:r>",
+            "<w:r><w:rPr><w:drawing/></w:rPr></w:r>",
+            "<w:r><w:rPr><w:br/></w:rPr></w:r>",
+            "<w:pPr><w:rPr><w:moveFrom/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:moveTo/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:conflictIns/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:conflictDel/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>",
+            "<w:pPr><w:pPrChange/></w:pPr>",
+            "<w:pPr><w:numPr><w:numberingChange/></w:numPr></w:pPr>",
+            "<w:pPr><w:sectPr/></w:pPr>",
+            "<w:r><w:rPr><w:rPrChange/></w:rPr></w:r>",
+            "<w:r><w:rPr><w:b><w:ins/></w:b></w:rPr></w:r>",
+            "<w:pPr><w:tbl/></w:pPr>",
+            "<w:pPr><w:sdt/></w:pPr>",
+        ] {
+            let bad = format!("<w:p>{content}</w:p>");
+            check_tables(&body_document(&format!("{TABLE}{bad}<w:p/>")), &[]);
+            check_tables(&body_document(&format!("{TABLE}<w:p/>{bad}")), &[]);
+        }
+    }
 
     #[test]
     fn simple_tables_are_classified_from_the_complete_source_xml() {

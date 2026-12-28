@@ -41,7 +41,7 @@ export interface TrackedChangeCardProps extends SidebarItemRenderProps {
   onNext?: () => void;
   onPrevious?: () => void;
   renderCard?: TrackedChangesOptions['renderCard'];
-  onReply?: (revisionId: number, text: string) => void;
+  onReply?: (revisionId: number, text: string) => void | Promise<boolean>;
 }
 
 export const TrackedChangeCard = memo(function TrackedChangeCard({

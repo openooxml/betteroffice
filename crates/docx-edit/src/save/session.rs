@@ -1,5 +1,6 @@
+use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,16 +15,15 @@ use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
 use docx_parse::serializer::{
-    DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    DroppedStructure, KeptParagraph, S13PageNumbers, S13ParagraphId, S13ParagraphIds,
+    S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave,
+    S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::types::text::YChange;
 use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
 
@@ -40,7 +40,7 @@ use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
     runs,
 };
-use crate::{EditingDoc, SegmentContent};
+use crate::{EditingDoc, SegmentContent, StorySegment};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
@@ -228,6 +228,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 })
                 .collect(),
             removed: part.removed,
+            replaced: part.replaced,
             paragraph_patches: part.paragraph_patches,
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
@@ -265,6 +266,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 .into_iter()
                 .map(|(part, touched)| S13TouchedPart { part, touched })
                 .collect(),
+            page_numbers: None,
         }
     }
 }
@@ -305,9 +307,39 @@ pub(crate) struct BodySourceCheck {
     pub(crate) part: String,
     written: WrittenParagraphs,
     identities: ParagraphIdentities,
+    page_numbers: Option<S13PageNumbers>,
 }
 
 impl BodySourceCheck {
+    /// The source part `before` with the new page numbers.
+    fn numbered<'a>(&self, before: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        match &self.page_numbers {
+            Some(numbers) => Some(Cow::Owned(numbers.write(before)?)),
+            None => Some(Cow::Borrowed(before)),
+        }
+    }
+
+    /// The session keys of the paragraphs with a new page number.
+    fn renumbered(&self) -> HashSet<String> {
+        let numbers = self
+            .page_numbers
+            .iter()
+            .flat_map(|numbers| &numbers.paragraphs);
+        let ordinals: HashSet<u32> = numbers.map(|(ordinal, _)| *ordinal).collect();
+        let paragraphs = self.identities.paragraphs.iter().filter(|identity| {
+            identity.source.as_ref().is_some_and(|source| {
+                source.part_uri.trim_start_matches('/') == self.part
+                    && ordinals.contains(&source.paragraph_ordinal)
+            })
+        });
+        paragraphs
+            .filter_map(|identity| match &identity.paragraph {
+                ParagraphRef::Session { para_id, .. } => Some(para_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn verify(
         self,
         parts: Option<(&[u8], &[u8])>,
@@ -315,7 +347,13 @@ impl BodySourceCheck {
     ) -> Result<(), SessionSaveError> {
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
-                keeps_body_source(before, saved, &self.written, &self.identities, &self.part)
+                keeps_body_source(
+                    &self.numbered(before)?,
+                    saved,
+                    &self.written,
+                    &self.identities,
+                    &self.part,
+                )
             }) != Some(true)
         {
             return Err(Unsupported::WholePart { part: self.part }.into());
@@ -653,7 +691,9 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
+        let mut page_numbers = None;
+        let plan =
+            self.paragraph_save_plan_with_local_provenance(false, &mut 0, Some(&mut page_numbers));
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
         let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
@@ -782,7 +822,10 @@ impl EditingDoc {
                 &written,
                 determinism,
                 save_options(options),
-                plan.into(),
+                S13ParagraphIds {
+                    page_numbers: page_numbers.clone(),
+                    ..plan.into()
+                },
             )?;
             Ok((request, output.session_revision_placeholders))
         };
@@ -795,6 +838,7 @@ impl EditingDoc {
             part: body_part,
             written,
             identities,
+            page_numbers,
         };
         if let Some((slot, refusal, key, original, allocated)) = bookmark {
             *slot = Some(
@@ -994,6 +1038,7 @@ impl EditingDoc {
                 part: part.to_owned(),
                 written,
                 identities,
+                page_numbers: None,
             }),
         })
     }
@@ -1154,7 +1199,7 @@ fn validate_source_options(
     let Some(sources) = &options.source_paragraphs else {
         return Ok(SelectiveBody::default());
     };
-    if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
+    if !format!("{:x}", crate::sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
         return Err(SessionSaveError::Write(
             "the main document part is not the one the source paragraphs address".to_owned(),
         ));
@@ -2105,10 +2150,12 @@ impl EditingDoc {
         let bytes = source.bytes();
         let mut parts = ooxml_opc::unzip_parts(&bytes).ok()?;
         let (_, body) = parts.iter_mut().find(|(path, _)| path == part)?;
-        let xml = std::str::from_utf8(body).ok()?;
+        let numbered = check.numbered(body)?;
+        let renumbered = check.renumbered();
+        let xml = std::str::from_utf8(&numbered).ok()?;
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
-        let root = parse_source_part(body, part, &mut budget).ok()??;
+        let root = parse_source_part(&numbered, part, &mut budget).ok()??;
         let paragraph = root
             .child("w", "body")?
             .children_named("w", "p")
@@ -2231,7 +2278,7 @@ impl EditingDoc {
         }
         let fresh = EditingDoc::new(1);
         crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
-        self.verify_bookmark_segments(&fresh, key, allocated, new)?;
+        self.verify_bookmark_segments(&fresh, key, allocated, new, &renumbered)?;
         Some(SessionSave {
             bytes: saved,
             report: SessionSaveReport {
@@ -2247,6 +2294,7 @@ impl EditingDoc {
         key: &str,
         allocated: Option<&str>,
         new: &str,
+        renumbered: &HashSet<String>,
     ) -> Option<()> {
         let mut expected = self.story_segments(BODY_STORY).ok()?;
         let props = expected
@@ -2268,7 +2316,8 @@ impl EditingDoc {
                 first.remove("marksKey");
             }
         }
-        if fresh.story_segments(BODY_STORY).ok()? != expected {
+        let numbered = |segments| without_number_sources(segments, renumbered);
+        if numbered(fresh.story_segments(BODY_STORY).ok()?) != numbered(expected) {
             return None;
         }
         let stories = |doc: &EditingDoc| {
@@ -2287,7 +2336,8 @@ impl EditingDoc {
         for id in ids {
             if self.story_paragraph_ids(&id).ok()? != fresh.story_paragraph_ids(&id).ok()?
                 || (id != BODY_STORY
-                    && self.story_segments(&id).ok()? != fresh.story_segments(&id).ok()?)
+                    && numbered(self.story_segments(&id).ok()?)
+                        != numbered(fresh.story_segments(&id).ok()?))
             {
                 return None;
             }
@@ -2300,7 +2350,7 @@ impl EditingDoc {
         source: &SourceIndex,
         key: &str,
         old: &str,
-        live: &[crate::StorySegment],
+        live: &[StorySegment],
         collapsed: bool,
     ) -> Option<(String, u32)> {
         let mut text = String::new();
@@ -2405,6 +2455,32 @@ impl EditingDoc {
         }
         (low < width && shift(low)? == length - width).then_some(low)
     }
+}
+
+/// `segments` without what the `paragraphs` keep of the numbers their source had: an update changes
+/// only what is shown.
+fn without_number_sources(
+    mut segments: Vec<StorySegment>,
+    paragraphs: &HashSet<String>,
+) -> Vec<StorySegment> {
+    let mut first = 0;
+    for at in 0..segments.len() {
+        let SegmentContent::Pilcrow(props) = &mut segments[at].content else {
+            continue;
+        };
+        if paragraphs.contains(&props.para_id) {
+            props.values.remove("_originalRunBoundaries");
+            for segment in &mut segments[first..at] {
+                if let SegmentContent::OtherEmbed { payload, .. } = &mut segment.content {
+                    for key in ["fieldData", "resultProjection", crate::seed::LINK_RUNS] {
+                        payload.remove(key);
+                    }
+                }
+            }
+        }
+        first = at + 1;
+    }
+    segments
 }
 
 fn bookmark_run(

@@ -418,7 +418,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_a_range_preserves_groups_and_unions() {
+    fn moving_a_range_preserves_groups_unions_and_omitted_arguments() {
         let sheet = SheetId(0);
         let source = CellRange::parse_a1("A1:B2").unwrap();
         let target = CellRange::parse_a1("C3:D4").unwrap();
@@ -426,6 +426,8 @@ mod tests {
             ("((A1-B1))", "((C3-D3))"),
             ("(A1:B2)", "(C3:D4)"),
             ("((A1,B1))", "((C3,D3))"),
+            ("IF(A1>5,B1,)", "IF(C3>5,D3,)"),
+            ("VLOOKUP(2,A1:B2,2,)", "VLOOKUP(2,C3:D4,2,)"),
         ] {
             let moved = rewrite_formula(formula, sheet, "Data", sheet, source, target).unwrap();
             assert_eq!(moved.as_deref(), Some(expected));

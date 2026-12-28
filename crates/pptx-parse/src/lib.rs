@@ -20,6 +20,7 @@ mod table_style;
 #[doc(hidden)]
 pub mod test_counters;
 mod theme;
+mod timing;
 mod write;
 mod xml;
 

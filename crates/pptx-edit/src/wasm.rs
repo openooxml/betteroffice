@@ -520,6 +520,11 @@ impl PptxDocument {
         self.inner.set_shape_adjust_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setShapeRotationJson)]
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_shape_rotation_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = undoCaptureMode)]
     pub fn undo_capture_mode(&self) -> String {
         self.inner.undo_capture_mode()

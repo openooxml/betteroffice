@@ -10,6 +10,8 @@ const MIN_ROW_PX = 1;
 /** @internal A draggable border of one table fragment on one page, in page-local layout px. */
 export interface TableResizeHandle {
   id: string;
+  /** Shared by the pieces of one border that merged cells interrupt. */
+  border: string;
   kind: 'col' | 'right';
   table: string;
   pageIndex: number;
@@ -27,6 +29,17 @@ export interface TableResizeHandle {
   /** Grid column of `cell` and columns of its table when the handle was built. */
   cellColumn: number;
   columns: number;
+}
+
+/** Joins touching stretches, so a border has one handle for each piece no merged cell covers. */
+function visibleStretches(parts: { start: number; end: number }[]) {
+  const stretches: { start: number; end: number }[] = [];
+  for (const { start, end } of parts.sort((a, b) => a.start - b.start)) {
+    const last = stretches[stretches.length - 1];
+    if (last && start <= last.end + 0.5) last.end = Math.max(last.end, end);
+    else stretches.push({ start, end });
+  }
+  return stretches;
 }
 
 function isBodyStory(story: string): boolean {
@@ -48,7 +61,15 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   const objects = presentedObjects(geometry);
   if (!objects) return [];
   const fragments = new Map<string, { table: string; pageIndex: number; columns: number; cell: string; cellColumn: number;
-    edges: Map<number, number[]>; top: number; bottom: number }>();
+    edges: Map<number, { x: number; start: number; end: number }[]>; unfilled: { start: number; end: number }[] }>();
+  // A row with skipped columns counts and places its cells from column 0, so its span keeps every border.
+  const filled = new Map<string, number>();
+  for (const { cell } of objects.objects) {
+    if (!cell) continue;
+    for (let row = cell.row; row < cell.row + cell.rowspan; row += 1) {
+      filled.set(`${cell.table}:${row}`, (filled.get(`${cell.table}:${row}`) ?? 0) + cell.colspan);
+    }
+  }
   for (const object of objects.objects) {
     const placement = object.cell;
     if (object.kind !== 'cell' || !placement?.exact || !isBodyStory(object.story)) continue;
@@ -58,15 +79,17 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       let fragment = fragments.get(key);
       if (!fragment) {
         fragment = { table: placement.table, pageIndex: rect.pageIndex, columns: placement.columns, cell: object.handle,
-          cellColumn: placement.column, edges: new Map(), top: rect.y, bottom: rect.y + rect.height };
+          cellColumn: placement.column, edges: new Map(), unfilled: [] };
         fragments.set(key, fragment);
       }
-      fragment.top = Math.min(fragment.top, rect.y);
-      fragment.bottom = Math.max(fragment.bottom, rect.y + rect.height);
       for (const [edge, x] of [[placement.column, rect.x], [placement.column + placement.colspan, rect.x + rect.width]] as const) {
         const seen = fragment.edges.get(edge);
-        if (seen) seen.push(x);
-        else fragment.edges.set(edge, [x]);
+        const piece = { x, start: rect.y, end: rect.y + rect.height };
+        if (seen) seen.push(piece);
+        else fragment.edges.set(edge, [piece]);
+      }
+      if (filled.get(`${placement.table}:${placement.row}`)! < placement.columns) {
+        fragment.unfilled.push({ start: rect.y, end: rect.y + rect.height });
       }
     }
   }
@@ -74,7 +97,7 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   for (const fragment of fragments.values()) {
     const at = (edge: number) => {
       const seen = fragment.edges.get(edge);
-      return seen ? seen.reduce((sum, x) => sum + x, 0) / seen.length : undefined;
+      return seen ? seen.reduce((sum, { x }) => sum + x, 0) / seen.length : undefined;
     };
     const known = [...fragment.edges.keys()].sort((a, b) => a - b);
     for (let edge = 1; edge <= fragment.columns; edge += 1) {
@@ -85,13 +108,14 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       const previous = at(before)!;
       const next = after === undefined ? undefined : at(after)!;
       const kind = edge === fragment.columns ? 'right' : 'col';
-      handles.push({
-        id: `${fragment.table}@${fragment.pageIndex}:${edge}`, kind, table: fragment.table, pageIndex: fragment.pageIndex,
-        columnEdge: edge, x, top: fragment.top, bottom: fragment.bottom, cell: fragment.cell,
+      const border = `${fragment.table}@${fragment.pageIndex}:${edge}`;
+      visibleStretches([...fragment.edges.get(edge)!, ...fragment.unfilled]).forEach(({ start: top, end: bottom }, index) => handles.push({
+        id: `${border}:${index}`, border, kind, table: fragment.table, pageIndex: fragment.pageIndex,
+        columnEdge: edge, x, top, bottom, cell: fragment.cell,
         cellColumn: fragment.cellColumn, columns: fragment.columns,
         minDelta: Math.min(0, MIN_COLUMN_PX - (x - previous)),
         maxDelta: next === undefined ? Infinity : Math.max(0, next - x - MIN_COLUMN_PX),
-      });
+      }));
     }
   }
   return handles;
@@ -125,6 +149,7 @@ export function tableResizeIntent(geometry: PeerlessFrameGeometry | null | undef
 /** @internal A draggable row bottom border of one table, in page-local layout px. */
 export interface TableRowHandle extends TableRowEdge<string> {
   id: string;
+  border: string;
   minDelta: number;
 }
 
@@ -140,9 +165,24 @@ export function tableRowResizeHandles(geometry: PeerlessFrameGeometry | null | u
     cells.push({ row: placement.row, rowspan: placement.rowspan, boxes: object.rects, cell: object.handle });
     tables.set(placement.table, cells);
   }
-  return [...tables].flatMap(([table, cells]) => tableRowEdges(cells, pageIndices).map((edge) => ({
-    ...edge, id: `${table}@${edge.pageIndex}:row${edge.row}`, minDelta: Math.min(0, MIN_ROW_PX - edge.paintedHeight),
-  })));
+  return [...tables].flatMap(([table, cells]) => {
+    const bottoms = new Map<number, TableCellBox[]>();
+    for (const { row, rowspan, boxes } of cells) {
+      const last = row + rowspan - 1;
+      const list = bottoms.get(last);
+      if (list) list.push(...boxes);
+      else bottoms.set(last, [...boxes]);
+    }
+    return tableRowEdges(cells, pageIndices).flatMap((edge) => {
+      const border = `${table}@${edge.pageIndex}:row${edge.row}`;
+      const parts = (bottoms.get(edge.row) ?? [])
+        .filter((box) => box.pageIndex === edge.pageIndex && !box.repeatedHeader)
+        .map((box) => ({ start: box.x, end: box.x + box.width }));
+      return visibleStretches(parts).map(({ start: left, end: right }, index) => ({
+        ...edge, left, right, id: `${border}:${index}`, border, minDelta: Math.min(0, MIN_ROW_PX - edge.paintedHeight),
+      }));
+    });
+  });
 }
 
 /** @internal The row border nearest page-local `x`, `y` on `pageIndex`, within `tolerance` px. */

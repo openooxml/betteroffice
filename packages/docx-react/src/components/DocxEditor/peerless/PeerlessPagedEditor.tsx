@@ -52,7 +52,7 @@ const pictureHandles = [
   { handle: 'sw', x: 0, y: 1, cursor: 'sw-resize' },
   { handle: 'w', x: 0, y: 0.5, cursor: 'ew-resize' },
 ] as const;
-type TableBorderDrag = { id: string; axis: 'x' | 'y'; min: number; max: number; intent(delta: number): PeerlessPropertyIntent | null };
+type TableBorderDrag = { id: string; border: string; axis: 'x' | 'y'; min: number; max: number; intent(delta: number): PeerlessPropertyIntent | null };
 const pageLayouts = new WeakMap<readonly PageGeometry[], { width: number; height: number }>();
 
 function pageLayout(pages: readonly PageGeometry[]) {
@@ -307,7 +307,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   }, []);
   const ownInput = useRef<HTMLTextAreaElement>(null);
   const input = inputRef ?? ownInput;
-  const click = useRef<{ time: number; x: number; y: number; pageId: string; count: number; press: number } | null>(null);
+  const click = useRef<{ time: number; x: number; y: number; pageId: string; count: number; press: number; opening?: boolean } | null>(null);
   const touchPointer = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const touchLongPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchSelection = useRef<HTMLDivElement | null>(null);
@@ -682,7 +682,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const tableRowHandles = useMemo(() => canResizeTables ? tableRowResizeHandles(geometry, tablePageIndices) : [],
     [canResizeTables, geometry, tablePageIndices]);
   const tableDrag = useRef<(TableBorderDrag & { pointerId: number; start: number; scale: number; moved: boolean }) | null>(null);
-  const [tableDragPreview, setTableDragPreview] = useState<{ id: string; axis: 'x' | 'y'; delta: number } | null>(null);
+  const [tableDragPreview, setTableDragPreview] = useState<{ border: string; axis: 'x' | 'y'; delta: number } | null>(null);
   const [tableHover, setTableHover] = useState<{ id: string; axis: 'x' | 'y' } | null>(null);
   const tableAxis = (tableDragPreview ?? tableHover)?.axis;
   const tableDragOffset = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) =>
@@ -693,9 +693,9 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     tableDrag.current = null;
     setTableDragPreview(null);
   };
-  const columnDrag = (handle: TableResizeHandle): TableBorderDrag => ({ id: handle.id, axis: 'x', min: handle.minDelta, max: handle.maxDelta,
+  const columnDrag = (handle: TableResizeHandle): TableBorderDrag => ({ id: handle.id, border: handle.border, axis: 'x', min: handle.minDelta, max: handle.maxDelta,
     intent: (delta) => tableResizeIntent(binding.viewStore.getSnapshot().geometry, handle, delta) });
-  const rowDrag = (handle: TableRowHandle): TableBorderDrag => ({ id: handle.id, axis: 'y', min: handle.minDelta, max: Infinity,
+  const rowDrag = (handle: TableRowHandle): TableBorderDrag => ({ id: handle.id, border: handle.border, axis: 'y', min: handle.minDelta, max: Infinity,
     intent: (delta) => tableRowResizeIntent(binding.viewStore.getSnapshot().geometry, handle, delta) });
   const tableBorderAt = (event: PointerEvent<HTMLDivElement>): TableBorderDrag | null => {
     if (event.pointerType === 'touch' || (tableHandles.length === 0 && tableRowHandles.length === 0)) return null;
@@ -721,10 +721,11 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const moveTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
     if (!active.moved && Math.abs(tableDragOffset(active, event)) < TABLE_DRAG_SLOP_PX) return;
     active.moved = true;
-    setTableDragPreview({ id: active.id, axis: active.axis, delta: tableDragDelta(active, event) });
+    setTableDragPreview({ border: active.border, axis: active.axis, delta: tableDragDelta(active, event) });
   };
   const finishTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
-    const intent = active.moved ? active.intent(tableDragDelta(active, event)) : null;
+    const moved = active.moved || event.button === 0 && Math.abs(tableDragOffset(active, event)) >= TABLE_DRAG_SLOP_PX;
+    const intent = moved ? active.intent(tableDragDelta(active, event)) : null;
     endTableDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (intent && tables?.canResize()) tables.resize(intent);
@@ -742,10 +743,14 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     let { y } = point;
     if (!drag && (x < 0 || x > page.bounds.width || y < 0 || y > page.bounds.height)) return;
     let clickCount = 1;
+    let opening = false;
     if (!drag) {
       const previous = click.current;
-      clickCount = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
-        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous.count % 3 + 1 : 1;
+      const continued = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
+        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous : null;
+      // While a header or footer opens, further presses belong to the double-click that opens it.
+      opening = continued?.opening === true;
+      clickCount = opening ? 3 : continued ? continued.count % 3 + 1 : 1;
       click.current = { time: event.timeStamp, x: event.clientX, y: event.clientY, pageId: page.page.pageId, count: clickCount, press: presses.current };
     } else click.current = null;
     const capture = () => captureSelectionIntent({
@@ -759,8 +764,19 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     }, current);
     let intent = capture();
     if (!drag && intent.kind === 'selectPoint') {
-      const part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
-      if (part === true) return true;
+      let part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
+      if (opening && part !== true) {
+        // The part is open now, so this press is the first one in it.
+        opening = false;
+        clickCount = 1;
+        if (click.current) click.current.count = 1;
+        intent = capture();
+        if (intent.kind === 'selectPoint') part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
+      }
+      if (part === true) {
+        if (click.current) click.current.opening = opening || clickCount === 2;
+        return true;
+      }
       if (part) {
         y = part.bodyY;
         intent = capture();
@@ -1005,7 +1021,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {tableHandles.map((handle) => {
           const page = pages.find(({ page }) => page.pageIndex === handle.pageIndex);
           if (!page) return null;
-          const dragging = tableDragPreview?.id === handle.id;
+          const dragging = tableDragPreview?.border === handle.border;
           const thickness = TABLE_HANDLE_PX / zoom;
           return <div key={handle.id} className={`${tableHandleClass[handle.kind]}${dragging ? ' dragging' : tableHover?.id === handle.id ? ' hovered' : ''}`} aria-hidden
             data-handle-type={handle.kind} data-column-edge={handle.columnEdge}
@@ -1016,7 +1032,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {tableRowHandles.map((handle) => {
           const page = pages.find(({ page }) => page.pageIndex === handle.pageIndex);
           if (!page) return null;
-          const dragging = tableDragPreview?.id === handle.id;
+          const dragging = tableDragPreview?.border === handle.border;
           const thickness = TABLE_HANDLE_PX / zoom;
           return <div key={handle.id} className={`layout-table-row-resize-handle${dragging ? ' dragging' : tableHover?.id === handle.id ? ' hovered' : ''}`} aria-hidden
             data-handle-type="row" data-row-index={handle.row}

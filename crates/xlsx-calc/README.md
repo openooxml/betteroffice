@@ -44,19 +44,19 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 |---|---|
 | `SUM` | Numeric cells only from references; literals coerce; errors propagate. |
 | `SUMIF(range, criteria, [sum_range])` | `sum_range` is anchored at its top-left with the criteria shape. |
-| `SUMIFS(sum_range, crit_range, crit, …)` | All ranges must share dimensions. |
+| `SUMIFS(sum_range, crit_range, crit, …)` | All ranges must share dimensions. An error in a matching cell comes through, as in `SUMIF`, `AVERAGEIF(S)`, `MAXIFS` and `MINIFS`; a criterion that names an error, such as `"<>#N/A"`, compares with it. |
 | `SUMPRODUCT(array1, [array2], …)` | Element-wise product summed; non-numeric cells = 0; arrays must match length. |
-| `MMULT(array1, array2)` | `cols(array1)` must equal `rows(array2)`. The scalar evaluator gives `#VALUE!` for any non-numeric operand cell; array evaluation reads blanks, logicals and numeric text as numbers. Returns the whole product as an array (see Dynamic arrays). |
+| `MMULT(array1, array2)` | `cols(array1)` must equal `rows(array2)`. A blank, logical or text cell of a referenced operand gives `#VALUE!`; a computed operand reads them as numbers. `MMULT`, `SERIESSUM` and `INDEX` read an array constant such as `{1,2;3,4}` whole when the call is the whole formula of an ordinary cell, not of an array formula, its other arguments are numbers, cells or operators over them (for `MMULT` also a range or a second constant) and the places of `INDEX` are 1 or more, both of them for a constant with several rows and columns; in other places nothing changes. Returns the whole product as an array (see Dynamic arrays). |
 | `PRODUCT` | No numbers → 0. |
 | `ABS`, `SIGN` | none |
 | `ROUND` | Half away from zero. |
 | `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero). |
 | `MROUND(n, m)` | Nearest multiple, half away from zero; opposite signs → `#NUM!`; `m=0` → 0. |
-| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`; positive `n` with negative `s` → `#NUM!`; `s=0` → 0. |
+| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
 | `INT` | Floor. |
 | `TRUNC(n, [digits])` | Toward zero. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |
-| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `SQRT` of a negative → `#NUM!`. |
+| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; `SQRT` of a negative → `#NUM!`. |
 | `LN`, `LOG10`, `LOG(n, [base])` | Non-positive input → `#NUM!`; `LN`/`LOG10` use the dedicated libm routine. |
 | `PI` | none |
 | `TANH` | Hyperbolic tangent. |
@@ -90,7 +90,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 |---|---|
 | `LEN`, `UPPER`, `LOWER`, `TRIM` | `TRIM` collapses runs of the ASCII space only. |
 | `LEFT`/`RIGHT(text, [n])`, `MID(text, start, count)` | 1-based; positions counted in Unicode scalar values (see below). |
-| `FIND` / `SEARCH` | `FIND` case-sensitive, `SEARCH` case-insensitive; not found → `#VALUE!`. |
+| `FIND` / `SEARCH` | `FIND` case-sensitive, `SEARCH` case-insensitive and with wildcards; not found → `#VALUE!`. |
 | `SUBSTITUTE(text, old, new, [instance])` | Empty `old` returns the text unchanged. |
 | `REPLACE(old, start, count, new)` | Positional. |
 | `REPT`, `EXACT`, `PROPER`, `CLEAN` | `CLEAN` strips control characters. |
@@ -135,11 +135,11 @@ workbook's date system reaches the evaluator as `EvalContext::date_system`, and
 
 | Name | Notes / deviations |
 |---|---|
-| `VLOOKUP` / `HLOOKUP(value, table, index, [range_lookup])` | `range_lookup` defaults to TRUE (approximate on a sorted first column/row); index out of range → `#REF!`. |
-| `MATCH(value, area, [type])` | Types 1 (default, ascending), 0 (exact), -1 (descending). |
-| `INDEX(area, row, [col])` | Single-row/column areas accept one index; out of range → `#REF!`. |
+| `VLOOKUP` / `HLOOKUP(value, table, index, [range_lookup])` | `range_lookup` defaults to TRUE (approximate on a sorted first column/row); FALSE reads wildcards in a text value; a blank value is 0; index out of range → `#REF!`. |
+| `MATCH(value, area, [type])` | Types 1 (default, ascending), 0 (exact, with wildcards in a text value), -1 (descending). A blank value is 0. |
+| `INDEX(area, row, [col])` | Single-row/column areas accept one index, or 0 or none for the other; out of range → `#REF!`, negative → `#VALUE!`. |
 | `OFFSET(reference, rows, cols, [height], [width])` | Returns a reference, so it feeds the area-taking functions. Sizes default to the reference's own; a negative size extends back from the shifted corner; a zero size or a rectangle off the sheet → `#REF!`. A multi-cell result in scalar context is `#VALUE!` (see below). |
-| `XLOOKUP(value, lookup, return, [if_not_found], …)` | Scalar: exact, forward. Array evaluation: exact, approximate or wildcard, either direction. |
+| `XLOOKUP(value, lookup, return, [if_not_found], [match_mode], [search_mode])` | Exact, next smaller, next larger or wildcard, from the first or the last value. The binary search modes read every value, so unsorted data is found too. |
 | `CHOOSE(index, …)` | Only the chosen argument is evaluated. |
 | `TRANSPOSE(array)` | Swaps rows and columns of an array or range; blanks transpose to `0`. |
 | `ROW` / `COLUMN([ref])` | The reference's top-left position; with no reference, the calling cell's own. |
@@ -198,6 +198,9 @@ with `~` escaping a literal `*`, `?`, or `~`.
   compute from it; both are listed. A name that is not called keeps plain
   `#NAME?`, which a handler may answer. After a sheet rename, a listed
   `Sheet1!Foo` shows the old sheet name until its next recalculation.
+  `IFERROR(__xludf.DUMMYFUNCTION("…"), value)`, which Google Sheets exports for
+  a call Excel does not have, gives the value when it is the whole formula of a
+  cell and the value is a number, a text or a logical.
 - **Array results** spill from a dynamic-array anchor into the cells beside
   it and report `#SPILL!` when an authored value or formula is in the way.
   Array evaluation is charged against the recalculation budget, and a formula
@@ -207,7 +210,10 @@ with `~` escaping a literal `*`, `?`, or `~`.
 - **`ROW` / `COLUMN` / `ROWS` / `COLUMNS` of a direct reference** are positional
   queries, not value reads, so they contribute no dependency edge: `ROW($X$1)`
   written in `$X$1` is not a cycle. A computed argument
-  (`ROW(OFFSET(A1,B1,0))`) is still walked for the cells it reads.
+  (`ROW(OFFSET(A1,B1,0))`) is still walked for the cells it reads. A defined
+  name there is read for its place: the position cells of an `INDEX` or `OFFSET`
+  and the choice of an `IF` or `CHOOSE` in its definition are dependencies, the
+  cells it designates are not, and any other function in it is not followed.
 - **`OFFSET` in scalar context** follows the evaluator's no-implicit-intersection
   rule: a multi-cell result is `#VALUE!`, exactly as a bare `A1:A5` would be.
 - **`OFFSET`'s anchor** gives coordinates, never a value, so it is no more a

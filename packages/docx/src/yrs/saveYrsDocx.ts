@@ -10,18 +10,20 @@ import {
   markHeaderFooterAlias,
 } from '../docx/headerFooterAliasProjection';
 import type { RustParagraphIds } from '../docx/rustSaveFacade';
-import { writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
+import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
 import type { Comment, Paragraph } from '../types/content';
-import type { BlockContent, Document } from '../types/document';
+import type { BlockContent, Document, SectionProperties } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
+import { withoutMissingHeadersFooters } from './headerFooterSave';
 import { savedCommentIds } from './residentCommentProjection';
+import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
-import { sessionMaterializedSource, sessionSourceNoteSeparators, sessionSourcePackage } from './sessionInternals';
+import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
   DocxParagraphIdentitySnapshot,
@@ -34,7 +36,8 @@ import {
   assertCommentBookmarkReplacement, projectedSessionKey, restoreBlockBookmarks, yrsToDocument,
 } from './yrsToDocument';
 import {
-  createdListReferences, plannedListDefinitions, RelationshipTargetError, withCreatedListIds, writeListDefinitionParts,
+  createdListReferences, plannedListDefinitions, RelationshipTargetError, resolvedRelationshipTarget, withCreatedListIds,
+  writeListDefinitionParts,
 } from './listDefinitionSave';
 
 /** A saved paragraph's session anchor and the persisted anchor that resolves to it once reopened. */
@@ -149,6 +152,13 @@ function commentSourceBuffer(original: ArrayBuffer, baseline: Uint8Array): Array
   for (const path of COMMENT_SOURCE_PARTS) {
     if (saved[path]) parts[path] = saved[path];
     else delete parts[path];
+  }
+  // The save writes an added header or footer itself while the document still has it.
+  const added = Object.keys(saved).filter((path) => /^word\/(?:header|footer)[^/]*\.xml$/.test(path) && !parts[path]);
+  for (const path of added.length ? ['[Content_Types].xml', 'word/_rels/document.xml.rels'] : []) {
+    const xml = new TextDecoder().decode(parts[path]).replace(/<(?:Override|Relationship)\b[^>]*>/g, (tag) =>
+      added.some((part) => tag.includes(`PartName="/${part}"`) || tag.includes(`Target="${part.slice('word/'.length)}"`)) ? '' : tag);
+    parts[path] = new TextEncoder().encode(xml);
   }
   return Uint8Array.from(rezipContainer(parts)).buffer;
 }
@@ -632,6 +642,21 @@ export async function writeSessionSave(
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>
 ): Promise<DocxSavedDocument> {
+  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave);
+}
+
+/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. */
+async function writeSessionSaveInternal(
+  session: YrsSession,
+  document: Document,
+  capture: DocxSessionSave,
+  originalBuffer: ArrayBuffer,
+  options: DocxSaveOptions = {},
+  patches: (part: string) => boolean = () => true,
+  skipMutations: boolean | 'check' = false,
+  splices: (part: string) => boolean = patches,
+  yieldSave?: () => Promise<void>
+): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
   if (yieldSave) await yieldSave();
   engineProgress();
@@ -682,6 +707,7 @@ export async function writeSessionSave(
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
+    const { pageNumbers } = capture.plan;
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -693,11 +719,12 @@ export async function writeSessionSave(
       assignments: capture.plan.assignments,
       ...(whole.length ? { wholeParts: whole.map(({ part, sha256, changed }) => ({ part, sha256, changed })) } : {}),
       ...(capture.plan.touchedParts?.length ? { touchedParts: capture.plan.touchedParts } : {}),
+      ...(pageNumbers ? { pageNumbers } : {}),
       patchedParts: capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart)),
       ...(spliced.length === 0
         ? {}
         : {
-            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, paragraphPatches, legacyParagraphs, tablePatches, formatOnly }) => {
+            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly }) => {
               const kept = <T>(entries: T[], ordinal: (entry: T) => number) =>
                 sectionEdits && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
               return {
@@ -707,6 +734,7 @@ export async function writeSessionSave(
                 changed: kept(changed, ordinal => ordinal),
                 ...(inserted?.length ? { inserted } : {}),
                 ...(removed?.length ? { removed } : {}),
+                ...(replaced?.length ? { replaced } : {}),
                 ...(paragraphPatches === undefined ? {} : { paragraphPatches: kept(paragraphPatches, patch => patch.ordinal) }),
                 ...(legacyParagraphs === undefined ? {} : { legacyParagraphs: kept(legacyParagraphs, legacy => legacy.ordinal) }),
                 ...(tablePatches === undefined ? {} : { tablePatches }),
@@ -760,10 +788,14 @@ export async function writeSessionSave(
     if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
     sectionEdits = undefined;
   }
+  // A save of changed sections starts from the opened file, which has no id an earlier save gave.
+  const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
+  pictureIds?.withdraw();
   let result: Awaited<ReturnType<typeof write>>;
   try {
     result = await write(sectionEdits);
   } catch (error) {
+    pictureIds?.restore();
     if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
     if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
     if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
@@ -817,6 +849,44 @@ export async function writeSessionSave(
   };
 }
 
+const headerFooterReferences = (sections: readonly (SectionProperties | undefined)[]): string[] =>
+  sections.flatMap((section) => [...(section?.headerReferences ?? []), ...(section?.footerReferences ?? [])].map(({ rId }) => rId));
+
+/** The headers and footers the sections of `session` name and the opened `document` neither holds nor names. */
+function addedHeaderFooterReferences(session: YrsSession, { package: { headers, footers, document } }: Document): Set<string> {
+  const marks = document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined);
+  const opened = new Set([...(headers?.keys() ?? []), ...(footers?.keys() ?? []),
+    ...headerFooterReferences([...marks, ...(document.sections ?? []).map(({ properties }) => properties), document.finalSectionProperties])]);
+  return new Set(headerFooterReferences((session.listSections?.() ?? []).map(({ authored }) => authored)).filter((id) => !opened.has(id)));
+}
+
+const partPath = (target: string | undefined): string | undefined => {
+  try { return target && resolvedRelationshipTarget('word/document.xml', target).toLowerCase(); } catch { return undefined; }
+};
+
+/**
+ * `document` with the headers and footers the shared document lists and the opened file lacks. The list may hold only
+ * part of what the file has, so one whose id or part the file already uses is left out.
+ */
+function withAddedHeadersFooters(document: Document, listed: ResidentPartMetadata): Document {
+  const { headers, footers, relationships } = document.package;
+  const related = new Map(listed.relationships);
+  const taken = new Set([...(relationships?.values() ?? [])].map(({ target, targetMode }) => targetMode === 'External' ? undefined : partPath(target)));
+  const free = ([id]: [string, unknown]) => {
+    const path = partPath(related.get(id)?.target);
+    return !relationships?.has(id) && path !== undefined && !taken.has(path);
+  };
+  const addedHeaders = (listed.headers ?? []).filter(free);
+  const addedFooters = (listed.footers ?? []).filter(free);
+  const added = [...addedHeaders, ...addedFooters].map(([id]) => [id, related.get(id)!] as const);
+  if (!added.length) return document;
+  return { ...document, package: { ...document.package,
+    headers: new Map([...(headers ?? []), ...addedHeaders]),
+    footers: new Map([...(footers ?? []), ...addedFooters]),
+    relationships: new Map([...(relationships ?? []), ...added]),
+  } };
+}
+
 /**
  * Saves a session opened from DOCX bytes and reports each saved paragraph's
  * persisted anchor, read from the same projection the bytes are written
@@ -837,6 +907,9 @@ export async function saveYrsDocx(
   if (!base?.originalBuffer) {
     throw new Error('saveYrsDocx requires a session opened from DOCX bytes');
   }
+  const listed = sessionPartMetadata(session);
+  const added = listed && addedHeaderFooterReferences(session, base);
+  if (listed) base = withAddedHeadersFooters(base, listed);
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
   let capture = captureSessionSaveInternal(session, options.useLocalProvenance);
   if (options.commentBaseline) {
@@ -877,12 +950,20 @@ export async function saveYrsDocx(
   const document = checkedProjection(session, () =>
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
-  return writeSessionSave(
+  const saved = await writeSessionSaveInternal(
     session,
     document,
     capture,
     base.originalBuffer!,
     options,
-    (part) => !comments.changed || part !== COMMENTS_PART
+    (part) => !comments.changed || part !== COMMENTS_PART,
+    // The next save starts from the opened file again, which has none of the ids this one gives.
+    'check'
   );
+  if (!added?.size) return saved;
+  const file = Uint8Array.from(saved.bytes).buffer;
+  const whole = withoutMissingHeadersFooters(file, added);
+  if (whole === file) return saved;
+  console.warn('Saved without an added header or footer whose part is missing');
+  return { ...saved, bytes: new Uint8Array(whole) };
 }
