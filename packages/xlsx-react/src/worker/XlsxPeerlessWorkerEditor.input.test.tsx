@@ -343,6 +343,86 @@ it('delivers an in-flight autosave to the current onSave when autosave is turned
   expect(replaced).toHaveBeenCalledWith(delivered);
 });
 
+describe('a save the engine refuses', () => {
+  for (const how of ['key', 'command'] as const) {
+    it(`leaves the workbook open for the ${how}`, async () => {
+      const { view, session, api, bytes, ready } = await mount(false);
+      const save = spyOn(session, 'save').mockRejectedValueOnce(new Error('The file could not be written'));
+      restorers.push(() => save.mockRestore());
+      const onError = mock((_error: Error) => {});
+      const onSave = mock((_bytes: Uint8Array) => {});
+      view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+      const input = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
+      const saveNow = () => act(async () => {
+        if (how === 'key') fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true });
+        else await api.commands.execute('save', null);
+      });
+      await enter(view, 'kept');
+      await waitFor(async () => expect(await input()).toBe('kept'));
+
+      await saveNow();
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0][0].message).toBe('The file could not be written');
+      expect(onSave).not.toHaveBeenCalled();
+      expect(api.failure).toBeFalsy();
+      expect(view.queryByTestId('xlsx-error')).toBeNull();
+      expect(await input()).toBe('kept');
+
+      await saveNow();
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      const saved = await JSZip.loadAsync(onSave.mock.calls[0][0]);
+      expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('kept');
+      expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true });
+      await waitFor(async () => expect(await input()).toBe('1'));
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('does not stop a second save asked for before the first has failed', async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    let refuse!: (error: Error) => void;
+    const save = spyOn(session, 'save').mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+    restorers.push(() => save.mockRestore());
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {});
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+    let results!: Promise<unknown[]>;
+    await act(async () => {
+      results = Promise.all([api.commands.execute('save', null), api.commands.execute('save', null)]);
+    });
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    await act(async () => { refuse(new Error('The file could not be written')); });
+    expect(await results).toMatchObject([{ ok: false, failure: { code: 'command-failed' } }, { ok: true }]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(api.failure).toBeFalsy();
+  });
+
+  for (const [kind, thrown] of [
+    ['an error', new Error('Upload refused')],
+    ['a denied file access', new DOMException('Upload refused', 'NotAllowedError')],
+  ] as const) it(`reports ${kind} the host throws in onSave once and stays open`, async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {}).mockImplementationOnce(() => { throw thrown; });
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+    const save = async () => {
+      let result: unknown;
+      await act(async () => { result = await api.commands.execute('save', null); });
+      return result;
+    };
+    expect(await save()).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Upload refused']);
+    expect(api.failure).toBeFalsy();
+
+    await enter(view, 'after');
+    await waitFor(async () => expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('after'));
+    expect(await save()).toMatchObject({ ok: true });
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('peerless protected cell input', () => {
   for (const formatCells of [false, true]) {
     it(`reports protection, drops the text and still saves when formatCells=${formatCells}`, async () => {

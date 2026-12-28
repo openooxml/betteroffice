@@ -53,6 +53,8 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
   deliverPng?(bytes: Uint8Array): void;
+  /** Tells the host about a save that failed in a session that goes on. */
+  saveFailed?(error: unknown): void;
   /** The faces the editor paints these fonts with, forwarded to a PNG export. */
   exportFonts?(fonts: XlsxPngFont[]): Promise<XlsxFontFace[] | undefined>;
   coordinator: PeerlessWorkerInputCoordinator;
@@ -301,7 +303,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
     };
     try {
       if (id === 'save') {
-        const bytes = await worker(() => current.coordinator.save());
+        const bytes = await current.coordinator.save();
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
         current.deliver(bytes);
         return done();
@@ -479,6 +481,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
       }
       if (error instanceof XlsxCommandAdmissionError) {
         return error.code === 'host-refused' ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
+      }
+      if (id === 'save') {
+        if (!current.coordinator.error) current.saveFailed?.(error);
+        return fail('command-failed');
       }
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
       if (deniedClipboard(error)) return fail('clipboard-denied');

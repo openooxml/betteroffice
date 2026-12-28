@@ -35,6 +35,7 @@ import { isTextField, useCommandShortcuts } from '../commands/useCommandShortcut
 import { useSaveRequest } from '../commands/useSaveRequest';
 import { deniedClipboard, usePeerlessWorkerXlsxCommands } from '../commands/usePeerlessWorkerXlsxCommands';
 import { WorkerInputRefusal } from '../commands/workerInputErrors';
+import { asError } from './asError';
 import { readWorkerCellInput } from './WorkerCellInputReader';
 import {
   createPeerlessWorkerInputCoordinator, PeerlessWorkerCommandRefusal, type PeerlessWorkerCommandInput,
@@ -1938,6 +1939,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         anchor.href = url; anchor.download = propsRef.current.fileName ?? 'workbook.xlsx';
         document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
       }
+    },
+    saveFailed: (error) => {
+      try { propsRef.current.onError?.(asError(error)); } catch {}
     },
     exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
     deliverPng(bytes) {
