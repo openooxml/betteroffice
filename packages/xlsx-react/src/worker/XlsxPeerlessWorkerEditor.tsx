@@ -1951,9 +1951,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
       }
     },
-    saveFailed: (error) => {
+    outputFailed: (error) => {
       try { propsRef.current.onError?.(asError(error)); } catch {}
     },
+    printed: () => setRefusal((shown) => shown?.code === 'render-failed' ? null : shown),
     exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
     deliverPng(bytes) {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));

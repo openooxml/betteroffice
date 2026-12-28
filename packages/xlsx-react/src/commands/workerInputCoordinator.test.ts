@@ -18,7 +18,7 @@ import { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDoc
 import { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
 import { createWorkerInputCoordinator, WorkerInputNotReadyError, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
 import {
-  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
+  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommandRefusal, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
   type PeerlessWorkerInputCoordinator, type PeerlessWorkerInputEvent, type PeerlessWorkerPendingInput,
 } from './peerlessWorkerInputCoordinator';
 
@@ -85,6 +85,31 @@ function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerD
   const failSession = (error: SessionFailure) => { for (const listener of failures) listener(error); };
   return { coordinator, session, state, sent, events, errors, saved, draft, ack, replies, listeners, failures, failSession, replaceSession };
 }
+
+describe('the drawing a print waits for', () => {
+  test('is that of the last command the engine did not refuse', async () => {
+    const { coordinator, session, draft, ack, sent } = peerlessHarness();
+    const waited: number[] = [];
+    session.whenPresented = async (seq) => { waited.push(seq); };
+    const answer = async (ticket: { seq: number | null; result: Promise<CommandStatus> }, status: 'applied' | 'refused') => {
+      for (let turn = 0; ticket.seq === null && turn < 50; turn++) await Promise.resolve();
+      expect(ticket.seq).toBe(sent.length);
+      ack(ticket.seq!, status);
+      const settled = await ticket.result.then((result) => result.status, (error) => (error as PeerlessWorkerCommandRefusal).status.status);
+      expect(settled).toBe(status);
+    };
+    const undo = () => coordinator.command({ kind: 'undo', payload: { args: [] } });
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('kept')), 'applied');
+    await answer(undo(), 'refused');
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('later')), 'applied');
+    await coordinator.whenPresented();
+    expect(waited).toEqual([0, 2, 5]);
+  });
+});
 
 describe('cell input read hold', () => {
   test('waits for prior input and holds following commands until the seed is applied', async () => {
