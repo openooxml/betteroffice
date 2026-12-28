@@ -780,7 +780,8 @@ echo "$answer"`);
     const toolchain = job.steps.find((step: any) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
     expect(toolchain.with).toEqual({
       toolchain: '${{ steps.rust-pin.outputs.toolchain }}',
-      targets: '${{ matrix.platform.target }}'
+      targets: '${{ matrix.platform.target }}',
+      components: 'clippy, rustfmt'
     });
     const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
     expect(cache.with).toEqual({
