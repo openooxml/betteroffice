@@ -71,6 +71,8 @@ const DEFAULT_FONT_SIZE_PT: f32 = 18.0;
 const SCRIPT_SIZE_RATIO: f32 = 0.58;
 /// `p:bgRef/@idx` counts `a:bgFillStyleLst` entries from here.
 const BACKGROUND_FILL_BASE: u32 = 1_001;
+/// The `a:fillRef` index that, like 0, names no fill.
+const BACKGROUND_FILL_NONE: u32 = 1_000;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -2293,48 +2295,39 @@ impl<'a> LayoutBuilder<'a> {
         }
     }
 
+    /// As in PowerPoint, a node's own value beats its style reference, and both
+    /// beat what the node inherits. A reference to slot 0 names no style.
     fn resolved_effects(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeEffects> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| node_effects(node))
-            .cloned()
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.effect.as_ref())?;
-                style_effects(self.format_scheme, reference, self.theme)
-            })
+        nodes.iter().flatten().find_map(|node| {
+            if let Some(direct) = node_effects(node) {
+                return Some(Some(direct.clone()));
+            }
+            let reference = named_style(node_style(node)?.effect.as_ref())?;
+            Some(style_effects(self.format_scheme, reference, self.theme))
+        })?
     }
 
     fn resolved_fill(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeFill> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| {
-                if node_style(node).is_some_and(|style| style.fill_disabled) {
-                    Some(ShapeFill::named("none"))
-                } else {
-                    node_fill(node).cloned()
-                }
-            })
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.fill.as_ref())?;
+        nodes.iter().flatten().find_map(|node| {
+            let style = node_style(node);
+            if style.is_some_and(|style| style.fill_disabled) {
+                return Some(ShapeFill::named("none"));
+            }
+            node_fill(node).cloned().or_else(|| {
+                let reference = named_style(style?.fill.as_ref())?;
                 Some(style_fill(self.format_scheme, reference, self.theme))
             })
+        })
     }
 
     fn resolved_outline(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeOutline> {
-        let mut outline = nodes.iter().flatten().find_map(|node| {
-            let reference = node_style(node)?.line.as_ref()?;
-            Some(style_outline(self.format_scheme, reference, self.theme).unwrap_or_default())
-        });
+        let mut outline = None;
         for node in nodes.iter().rev().flatten() {
-            if node_style(node).is_some_and(|style| style.line_disabled) {
+            let style = node_style(node);
+            if let Some(reference) = named_style(style.and_then(|style| style.line.as_ref())) {
+                outline = style_outline(self.format_scheme, reference, self.theme);
+            }
+            if style.is_some_and(|style| style.line_disabled) {
                 outline = Some(ShapeOutline::default());
             }
             if let Some(direct) = node_outline(node) {
@@ -2421,12 +2414,7 @@ impl<'a> LayoutBuilder<'a> {
                 .or(source.and_then(|base| base.description.as_deref())),
             shape.decorative || source.is_some_and(|base| base.decorative),
         );
-        let title = shape
-            .placeholder
-            .as_ref()
-            .and_then(|placeholder| placeholder.placeholder_type.as_deref())
-            .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"));
-        if title && self.title_shape.is_none() {
+        if is_title(shape.placeholder.as_ref()) && self.title_shape.is_none() {
             self.title_shape = Some(shape.id.clone());
         }
         let outer = std::mem::replace(&mut self.alt_scope, alt_scope);
@@ -3949,21 +3937,11 @@ impl<'a> LayoutBuilder<'a> {
             } else {
                 &mut resolved
             };
-            let steps = [
-                (100_000, 0),
-                (100_000, 10_000),
-                (100_000, 20_000),
-                (92_500, 20_000),
-                (85_000, 20_000),
-                (77_500, 20_000),
-                (70_000, 20_000),
-                (62_500, 20_000),
-                (55_000, 20_000),
-                (47_500, 20_000),
-                (40_000, 20_000),
-                (32_500, 20_000),
-                (25_000, 20_000),
-            ];
+            let steps = if is_title(cascade.placeholder) {
+                TITLE_FIT_STEPS
+            } else {
+                TEXT_FIT_STEPS
+            };
             let mut low = 0;
             let mut high = steps.len() - 1;
             while low < high {
@@ -7703,6 +7681,32 @@ fn line_font_size_px(clusters: &[ShapedCluster], scale: f32) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
+/// The font scales and line spacing cuts edited text is fitted with, in thousandths of a percent.
+const TEXT_FIT_STEPS: &[(u32, u32)] = &[
+    (100_000, 0),
+    (100_000, 10_000),
+    (100_000, 20_000),
+    (92_500, 20_000),
+    (85_000, 20_000),
+    (77_500, 20_000),
+    (70_000, 20_000),
+    (62_500, 20_000),
+    (55_000, 20_000),
+    (47_500, 20_000),
+    (40_000, 20_000),
+    (32_500, 20_000),
+    (25_000, 20_000),
+];
+
+/// PowerPoint shrinks a title once, to 90 %, and lets it overflow after that.
+const TITLE_FIT_STEPS: &[(u32, u32)] = &[(100_000, 0), (90_000, 0)];
+
+fn is_title(placeholder: Option<&Placeholder>) -> bool {
+    placeholder
+        .and_then(|placeholder| placeholder.placeholder_type.as_deref())
+        .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"))
+}
+
 /// Round normal-autofit sizes to whole points, preserving authored sizes otherwise.
 fn autofit_size_pt(size_pt: f32, scale: f32) -> f32 {
     if scale >= 1.0 {
@@ -8276,6 +8280,10 @@ fn node_fill(node: &ShapeNode) -> Option<&ShapeFill> {
         ShapeNode::Picture(shape) => shape.fill.as_ref(),
         ShapeNode::GraphicFrame(_) | ShapeNode::Group(_) => None,
     }
+}
+
+fn named_style(reference: Option<&StyleReference>) -> Option<&StyleReference> {
+    reference.filter(|reference| !matches!(reference.index, 0 | BACKGROUND_FILL_NONE))
 }
 
 fn node_style(node: &ShapeNode) -> Option<&ShapeStyle> {

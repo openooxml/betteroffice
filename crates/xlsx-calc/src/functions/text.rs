@@ -13,6 +13,7 @@ use crate::parser::Expr;
 
 use xlsx_model::numfmt;
 
+use super::criteria::{has_wildcard, wildcard_find};
 use super::nth_int;
 
 pub(crate) fn len(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
@@ -243,7 +244,7 @@ pub(crate) fn find(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, true)
 }
 
-/// SEARCH(find_text, within_text, [start]): case-insensitive.
+/// SEARCH(find_text, within_text, [start]): case-insensitive, with wildcards.
 pub(crate) fn search(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, false)
 }
@@ -820,6 +821,8 @@ fn locate(args: &[Expr], ctx: &EvalContext<'_>, case_sensitive: bool) -> CellVal
     let tail: String = hay[start - 1..].iter().collect();
     let offset = if case_sensitive {
         char_index_of(&tail, &needle)
+    } else if has_wildcard(&needle) {
+        wildcard_find(&needle, &tail)
     } else {
         case_insensitive_char_index_of(&tail, &needle)
     };

@@ -648,3 +648,15 @@ test('suggesting_delete_table_row_stamps_a_revision_that_reject_restores', async
   expect(payload(arm)!.rows).toHaveLength(2);
   expect(cellText(arm, cellStory(arm, 'C'))).toBe('C');
 }, TIMEOUT);
+
+test('suggesting_delete_table_row_again_is_a_noop_that_keeps_the_first_author', async () => {
+  const arm = await inCell('C');
+  const suggest = (name: string) => execute(arm, tableCommand(arm, 'deleteTableRow', {
+    suggesting: { name, date: '2026-01-01T00:00:00Z' },
+  })).status;
+  expect(suggest('Writer')).toBe('applied');
+  const marked = JSON.stringify(payload(arm));
+  expect(suggest('Reviewer')).toBe('noop');
+  expect(JSON.stringify(payload(arm))).toBe(marked);
+  expect(arm.engine.geometryReader.listRevisions()).toMatchObject([{ author: 'Writer' }]);
+}, TIMEOUT);

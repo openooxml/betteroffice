@@ -86,6 +86,23 @@ impl IndexedStory {
         Some(chunks)
     }
 
+    /// The chunks from the one holding `lo` on, read as they are asked for, or `None` when their
+    /// formatting may be stale.
+    fn chunks_from<'a, T: ReadTxn>(
+        &'a self,
+        txn: &'a T,
+        lo: u32,
+    ) -> Option<impl Iterator<Item = Chunk> + 'a> {
+        let units = self.segments.formatted_segment_units()?;
+        let (first, mut offset) = self.paragraphs.unit_at(lo);
+        let segments = units.iter().skip(first).flat_map(|unit| unit.iter());
+        Some(segments.filter_map(move |(insert, attributes)| {
+            let start = offset;
+            offset += out_len(insert);
+            (offset > lo).then(|| chunk_at(insert, attributes.as_deref(), start, txn))
+        }))
+    }
+
     pub(crate) fn bounds_at<T: ReadTxn>(
         &self,
         txn: &T,
@@ -504,6 +521,181 @@ impl Surroundings {
     }
 }
 
+/// The attributes that suggest to insert or to delete the text they are on.
+pub(crate) const SUGGESTIONS: [&str; 2] = [INS, DEL];
+
+/// The key of a mark that only stands while [`SuggestionEnds::write`] runs.
+const BETWEEN: &str = "$end";
+
+/// The ends of the suggestions that an edit opens again behind itself, found before the edit so
+/// that it can write them anew. Whoever accepts or rejects such a suggestion at the same moment
+/// removes the end they know, and with no other the rest would run on over everything behind.
+#[derive(Default)]
+pub(crate) struct SuggestionEnds {
+    story_len: u32,
+    ends: Vec<SuggestionEnd>,
+}
+
+struct SuggestionEnd {
+    key: &'static str,
+    /// Whether a part of the suggestion stands behind the edit.
+    inside: bool,
+    /// The first character behind the suggestion.
+    at: u32,
+    len: u32,
+}
+
+impl SuggestionEnds {
+    /// The ends around units with the stamp `ins` that take the place of `range`. `chunks` hold the
+    /// units on both sides of it.
+    pub(crate) fn around<T: ReadTxn>(
+        story: &TextRef,
+        txn: &T,
+        range: std::ops::Range<u32>,
+        chunks: &[Chunk],
+        ins: Option<&Any>,
+        indexed: Option<&IndexedStory>,
+    ) -> Self {
+        let mut ends = Self::default();
+        let before = range.start.checked_sub(1);
+        let Some(before) = before.and_then(|before| holder(chunks, before)) else {
+            return ends;
+        };
+        for key in SUGGESTIONS {
+            let stamp = before.attrs.get(key);
+            if before.attr_active(key) && (key != INS || stamp != ins) {
+                ends.find(story, txn, key, range.end, true, chunks, indexed);
+            }
+        }
+        ends
+    }
+
+    /// [`SuggestionEnds::around`] for a unit inserted at `index` by an edit that has not read the
+    /// units on both sides.
+    pub(crate) fn at<T: ReadTxn>(story: &TextRef, txn: &T, index: u32, ins: Option<&Any>) -> Self {
+        let chunks = snapshot_range(story, txn, index.saturating_sub(1), index.saturating_add(1));
+        Self::around(story, txn, index..index, &chunks, ins, None)
+    }
+
+    /// The end of a suggestion that starts at `at`. Suggesting a change of the kind `key` for the
+    /// units right before it writes that start anew.
+    pub(crate) fn behind<T: ReadTxn>(
+        story: &TextRef,
+        txn: &T,
+        key: &'static str,
+        at: u32,
+        chunks: &[Chunk],
+        indexed: Option<&IndexedStory>,
+    ) -> Self {
+        let mut ends = Self::default();
+        ends.find(story, txn, key, at, false, chunks, indexed);
+        ends
+    }
+
+    /// The end of the suggestion of the kind `key` of which a part stays behind `at` when the units
+    /// before it lose that suggestion.
+    pub(crate) fn inside<T: ReadTxn>(
+        story: &TextRef,
+        txn: &T,
+        key: &'static str,
+        at: u32,
+        chunks: &[Chunk],
+    ) -> Self {
+        let before = at.checked_sub(1).and_then(|before| holder(chunks, before));
+        if before.is_some_and(|before| before.attr_active(key)) {
+            return Self::behind(story, txn, key, at, chunks, None);
+        }
+        Self::default()
+    }
+
+    /// Finds the end from `at` on. With `opened`, the edit opens the suggestion again even when all
+    /// of it stands before `at`.
+    #[allow(clippy::too_many_arguments)]
+    fn find<T: ReadTxn>(
+        &mut self,
+        story: &TextRef,
+        txn: &T,
+        key: &'static str,
+        at: u32,
+        opened: bool,
+        chunks: &[Chunk],
+        indexed: Option<&IndexedStory>,
+    ) {
+        let mut inside = false;
+        let mut end = |chunk: &Chunk| {
+            if chunk.attr_active(key) {
+                inside = true;
+                return None;
+            }
+            let start = chunk.start.max(at);
+            let (next, _) = code_point_boundary(std::slice::from_ref(chunk), start + 1, true);
+            Some((start, next - start))
+        };
+        let known = holder(chunks, at).filter(|chunk| !chunk.attr_active(key));
+        let found = if let Some(chunk) = known {
+            end(chunk)
+        } else if let Some(mut chunks) = indexed.and_then(|index| index.chunks_from(txn, at)) {
+            chunks.find_map(|chunk| end(&chunk))
+        } else {
+            let mut offset = 0;
+            story.diff(txn, YChange::identity).iter().find_map(|diff| {
+                let start = offset;
+                offset += out_len(&diff.insert);
+                (offset > at)
+                    .then(|| chunk_at(&diff.insert, diff.attributes.as_deref(), start, txn))
+                    .and_then(|chunk| end(&chunk))
+            })
+        };
+        if let Some((at, len)) = found
+            && (opened || inside)
+        {
+            self.story_len = story.len(txn);
+            self.ends.push(SuggestionEnd {
+                key,
+                inside,
+                at,
+                len,
+            });
+        }
+    }
+
+    /// Writes the ends after the edit, whose last unit stands right before `edited`. An edit that
+    /// went further behind than its place left other units where the end belongs, so there none is
+    /// written.
+    pub(crate) fn write(self, txn: &mut TransactionMut<'_>, story: &TextRef, edited: u32) {
+        if self.ends.is_empty() {
+            return;
+        }
+        let len = story.len(txn);
+        for end in self.ends {
+            let at = end.at + len - self.story_len;
+            if edited > at || at + end.len > len {
+                continue;
+            }
+            let mut mark = |key: &str, value: Any| {
+                story.format(txn, at, end.len, Attrs::from([(Arc::from(key), value)]));
+            };
+            // yrs writes no end next to the one that stands. A mark of another key in between makes
+            // it write the new end right behind the suggestion's last unit, in front of what
+            // somebody else writes behind the suggestion meanwhile, and take the old one away.
+            if end.inside {
+                mark(BETWEEN, Any::Bool(true));
+            }
+            mark(end.key, Any::Null);
+            if end.inside {
+                mark(BETWEEN, Any::Null);
+            }
+        }
+    }
+}
+
+/// The chunk holding the unit at `index`.
+fn holder(chunks: &[Chunk], index: u32) -> Option<&Chunk> {
+    chunks
+        .iter()
+        .find(|chunk| chunk.start <= index && index < chunk.end())
+}
+
 /// Removes `len` units at `index`, keeping the formatting of the paragraph marks and other map
 /// embeds after them. yrs tidies the format markers a removal leaves behind up to the next text,
 /// past any map embed, so formatting that closed before them could merge with the same formatting
@@ -585,6 +777,21 @@ pub(crate) fn past_leading_blocks_indexed<T: ReadTxn>(
         index += 1;
     }
     index
+}
+
+/// Whether the paragraph mark before `index` has to stay when a plain edit takes it: a block stands
+/// there that is not open itself, or a page or column break, which no line can hold.
+pub(crate) fn needs_mark_before<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
+    let chunks = snapshot_range(story, txn, index, index.saturating_add(1));
+    let Some(block) = chunks.first().filter(|chunk| chunk.is_block_embed(txn)) else {
+        return false;
+    };
+    matches!(&block.kind, ChunkKind::Embed(Some(map)) if matches!(
+        map_string(map, txn, KIND_KEY).as_deref(),
+        Some("pageBreak" | "columnBreak")
+    )) || block
+        .block_revisions(txn)
+        .is_none_or(|revisions| revisions.iter().all(Option::is_none))
 }
 
 pub(crate) fn inherit_block_revisions(

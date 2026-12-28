@@ -13,7 +13,7 @@ import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
 import { hitEditable } from '../../../../shared/pptxEditableHit';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
-import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
+import { PptxCommandRefusedError, takenBack } from '../commands/PptxCommandRefusedError';
 
 export { PptxCommandRefusedError };
 
@@ -359,7 +359,7 @@ export function createPeerlessViewStore(
     const remoteHistory = view.pending.some((record) => record.seq === ack.historyThroughSeq && (record.intent.kind === 'applyRemoteUpdate' || record.intent.kind === 'collabPipe'));
     const refusals = view.pending.flatMap((record) => {
       const outcome = ack.outcomes.find((entry) => entry.seq === record.seq);
-      return outcome?.reason && !quietSeqs.has(record.seq) && (outcome.status === 'refused' || outcome.status === 'cancelled')
+      return outcome?.reason && !quietSeqs.has(record.seq) && (outcome.status === 'refused' || outcome.status === 'cancelled' || takenBack(outcome))
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);

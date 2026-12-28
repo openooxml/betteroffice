@@ -861,7 +861,7 @@ fn layout<'s>(
 pub(crate) const KEPT_UNCHANGED: &str = "kept:structure";
 
 /// The elements whose count a paragraph whose run formatting alone changed must keep.
-const STRUCTURE: [&str; 31] = [
+const STRUCTURE: [&str; 32] = [
     "w:hyperlink",
     "w:smartTag",
     "w:customXml",
@@ -870,6 +870,7 @@ const STRUCTURE: [&str; 31] = [
     "w:sdt",
     "w:fldSimple",
     "w:fldChar",
+    "w:fldData",
     "w:instrText",
     "w:br",
     "w:tab",
@@ -3810,13 +3811,13 @@ fn insertion_offsets(
     if added.len() != inserted.len() {
         return None;
     }
-    inserted
+    let offsets = inserted
         .iter()
         .zip(added)
         .enumerate()
         .map(|(at, ((anchor, _), paragraph))| {
             if structural.contains(&at) {
-                return Some(None);
+                return None;
             }
             let parent = target.elements[paragraph].2?;
             if !PARENTS.contains(&target.elements[parent].0) {
@@ -3868,9 +3869,10 @@ fn insertion_offsets(
             {
                 return None;
             }
-            Some(Some(if after { span.end } else { span.start }))
+            Some(if after { span.end } else { span.start })
         })
-        .collect()
+        .collect();
+    Some(offsets)
 }
 
 fn replacement_xml(
@@ -3898,6 +3900,10 @@ fn replacement_xml(
     let rooted = root_with_prefixes(xml, serialized, &required)?;
     Some(rooted.into_owned())
 }
+
+/// The reason of a story part whose inserted paragraphs stand right beside their anchors, for want
+/// of a surer place.
+pub(super) const UNPLACED: &str = "insertion: no place in the source";
 
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
@@ -4038,16 +4044,42 @@ pub(crate) fn replace_story_part(
             edits.push((span(ordinal)?, 2, String::new()));
         }
     }
+    let offsets = insertion_offsets(
+        &source,
+        serialized,
+        recorded,
+        &inserted,
+        &rows.inserted,
+        None,
+    )
+    .unwrap_or_default();
+    let mut unplaced: Vec<S13SpliceAnchor> = inserted
+        .iter()
+        .zip(&offsets)
+        .enumerate()
+        .filter(|(at, (_, offset))| offset.is_none() && !rows.inserted.contains(at))
+        .map(|(_, ((anchor, _), _))| *anchor)
+        .collect();
+    unplaced.dedup();
+    if !unplaced.is_empty() {
+        reasons.push(UNPLACED.to_owned());
+    }
     for (at, (anchor, xml)) in inserted.iter().enumerate() {
         if rows.inserted.contains(&at) {
             continue;
         }
         let range = span(anchor.ordinal())?;
-        let xml = replacement_xml(&scopes, range.start, serialized, xml)?;
-        let at = match anchor {
+        let beside = match anchor {
             S13SpliceAnchor::After(_) => range.end,
             S13SpliceAnchor::Before(_) => range.start,
         };
+        let at = offsets
+            .get(at)
+            .copied()
+            .flatten()
+            .filter(|_| !unplaced.contains(anchor))
+            .unwrap_or(beside);
+        let xml = replacement_xml(&scopes, at, serialized, xml)?;
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
     }
@@ -5566,6 +5598,154 @@ mod tests {
             ),
             Some(serialized)
         );
+    }
+
+    #[test]
+    fn replacing_a_paragraph_places_a_new_one_behind_the_block_it_follows() {
+        let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let (inner, added) = (paragraph("Inner"), paragraph("Added"));
+        let control =
+            |inner: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{inner}</w:sdtContent></w:sdt>");
+        let table = format!("<w:tbl><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>");
+        for (block, saved) in [
+            (table.clone(), format!("{table}{added}")),
+            (control(&inner), format!("{}{added}", control(&inner))),
+            (control(&table), format!("{}{added}", control(&table))),
+            (control(&inner), control(&format!("{inner}{added}"))),
+        ] {
+            let changed = paragraph("Changed");
+            let serialized = body(&format!("{changed}{saved}"));
+            let recorded = RecordedParagraphs {
+                written: HashMap::from([(0, changed), (1, inner.clone())]),
+                inserted: vec![added.clone()],
+                order: vec![Some(0), Some(1), None],
+                ..RecordedParagraphs::default()
+            };
+            let part: S13SplicedPart = serde_json::from_value(json!({
+                "part": "word/document.xml", "sha256": "",
+                "paragraphs": [0, 1], "changed": [0], "inserted": [{"after": 1}]
+            }))
+            .unwrap();
+            assert_eq!(
+                replace_story_part(
+                    &body(&format!("{}{block}", paragraph("Source"))),
+                    &serialized,
+                    &recorded,
+                    &part,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &mut Vec::new(),
+                    no_comments(),
+                ),
+                Some(serialized)
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_a_paragraph_keeps_the_part_where_the_place_of_a_new_one_is_unknown() {
+        let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let (inner, added) = (paragraph("Inner"), paragraph("Added"));
+        let table = |cell: &str| format!("<w:tbl><w:tr>{cell}</w:tr></w:tbl>");
+        let cell = |blocks: &str| format!("<w:tc>{blocks}</w:tc>");
+        let control =
+            |cell: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{cell}</w:sdtContent></w:sdt>");
+        let both = format!("{inner}{added}");
+        for (source, written, saved) in [
+            (
+                inner.clone(),
+                format!("{}{both}", paragraph("Unrecorded")),
+                both.clone(),
+            ),
+            (
+                table(&control(&cell(&inner))),
+                format!("{}{added}", table(&cell(&inner))),
+                table(&control(&cell(&both))),
+            ),
+        ] {
+            let changed = paragraph("Changed");
+            let recorded = RecordedParagraphs {
+                written: HashMap::from([(0, changed.clone()), (1, inner.clone())]),
+                inserted: vec![added.clone()],
+                order: vec![Some(0), Some(1), None],
+                ..RecordedParagraphs::default()
+            };
+            let part: S13SplicedPart = serde_json::from_value(json!({
+                "part": "word/document.xml", "sha256": "",
+                "paragraphs": [0, 1], "changed": [0], "inserted": [{"after": 1}]
+            }))
+            .unwrap();
+            assert_eq!(
+                replace_story_part(
+                    &body(&format!("{}{source}", paragraph("Source"))),
+                    &body(&format!("{changed}{written}")),
+                    &recorded,
+                    &part,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &mut Vec::new(),
+                    no_comments(),
+                ),
+                Some(body(&format!("{changed}{saved}")))
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_a_paragraph_keeps_the_order_of_new_ones_at_the_same_anchor() {
+        let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let (inner, one, two) = (paragraph("Inner"), paragraph("One"), paragraph("Two"));
+        let table = |cell: &str| format!("<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
+        let control =
+            |inner: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{inner}</w:sdtContent></w:sdt>");
+        let held = control(&inner);
+        for (side, order, written, saved) in [
+            (
+                "after",
+                vec![Some(0), Some(1), None, None],
+                control(&format!("{}{two}", table(&format!("{held}{one}")))),
+                format!("{inner}{one}{two}"),
+            ),
+            (
+                "before",
+                vec![Some(0), None, None, Some(1)],
+                control(&format!("{one}{}", table(&format!("{two}{held}")))),
+                format!("{one}{two}{inner}"),
+            ),
+        ] {
+            let changed = paragraph("Changed");
+            let recorded = RecordedParagraphs {
+                written: HashMap::from([(0, changed.clone()), (1, inner.clone())]),
+                inserted: vec![one.clone(), two.clone()],
+                order,
+                ..RecordedParagraphs::default()
+            };
+            let part: S13SplicedPart = serde_json::from_value(json!({
+                "part": "word/document.xml", "sha256": "",
+                "paragraphs": [0, 1], "changed": [0], "inserted": [{side: 1}, {side: 1}]
+            }))
+            .unwrap();
+            assert_eq!(
+                replace_story_part(
+                    &body(&format!(
+                        "{}{}",
+                        paragraph("Source"),
+                        control(&table(&held))
+                    )),
+                    &body(&format!("{changed}{written}")),
+                    &recorded,
+                    &part,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &mut Vec::new(),
+                    no_comments(),
+                ),
+                Some(body(&format!(
+                    "{changed}{}",
+                    control(&table(&control(&saved)))
+                )))
+            );
+        }
     }
 
     #[test]

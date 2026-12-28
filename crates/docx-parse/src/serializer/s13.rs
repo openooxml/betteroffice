@@ -558,6 +558,7 @@ fn write_package(
     let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
+    let mut boundaries_moved = false;
     if let Some(sections) = &paragraph_ids.section_edits {
         let original = package
             .original_bytes(&package.document_path)
@@ -565,6 +566,17 @@ fn write_package(
         if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase()
         {
             return Err(save_error("section source digest mismatch").into());
+        }
+        if let Ok(original) = std::str::from_utf8(original) {
+            boundaries_moved = super::section_patch::boundaries_moved(original, &request.document);
+            if boundaries_moved && super::section_patch::is_strict(original) {
+                return Err(save_error(if sections.only_sections {
+                    "unsafe section XML patch"
+                } else {
+                    "unsafe section paragraph splice"
+                })
+                .into());
+            }
         }
     }
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -640,6 +652,7 @@ fn write_package(
         touched: &touched,
         assignments: &assignments,
         strict: paragraph_ids.section_edits.is_some(),
+        boundaries_moved,
         boundaries_stay: paragraph_ids
             .section_edits
             .as_ref()
@@ -775,7 +788,12 @@ fn write_package(
             let splice = stories.spliced.get(&path).copied();
             context.field_spans =
                 FieldSpans::from_document(xml, &request.document.content, splice, |_, _| true);
-            if splice.is_none() {
+        }
+        let replay_codes = |context: &mut SerializerContext| {
+            if let Some(xml) = package
+                .original_bytes(&path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
                 let ordinals = body_source_ordinals
                     .filter(|ordinals| {
                         ordinals.part == path
@@ -795,7 +813,7 @@ fn write_package(
                     || crate::s9::source_body_blocks(&package.numbered_parts(), source, limits),
                 );
             }
-        }
+        };
         let keep_section = |written: String| {
             if paragraph_ids.section_edits.is_none()
                 && let Some(properties) = request.document.final_section_properties.as_ref()
@@ -811,6 +829,9 @@ fn write_package(
             }
         };
         stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
+            if context.field_spans.whole {
+                replay_codes(context);
+            }
             serialize_document_part(&request.document, context)
         })?
     };
@@ -1652,6 +1673,8 @@ struct StoryParts<'r> {
     touched: &'r HashMap<String, &'r S13TouchedPart>,
     assignments: &'r HashMap<String, BTreeMap<u32, String>>,
     strict: bool,
+    /// A section came or went.
+    boundaries_moved: bool,
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
@@ -1906,6 +1929,7 @@ impl StoryParts<'_> {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice").into());
             }
+            context.field_spans.whole = true;
             let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
@@ -1979,6 +2003,7 @@ impl StoryParts<'_> {
                 Err(WriteError::RetryWithoutCompleteChanges)
             }
             _ => {
+                context.field_spans.whole = true;
                 let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
@@ -2157,7 +2182,7 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
         let needs_retry =
             || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
@@ -2201,7 +2226,7 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
         let carried = &context.field_spans.carried;
@@ -2227,22 +2252,30 @@ impl StoryParts<'_> {
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
-        context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
-        if !self.strict
-            && part.part == "word/document.xml"
-            && self.spliced.contains_key("word/document.xml")
-            && source.is_some()
-        {
-            context.record_sections(
-                part.changed
-                    .iter()
-                    .copied()
-                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
-            );
-        }
-        let serialized = serialize(context);
-        let written = context.end_splice();
-        let mut serialized = serialized?;
+        let is_document = part.part == "word/document.xml";
+        let record = |context: &mut SerializerContext| {
+            context.begin_splice(part.paragraphs.iter().copied(), token_prefix.clone());
+            if !self.strict
+                && is_document
+                && self.spliced.contains_key("word/document.xml")
+                && source.is_some()
+            {
+                context.record_sections(
+                    part.changed
+                        .iter()
+                        .copied()
+                        .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+                );
+            }
+            let serialized = serialize(context);
+            let written = context.end_splice();
+            serialized.map(|serialized| (serialized, written))
+        };
+        // The state a whole write starts from when the short save is refused below.
+        let before = source
+            .filter(|source| is_document && super::code_spans::may_span(source))
+            .map(|_| context.clone());
+        let (mut serialized, written) = record(context)?;
         let (Some(source), Some(mut written)) = (source, written) else {
             if strict {
                 return Err(save_error("section splice source unavailable"));
@@ -2282,21 +2315,23 @@ impl StoryParts<'_> {
             (part, &patched)
         };
         let mut reasons = Vec::new();
+        let moved = strict && self.boundaries_moved;
+        let with_sections = |xml: String| {
+            if strict {
+                super::section_patch::restore_sections(source, &serialized, &xml, &written)
+            } else {
+                Some(xml)
+            }
+        };
         let spliced = if written.conflict {
             None
-        } else if strict {
-            super::splice::splice_section_story_part(
-                source,
-                &serialized,
-                &written,
-                part,
-                assignments,
-                patches,
-                &mut reasons,
-                self.comments,
-            )
         } else {
-            super::splice::splice_story_part(
+            let splice = if strict {
+                super::splice::splice_section_story_part
+            } else {
+                super::splice::splice_story_part
+            };
+            splice(
                 source,
                 &serialized,
                 &written,
@@ -2307,6 +2342,9 @@ impl StoryParts<'_> {
                 self.comments,
             )
             .or_else(|| {
+                if moved {
+                    return None;
+                }
                 reasons.clear();
                 super::splice::splice_source_direct(
                     source,
@@ -2317,6 +2355,7 @@ impl StoryParts<'_> {
                     patches,
                     &mut reasons,
                 )
+                .and_then(with_sections)
             })
         };
         let part = original;
@@ -2343,10 +2382,14 @@ impl StoryParts<'_> {
                 whole: false,
             });
         }
-        if strict && !formatting_alone {
+        let patched_table = !part.table_patches.is_empty() || !part.replaced.is_empty();
+        if strict
+            && !formatting_alone
+            && (moved || patched_table || super::code_spans::may_span(source))
+        {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+        if patched_table {
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -2369,13 +2412,13 @@ impl StoryParts<'_> {
                 )
             })
             .flatten()
-            .and_then(|xml| {
-                if strict {
-                    super::section_patch::restore_sections(source, &serialized, &xml, &written)
-                } else {
-                    Some(xml)
-                }
-            });
+            .filter(|_| {
+                !strict
+                    || !reasons
+                        .iter()
+                        .any(|reason| reason == super::splice::UNPLACED)
+            })
+            .and_then(with_sections);
         if let Some(replaced) = replaced {
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
@@ -2421,6 +2464,15 @@ impl StoryParts<'_> {
         }
         if strict {
             return Err(save_error("unsafe section paragraph splice"));
+        }
+        if let Some(before) = before {
+            *context = before;
+            context.field_spans.whole = true;
+            let (whole, written) = record(context)?;
+            serialized = whole;
+            if let Some(mut written) = written {
+                super::permissions::keep(source, part, &mut written, &mut serialized);
+            }
         }
         for &ordinal in patched.keys() {
             count_replace(
