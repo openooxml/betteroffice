@@ -348,8 +348,9 @@ impl ChartRefreshPlan {
                 }
             }
         }
+        // a chart that moved stores its cells anew, so it cannot tell whether one was edited
         if gapped
-            && !self.shows_stored_points(workbook, owner)
+            && !(std::ptr::eq(self, opened) && self.shows_stored_points(workbook, owner))
             && let Some(updated) =
                 file().and_then(|file| self.updated_with_gaps(opened, workbook, owner, file))
         {

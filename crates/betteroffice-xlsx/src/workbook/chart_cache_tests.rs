@@ -1560,6 +1560,35 @@ fn a_format_given_before_a_rename_is_drawn_as_it_is_saved() {
     assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
 }
 
+/// Where points have formats of their own, a chart that moved holds a new one at its point only,
+/// beside the old one its axis is drawn with.
+#[test]
+fn a_format_given_before_a_move_reaches_a_chart_with_formats_at_its_points() {
+    let values = three("numCache", ["0.1", "", "0.3"]);
+    let values = values.replace("General", "$0.00");
+    let values = values.replace(r#"idx="2""#, r#"idx="2" formatCode="0.0""#);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", ""), (0, "B7", "0.3")];
+    let mut file = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    format_cell(&mut file, "B5", "$0.00");
+    format_cell(&mut file, "B7", "0.0");
+    let file = file.save().unwrap();
+    let (sheet, at, count) = (SheetId(0), 0, 1);
+    let name = "Shares".to_owned();
+    for op in [
+        Op::InsertRows { sheet, at, count },
+        Op::RenameSheet { sheet, name },
+    ] {
+        let mut workbook = Workbook::open(&file).unwrap();
+        type_on(&mut workbook, 0, "B5", "0.2");
+        format_cell(&mut workbook, "B5", "0%");
+        assert_everywhere(&workbook, "[Q1=0.2 Q3=0.3 | 0%]");
+        apply(&mut workbook, op);
+        assert_everywhere(&workbook, "[Q1=0.2 Q3=0.3 | 0%]");
+    }
+}
+
 /// A word typed into the blank gives no point, which hides that it was edited.
 #[test]
 fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
