@@ -1241,7 +1241,9 @@ impl CacheSite {
         };
         let cache = format!(r#"<{name} {namespace}="{NS_CHART}">{content}</{name}>"#);
         let cache = parse_tree(cache.as_bytes()).ok()?;
-        let points = cache.child_elements().filter(|child| child.is(NS_CHART, "pt"));
+        let points = cache
+            .child_elements()
+            .filter(|child| child.is(NS_CHART, "pt"));
         points
             .map(|point| {
                 let index = point.attribute(None, "idx")?.parse().ok()?;
