@@ -2244,37 +2244,30 @@ impl EditingDoc {
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let source = self.source_metadata();
-        let style = source
-            .as_deref()
-            .and_then(|source| source.table_style_named("Table Grid"));
         // A copy in a document without the style, or a peer without the file, has only the borders
         // of the cells. Row and column edits keep those in place, so a style that draws its edges
-        // differently draws them alone.
-        let edge = match source.as_deref().zip(style.as_deref()) {
-            Some((source, style)) => source
-                .uniform_table_edge(style)
-                .map(any_from_value)
-                .transpose()
-                .map_err(invalid)?,
-            None => Some(default_edge()),
-        };
-        let borders = edge.map(|edge| {
-            let sides = ["top", "bottom", "left", "right"];
-            to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into())
+        // differently is not taken.
+        let style = source.as_deref().and_then(|source| {
+            let id = source.table_style_named("Table Grid")?;
+            Some((source.uniform_table_edge(&id)?, id))
         });
+        let (edge, style) = match style {
+            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
+            None => (default_edge(), None),
+        };
+        let sides = ["top", "bottom", "left", "right"];
+        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
         let mut table_rows = Vec::with_capacity(rows as usize);
         for row in 0..rows as usize {
             let mut cells = Vec::with_capacity(columns as usize);
             for column in 0..columns as usize {
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
                 let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
-                let mut tc_pr = HashMap::from([
+                let tc_pr = HashMap::from([
                     ("rowspan".to_owned(), Any::Number(1.0)),
                     ("colspan".to_owned(), Any::Number(1.0)),
+                    ("borders".to_owned(), borders.clone()),
                 ]);
-                if let Some(borders) = &borders {
-                    tc_pr.insert("borders".to_owned(), borders.clone());
-                }
                 cells.push(CellData {
                     tc_pr,
                     story: story_id.clone(),
@@ -3281,6 +3274,12 @@ impl EditingDoc {
         let rect = checked_rect(&data, range)?;
         let selected = selected_anchors(&data, range)?;
         let (all, _) = anchors(&data)?;
+        // A new grid has a style but no look and no formatting from a file. Where it lacks a
+        // side, the style's line shows only to peers with the styles, so a dropped side draws none.
+        let dropped = (data.tbl_pr.contains_key("styleId")
+            && !data.tbl_pr.contains_key("look")
+            && !data.tbl_pr.contains_key("_originalFormatting"))
+        .then(|| to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))])));
 
         let resolved: Vec<(&CellAnchor, Vec<(&'static str, Option<Any>)>)> = selected
             .iter()
@@ -3294,8 +3293,10 @@ impl EditingDoc {
                 .into_iter()
                 .filter_map(|(edge, source)| {
                     let value = borders.get(source)?;
-                    let keep = !matches!(value, Any::Null | Any::Undefined);
-                    Some((edge, keep.then(|| authored_border(value))))
+                    Some(match value {
+                        Any::Null | Any::Undefined => (edge, dropped.clone()),
+                        _ => (edge, Some(authored_border(value))),
+                    })
                 })
                 .collect();
                 (anchor, edges)

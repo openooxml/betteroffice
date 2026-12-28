@@ -195,6 +195,124 @@ fn a_new_table_takes_the_table_grid_of_the_document_under_any_id() {
 }
 
 #[test]
+fn a_new_table_takes_the_table_grid_that_word_writes() {
+    let border =
+        |side| format!(r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#);
+    let styles = format!(
+        concat!(
+            r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/>"#,
+            r#"<w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#,
+            r#"<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:rsid w:val="00A12B34"/>"#,
+            r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders>{}</w:tblBorders></w:tblPr></w:style>"#
+        ),
+        ["top", "left", "bottom", "right", "insideH", "insideV"]
+            .map(border)
+            .concat()
+    );
+    let (engine, _) = new_table(&document(&styles, "<w:p/>"));
+    assert_eq!(payload(&engine)["tblPr"]["styleId"], "TableGrid");
+    assert_close(&look(&engine).rows, &[ROW, ROW]);
+}
+
+/// A style that also formats text, cells or single rows, sets more than spacing for paragraphs,
+/// indents the table, or does not draw one plain line on all six sides, itself or through a parent.
+#[test]
+fn a_new_table_leaves_out_a_table_grid_that_is_not_plain() {
+    let (without, _) = new_table(&document(NORMAL_TABLE, "<w:p/>"));
+    let plain = look(&without);
+    let with = |xml: &str| TABLE_GRID.replace("</w:style>", &format!("{xml}</w:style>"));
+    let font = r#"<w:rPr><w:b/><w:sz w:val="20"/></w:rPr>"#;
+    let parent = format!(
+        r#"<w:style w:type="table" w:styleId="Bold"><w:name w:val="Bold"/><w:basedOn w:val="Standardowy"/>{font}</w:style>{}"#,
+        TABLE_GRID.replace(r#"basedOn w:val="Standardowy""#, r#"basedOn w:val="Bold""#)
+    );
+    for grid in [
+        with(font),
+        with(r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:tcPr>"#),
+        with(r#"<w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr>"#),
+        TABLE_GRID.replace("</w:pPr>", r#"<w:ind w:left="200"/></w:pPr>"#),
+        TABLE_GRID.replace("</w:pPr>", r#"<w:autoSpaceDE w:val="0"/></w:pPr>"#),
+        TABLE_GRID.replace(r#"<w:bottom w:val="single" w:sz="4"/>"#, ""),
+        TABLE_GRID.replace(
+            r#"<w:right w:val="single" w:sz="4"/>"#,
+            r#"<w:right w:val="double" w:sz="4"/>"#,
+        ),
+        TABLE_GRID.replace(
+            r#"w:sz="4""#,
+            r#"w:sz="4" w:color="C00000" w:themeColor="accent2""#,
+        ),
+        TABLE_GRID.replace("single", "nil"),
+        TABLE_GRID.replace(
+            "</w:tblBorders>",
+            r#"<w:tl2br w:val="single" w:sz="4"/></w:tblBorders>"#,
+        ),
+        TABLE_GRID.replace(
+            "<w:tblPr>",
+            r#"<w:tblPr><w:tblInd w:w="720" w:type="dxa"/>"#,
+        ),
+        TABLE_GRID
+            .replace("<w:left ", "<w:start ")
+            .replace("<w:right ", "<w:end "),
+        parent,
+    ] {
+        let (engine, _) = new_table(&document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>"));
+        assert!(payload(&engine)["tblPr"]["styleId"].is_null(), "{grid}");
+        assert_eq!(borders(&engine), borders(&without), "{grid}");
+        let look = look(&engine);
+        assert_close(&look.rows, &plain.rows);
+        assert_close(&look.left, &plain.left);
+    }
+}
+
+/// A table the agent tools insert has a look beside its style.
+#[test]
+fn a_dropped_line_of_a_table_with_a_look_is_not_stored() {
+    let engine = EngineSession::new(99002);
+    let package = document(&format!("{NORMAL_TABLE}{TABLE_GRID}"), "<w:p/>");
+    seed_from_docx(engine.doc(), &package).unwrap();
+    let cell = json!({"tcPr": {"rowspan": 1, "colspan": 1}, "content": [{"kind": "pilcrow"}]});
+    let table = json!({
+        "tblPr": {"styleId": "Tabela-Siatka", "look": {"firstRow": true}},
+        "grid": [4680],
+        "rows": [{"trPr": {}, "cells": [cell]}]
+    });
+    engine
+        .doc()
+        .insert_table_fragment(&ctx(), Position::new("body", 0), &table)
+        .unwrap();
+    let range = TableRange::cell(CellLoc::new("body", 0, 0, 0));
+    let dropped = HashMap::from([("top".to_owned(), Any::Null)]);
+    engine
+        .doc()
+        .set_cell_borders(&ctx(), &range, &dropped)
+        .unwrap();
+    assert!(payload(&engine)["rows"][0]["cells"][0]["tcPr"]["borders"]["top"].is_null());
+}
+
+/// A program can insert a table with a style that the document does not have.
+#[test]
+fn an_inserted_table_with_an_unknown_style_gets_no_line_of_its_own() {
+    let engine = EngineSession::new(99002);
+    seed_from_docx(engine.doc(), &document(NORMAL_TABLE, "<w:p/>")).unwrap();
+    let red = json!({"style": "single", "size": 4, "color": {"rgb": "C00000"}});
+    let cell = json!({
+        "tcPr": {"rowspan": 1, "colspan": 1, "borders": {"top": red}},
+        "content": [{"kind": "pilcrow"}]
+    });
+    let table = json!({
+        "tblPr": {"styleId": "Unknown"},
+        "grid": [4680],
+        "rows": [{"trPr": {}, "cells": [cell]}]
+    });
+    engine
+        .doc()
+        .insert_table_fragment(&ctx(), Position::new("body", 0), &table)
+        .unwrap();
+    let red = Some("#C00000".to_owned());
+    assert_eq!(borders(&engine), [[red, None, None, None]]);
+}
+
+#[test]
 fn direct_and_style_spacing_win_in_a_new_table() {
     let package = document(&format!("{NORMAL_TABLE}{TABLE_GRID}"), "<w:p/>");
     let (engine, cells) = new_table(&package);
@@ -223,7 +341,7 @@ fn direct_and_style_spacing_win_in_a_new_table() {
     assert_close(&look(&engine).rows, &[ROW + 400.0 / 15.0, ROW]);
 }
 
-/// Space after the last paragraph is part of the content a cell aligns, as in Word.
+/// Space after the last paragraph is part of the content a cell aligns.
 #[test]
 fn a_cell_puts_its_text_at_the_top_middle_and_bottom_of_its_row() {
     let cases = [
@@ -282,6 +400,28 @@ fn a_new_table_without_a_table_grid_in_the_document_has_borders_of_its_own() {
     assert_eq!(table["tblPr"]["styleId"], Value::Null);
     for cell in table["rows"][0]["cells"].as_array().unwrap() {
         assert_eq!(cell["tcPr"]["borders"]["top"]["style"], "single");
+    }
+}
+
+#[test]
+fn an_automatic_line_of_the_table_grid_is_black_in_the_cells_of_a_new_table() {
+    let [auto, red] = ["auto", "C00000"]
+        .map(|color| TABLE_GRID.replace(r#"w:sz="4""#, &format!(r#"w:sz="4" w:color="{color}""#)));
+    let red_parent = red
+        .replace("Tabela-Siatka", "Red")
+        .replace("Table Grid", "Red");
+    let auto_over_red = red_parent + &auto.replace("Standardowy", "Red");
+    for (grid, color) in [
+        (TABLE_GRID, "000000"),
+        (auto.as_str(), "000000"),
+        (auto_over_red.as_str(), "000000"),
+        (red.as_str(), "C00000"),
+    ] {
+        let (engine, _) = new_table(&document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>"));
+        let table = payload(&engine);
+        assert_eq!(table["tblPr"]["styleId"], "Tabela-Siatka");
+        let edges = &table["rows"][0]["cells"][0]["tcPr"]["borders"];
+        assert_eq!(edges["top"]["color"], json!({ "rgb": color }));
     }
 }
 
@@ -369,9 +509,10 @@ fn the_name_table_grid_counts_in_any_case_and_with_aliases() {
     }
 }
 
-/// Outer borders in red and inner ones in blue, so a cell that comes to an edge changes its own.
+/// A Table Grid with outer borders in red and inner ones in blue is not taken, so no cell that
+/// leaves or comes to an edge has a line of the wrong color.
 #[test]
-fn a_new_table_draws_its_style_by_position_after_edits_at_its_edges() {
+fn a_new_table_draws_the_same_line_everywhere_after_edits_at_its_edges() {
     let colored = |side: &str| {
         let color = if side.starts_with("inside") {
             "0000C0"
@@ -405,18 +546,7 @@ fn a_new_table_draws_its_style_by_position_after_edits_at_its_edges() {
             _ => doc.insert_column(&ctx(), &cell(0, 2), true).map(|_| (2, 4)),
         }
         .unwrap();
-        let expected: Vec<_> = (0..rows * columns)
-            .map(|at| {
-                let (row, column) = (at / columns, at % columns);
-                [
-                    row == 0,
-                    column + 1 == columns,
-                    row + 1 == rows,
-                    column == 0,
-                ]
-                .map(|outer| Some(if outer { "#C00000" } else { "#0000C0" }.to_owned()))
-            })
-            .collect();
+        let expected = vec![[(); 4].map(|_| Some("#000000".to_owned())); rows * columns];
         assert_eq!(borders(&engine), expected, "edit {edit}");
     }
 }

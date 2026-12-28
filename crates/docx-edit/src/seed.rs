@@ -815,9 +815,26 @@ impl CellTextStyle {
     }
 }
 
+/// The paragraph properties that only space paragraphs and lines.
+const SPACING_KEYS: [&str; 10] = [
+    "spaceBefore",
+    "spaceAfter",
+    "spaceBeforeLines",
+    "spaceAfterLines",
+    "lineSpacing",
+    "lineSpacingRule",
+    "beforeAutospacing",
+    "afterAutospacing",
+    "spacingExplicit",
+    "contextualSpacing",
+];
+
 impl SourceMetadata {
     /// The id of the table style called `name`: Word keeps the names of its own styles in English
     /// whatever their ids. Case does not count, nor do the aliases after a comma.
+    /// Only a style that, with its parents, sets nothing for text, rows or cells, only spacing for
+    /// paragraphs, does not indent the table, and has a border on all six sides, the top one drawn
+    /// and without a theme color.
     pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
         let mut styles = self.styles.styles.iter();
         let (id, _) = styles.find(|(_, style)| {
@@ -825,12 +842,25 @@ impl SourceMetadata {
                 && string(field(Some(style), "name"))
                     .and_then(|names| names.split(',').next())
                     .is_some_and(|own| own.trim().eq_ignore_ascii_case(name))
+                && ["rPr", "trPr", "tcPr", "tblStylePr"]
+                    .iter()
+                    .all(|key| field(Some(style), key).is_none())
+                && object(field(Some(style), "pPr"))
+                    .is_none_or(|set| set.keys().all(|key| SPACING_KEYS.contains(&key.as_str())))
+                && object(field(field(Some(style), "tblPr"), "borders")).is_some_and(|sides| {
+                    let line = sides.get("top");
+                    let indent = field(field(Some(style), "tblPr"), "indent");
+                    sides.len() == 6
+                        && number(field(indent, "value")).is_none_or(|width| width == 0.0)
+                        && !matches!(string(field(line, "style")), None | Some("nil" | "none"))
+                        && field(field(line, "color"), "themeColor").is_none()
+                })
         })?;
         Some(id.clone())
     }
 
     /// The edge the table style `id` draws around every cell, wherever the cell is, if it is the
-    /// same on all sides.
+    /// same on all sides. An automatic color is black, so that the toolbar can show it.
     pub(crate) fn uniform_table_edge(&self, id: &str) -> Option<Value> {
         let formatting = json!({ "styleId": id });
         let (style, borders) = table_style_borders(Some(&formatting), &self.styles);
@@ -842,7 +872,14 @@ impl SourceMetadata {
         sides
             .iter()
             .all(|side| field(borders, side) == Some(top))
-            .then(|| top.clone())
+            .then(|| {
+                let mut edge = top.clone();
+                let color = field(Some(top), "color");
+                if truthy(field(color, "auto")) || string(field(color, "rgb")).is_none() {
+                    edge["color"] = json!({ "rgb": "000000" });
+                }
+                edge
+            })
     }
 
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
