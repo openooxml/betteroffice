@@ -339,6 +339,112 @@ for (const [location, withParagraphIds] of [['body', true], ['table cell', true]
   }, 30_000);
 }
 
+const comments = `<w:comments xmlns:w="${W}"><w:comment w:id="3" w:author="Ada">${paragraph(textRun('Note'))}</w:comment></w:comments>`;
+const notedTable = (...cells: string[]) =>
+  '<w:commentRangeStart w:id="3"/>' + paragraph(textRun('Noted')) + '<w:commentRangeEnd w:id="3"/>' +
+  paragraph('<w:r><w:commentReference w:id="3"/></w:r>') +
+  `<w:tbl><w:tblGrid>${'<w:gridCol w:w="2400"/>'.repeat(cells.length)}</w:tblGrid><w:tr>${cells.map((cell) => `<w:tc>${paragraph(textRun(cell))}</w:tc>`).join('')}</w:tr></w:tbl>`;
+for (const [name, beside, edit] of [
+  ['deleting a contents line', paragraph(fieldStart('TOC \\h') + entry(1, 'ENTRYONE', PAGE_MARKERS[0])) +
+    `<w:p w14:paraId="10000008">${entry(2, ENTRY_TWO, PAGE_MARKERS[1])}</w:p>` + paragraph(fieldChar('end')),
+  (session: YrsSession) => expect(session.applyEdits({
+    expectVersion: session.version(),
+    steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000008', lastParaId: '10000008' }],
+  }).ok).toBe(true)],
+  ['shading a cell', notedTable('Cell'), (session: YrsSession) => {
+    const cell = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    session.setCellShading({ anchor: cell, head: cell }, 'FFEE00');
+  }],
+  ['merging two cells', notedTable('Left', 'Right'), (session: YrsSession) => {
+    const anchor = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    session.mergeCells({ anchor, head: { ...anchor, column: 1 } });
+    expect(session.paragraphSavePlan().splicedParts?.flatMap(({ tablePatches }) => tablePatches ?? [])).toHaveLength(1);
+  }],
+] as const) {
+  test(`${name} keeps an untouched field code spanning paragraphs when the short save is refused`, async () => {
+    const untouched = paragraph('<w:proofErr w:type="spellStart"/>' + textRun('Untouched') + '<w:proofErr w:type="spellEnd"/>');
+    const source = untouched + spanningCode + beside + paragraph(textRun('Last'));
+    const xml = await editAndSave(
+      await packageBytes(source, { kind: 'comments', target: 'comments.xml', xml: comments }),
+      (session) => {
+        edit(session);
+        expect(session.paragraphSavePlan().splicedParts?.map(({ part }) => part)).toContain(DOCUMENT_PART);
+      },
+    );
+    expect(xml).not.toContain('<w:proofErr');
+    expect(xml).toContain(spanningCode);
+  }, 30_000);
+}
+
+const codeFirst = spanningCode.replace('<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>', '');
+const alignCode = (session: YrsSession) => {
+  const at = { paraId: '10000000', offset: 0 };
+  session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+};
+
+test('a comment that ends between two paragraphs ends once beside an aligned field code spanning paragraphs', async () => {
+  const noted = `<w:p><w:commentRangeStart w:id="3"/>${textRun('Noted')}</w:p><w:commentRangeEnd w:id="3"/>` +
+    paragraph('<w:r><w:commentReference w:id="3"/></w:r>');
+  const xml = await editAndSave(
+    await packageBytes(codeFirst + noted, { kind: 'comments', target: 'comments.xml', xml: comments }), alignCode,
+  );
+  expect(xml.match(/<w:commentRange(?:Start|End) /g)).toEqual(['<w:commentRangeStart ', '<w:commentRangeEnd ']);
+}, 30_000);
+
+test('text typed behind a table that ends the document stays behind it beside an aligned field code spanning paragraphs', async () => {
+  const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${paragraph(textRun('Cell'))}</w:tc></w:tr></w:tbl>`;
+  const xml = await editAndSave(await packageBytes(codeFirst + table), (session) => {
+    alignCode(session);
+    const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
+    session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'TYPED');
+  });
+  expect(xml.slice(xml.indexOf('</w:tbl>'))).toContain('TYPED');
+  expect(xml.split('TYPED')).toHaveLength(2);
+}, 30_000);
+
+test('text typed behind a table in content controls that ends the document stays behind it beside a new margin', async () => {
+  const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:sdt><w:sdtContent><w:tr><w:tc>${paragraph(textRun('Cell'))}</w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>`;
+  const before = `<w:commentRangeStart w:id="7"/><w:p w14:paraId="20000000">${textRun('First')}</w:p><w:commentRangeEnd w:id="7"/>`;
+  const xml = await editAndSave(await packageBytes(before + table), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.insertText({ story: 'body', paraId: '20000000', offset: 1 }, 'X');
+    const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
+    session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'TYPED');
+  });
+  expect(xml).toContain('w:left="1800"');
+  expect(xml.slice(xml.indexOf('</w:tbl>'))).toContain('TYPED');
+  expect(xml.split('TYPED')).toHaveLength(2);
+}, 30_000);
+
+test('a field code spanning paragraphs keeps an aligned middle line when a margin changes', async () => {
+  const at = { paraId: '10000001', offset: 0 };
+  const xml = await editAndSave(await packageBytes(spanningCode + paragraph(textRun('Last'))), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+  });
+  expect(xml).toContain('w:left="1800"');
+  const paragraphs = xml.match(/<w:p [\s\S]*?<\/w:p>/g)!;
+  expect(paragraphs.filter((p) => p.includes('<w:jc w:val="center"/>'))).toEqual([expect.stringContaining('"yes" ')]);
+  expect(inspect(xml).fields[0]!.instructions.join('').trim().replace(/\s+/g, ' ')).toBe('IF 1 = 1 "yes" "no"');
+}, 30_000);
+
+test.each(['', ' beside a new margin'])('bold over the first paragraph of a field code spanning paragraphs%s is reported when the source is kept', async (margin) => {
+  const session = await createYrsSession();
+  try {
+    const source = codeFirst.replace('<w:p ', '<w:p w:rsidR="00123456" ');
+    session.seedFromDocx(await packageBytes(source));
+    if (margin) session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.formatRange({
+      story: 'body', start: { paraId: '10000000', offset: 0 }, end: { paraId: '10000000', offset: 1 },
+    }, { bold: true });
+    const { bytes, keptUnchanged } = await saveYrsDocx(session, { updateModifiedDate: false });
+    expect(await readDocument(bytes)).toContain(source);
+    expect(keptUnchanged?.paragraphs.map(({ paraId }) => paraId)).toEqual(['10000000']);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
+
 const instructionRun = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
 const label = '<w:r><w:t xml:space="preserve">Line 041 </w:t></w:r>';
 const spanningStart = (code: string) => fieldChar('begin') + instructionRun(code);

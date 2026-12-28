@@ -15,6 +15,7 @@ use crate::TableSpec;
 use crate::array::{Binding, evaluate_array};
 use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_workbook};
 use crate::fmath;
+use crate::functions::Func;
 use crate::functions::criteria_index::CriteriaCache;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
@@ -923,6 +924,19 @@ pub(crate) fn evaluate_cell_formula(
     ctx: &EvalContext<'_>,
     source: Option<&str>,
 ) -> CellValue {
+    if let Some(value) = crate::functions::sheets_value(expr) {
+        return evaluate(value, ctx);
+    }
+    if let Expr::FuncCall {
+        func: Some(func),
+        args,
+        ..
+    } = expr
+        && ctx.array_depth.get() == 0
+        && let Some(value) = call_over_constants(func, args, ctx)
+    {
+        return value;
+    }
     let Expr::Binary {
         op: op @ (BinaryOp::Add | BinaryOp::Sub),
         lhs,
@@ -948,6 +962,74 @@ pub(crate) fn evaluate_cell_formula(
             result
         })
     })
+}
+
+/// MMULT, SERIESSUM and INDEX read a written array constant whole when the call
+/// is all the cell holds. `None` leaves every other shape to [`evaluate`].
+fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    fn single(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Ref { .. } => true,
+            Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
+            Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
+            _ => false,
+        }
+    }
+    fn written(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,
+            Expr::Unary { expr, .. } => matches!(**expr, Expr::Number(_)),
+            _ => false,
+        }
+    }
+    fn constant(expr: &Expr) -> bool {
+        matches!(expr, Expr::ArrayLiteral { values, .. } if values.iter().all(written))
+    }
+    fn read(expr: &Expr) -> bool {
+        constant(expr) || matches!(expr, Expr::Range { .. }) || single(expr)
+    }
+    fn place(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(value) => *value >= 1.0,
+            Expr::Unary { op, expr } if matches!(**expr, Expr::Number(_)) => *op != UnaryOp::Neg,
+            _ => single(expr),
+        }
+    }
+    /// one place alone counts only along a single row or column.
+    fn places_fit(source: &Expr, places: &[Expr]) -> bool {
+        let Expr::ArrayLiteral { cols, values } = source else {
+            return false;
+        };
+        let line = *cols == 1 || *cols == values.len();
+        (places.len() == 2 || places.len() == 1 && line) && places.iter().all(place)
+    }
+    match (func, args) {
+        (Func::Mmult, [left, right])
+            if (constant(left) || constant(right)) && read(left) && read(right) =>
+        {
+            Some(crate::functions::math::mmult_over_constants(args, ctx))
+        }
+        (Func::SeriesSum, [x, n, m, coefficients])
+            if constant(coefficients) && [x, n, m].into_iter().all(single) =>
+        {
+            Some(crate::functions::math::seriessum_over_constants(args, ctx))
+        }
+        (Func::Index, [source, places @ ..]) if constant(source) && places_fit(source, places) => {
+            let unsupported = ctx.unsupported_checkpoint();
+            let mut picked = vec![source.clone()];
+            for place in places {
+                match evaluate(place, ctx) {
+                    CellValue::Number { value } if value >= 1.0 => picked.push(Expr::Number(value)),
+                    _ => {
+                        ctx.handle_unsupported_since(unsupported);
+                        return None;
+                    }
+                }
+            }
+            Some(evaluate_array(&Expr::func_call("INDEX", picked), ctx).into_scalar())
+        }
+        _ => None,
+    }
 }
 
 /// evaluate an expression against a cell provider.
@@ -1359,6 +1441,20 @@ pub(crate) fn coerced(
     result
 }
 
+/// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
+/// of zero, where ieee arithmetic gives 1, and `#DIV/0!` for a negative power
+/// that is too large, as every negative power of zero is.
+pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
+    let power = fmath::pow(base, exponent);
+    if power.is_infinite() && exponent < 0.0 {
+        err(ErrorValue::Div0)
+    } else if power.is_finite() && (base != 0.0 || exponent != 0.0) {
+        num(power)
+    } else {
+        err(ErrorValue::Num)
+    }
+}
+
 fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
     match op {
         BinaryOp::Add => num(a + b),
@@ -1371,14 +1467,7 @@ fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
                 num(a / b)
             }
         }
-        BinaryOp::Pow => {
-            let r = fmath::pow(a, b);
-            if r.is_finite() {
-                num(r)
-            } else {
-                err(ErrorValue::Num)
-            }
-        }
+        BinaryOp::Pow => raised(a, b),
         _ => unreachable!("non-arithmetic op"),
     }
 }

@@ -621,8 +621,32 @@ impl<'a, 'r> Painter<'a, 'r> {
             pieces.push((start, end, text_len as i64, position));
         }
         let mut source_order = pieces.clone();
+        if rtl {
+            source_order.reverse();
+        }
         source_order.sort_by_key(|piece| piece.0);
-        if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+        let edges = |piece: &(i64, i64, i64, usize)| {
+            let MergeItem::Glyph(index) = &items[piece.3] else {
+                return None;
+            };
+            let Op::GlyphRun(run) = &self.ops[self.glyph_candidates[*index].op] else {
+                return None;
+            };
+            let (first, last) = (run.glyphs.first()?, run.glyphs.last()?);
+            Some((run.origin.x + first.x, run.origin.x + last.x + last.advance))
+        };
+        // the drawn pieces of a note mark share its one position; the texts of a repeated table
+        // header do too, but do not touch
+        let one_position = |left: &(i64, i64, i64, usize), right: &(i64, i64, i64, usize)| {
+            (left.0, left.1) == (right.0, right.1)
+                && edges(left).zip(edges(right)).is_some_and(|(left, right)| {
+                    (right.0 - left.1).abs() < 0.5 || (left.0 - right.1).abs() < 0.5
+                })
+        };
+        if source_order
+            .windows(2)
+            .any(|pair| pair[1].0 != pair[0].1 && !one_position(&pair[0], &pair[1]))
+        {
             return None;
         }
         if source_order.iter().enumerate().any(|(index, piece)| {
@@ -637,9 +661,9 @@ impl<'a, 'r> Painter<'a, 'r> {
             .collect();
         if candidate_starts.windows(2).any(|pair| {
             if rtl {
-                pair[1] >= pair[0]
+                pair[1] > pair[0]
             } else {
-                pair[1] <= pair[0]
+                pair[1] < pair[0]
             }
         }) {
             return None;

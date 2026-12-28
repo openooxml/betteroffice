@@ -2403,18 +2403,19 @@ function paragraphContentLength(content: ParagraphContent): number {
   }
 }
 
-type Split<T> = [T | null, T | null];
+type Split<T> = [left: T | null, right: T | null, at: number];
 
-/** Splits `items` `at` story units in, or null when an item there cannot be split. */
+/** Splits `items` `at` story units in and tells where it cut, or null when an item there cannot be split. */
 function splitItems<T>(
   items: readonly T[],
   at: number,
   length: (item: T) => number,
   split: (item: T, at: number) => Split<T> | null
-): [T[], T[]] | null {
+): [T[], T[], number] | null {
   const left: T[] = [];
   const right: T[] = [];
   let offset = 0;
+  let cut = at;
   for (const item of items) {
     const width = length(item);
     if (offset >= at) right.push(item);
@@ -2424,17 +2425,25 @@ function splitItems<T>(
       if (!parts) return null;
       if (parts[0]) left.push(parts[0]);
       if (parts[1]) right.push(parts[1]);
+      cut = offset + parts[2];
     }
     offset += width;
   }
-  return [left, right];
+  return [left, right, cut];
+}
+
+/** `at`, or the place in front of the emoji that it would cut: it has two units, and half of one cannot be saved. */
+function besideEmoji(text: string, at: number): number {
+  return text.codePointAt(at - 1)! > 0xffff ? at - 1 : at;
 }
 
 function splitRunContent(content: RunContent, at: number): Split<RunContent> | null {
   if (content.type !== 'text' && content.type !== 'instrText') return null;
+  const place = besideEmoji(content.text, at);
   return [
-    { ...content, text: content.text.slice(0, at) },
-    { ...content, text: content.text.slice(at) },
+    place > 0 ? { ...content, text: content.text.slice(0, place) } : null,
+    { ...content, text: content.text.slice(place) },
+    place,
   ];
 }
 
@@ -2461,6 +2470,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     return parts && [
       parts[0].length > 0 ? { ...content, content: parts[0] } : null,
       parts[1].length > 0 ? { ...content, content: parts[1] } : null,
+      parts[2],
     ];
   }
   if (content.type === 'hyperlink') {
@@ -2468,7 +2478,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     const parts = splitItems(children, at, linkChildLength, (child, offset) =>
       child.type === 'run' ? (splitContent(child, offset) as Split<Run> | null) : null
     );
-    return parts && [linkPart(content, parts[0]), linkPart(content, parts[1])];
+    return parts && [linkPart(content, parts[0]), linkPart(content, parts[1]), parts[2]];
   }
   if (isTrackedWrapper(content)) {
     const parts = splitItems(
@@ -2480,6 +2490,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     return parts && [
       parts[0].length > 0 ? { ...content, content: parts[0] } : null,
       parts[1].length > 0 ? { ...content, content: parts[1] } : null,
+      parts[2],
     ];
   }
   return null;
@@ -2540,8 +2551,8 @@ function insertBoundaries(
       const parts = splitContent(item, offset - cursor);
       if (!parts) break;
       if (parts[0]) result.push(parts[0]);
-      cursor = offset;
-      emit(cursor);
+      cursor += parts[2];
+      emit(offset);
       item = parts[1];
     }
     const inside: CommentBoundary[] = [];
@@ -2799,7 +2810,7 @@ function preserveSourceRunFormatting(
   const current = items.map((item) => item.kind === 'text' ? item.text
     : item.embedKind === 'tab' ? '\t' : '\ufffc').join('');
   const matches = sourceTextMatches(original, current);
-  const mapped = (offset: number): number => {
+  const matched = (offset: number): number => {
     if (offset === 0) return 0;
     let sourceEnd = 0;
     let liveEnd = 0;
@@ -2811,6 +2822,7 @@ function preserveSourceRunFormatting(
     }
     return offset === sourceEnd ? liveEnd : current.length;
   };
+  const mapped = (offset: number): number => besideEmoji(current, matched(offset));
   let sourceOffset = 0;
   const mappedSources = sources.map((source, index) => {
     const start = mapped(sourceOffset);

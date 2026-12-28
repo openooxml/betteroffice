@@ -1167,8 +1167,10 @@ fn matching_numbers(
     let mut nums = Vec::new();
     for i in criteria::matching_indices(pairs, ctx)? {
         let (r, c) = (i / cols, i % cols);
-        if let CellValue::Number { value } = *value_area.get_ref(ctx, r, c)? {
-            nums.push(value);
+        match *value_area.get_ref(ctx, r, c)? {
+            CellValue::Number { value } => nums.push(value),
+            CellValue::Error { value } => return Err(value),
+            _ => {}
         }
     }
     Ok(nums)
