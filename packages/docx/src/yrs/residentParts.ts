@@ -44,10 +44,11 @@ export function partMetadata(document: Document): ResidentPartMetadata {
 }
 
 export function withPartMetadata(document: Document, metadata: ReturnType<typeof partMetadata>): Document {
-  const value = metadata;
-  return { ...document, package: { ...document.package, document: { ...document.package.document, ...value.body },
-    headers: value.headers ? new Map(value.headers) : undefined, footers: value.footers ? new Map(value.footers) : undefined,
-    footnotes: value.footnotes, endnotes: value.endnotes, relationships: value.relationships ? new Map(value.relationships) : undefined } };
+  // Page setup by a program lists only the last section. Parts the list does not name stay as in `document`.
+  const pkg = document.package, { body, headers, footers, footnotes, endnotes, relationships } = metadata;
+  return { ...document, package: { ...pkg, document: { ...pkg.document, ...body },
+    headers: headers ? new Map(headers) : pkg.headers, footers: footers ? new Map(footers) : pkg.footers,
+    footnotes: footnotes ?? pkg.footnotes, endnotes: endnotes ?? pkg.endnotes, relationships: relationships ? new Map(relationships) : pkg.relationships } };
 }
 
 export function validPartTarget(value: unknown): value is DocxPartTarget {
