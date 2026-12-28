@@ -624,6 +624,36 @@ describe('a line break and a comment reference inside a tracked change', () => {
   });
 });
 
+(readFieldsInChanges ? describe : describe.skip)('a tracked change inside a hyperlink', () => {
+  beforeEach(() => readFieldsInChanges!(true));
+  afterEach(() => readFieldsInChanges!(false));
+  const inside = (change: Change) => paragraph(`<w:hyperlink w:anchor="top">${t('one')}${tracked(change, textFor(change)('two'))}${t('three')}</w:hyperlink>`);
+  const linked = (xml: string) => [...xml.matchAll(/<w:hyperlink w:anchor="top"[^>]*>(.*?)<\/w:hyperlink>/g)].map(([, content]) => render(content!)).join('');
+
+  for (const change of [INS, DEL]) {
+    it(`keeps its words in w:${change.tag} after typing elsewhere in the paragraph`, async () => {
+      let bytes = docx(inside(change));
+      for (const typed of ['X', 'Y']) {
+        bytes = await typedAndSaved(bytes, typed, undefined);
+        const xml = part(bytes, 'word/document.xml');
+        expect(linked(xml)).toBe('onetwothree');
+        expect(trackedContent(xml, change).content).toBe('two');
+      }
+    });
+
+    for (const resolution of ['accept', 'reject'] as const) it(`${resolution} of w:${change.tag}`, async () => {
+      const xml = part(await resolvedAndSaved(docx(inside(change)), change, resolution), 'word/document.xml');
+      expect(linked(xml)).toBe((change === INS) === (resolution === 'accept') ? 'onetwothree' : 'onethree');
+      expect(count(xml, /<w:(?:ins|del|delText)\b/g)).toBe(0);
+    });
+  }
+
+  it('saves the source document part unchanged without an edit', async () => {
+    const bytes = docx(inside(INS));
+    expect(part(await save(await opened(bytes)), 'word/document.xml')).toBe(part(bytes, 'word/document.xml'));
+  });
+});
+
 describe('a hyperlink inside a tracked change', () => {
   const link = (change: Change) => `<w:hyperlink w:anchor="top">${textFor(change)('link')}</w:hyperlink>`;
   const around = (change: Change) => paragraph(tracked(change, `${textFor(change)('one')}${link(change)}${textFor(change)('two')}`));

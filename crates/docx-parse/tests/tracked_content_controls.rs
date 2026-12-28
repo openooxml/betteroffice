@@ -465,3 +465,38 @@ fn a_field_in_a_revision_is_left_out_unless_the_document_is_opened_alone() {
         assert!(!parse(&original).to_string().contains("PAGE"));
     }
 }
+
+#[test]
+fn a_change_inside_a_link_is_read_as_a_change_around_its_part_of_the_link() {
+    let link = |content: &str| format!(r#"<w:hyperlink w:anchor="top">{content}</w:hyperlink>"#);
+    for (tag, kind) in REVISIONS {
+        let inner = tracked(tag, &run("two", tag == "del"));
+        let original = package(&link(&format!(
+            "{}{inner}{}",
+            run("one", false),
+            run("three", false)
+        )));
+        let read = |enabled| docx_parse::xml::with_fields_in_changes(enabled, || parse(&original));
+        let model = read(true);
+        let parts = model[0]["content"].as_array().unwrap();
+        let types: Vec<_> = parts
+            .iter()
+            .map(|part| part["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["hyperlink", kind, "hyperlink"], "{tag}");
+        assert_eq!(parts[1]["content"][0]["type"], "hyperlink");
+        assert_eq!(parts[1]["content"][0]["anchor"], "top");
+        assert!(parts[1].to_string().contains("two"), "{tag}");
+        assert_eq!(read(false)[0]["content"].as_array().unwrap().len(), 1);
+    }
+    let char = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let across = link(&format!(
+        "{}{}",
+        char("begin"),
+        tracked("ins", &format!("{}{}", char("separate"), char("end")))
+    ));
+    docx_parse::xml::with_fields_in_changes(true, || {
+        let model = parse(&package(&across));
+        assert_eq!(model[0]["content"].as_array().unwrap().len(), 1);
+    });
+}

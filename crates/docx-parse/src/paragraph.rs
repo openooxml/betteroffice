@@ -670,6 +670,28 @@ fn parse_paragraph_contents(
                 );
             }
             "hyperlink" => {
+                let whole = in_control || !fields.is_empty() || is_revision(element);
+                if budget.reads_fields_in_changes()
+                    && !whole
+                    && let Some(parts) = link_inside_its_changes(child)
+                {
+                    output.extend(parse_paragraph_contents(
+                        &parts,
+                        relationships,
+                        theme,
+                        styles,
+                        doc_defaults,
+                        part,
+                        budget,
+                        drawing.as_deref_mut(),
+                        depth + 1,
+                        false,
+                        false,
+                        context,
+                        &scopes,
+                    )?);
+                    continue;
+                }
                 let hyperlink = parse_hyperlink_composed(
                     child,
                     relationships,
@@ -1198,6 +1220,55 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+/// `link` cut at the tracked changes directly in it, each change now around its part of the link:
+/// an edit session holds a change around a link, never one inside it. `None` for a link without a
+/// change, and where a field begins in one part and ends in another.
+fn link_inside_its_changes(link: &XmlElement) -> Option<XmlElement> {
+    if !link.child_elements().any(is_revision) {
+        return None;
+    }
+    let is_change = |node: &XmlNode| matches!(node, XmlNode::Element(child) if is_revision(child));
+    let mut shell = link.clone();
+    shell.children.clear();
+    let mut parts = Vec::new();
+    for nodes in link
+        .children
+        .chunk_by(|left, right| !is_change(left) && !is_change(right))
+    {
+        let mut part = shell.clone();
+        if let [XmlNode::Element(change)] = nodes
+            && is_revision(change)
+        {
+            part.children.clone_from(&change.children);
+            let mut around = change.clone();
+            around.children = vec![XmlNode::Element(part)];
+            part = around;
+        } else {
+            part.children = nodes.to_vec();
+        }
+        let mut open = 0;
+        if !closes_its_fields(&part, &mut open) || open > 0 {
+            return None;
+        }
+        parts.push(XmlNode::Element(part));
+    }
+    shell.children = parts;
+    Some(shell)
+}
+
+/// Whether no field ends in `element` that began before it, given how many are `open`.
+fn closes_its_fields(element: &XmlElement, open: &mut usize) -> bool {
+    match element.attribute(Some("w"), "fldCharType") {
+        Some("begin") => *open += 1,
+        Some("end") if *open == 0 => return false,
+        Some("end") => *open -= 1,
+        _ => {}
+    }
+    element
+        .child_elements()
+        .all(|child| closes_its_fields(child, open))
 }
 
 fn holds_field(element: &XmlElement) -> bool {
