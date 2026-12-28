@@ -783,6 +783,36 @@ fn a_batch_groups_and_ungroups_or_changes_nothing() {
     assert_eq!(session.snapshot().unwrap(), before);
 }
 
+#[test]
+fn a_shared_session_refuses_to_group_and_to_ungroup() {
+    let session = open(&deck_with(
+        &(existing_group(PLAIN, "", ALPHA) + BETA + GAMMA),
+        "",
+    ));
+    session.set_collaborative().unwrap();
+    let slide = slide_id(&session, 0);
+    let before = session.snapshot().unwrap();
+    let all = shapes(&session);
+    let old = all[0].id.clone();
+    let pair = ids(&all, &["Beta", "Gamma"]);
+    let refused = EditError::CollaborativeStructureOperation.to_string();
+    let grouped = session.group_shapes(&ctx(), &slide, &pair).unwrap_err();
+    assert_eq!(grouped.to_string(), refused);
+    let apart = session.ungroup_shapes(&ctx(), &slide, &old).unwrap_err();
+    assert_eq!(apart.to_string(), refused);
+    for step in [
+        json!({ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": pair }),
+        json!({ "op": "ungroupShapes", "target": { "slideId": slide, "shapeId": old } }),
+    ] {
+        let Err(refusal) = batch(&session, json!([step])) else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, refused);
+    }
+    assert_eq!(session.snapshot().unwrap(), before);
+}
+
 fn propose(session: &DeckSession, edits: Value) -> String {
     let edits = serde_json::from_value(edits).unwrap();
     session

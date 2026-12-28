@@ -370,6 +370,15 @@ pub(crate) fn plan_ungroup(
 }
 
 impl DeckSession {
+    /// Peers on the previous release would save shapes that changed level without what they do
+    /// not know of them, or could not save the deck.
+    fn refuse_when_shared(&self) -> EditResult<()> {
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        Ok(())
+    }
+
     /// Groups two or more shapes of a slide, on the layer of the topmost one.
     pub fn group_shapes(
         &self,
@@ -377,6 +386,7 @@ impl DeckSession {
         slide_id: &str,
         shape_ids: &[String],
     ) -> EditResult<ShapeReceipt> {
+        self.refuse_when_shared()?;
         let plan = {
             let txn = self.doc.transact();
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
@@ -438,6 +448,7 @@ impl DeckSession {
         slide_id: &str,
         shape_id: &str,
     ) -> EditResult<UngroupReceipt> {
+        self.refuse_when_shared()?;
         let placements = {
             let txn = self.doc.transact();
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
