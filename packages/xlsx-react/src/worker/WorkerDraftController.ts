@@ -56,6 +56,8 @@ interface DraftControllerOptions {
   fail(error: unknown): void;
   report(error: unknown): void;
   focus(): void;
+  /** Whether the keyboard went where the sheet must not take it back from. */
+  leaves?(to: EventTarget): boolean;
 }
 
 export class WorkerDraftController {
@@ -375,8 +377,9 @@ export class WorkerDraftController {
     if (!this.composing) this.publish(next.source === 'cell' ? { cell: next } : { formula: next.value });
   };
 
-  commit(source: InputDraft['source'], move?: Direction, queued = false): void {
-    if (!queued && this.options.defer?.(() => this.commit(source, move, true), true)) {
+  /** Hands the text on; `to` is the element that took the keyboard, if that was the reason. */
+  commit(source: InputDraft['source'], move?: Direction, queued = false, to: EventTarget | null = null): void {
+    if (!queued && this.options.defer?.(() => this.commit(source, move, true, to), true)) {
       if (source === 'formula' && move) this.options.focus();
       return;
     }
@@ -428,7 +431,7 @@ export class WorkerDraftController {
       const ticket = this.coordinator.submit(draft, { selection: this.options.selectionTarget(), after: draft.after });
       this.options.committed(ticket, draft);
     } else this.options.navigate();
-    if (move || source === 'cell') this.options.focus();
+    if (move || (source === 'cell' && !(to && this.options.leaves?.(to)))) this.options.focus();
   }
 
   cancel = (): void => {

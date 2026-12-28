@@ -15,7 +15,7 @@ afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
-  reads: { held?: Promise<void>; resolveSheet?: (sheetId: string) => number | undefined } = {}) {
+  reads: { held?: Promise<void>; resolveSheet?: (sheetId: string) => number | undefined; leaves?: (to: EventTarget) => boolean } = {}) {
   let resolve!: (value: string) => void;
   const prefill = mock(() => new Promise<string>((done) => { resolve = done; }));
   const edits: WorkerNativeDraft[] = [];
@@ -32,7 +32,7 @@ function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
     target: () => ({ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }),
     resolveSheet: reads.resolveSheet ?? (() => 0), editable: () => true, prefill, select,
     selectionTarget: () => undefined, dependency: () => null, navigate: () => {},
-    committed: () => {}, fail: (error) => { throw error; }, report: (error) => { throw error; }, focus,
+    committed: () => {}, fail: (error) => { throw error; }, report: (error) => { throw error; }, focus, leaves: reads.leaves,
   });
   controller.attach({
     get submittedThroughSeq() { return state.throughSeq; },
@@ -591,6 +591,23 @@ describe('loading cell input', () => {
   });
 });
 
+
+test('the sheet leaves the keyboard where a click put it, and takes it back from everywhere else', () => {
+  const field = document.createElement('input');
+  const { controller, edits, focus } = setup(undefined, { leaves: (to) => to === field });
+  controller.open('7');
+  controller.commit('cell', undefined, false, field);
+  expect(edits.map(({ value }) => value)).toEqual(['7']);
+  expect(controller.getSnapshot().cell).toBeNull();
+  expect(focus).not.toHaveBeenCalled();
+  for (const to of [null, document.createElement('button')]) {
+    controller.open('8');
+    controller.commit('cell', undefined, false, to);
+  }
+  controller.open('9');
+  controller.commit('cell', 'down');
+  expect(focus).toHaveBeenCalledTimes(3);
+});
 
 for (const again of [false, true]) {
   test(again ? 'a cell opened again at once keeps the keyboard' : 'the sheet takes the keyboard of a cell that was sent on', async () => {

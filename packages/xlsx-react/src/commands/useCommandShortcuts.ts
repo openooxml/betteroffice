@@ -23,6 +23,11 @@ export function isTextField(target: EventTarget | null): boolean {
   return field != null && field.getAttribute('contenteditable') !== 'false';
 }
 
+/** Whether the keyboard went out of the editor and its chrome: the sheet must not take it back from there. */
+export function leavesEditor(to: EventTarget | null, root: HTMLElement | null, controller: XlsxCommandController): boolean {
+  return to !== null && !(to instanceof Node && root?.contains(to)) && !controller.ownsChrome(to);
+}
+
 function reportIssue(issue: ShortcutIssue): void {
   if (issue.code === 'displaced-default') return;
   if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') return;

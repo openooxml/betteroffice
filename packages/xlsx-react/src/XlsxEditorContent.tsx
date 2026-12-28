@@ -91,7 +91,7 @@ import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
 import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
-import { useCommandShortcuts } from './commands/useCommandShortcuts';
+import { leavesEditor, useCommandShortcuts } from './commands/useCommandShortcuts';
 import { useSaveRequest } from './commands/useSaveRequest';
 import { useXlsxCommandBinding, type XlsxEditorBridge } from './commands/useXlsxCommands';
 import { isSheetProtectedError } from './commands/workerInputErrors';
@@ -1933,7 +1933,7 @@ export function XlsxEditorContent({
   // write lands in input order; a write that fails keeps the editor open.
   /** False when the write was refused and the editor stays open on its cell. */
   const commitEditor = useCallback(
-    (move?: Direction): boolean => {
+    (move?: Direction, to: EventTarget | null = null): boolean => {
       if (!handleRef.current || !editing || readOnly) return true;
       const { row, col, value } = editing;
       const live = coordinator.draft;
@@ -1942,11 +1942,12 @@ export function XlsxEditorContent({
           ? live
           : draftFor('cell', row, col, value);
       if (!coordinator.submit(draft)) return false;
-      suppressBlurRef.current = true;
+      const left = leavesEditor(to, rootRef.current, commandController);
+      suppressBlurRef.current = !left;
       setEditing(null);
       const base = selectionAt({ row, col });
       setSelection(move ? moveFocus(base, move, { limits: limits(), hidden: selectionHidden(frameRef.current?.grid), merges: merges() }) : base);
-      focusContainer();
+      if (!left) focusContainer();
       showRejected(activeSheetRef.current);
       return true;
     },
@@ -3368,12 +3369,12 @@ export function XlsxEditorContent({
                         e.preventDefault();
                       }
                     }}
-                    onBlur={() => {
+                    onBlur={(event) => {
                       if (suppressBlurRef.current) {
                         suppressBlurRef.current = false;
                         return;
                       }
-                      commitEditor();
+                      commitEditor(undefined, event.relatedTarget);
                     }}
                     style={{
                       position: 'absolute',

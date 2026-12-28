@@ -154,7 +154,7 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
       else if (event.key === 'Tab') { controller.commit('cell', event.shiftKey ? 'left' : 'right'); event.preventDefault(); }
       else if (event.key === 'Escape') { controller.cancel(); event.preventDefault(); }
     }}
-    onKeyUp={() => controller.keyUp()} onBlur={() => controller.commit('cell')} />;
+    onKeyUp={() => controller.keyUp()} onBlur={(event) => controller.commit('cell', undefined, false, event.relatedTarget)} />;
 });
 
 function cellAddress(cell: { row: number; col: number }): string {
