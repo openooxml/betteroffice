@@ -5084,7 +5084,7 @@ impl Workbook {
         let ensure = |model: &WorkbookModel, op: &Op| {
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
-            ensure_arrays_stay_whole(model, op, cut, &refused)?;
+            ensure_arrays_stay_whole(model, op, cut, refused)?;
             match validate_insert_capacity(model, op) {
                 Err(error) if refused() => Err(error),
                 _ => Ok(()),
