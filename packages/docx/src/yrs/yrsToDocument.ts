@@ -10,7 +10,7 @@ import { serializeRun } from '../docx/serializer';
 import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
-import { markRevisionInfo } from '../docx/sessionRevisionIds';
+import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -136,6 +136,8 @@ interface EmbedItem {
   payload: Attrs;
   attributes: Attrs;
   projectedFieldLengths?: ProjectedFieldLengths;
+  /** The field `payload.fieldData` was written from, whose session changes have no number yet. */
+  restoredField?: ComplexField;
 }
 
 type InlineItem = TextItem | EmbedItem;
@@ -848,6 +850,7 @@ function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleFi
     try {
       const stored = JSON.parse(fieldData) as SimpleField | ComplexField;
       if (fieldData.includes('"media:')) resolveMediaSrcs(stored);
+      markCopiedRevisionInfos(item.restoredField, stored);
       const children = stored.type === 'simpleField' ? stored.content : stored.fieldResult;
       if (
         (stored.type === 'simpleField' || stored.type === 'complexField') &&
@@ -1313,16 +1316,52 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
   );
 }
 
-function fieldInlineContent(content: ParagraphContent[]): FieldInlineContent[] {
-  return content.filter(
+/**
+ * What a field's code or its `result` may hold of `content`. A result holds tracked changes too,
+ * which the public type does not name; a comment's reference stands beside them.
+ */
+function fieldInlineContent(content: ParagraphContent[], result: boolean): FieldInlineContent[] {
+  const parts = result ? content.flatMap(withReferencesBeside) : content;
+  return parts.filter(
     (child): child is FieldInlineContent =>
       child.type === 'run' ||
       child.type === 'hyperlink' ||
       child.type === 'simpleField' ||
       child.type === 'complexField' ||
       child.type === 'inlineSdt' ||
-      child.type === 'mathEquation'
+      child.type === 'mathEquation' ||
+      (result && isTrackedWrapper(child))
   );
+}
+
+/** Whether `entry` is the run of a comment reference, or a link that holds nothing else. */
+function isCommentReference(entry: ParagraphContent | HyperlinkContent): boolean {
+  if (entry.type === 'run') return entry.content.some(item => item.type === 'commentReference');
+  const children = entry.type === 'hyperlink' ? entry.structuredChildren ?? entry.children : [];
+  return children.length === 1 && isCommentReference(children[0]!);
+}
+
+/** `content` in groups, each comment reference alone in its own. */
+function aroundReferences<T extends ParagraphContent | HyperlinkContent>(content: readonly T[]): T[][] {
+  const groups: T[][] = [];
+  for (const [index, entry] of content.entries()) {
+    if (index > 0 && !isCommentReference(entry) && !isCommentReference(content[index - 1]!)) groups.at(-1)!.push(entry);
+    else groups.push([entry]);
+  }
+  return groups;
+}
+
+/** A tracked change split around the comment references it holds, those in its links too; anything else as it is. */
+function withReferencesBeside(child: ParagraphContent): ParagraphContent[] {
+  if (!isTrackedWrapper(child)) return [child];
+  const content = (child.content as ParagraphContent[]).flatMap((entry): ParagraphContent[] => {
+    const parts = entry.type === 'hyperlink' ? aroundReferences(entry.structuredChildren ?? entry.children) : [];
+    return parts.length > 1 ? parts.map(part => linkPart(entry as Hyperlink, part)!) : [entry];
+  });
+  const groups = aroundReferences(content);
+  if (groups.length < 2 && !content.some(isCommentReference)) return [child];
+  return groups.map(group =>
+    isCommentReference(group[0]!) ? group[0]! : { ...child, content: group } as ParagraphContent);
 }
 
 function contentControlValue(value: unknown): ContentControlValue | null {
@@ -1579,7 +1618,8 @@ function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: r
 function restoreProjectedFieldResults(
   items: InlineItem[],
   recovery: ChartRecovery,
-  format: RunFormatter
+  format: RunFormatter,
+  revisionIds?: RevisionIds
 ): InlineItem[] {
   const owners: { id: number; owner: EmbedItem; position: number }[] = [];
   for (const [position, item] of items.entries()) {
@@ -1646,12 +1686,9 @@ function restoreProjectedFieldResults(
         continue;
       }
       edited = true;
-      const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
-      if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
-        const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
-        rebuilt[0] = marked ? restorePageReference(link, original) : link;
-      }
-      replacements.set(index, rebuilt);
+      const rebuilt = fieldInlineContent(
+        withPageReferenceRuns(buildParagraphContent(current, recovery, format, revisionIds)), index >= 0);
+      replacements.set(index, original?.type === 'hyperlink' ? restoredLinkParts(rebuilt, original, marked) : rebuilt);
     }
     if (replacements.size === 0) continue;
     delete stored.sourceRunXml;
@@ -1669,6 +1706,7 @@ function restoreProjectedFieldResults(
       : child.type === 'simpleField' && (!edited || child.fieldType === 'PAGEREF')
         ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
+    owner.restoredField = stored;
   }
   return remaining;
 }
@@ -1720,7 +1758,7 @@ function buildParagraphContent(
   revisionIds?: RevisionIds,
   inControl = false
 ): ParagraphContent[] {
-  items = restoreProjectedFieldResults(items, recovery, format);
+  items = restoreProjectedFieldResults(items, recovery, format, revisionIds);
   const content: ParagraphContent[] = [];
   let currentRun: Run | null = null;
   let currentFormattingKey: string | null = null;
@@ -3667,18 +3705,24 @@ function collectChartDrawings(blocks: readonly BlockContent[], into: Map<string,
   }
 }
 
-function paragraphChartRuns(content: readonly ParagraphContent[]): Run[] {
+/** The runs of `content`; with `copies`, also those a link or a field keeps a second time. */
+function paragraphChartRuns(content: readonly ParagraphContent[], copies = false): Run[] {
   const runs: Run[] = [];
   const visitInline = (child: ParagraphContent | HyperlinkContent): void => {
     if (child.type === 'run') runs.push(child);
     else if (child.type === 'hyperlink') {
       for (const inline of child.structuredChildren ?? child.children) visitInline(inline);
+      if (copies && child.structuredChildren) for (const inline of child.children) visitInline(inline);
     } else if (child.type === 'inlineSdt') {
       for (const inline of child.content) visitInline(inline);
     } else if (child.type === 'simpleField') {
       for (const run of child.content) if (run.type === 'run') runs.push(run);
     } else if (child.type === 'complexField') {
       for (const run of [...child.fieldCode, ...child.fieldResult]) runs.push(run);
+      if (!copies) return;
+      for (const part of [child.structuredCode, child.structuredResult, child.fieldTree?.code, child.fieldTree?.result]) {
+        for (const inline of part?.inline ?? []) visitInline(inline);
+      }
     } else if (
       child.type === 'insertion' || child.type === 'deletion' ||
       child.type === 'moveFrom' || child.type === 'moveTo'
@@ -4151,7 +4195,44 @@ function pageReferenceTabs(children: readonly HyperlinkContent[]): number[] | un
   return tabs;
 }
 
-function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
+/** The text of `content` without suggested insertions; anything but text and tabs reads as U+FFFC. */
+function textAsOpened(content: readonly ParagraphContent[]): string {
+  return content.map(child => {
+    if (child.type === 'hyperlink') return textAsOpened(child.structuredChildren ?? child.children);
+    if (child.type === 'deletion' || child.type === 'moveFrom') return textAsOpened(child.content as ParagraphContent[]);
+    if (child.type === 'insertion' || child.type === 'moveTo') return '';
+    if (child.type !== 'run') return '\uFFFC';
+    return child.content.map(item => item.type === 'tab' ? '\t' : item.type === 'text' ? item.text : '\uFFFC').join('');
+  }).join('');
+}
+
+/**
+ * `parts` of the projected link read as `source`, which tracked changes may have split, with what
+ * only `source` holds. Its page reference goes back while the last link still has the whole number.
+ */
+function restoredLinkParts(parts: FieldInlineContent[], source: Hyperlink, spanning: boolean): FieldInlineContent[] {
+  const target = ({ href, anchor }: Hyperlink) => href || `#${anchor}`;
+  const whole = parts.length === 1 && parts[0]!.type === 'hyperlink';
+  const isPart = (part: ParagraphContent): part is Hyperlink =>
+    part.type === 'hyperlink' && (whole || target(part) === target(source));
+  const restored = (part: ParagraphContent): ParagraphContent => {
+    if (isTrackedWrapper(part)) {
+      return { ...part, content: (part.content as ParagraphContent[]).map(restored) } as ParagraphContent;
+    }
+    return isPart(part) ? { ...source, ...part, structuredChildren: part.structuredChildren } : part;
+  };
+  const links = parts.map(restored) as FieldInlineContent[];
+  const at = links.map(isPart).lastIndexOf(true);
+  const linked = links.every(part => isPart(part) || isTrackedWrapper(part) || !textAsOpened([part]).includes('\t'));
+  const paged = paragraphChartRuns(links).some(run => run.content.some(item => item.type === 'fieldChar'));
+  if (spanning && linked && at >= 0 && !paged && textAsOpened(links.slice(at + 1)) === '') {
+    links[at] = restorePageReference(links[at] as Hyperlink, source, textAsOpened(links.slice(0, at)));
+  }
+  return links;
+}
+
+/** `link` with the page reference of `source` around its number; `earlier` is the text of the parts before it. */
+function restorePageReference(link: Hyperlink, source: Hyperlink, earlier = ''): Hyperlink {
   if (link.children.some(child => child.type === 'run' && child.content.some(item => item.type === 'fieldChar'))) return link;
   const live = (link.structuredChildren ?? link.children).map((child): HyperlinkContent => {
     if (child.type !== 'run' || !child.content.some(item => item.type === 'text' && item.text.includes('\t'))) return child;
@@ -4181,10 +4262,12 @@ function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
   const label = children.slice(0, start);
   const labelTabs = pageReferenceTabs(label);
   const tabs = pageReferenceTabs(live);
-  const separator = tabs?.at(-1);
+  const separator = tabs?.at(-1) ?? (tabs && earlier.endsWith('\t') ? 0 : undefined);
   const length = live.reduce((sum, child) => sum + linkChildLength(child), 0);
+  const numbered = textAsOpened(children.slice(start)).replaceAll('\uFFFC', '') !== '';
   if (
-    separator === undefined || tabs?.length !== labelTabs?.length ||
+    separator === undefined || (numbered && separator >= length) ||
+    (tabs?.length ?? 0) + earlier.split('\t').length - 1 !== labelTabs?.length ||
     labelTabs?.at(-1) !== label.reduce((sum, child) => sum + linkChildLength(child), 0) ||
     types.join(',') !== 'begin,separate,end' || !/^\s*PAGEREF\b/i.test(instruction) ||
     children[start] !== markers[0] || children.at(-1) !== markers.at(-1) ||
@@ -4894,7 +4977,7 @@ class SaveContext {
 
   private restoreCommentReferences(paragraph: Paragraph): void {
     const held = new Set<number>();
-    for (const run of paragraphChartRuns(paragraph.content)) {
+    for (const run of paragraphChartRuns(paragraph.content, true)) {
       for (const entry of run.content) {
         if (entry.type !== 'commentReference' || entry.id === undefined) continue;
         held.add(entry.id);

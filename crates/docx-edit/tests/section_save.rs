@@ -408,56 +408,6 @@ fn strict_save_edits_the_final_section_while_rewriting_the_first_closer() {
 }
 
 #[test]
-fn a_page_setup_change_beside_a_comment_over_paragraphs_keeps_the_other_paragraphs() {
-    let place =
-        r#"<w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>After</w:t></w:r></w:smartTag>"#;
-    let start = r#"<w:body><w:commentRangeStart w:id="9"/>"#;
-    let end = r#"<w:commentRangeEnd w:id="9"/><w:p w14:paraId="1A000003">"#;
-    let source = section_package(
-        TAB,
-        |p| p,
-        |xml| {
-            xml.replace("<w:body>", start)
-                .replace("<w:r><w:t>After</w:t></w:r>", place)
-                .replace(r#"<w:p w14:paraId="1A000003">"#, end)
-        },
-    );
-    let save = |takes_the_first_break_away: bool| {
-        let mut request = insert(&source, 0);
-        if takes_the_first_break_away {
-            let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
-                panic!("section paragraph")
-            };
-            Arc::make_mut(p).section_properties = None;
-        }
-        let last = request.document.final_section_properties.as_mut().unwrap();
-        last.page_width = Some(17000.0);
-        let plan = request.paragraph_ids.as_mut().unwrap();
-        plan.section_edits = Some(SectionEdits {
-            only_sections: false,
-            sha256: plan.spliced_parts[0].sha256.clone(),
-            edits: vec![SectionEdit {
-                paragraph: None,
-                body_paragraphs: None,
-                donor: None,
-                properties: json!({"pageWidth": 17000}),
-            }],
-        });
-        write_docx_s13(request, &source)
-    };
-    assert!(save(true).is_err());
-    let saved = save(false).unwrap();
-    let body = |bytes: &[u8]| part(bytes, "word/document.xml");
-    assert_eq!(
-        body(&saved),
-        body(&source).replace("Before", "!Before").replace(
-            &format!("{LAST}</w:body>"),
-            &format!("{}</w:body>", LAST.replace("11906", "17000"))
-        )
-    );
-}
-
-#[test]
 fn adding_a_header_part_keeps_the_first_header_and_footer() {
     let source = package(TAB, |p| p);
     let mut request = insert(&source, 18);

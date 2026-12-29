@@ -155,6 +155,15 @@ fn assert_block(formula: &str, rows: usize, cols: usize, expected: &[f64], relat
     }
 }
 
+/// a prefix makes a unit of "Pica", but not of "Picapt".
+#[test]
+fn convert_takes_no_prefix_before_picapt() {
+    for unit in ["kPicapt", "mPicapt"] {
+        assert_error(&format!(r#"CONVERT(1,"{unit}","in")"#), ErrorValue::NA);
+    }
+    assert_close(r#"CONVERT(1,"kPica","Picapt")"#, 1000.0);
+}
+
 #[test]
 fn inverse_hyperbolic_functions_match_documentation_and_oracles() {
     assert_exact("ACOSH(1)", 0.0);

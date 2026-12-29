@@ -2,6 +2,7 @@
 
 import type { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import type { YrsSession, YrsTableLoc } from './index';
+import type { ResidentPartMetadata } from './residentParts';
 import type { Document } from '../types/document';
 
 export interface YrsSessionInternals {
@@ -11,6 +12,8 @@ export interface YrsSessionInternals {
   materializedSource(): Readonly<Document> | null;
   /** The `data:` sources this session seeded, as `media:{n}` tokens; empty when none. */
   mediaSources(): string;
+  /** The headers, footers and notes the shared document lists; `null` before anybody added or removed one. */
+  partMetadata(): ResidentPartMetadata | null;
   /** The opened source's note separators, keyed as `noteSeparatorKeys` does. */
   sourceNoteSeparators(): ReturnType<typeof noteSeparatorKeys> | null;
   /** Compares two DOCX packages into the empty session; bridge JSON. */
@@ -34,6 +37,11 @@ export function sessionSourcePackage(
 
 export function sessionMaterializedSource(session: YrsSession): Readonly<Document> | null {
   return registry.get(session)?.materializedSource() ?? session.materializeDocx?.() ?? null;
+}
+
+/** @internal */
+export function sessionPartMetadata(session: YrsSession): ResidentPartMetadata | null {
+  return registry.get(session)?.partMetadata() ?? null;
 }
 
 /** The opened source's note separator keys when available. @internal */
@@ -85,6 +93,9 @@ export function routedHeaderFooterRIds(
     owner === canonical ? [alias] : []
   )];
 }
+
+/** Sessions the document worker saves itself. @internal */
+export const workerSavedSessions = new WeakSet<YrsSession>();
 
 /** The `data:` image sources the session seeded, as its media tokens. @internal */
 export function sessionMediaSources(session: YrsSession): string {

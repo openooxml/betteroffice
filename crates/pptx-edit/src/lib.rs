@@ -14,6 +14,7 @@ use yrs::{
 };
 
 mod batch;
+mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
@@ -136,6 +137,7 @@ pub struct DeckSession {
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
     story_owners: story_owners::StoryOwners,
+    broken_shapes: broken_shapes::BrokenShapes,
 }
 
 fn watch_epoch(doc: &Doc) -> EditResult<(Arc<AtomicU64>, UpdateSubscription)> {
@@ -261,6 +263,7 @@ impl DeckSession {
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
             story_owners: Default::default(),
+            broken_shapes: Default::default(),
         })
     }
 
@@ -469,8 +472,13 @@ impl DeckSession {
         F: Fn(UpdateEvent) + 'static,
     {
         let remote_deletions = self.remote_deletions.clone();
+        let broken_shapes = self.broken_shapes.clone();
+        let held = RefCell::default();
         self.doc
             .observe_update_v1(move |txn, event| {
+                let Some(update) = broken_shapes.publish(&event.update, &held) else {
+                    return;
+                };
                 let remote = txn
                     .origin()
                     .is_some_and(|origin| origin.as_ref() == REMOTE_ORIGIN.as_bytes());
@@ -479,10 +487,7 @@ impl DeckSession {
                 } else {
                     UpdateOrigin::Local
                 };
-                let update = UpdateEvent {
-                    update: event.update.clone(),
-                    origin,
-                };
+                let update = UpdateEvent { update, origin };
                 let _ = catch_unwind(AssertUnwindSafe(|| callback(update)));
                 if !remote {
                     return;
@@ -499,13 +504,24 @@ impl DeckSession {
     }
 
     pub fn undo(&self) -> bool {
-        self.typing_link.take();
-        self.undo.borrow_mut().undo()
+        self.step_history(false)
     }
 
     pub fn redo(&self) -> bool {
+        self.step_history(true)
+    }
+
+    /// One undo or redo; `false` when it left the deck as it was.
+    fn step_history(&self, redo: bool) -> bool {
         self.typing_link.take();
-        self.undo.borrow_mut().redo()
+        let watch = self.broken_shapes.watch(&self.doc);
+        let applied = self.undo.borrow_mut().step(redo);
+        drop(watch);
+        let taken_back = self.broken_shapes.repair(&self.doc);
+        if taken_back {
+            self.undo.borrow_mut().forget_step(&self.doc, redo);
+        }
+        applied && !taken_back
     }
 
     /// Clears local undo and redo history.
