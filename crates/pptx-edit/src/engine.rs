@@ -209,6 +209,8 @@ struct InsertTextArgs {
     replace_end: Option<u32>,
     #[serde(default)]
     color_chosen: bool,
+    #[serde(default)]
+    font_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -1464,7 +1466,10 @@ impl Document {
                     args.index..end,
                     &args.text,
                     &args.style,
-                    args.color_chosen,
+                    crate::story::Chosen {
+                        color: args.color_chosen,
+                        font: args.font_chosen,
+                    },
                 )
                 .map_err(message_error);
         }

@@ -54,6 +54,26 @@ impl DeckSession {
         shape_id: &str,
         story_id: &str,
     ) -> EditResult<StorySnapshot> {
+        let StoryDefaults {
+            mut story,
+            runs,
+            theme,
+        } = self.story_defaults(slide_id, shape_id, story_id)?;
+        for (paragraph, default_run) in story.paragraphs.iter_mut().zip(&runs) {
+            for run in &mut paragraph.runs {
+                run.style = inherited_text_style(&run.style, default_run.as_ref(), &theme);
+            }
+        }
+        Ok(story)
+    }
+
+    /// A story with inherited alignments and a run in every paragraph, and what those runs inherit.
+    pub(crate) fn story_defaults(
+        &self,
+        slide_id: &str,
+        shape_id: &str,
+        story_id: &str,
+    ) -> EditResult<StoryDefaults> {
         let txn = self.doc.transact();
         let slide = slide_ref(&txn, slide_id)?;
         let source_path = map_string(&slide, &txn, "sourcePartPath");
@@ -101,6 +121,7 @@ impl DeckSession {
         }
         let mut story = self.story(story_id)?;
         let story_id = story.id.clone();
+        let mut runs = Vec::with_capacity(story.paragraphs.len());
         for (index, paragraph) in story.paragraphs.iter_mut().enumerate() {
             let mut properties = cascade.properties(index, paragraph.level, None);
             let strike = paragraph_strike(&cascade, &story_id, paragraph);
@@ -129,13 +150,17 @@ impl DeckSession {
                     style: TextStyle::default(),
                 });
             }
-            for run in &mut paragraph.runs {
-                run.style =
-                    inherited_text_style(&run.style, properties.default_run.as_ref(), &theme);
-            }
+            runs.push(properties.default_run);
         }
-        Ok(story)
+        Ok(StoryDefaults { story, runs, theme })
     }
+}
+
+pub(crate) struct StoryDefaults {
+    pub story: StorySnapshot,
+    /// Inherited run properties by paragraph.
+    pub runs: Vec<Option<RunProperties>>,
+    pub theme: Theme,
 }
 
 pub(crate) fn inherited_strikes(
