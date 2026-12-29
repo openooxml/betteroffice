@@ -1569,10 +1569,10 @@ pub struct InPlaceBatch<'a> {
     restore_cells: bool,
     /// the defined-name edits just applied started from a table their inverse restores
     in_name_run: bool,
-    /// the rows or columns an undo or redo put in, until a later op may move them
+    /// the last insertion of rows or columns, until a later op may move them
     inserted: Option<Op>,
-    /// the positions in `per_op` of what it wrote into them
-    into_inserted: Vec<usize>,
+    /// the positions in `per_op` of what was written into them since, each with its insertion
+    into_inserted: Vec<(usize, Op)>,
 }
 
 /// A name table's entries by scope and ASCII-folded name: the first, and whether another
@@ -1717,23 +1717,20 @@ impl<'a> InPlaceBatch<'a> {
         };
         visit(&inverse.0);
         self.in_name_run = matches!(op, Op::SetDefinedName { .. } | Op::DeleteDefinedName { .. });
-        self.follow_insertion(op);
+        self.follow_insertion(op, &inverse.0);
         if let Some(per_op) = &mut self.per_op {
             per_op.push(inverse.0);
         }
         Ok(())
     }
 
-    /// Notes an op that writes into rows or columns the same undo or redo put in.
-    fn follow_insertion(&mut self, op: &Op) {
-        if !self.restore_cells {
+    /// Notes an op that writes into rows or columns this batch put in.
+    fn follow_insertion(&mut self, op: &Op, inverse: &[Op]) {
+        let Some(position) = self.per_op.as_ref().map(Vec::len) else {
             return;
-        }
-        let (sheet, cell) = match op {
-            Op::InsertRows { .. } | Op::InsertCols { .. } => {
-                self.inserted = Some(op.clone());
-                return;
-            }
+        };
+        match op {
+            Op::InsertRows { .. } | Op::InsertCols { .. } => self.inserted = Some(op.clone()),
             Op::DeleteRows { .. }
             | Op::DeleteCols { .. }
             | Op::MoveRows { .. }
@@ -1741,39 +1738,31 @@ impl<'a> InPlaceBatch<'a> {
             | Op::AddSheet { .. }
             | Op::RemoveSheet { .. }
             | Op::MoveSheet { .. }
-            | Op::RestoreSheet { .. } => {
-                self.inserted = None;
-                return;
+            | Op::RestoreSheet { .. } => self.inserted = None,
+            _ => {
+                if let Some(insertion) = &self.inserted
+                    && inverse.iter().any(|back| writes_into(back, insertion))
+                {
+                    self.into_inserted.push((position, insertion.clone()));
+                }
             }
-            Op::SetCell { sheet, at, .. } => (*sheet, *at),
-            Op::RestoreArrayFormula { sheet, anchor, .. } => (*sheet, *anchor),
-            _ => return,
-        };
-        let (into, track, at, count) = match self.inserted {
-            Some(Op::InsertRows { sheet, at, count }) => (sheet, cell.row, at, count),
-            Some(Op::InsertCols { sheet, at, count }) => (sheet, cell.col, at, count),
-            _ => return,
-        };
-        if into == sheet && track >= at && track - at < count {
-            let position = self.per_op.as_ref().map_or(0, Vec::len);
-            self.into_inserted.push(position);
         }
     }
 
     /// The way back deletes the rows or columns that were put in, and with them what was written
     /// there. Taking that out one by one first would hand a result calculated since to the next
-    /// redo as a plain value. Only for a workbook that used to refuse these edits.
+    /// step as a plain value. Only for a workbook that used to refuse these edits.
     fn forget_writes_into_inserted(&mut self) {
         let arrays = |sheet: &Sheet| sheet.array_formulas().next().is_some();
         if self.into_inserted.is_empty()
             || !self.wb.sheets.iter().any(arrays)
-            || !refused_row_edits(self.wb)
+            || !refused_row_edits(self.wb, &[])
         {
             return;
         }
-        for position in std::mem::take(&mut self.into_inserted) {
+        for (position, insertion) in std::mem::take(&mut self.into_inserted) {
             if let Some(inverse) = self.per_op.as_mut().and_then(|ops| ops.get_mut(position)) {
-                inverse.clear();
+                inverse.retain(|back| !writes_into(back, &insertion));
             }
         }
     }
@@ -1788,6 +1777,22 @@ impl<'a> InPlaceBatch<'a> {
         }
         inverse
     }
+}
+
+/// Whether `op` writes a cell, or how far its array formula reaches, in rows or columns that
+/// `insertion` put in.
+fn writes_into(op: &Op, insertion: &Op) -> bool {
+    let (sheet, cell) = match op {
+        Op::SetCell { sheet, at, .. } => (*sheet, *at),
+        Op::RestoreArrayFormula { sheet, anchor, .. } => (*sheet, *anchor),
+        _ => return false,
+    };
+    let (into, track, at, count) = match *insertion {
+        Op::InsertRows { sheet, at, count } => (sheet, cell.row, at, count),
+        Op::InsertCols { sheet, at, count } => (sheet, cell.col, at, count),
+        _ => return false,
+    };
+    into == sheet && track >= at && track - at < count
 }
 
 fn ranges_intersect(left: CellRange, right: CellRange) -> bool {
@@ -2341,7 +2346,7 @@ fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
             results.cut.extend(cells.filter(|at| gone(*at)));
         }
     }
-    if results.whole.is_empty() && results.cut.is_empty() || !refused_row_edits(wb) {
+    if results.whole.is_empty() && results.cut.is_empty() || !refused_row_edits(wb, &[]) {
         return DeletedResults::default();
     }
     results

@@ -3313,7 +3313,9 @@ impl Workbook {
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op))?;
+            let refused = |model: &WorkbookModel| xlsx_ops::refused_row_edits(model, &[]);
+            let refused = || refused(&self.model) || refused(staged);
+            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op), refused)?;
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -5077,13 +5079,14 @@ impl Workbook {
         let Some(last) = ops.iter().rposition(|op| shifts_cells(op) || moves(op)) else {
             return Ok(());
         };
+        let refused = std::cell::OnceCell::new();
+        let refused = || *refused.get_or_init(|| xlsx_ops::refused_row_edits(&self.model, ops));
         let ensure = |model: &WorkbookModel, op: &Op| {
             self.ensure_table_formulas_stay(model, op)?;
-            ensure_arrays_stay_whole(model, op, |sheet, filled| {
-                cuts(filled, op) && !closes_up(sheet, filled, op)
-            })?;
+            let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
+            ensure_arrays_stay_whole(model, op, cut, &refused)?;
             match validate_insert_capacity(model, op) {
-                Err(error) if xlsx_ops::refused_row_edits(model) => Err(error),
+                Err(error) if refused() => Err(error),
                 _ => Ok(()),
             }
         };
@@ -5093,7 +5096,7 @@ impl Workbook {
         let slot = self.source_package.as_ref();
         if !slot.is_some_and(PackageSlot::tables_may_name_cells)
             && !holds_arrays(&self.model, ops)
-            && !xlsx_ops::refused_row_edits(&self.model)
+            && !(pushes_off_the_sheet(&self.model, ops) && refused())
         {
             return Ok(());
         }
@@ -8026,13 +8029,24 @@ fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
     sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
 }
 
+/// Whether one of the insertions in `ops`, or several together, may push something off its sheet.
+fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
+    let inserts = |op: &&Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
+    let mut insertions = ops.iter().filter(inserts);
+    match (insertions.next(), insertions.next()) {
+        (Some(only), None) => validate_insert_capacity(model, only).is_err(),
+        (one, _) => one.is_some(),
+    }
+}
+
 /// Refuses a row or column edit that `harms` the cells an array formula fills, since the next result
-/// would overwrite what the edit put there. Only in a workbook that used to refuse every row and
-/// column edit: others have taken these all along.
+/// would overwrite what the edit put there. Only where every row and column edit used to be
+/// `refused`: other workbooks have taken these all along.
 fn ensure_arrays_stay_whole(
     model: &WorkbookModel,
     op: &Op,
     harms: impl Fn(&Sheet, CellRange) -> bool,
+    refused: impl Fn() -> bool,
 ) -> Result<()> {
     let (Op::InsertRows { sheet, .. }
     | Op::DeleteRows { sheet, .. }
@@ -8050,7 +8064,7 @@ fn ensure_arrays_stay_whole(
     let Some((cell, _)) = arrays.find(|(_, filled)| harms(edited, *filled)) else {
         return Ok(());
     };
-    if xlsx_ops::refused_row_edits(model) {
+    if refused() {
         return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
     }
     Ok(())

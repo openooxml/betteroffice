@@ -54,18 +54,31 @@ fn structural_target(op: &Op) -> Option<SheetId> {
     }
 }
 
-/// Whether a cell of `wb` has an empty formula, as Excel writes them into the cells an array formula
-/// fills, or one that names a table. Such a workbook used to refuse every row and column edit.
+/// Whether a cell of `wb`, or one that `ops` write, has an empty formula, as Excel writes them into
+/// the cells an array formula fills, or one that names a table. Such a workbook used to refuse every
+/// row and column edit. An undo is asked with its ops: the edit may have taken the last such cell.
 #[doc(hidden)]
-pub fn refused_row_edits(wb: &Workbook) -> bool {
-    let names_a_table = |formula: &str| {
-        formula.contains('[')
-            && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
-    };
+pub fn refused_row_edits(wb: &Workbook, ops: &[Op]) -> bool {
+    let written = ops.iter().filter_map(|op| match op {
+        Op::SetCell { cell, .. } => cell.formula.as_deref(),
+        _ => None,
+    });
     let cells = wb.sheets.iter().flat_map(Sheet::iter_cells);
-    cells
-        .filter_map(|(_, cell)| cell.formula.as_deref())
+    written
+        .chain(cells.filter_map(|(_, cell)| cell.formula.as_deref()))
         .any(|formula| formula.trim().is_empty() || names_a_table(formula))
+}
+
+/// Parses only a formula in which the lexer finds a table, not every one with a bracket in a text
+/// or a number format.
+fn names_a_table(formula: &str) -> bool {
+    let table = |tokens: Vec<Token>| {
+        let mut tokens = tokens.iter();
+        tokens.any(|token| matches!(token.kind, TokKind::TableRef { .. }))
+    };
+    formula.contains('[')
+        && lex_for_rewrite(formula).is_ok_and(table)
+        && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
 }
 
 /// rewrite every workbook formula affected by `op`, in place, returning the

@@ -790,6 +790,33 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
     }
 }
 
+/// A step can format the new row beside the array too: its result stays one there as well.
+#[test]
+fn a_formatted_new_row_keeps_the_result_of_the_array_beside_it() {
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
+    let sheet = other(&workbook);
+    workbook.recalculate_all(OPTIONS);
+    let start = workbook.model().clone();
+    let format = Op::SetRangeNumberFormat {
+        sheet,
+        range: betteroffice_xlsx::CellRange::new(at("A5"), at("B5")),
+        format: betteroffice_xlsx::NumberFormatMutation::Percent,
+    };
+    workbook
+        .apply_ops(vec![shift_below(sheet, true), format], OPTIONS)
+        .unwrap();
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    let edited = workbook.model().clone();
+    let formatted = edited.sheet(sheet).unwrap().cell(at("A5")).unwrap();
+    assert!(formatted.style.is_some());
+    for round in 0..4 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, start.sheets, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, edited.sheets, "{round}");
+    }
+}
+
 /// What a program writes into rows that an undo brought back goes and returns with them.
 #[test]
 fn rows_keep_what_was_written_into_them_between_undo_and_redo() {
@@ -859,32 +886,59 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
     }
 }
 
-/// The undo of a deletion would push a value out of the last row that a program wrote there since.
-/// It changes nothing then, stays the next one, and goes through once the value is gone.
+/// The undo of a deletion would push a value off the sheet that a program wrote there since. It
+/// changes nothing then, stays the next one, and goes through once the value is gone. Also where the
+/// deletion took every formula that names a table, and where the undo does something else first.
 #[test]
 fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
-    let mut workbook = Workbook::open_recalculated(&book(), OPTIONS).unwrap();
-    let sheet = other(&workbook);
-    let start = workbook.model().value(sheet, at("A1"));
-    let deletion = Op::DeleteRows {
-        sheet,
-        at: 0,
-        count: 1,
-    };
-    edit(&mut workbook, deletion).unwrap();
-    let last = at("A1048576");
-    write_on(&mut workbook, "sheet:3", last, &["590"], EditHistory::None);
-    let written = workbook.model().clone();
-    let depth = workbook.history_state().undo_depth;
-    for _ in 0..2 {
-        let error = workbook.undo(OPTIONS).unwrap_err().to_string();
-        assert!(error.contains("discard content"), "{error}");
-        assert_eq!(workbook.model(), &written);
-        assert_eq!(workbook.history_state().undo_depth, depth);
+    let (row, rows, column) = ((true, 1), (true, 2), (false, 1));
+    for ((down, count), formatted) in [(row, false), (rows, false), (rows, true), (column, false)] {
+        let case = format!("{down} {count} {formatted}");
+        let styled = r#"<row r="4" s="0" customFormat="1"/>"#;
+        let book = book_with(if formatted { styled } else { "" });
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let sheet = other(&workbook);
+        let styles = &workbook.model().sheet(sheet).unwrap().row_styles;
+        assert_eq!(styles.is_empty(), !formatted);
+        let start = workbook.model().value(sheet, at("A1"));
+        let (deletion, last) = match down {
+            true => (
+                Op::DeleteRows {
+                    sheet,
+                    at: 0,
+                    count,
+                },
+                "A1048576",
+            ),
+            false => (
+                Op::DeleteCols {
+                    sheet,
+                    at: 0,
+                    count,
+                },
+                "XFD1",
+            ),
+        };
+        edit(&mut workbook, deletion).unwrap();
+        write_on(
+            &mut workbook,
+            "sheet:3",
+            at(last),
+            &["590"],
+            EditHistory::None,
+        );
+        let written = workbook.model().clone();
+        let depth = workbook.history_state().undo_depth;
+        for _ in 0..2 {
+            let error = workbook.undo(OPTIONS).unwrap_err().to_string();
+            assert!(error.contains("discard content"), "{case}: {error}");
+            assert_eq!(workbook.model(), &written, "{case}");
+            assert_eq!(workbook.history_state().undo_depth, depth, "{case}");
+        }
+        write_on(&mut workbook, "sheet:3", at(last), &[""], EditHistory::None);
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().value(sheet, at("A1")), start, "{case}");
     }
-    write_on(&mut workbook, "sheet:3", last, &[""], EditHistory::None);
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(workbook.model().value(sheet, at("A1")), start);
 }
 
 /// Other workbooks have taken edits through an array all along, and their undo answers as it did:
