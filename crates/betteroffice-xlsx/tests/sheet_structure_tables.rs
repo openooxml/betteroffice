@@ -775,17 +775,45 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
         assert_eq!(value(&workbook, third), number(3.0));
         let edited = workbook.model().clone();
         if through {
-            workbook.undo(OPTIONS).unwrap();
-            assert_eq!(workbook.model(), &start);
-            workbook.redo(OPTIONS).unwrap();
-            assert_eq!(workbook.model(), &edited);
-            workbook.undo(OPTIONS).unwrap();
-            assert_eq!(workbook.model(), &start);
+            // twice round, a result calculated by the first redo is in the way of the second undo
+            for round in 0..4 {
+                workbook.undo(OPTIONS).unwrap();
+                assert_eq!(workbook.model(), &start, "{round}");
+                workbook.redo(OPTIONS).unwrap();
+                assert_eq!(workbook.model(), &edited, "{round}");
+            }
         } else {
             let error = workbook.undo(OPTIONS).unwrap_err().to_string();
             assert!(error.contains("cannot be safely rewritten"), "{error}");
             assert_eq!(workbook.model(), &edited);
         }
+    }
+}
+
+/// What a program writes into rows that an undo brought back goes and returns with them.
+#[test]
+fn rows_keep_what_was_written_into_them_between_undo_and_redo() {
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
+    let sheet = other(&workbook);
+    workbook.recalculate_all(OPTIONS);
+    workbook
+        .apply_ops(vec![shift_below(sheet, true)], OPTIONS)
+        .unwrap();
+    workbook.undo(OPTIONS).unwrap();
+    workbook.redo(OPTIONS).unwrap();
+    write_on(
+        &mut workbook,
+        "sheet:3",
+        at("D5"),
+        &["590"],
+        EditHistory::None,
+    );
+    let written = workbook.model().clone();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(value(&workbook, "D5"), CellValue::Empty, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &written, "{round}");
     }
 }
 

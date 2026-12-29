@@ -1,7 +1,7 @@
 //! applying ops mutably to a workbook, returning the inverse for undo, plus
 //! `remap_ref` — the shared address-remapping primitive.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
@@ -1569,6 +1569,10 @@ pub struct InPlaceBatch<'a> {
     restore_cells: bool,
     /// the defined-name edits just applied started from a table their inverse restores
     in_name_run: bool,
+    /// the rows or columns an undo or redo put in, until a later op may move them
+    inserted: Option<Op>,
+    /// the positions in `per_op` of what it wrote into them
+    into_inserted: Vec<usize>,
 }
 
 /// A name table's entries by scope and ASCII-folded name: the first, and whether another
@@ -1608,6 +1612,8 @@ impl<'a> InPlaceBatch<'a> {
             names: None,
             restore_cells: false,
             in_name_run: false,
+            inserted: None,
+            into_inserted: Vec::new(),
         }
     }
 
@@ -1711,15 +1717,71 @@ impl<'a> InPlaceBatch<'a> {
         };
         visit(&inverse.0);
         self.in_name_run = matches!(op, Op::SetDefinedName { .. } | Op::DeleteDefinedName { .. });
+        self.follow_insertion(op);
         if let Some(per_op) = &mut self.per_op {
             per_op.push(inverse.0);
         }
         Ok(())
     }
 
+    /// Notes an op that writes into rows or columns the same undo or redo put in.
+    fn follow_insertion(&mut self, op: &Op) {
+        if !self.restore_cells {
+            return;
+        }
+        let (sheet, cell) = match op {
+            Op::InsertRows { .. } | Op::InsertCols { .. } => {
+                self.inserted = Some(op.clone());
+                return;
+            }
+            Op::DeleteRows { .. }
+            | Op::DeleteCols { .. }
+            | Op::MoveRows { .. }
+            | Op::MoveCols { .. }
+            | Op::AddSheet { .. }
+            | Op::RemoveSheet { .. }
+            | Op::MoveSheet { .. }
+            | Op::RestoreSheet { .. } => {
+                self.inserted = None;
+                return;
+            }
+            Op::SetCell { sheet, at, .. } => (*sheet, *at),
+            Op::RestoreArrayFormula { sheet, anchor, .. } => (*sheet, *anchor),
+            _ => return,
+        };
+        let (into, track, at, count) = match self.inserted {
+            Some(Op::InsertRows { sheet, at, count }) => (sheet, cell.row, at, count),
+            Some(Op::InsertCols { sheet, at, count }) => (sheet, cell.col, at, count),
+            _ => return,
+        };
+        if into == sheet && track >= at && track - at < count {
+            let position = self.per_op.as_ref().map_or(0, Vec::len);
+            self.into_inserted.push(position);
+        }
+    }
+
+    /// The way back deletes the rows or columns that were put in, and with them what was written
+    /// there. Taking that out one by one first would hand a result calculated since to the next
+    /// redo as a plain value. Only for a workbook that used to refuse these edits.
+    fn forget_writes_into_inserted(&mut self) {
+        let arrays = |sheet: &Sheet| sheet.array_formulas().next().is_some();
+        if self.into_inserted.is_empty()
+            || !self.wb.sheets.iter().any(arrays)
+            || !refused_row_edits(self.wb)
+        {
+            return;
+        }
+        for position in std::mem::take(&mut self.into_inserted) {
+            if let Some(inverse) = self.per_op.as_mut().and_then(|ops| ops.get_mut(position)) {
+                inverse.clear();
+            }
+        }
+    }
+
     /// The inverse of every op applied: replayed in order, it restores the workbook as it was
     /// before the first.
-    pub fn finish(self) -> Vec<Op> {
+    pub fn finish(mut self) -> Vec<Op> {
+        self.forget_writes_into_inserted();
         let mut inverse = Vec::new();
         for chunk in self.per_op.into_iter().flatten().rev() {
             inverse.extend(chunk);
@@ -2261,8 +2323,8 @@ fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
 struct DeletedResults {
     /// Array formulas that go with all their results, each with the cells these fill.
     whole: Vec<(CellRef, CellRange)>,
-    /// The cells filled by those that lose some results only.
-    cut: Vec<CellRange>,
+    /// The deleted cells of those that lose some results only.
+    cut: HashSet<CellRef>,
 }
 
 fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
@@ -2274,8 +2336,9 @@ fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
     for (anchor, filled) in s.array_formulas() {
         if gone(filled.start) && gone(filled.end) {
             results.whole.push((anchor, filled));
-        } else if s.cells_in_range(filled).any(|(at, _)| gone(at)) {
-            results.cut.push(filled);
+        } else {
+            let cells = s.cells_in_range(filled).map(|(at, _)| at);
+            results.cut.extend(cells.filter(|at| gone(*at)));
         }
     }
     if results.whole.is_empty() && results.cut.is_empty() || !refused_row_edits(wb) {
@@ -2290,7 +2353,7 @@ impl DeletedResults {
     fn cell(&self, at: CellRef, cell: &Cell) -> CellState {
         let mut state = CellState::from(cell);
         let formula = cell.formula.as_deref().unwrap_or_default();
-        if formula.trim().is_empty() && self.cut.iter().any(|filled| filled.contains(at)) {
+        if formula.trim().is_empty() && self.cut.contains(&at) {
             state.value = CellValue::Empty;
         }
         state
