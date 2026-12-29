@@ -20,7 +20,7 @@ export type { XlsxAsyncEditorProps, XlsxWorkerEditorProps } from './XlsxEditor.t
 export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 /** @experimental */
-export { XlsxAsyncApiSyncAccessError } from './worker/asyncApiErrors';
+export { XlsxAsyncApiSyncAccessError } from './worker/workerEditorErrors';
 export type { XlsxAsyncEditorApi, XlsxProposalRequest, XlsxProposalResult } from './worker/createAsyncEditorApi';
 /** @experimental */
 export type { XlsxWorkerEditorApi } from './worker/createWorkerEditorApi';

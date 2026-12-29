@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "無法編輯。請下載復原的簡報以保留變更。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
+    "failedToSave": "無法儲存簡報。您的變更還在。",
     "reloadPage": "重新載入頁面",
     "showDetails": "顯示詳細資料",
     "placeholders": {
