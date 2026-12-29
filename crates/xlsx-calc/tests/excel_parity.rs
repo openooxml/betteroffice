@@ -135,6 +135,46 @@ fn subnormal_results_are_stored_as_zero() {
     ]);
 }
 
+/// [MS-OI29500] 2.1.1018 POWER: "Office returns #NUM! for POWER(0,0)", and
+/// `^` is the same operation.
+#[test]
+fn zero_to_the_power_of_zero_is_a_number_error() {
+    check(&[
+        ("0^0", e(ErrorValue::Num)),
+        ("POWER(0,0)", e(ErrorValue::Num)),
+        ("ZZ1^ZZ2", e(ErrorValue::Num)),
+        ("(1-1)^FALSE", e(ErrorValue::Num)),
+        ("(-0)^0", e(ErrorValue::Num)),
+        ("SUM({0,2}^0)", e(ErrorValue::Num)),
+        ("IFERROR(0^0,7)", n(7.0)),
+        ("0^1", n(0.0)),
+        ("POWER(0,2.5)", n(0.0)),
+        ("2^0", n(1.0)),
+        ("POWER(-3,0)", n(1.0)),
+        ("SUM({3,2}^0)", n(2.0)),
+    ]);
+}
+
+/// values as Excel stores them.
+#[test]
+fn a_negative_power_that_is_too_large_is_a_division_by_zero() {
+    check(&[
+        ("0^-1", e(ErrorValue::Div0)),
+        ("POWER(0,-0.5)", e(ErrorValue::Div0)),
+        ("POWER(0.5,-2000)", e(ErrorValue::Div0)),
+        ("0.1^(-400)", e(ErrorValue::Div0)),
+        ("POWER(-1E-200,-3)", e(ErrorValue::Div0)),
+        ("SUM({0.1,10}^(-400))", e(ErrorValue::Div0)),
+        ("POWER(10,400)", e(ErrorValue::Num)),
+        ("POWER(-10,401)", e(ErrorValue::Num)),
+        ("POWER(2,1024)", e(ErrorValue::Num)),
+        ("SUM({0.1,10}^400)", e(ErrorValue::Num)),
+        ("POWER(-4,0.5)", e(ErrorValue::Num)),
+        ("2^1023", n(2f64.powi(1023))),
+        ("POWER(2,-2)", n(0.25)),
+    ]);
+}
+
 /// Excel 365 for Mac result: numbers become text with 15 significant
 /// digits, plain unless the plain form (sign excluded) is longer than 20
 /// characters, then scientific with a signed two-digit-or-more exponent.

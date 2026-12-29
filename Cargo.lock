@@ -92,7 +92,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "betteroffice-agents"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-docx",
  "betteroffice-docx-edit",
@@ -117,14 +117,14 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-base-latin"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "skrifa 0.44.0",
 ]
 
 [[package]]
 name = "betteroffice-docx"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-edit",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-edit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-layout"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-parse"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-raster"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-drawingml"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-fonts-cjk",
  "betteroffice-fonts-intl",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts-cjk"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-fonts-cjk-jp",
  "betteroffice-fonts-cjk-kr",
@@ -295,56 +295,56 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts-cjk-jp"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-kr"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-sc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-serif-sc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-tc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-intl"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-latin"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-metafile"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -355,11 +355,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-diff"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "betteroffice-ooxml-fidelity"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-ooxml-diff",
  "quick-xml",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-font-preflight"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-ooxml-text",
  "miniz_oxide 0.9.1",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-pdf"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "flate2",
  "image",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-raster"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-text"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-opc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "js-sys",
  "quick-xml",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-edit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-parse"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-raster"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-render"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-redact"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-opc",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-opc",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-bench"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-vsdx",
  "betteroffice-vsdx-eval",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-edit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-eval"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-export"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
@@ -641,11 +641,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-formula"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "betteroffice-vsdx-parse"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-opc",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-raster"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-raster",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-render"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-resolve"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-validate"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-vsdx-formula",
  "betteroffice-vsdx-parse",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-wasm-no-js-tests"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-docx",
  "betteroffice-docx-edit",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-calc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-xlsx-model",
  "hashbrown 0.17.2",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-model"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libm",
  "serde",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-ops"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-parse"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-calc",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-raster"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-render"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",

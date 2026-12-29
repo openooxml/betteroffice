@@ -252,6 +252,19 @@ test('refused typing remains visible even without an error callback', async () =
   expect(view.getByRole('alert').textContent).toContain('stale-basis');
 });
 
+for (const kind of ['undo', 'redo'] as const) for (const [outcome, words] of [
+  [{ status: 'noop', reason: 'stale-basis', committed: true }, 'The command failed.'],
+  [{ status: 'refused', reason: 'read-only', committed: false }, `Presentation ${kind} refused: read-only`],
+] as const) test(`${kind} that ends ${outcome.status} is told: ${words}`, async () => {
+  const { client, store } = setup();
+  const view = render(<PeerlessTextInput store={store} />);
+  await act(async () => {
+    store.dispatch({ kind, payload: { inputTime: 1, undoGroup: 'history' } }).catch(() => {});
+    client.ack(1, { outcomes: [{ seq: 1, ...outcome }] });
+  });
+  expect(view.getByRole('alert').textContent).toBe(words);
+});
+
 function beforeInput(
   input: HTMLTextAreaElement,
   inputType: string,

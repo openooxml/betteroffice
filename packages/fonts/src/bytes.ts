@@ -125,23 +125,54 @@ export async function readFontBytes(
   }
 }
 
-async function fetchFontBytes(file: string, url: URL, rejectRedirects: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
+/** Seconds without any font data that end a download without a time limit of its own, such as one from the page's server. */
+const SILENT_SECONDS = 120;
+
+const arrivalsKey = Symbol.for('betteroffice.fonts.arrivals');
+/** Counts the font data of all downloads, also across the package's entries: a silent one may only be waiting for a free connection. */
+const arrivals = (globalThis as { [arrivalsKey]?: { count: number } })[arrivalsKey] ??= { count: 0 };
+
+/** Downloads a font. Without `timeout` only a long silence ends it, so a slow line that keeps moving never does. */
+async function fetchFontBytes(file: string, url: URL, rejectRedirects: boolean, timeout?: AbortSignal): Promise<ArrayBuffer> {
   const redirect = rejectRedirects ? { redirect: 'error' as const } : undefined;
-  const response = await fetch(
-    url,
-    signal === undefined
-      ? redirect
-      : {
-          signal,
-          credentials: 'omit',
-          referrerPolicy: 'no-referrer',
-          ...redirect,
-        },
-  );
-  if (!response.ok) {
-    throw new HttpFontError(file, response.status);
+  const silence = new AbortController();
+  let seen = arrivals.count;
+  let silent = 0;
+  const timer = timeout ? undefined : setInterval(() => {
+    if (seen !== arrivals.count) {
+      seen = arrivals.count;
+      silent = 0;
+    } else if (++silent === SILENT_SECONDS) {
+      clearInterval(timer);
+      silence.abort(new DOMException(`No font data received for ${SILENT_SECONDS} s`, 'TimeoutError'));
+    }
+  }, 1_000);
+  try {
+    const response = await fetch(url, timeout
+      ? { signal: timeout, credentials: 'omit', referrerPolicy: 'no-referrer', ...redirect }
+      : { signal: silence.signal, ...redirect });
+    if (!response.ok) throw new HttpFontError(file, response.status);
+    let watched = response;
+    if (!timeout) {
+      try {
+        watched = new Response(response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, out) {
+            arrivals.count++;
+            out.enqueue(chunk);
+          },
+        })));
+        arrivals.count++;
+      } catch {
+        // Without streams that fit the response its arrival cannot be watched, so nothing ends it.
+        clearInterval(timer);
+      }
+    }
+    return await watched.arrayBuffer();
+  } catch (error) {
+    throw silence.signal.reason ?? error;
+  } finally {
+    clearInterval(timer);
   }
-  return response.arrayBuffer();
 }
 
 const bytesCache = new Map<string, Promise<ArrayBuffer>>();

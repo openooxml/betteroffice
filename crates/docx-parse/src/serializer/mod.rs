@@ -12,6 +12,7 @@ mod page_numbers;
 pub mod paragraph;
 pub mod paragraph_ids;
 pub(crate) mod paragraph_patch;
+mod paragraph_settings;
 mod part_links;
 pub mod parts;
 mod permissions;

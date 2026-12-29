@@ -157,8 +157,9 @@ export function parseCellClipboardText(text: string): string[][] {
   for (let at = 0; at < text.length; at++) {
     const ch = text[at];
     if (ch === '"') {
-      if (quoted && text[at + 1] === '"') at++;
-      else quoted = !quoted;
+      if (!quoted) quoted = at === 0 || '\t\r\n'.includes(text[at - 1]);
+      else if (text[at + 1] === '"') at++;
+      else quoted = false;
     } else if (!quoted && (ch === '\t' || ch === '\r' || ch === '\n')) {
       if (++fields > MAX_CLIPBOARD_CELLS) throw new WorkerInputRefusal('Paste exceeds the 100000-cell limit');
       if (ch === '\r' && text[at + 1] === '\n') at++;
