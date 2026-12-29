@@ -940,6 +940,11 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
             _ => {}
         }
         workbook.apply_ops(ops, OPTIONS).unwrap();
+        let place = match also {
+            "moved" => "sheet:0",
+            "behind a new sheet" => "sheet:4",
+            _ => "sheet:3",
+        };
         if also == "recovered" {
             let saved = workbook.recovery_checkpoint_with_history(1, None, true);
             workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
@@ -947,15 +952,9 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
                 .0;
         }
         if also == "cleared" {
-            write_on(&mut workbook, "sheet:3", at("A1"), &[""], EditHistory::None);
+            write_on(&mut workbook, place, at("A1"), &[""], EditHistory::None);
         }
-        write_on(
-            &mut workbook,
-            "sheet:3",
-            at(last),
-            &["590"],
-            EditHistory::None,
-        );
+        write_on(&mut workbook, place, at(last), &["590"], EditHistory::None);
         let written = workbook.model().clone();
         let depth = workbook.history_state().undo_depth;
         for _ in 0..2 {
@@ -964,7 +963,7 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
             assert_eq!(workbook.model(), &written, "{case}");
             assert_eq!(workbook.history_state().undo_depth, depth, "{case}");
         }
-        write_on(&mut workbook, "sheet:3", at(last), &[""], EditHistory::None);
+        write_on(&mut workbook, place, at(last), &[""], EditHistory::None);
         workbook.undo(OPTIONS).unwrap();
         assert_eq!(workbook.model().value(sheet, at("A1")), start, "{case}");
     }
@@ -1005,6 +1004,29 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         assert_eq!(column(&workbook), start, "{round}");
         workbook.redo(OPTIONS).unwrap();
     }
+
+    // the formula goes with the rows of the whole array
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let deletion = Op::DeleteRows {
+        sheet,
+        at: 0,
+        count: 5,
+    };
+    workbook
+        .apply_ops(vec![reads(sheet, "B1"), deletion], OPTIONS)
+        .unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+
+    // one edit goes through the array, which others take; the next used to be refused
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let ops = vec![insert_rows(3, 3), reads(sheet, "B1"), insert_rows(3, 7)];
+    assert!(workbook.apply_ops(ops, OPTIONS).is_err());
+    assert_eq!(workbook.model(), &start);
 
     // the last one goes before it
     let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();

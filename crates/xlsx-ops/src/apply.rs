@@ -181,13 +181,15 @@ pub fn ensure_op_available(op: &Op) -> Result<(), OpError> {
 /// apply one op directly with no rollback clone; only for models the caller
 /// drops on error.
 pub fn apply_in_place(wb: &mut Workbook, op: &Op) -> Result<InvertedOp, OpError> {
-    apply_in_place_with_cell_restoration(wb, op, false)
+    apply_in_place_with_cell_restoration(wb, op, false, false)
 }
 
+/// `refused` says that `op` belongs to a step with a row or column edit the workbook used to refuse.
 fn apply_in_place_with_cell_restoration(
     wb: &mut Workbook,
     op: &Op,
     restore_cells: bool,
+    refused: bool,
 ) -> Result<InvertedOp, OpError> {
     ensure_op_available(op)?;
     crate::conditional_formats::ensure_conditional_formats_allow_edit(wb, op)?;
@@ -960,7 +962,7 @@ fn apply_in_place_with_cell_restoration(
         Op::DeleteRows { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
             Ok(with_tables(
-                delete_rows(wb, *sheet, *at, *count, op)?,
+                delete_rows(wb, *sheet, *at, *count, op, refused)?,
                 wb,
                 tables,
             ))
@@ -976,7 +978,7 @@ fn apply_in_place_with_cell_restoration(
         Op::DeleteCols { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
             Ok(with_tables(
-                delete_cols(wb, *sheet, *at, *count, op)?,
+                delete_cols(wb, *sheet, *at, *count, op, refused)?,
                 wb,
                 tables,
             ))
@@ -1540,7 +1542,7 @@ fn apply_batch(
         if FORCE_CLONE_ROLLBACK.get() {
             return apply_ops_cloned(wb, ops, history);
         }
-        let inverse = apply_in_place_with_cell_restoration(wb, op, history.is_some())?;
+        let inverse = apply_in_place_with_cell_restoration(wb, op, history.is_some(), false)?;
         return Ok(inverse.0);
     }
     apply_ops_cloned(wb, ops, history)
@@ -1728,7 +1730,7 @@ impl<'a> InPlaceBatch<'a> {
             _ => {
                 self.names = None;
                 self.in_name_run = false;
-                apply_in_place_with_cell_restoration(self.wb, op, self.restore_cells)?
+                apply_in_place_with_cell_restoration(self.wb, op, self.restore_cells, self.refused)?
             }
         };
         visit(&inverse.0);
@@ -2121,13 +2123,14 @@ fn delete_rows(
     at: RowId,
     count: u32,
     op: &Op,
+    refused: bool,
 ) -> Result<InvertedOp, OpError> {
     wb.sheet(sheet).ok_or(OpError::SheetNotFound(sheet))?;
     let restores = remap_formulas(wb, op)?;
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
-    let results = deleted_results(wb, sheet, op);
+    let results = deleted_results(wb, sheet, op, refused);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let deleted = shift_cells(s, op);
@@ -2271,13 +2274,14 @@ fn delete_cols(
     at: ColId,
     count: u32,
     op: &Op,
+    refused: bool,
 ) -> Result<InvertedOp, OpError> {
     wb.sheet(sheet).ok_or(OpError::SheetNotFound(sheet))?;
     let restores = remap_formulas(wb, op)?;
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
-    let results = deleted_results(wb, sheet, op);
+    let results = deleted_results(wb, sheet, op, refused);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
@@ -2345,7 +2349,7 @@ struct DeletedResults {
     cut: HashSet<CellRef>,
 }
 
-fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
+fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op, refused: bool) -> DeletedResults {
     let mut results = DeletedResults::default();
     let Some(s) = wb.sheet(sheet) else {
         return results;
@@ -2359,7 +2363,8 @@ fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
             results.cut.extend(cells.filter(|at| gone(*at)));
         }
     }
-    if results.whole.is_empty() && results.cut.is_empty() || !refused_row_edits(wb) {
+    let any = !results.whole.is_empty() || !results.cut.is_empty();
+    if !any || !refused && !refused_row_edits(wb) {
         return DeletedResults::default();
     }
     results
