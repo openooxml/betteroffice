@@ -477,6 +477,7 @@ pub struct PlotPoint<'a> {
     pub label_runs: Option<&'a [super::model::ChartLabelRun]>,
     /// `c:explosion`, a percentage of the pie radius.
     pub explosion: Option<f64>,
+    pub line: Option<PlotLine<'a>>,
     /// This point's cascade-resolved `c:dLbl`.
     pub labels: Option<PlotDataLabels<'a>>,
 }
@@ -761,6 +762,7 @@ fn plot_series_from_model<'a>(
                 },
                 color: Some(&point.color),
                 explosion: point.explosion,
+                line: point.line.as_ref().map(plot_line_from_model),
                 labels,
                 ..PlotPoint::default()
             })
@@ -784,11 +786,7 @@ fn plot_series_from_model<'a>(
         bubble_sizes: series.bubble_sizes.as_deref().unwrap_or_default(),
         smooth: series.smooth.unwrap_or(false),
         labels,
-        line: series.line.as_ref().map(|line| PlotLine {
-            none: line.none,
-            color: line.color.as_deref(),
-            width_emu: line.width_emu,
-        }),
+        line: series.line.as_ref().map(plot_line_from_model),
         value_format: cached,
     }
 }
@@ -969,6 +967,7 @@ fn merge_point_label<'a>(
     match wildcard {
         Some(wildcard) => {
             point.color = points[wildcard].color;
+            point.line = points[wildcard].line;
             point.marker = points[wildcard].marker;
             points.insert(wildcard, point);
         }
@@ -1983,6 +1982,24 @@ impl<'a> SeriesView<'a> {
             .and_then(|point| point.color)
             .map(hex)
             .unwrap_or_else(|| series_color(Some(self.series), series_index))
+    }
+
+    fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
+        let series = self.series.line.unwrap_or_default();
+        let point = self
+            .point(index)
+            .and_then(|point| point.line)
+            .unwrap_or_default();
+        if point.none || (point.color.is_none() && series.none) {
+            return None;
+        }
+        Some(PlotStroke {
+            color: hex(point
+                .color
+                .or(series.color)
+                .unwrap_or(CHART_BACKGROUND_COLOR)),
+            width: line_width(point.width_emu.or(series.width_emu), 1.0),
+        })
     }
 
     /// `c:marker/c:size` in pixels. The schema counts points, 2 to 72.
@@ -4654,10 +4671,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                 h: radius * 2.0,
                 commands: circle_path(x, y, radius),
                 fill: series.point_color(i, ser_idx),
-                stroke: Some(PlotStroke {
-                    color: CHART_BACKGROUND_COLOR.to_owned(),
-                    width: 1.0,
-                }),
+                stroke: series.point_stroke(i),
             });
             push_point_label(
                 ops,
@@ -5264,10 +5278,7 @@ fn emit_pie<S: PlotSink + ?Sized>(
         h: r * 2.0 * flat,
         commands: pie_wedge_path(ox, oy, r, inner_r, flat, from, to),
         fill: series.point_color(index, index),
-        stroke: Some(PlotStroke {
-            color: CHART_BACKGROUND_COLOR.to_owned(),
-            width: 1.0,
-        }),
+        stroke: series.point_stroke(index),
     };
     // On a tilted pie, a label is higher than much of its slice: all slices come
     // before the labels.
@@ -6494,6 +6505,38 @@ mod tests {
     }
 
     #[test]
+    fn slices_and_bubbles_keep_their_series_outline_on_a_clear_chart() {
+        let data = source(&[1.0, 2.0]);
+        for kind in ["pie", "ofPie", "doughnut", "bubble"] {
+            let strokes = |line| {
+                let mut values = series("Share", &data);
+                values.x_values = &[1.0, 2.0];
+                values.bubble_sizes = &[3.0, 1.0];
+                values.line = line;
+                let mut chart = grouped(kind, group(kind, vec![values]));
+                chart.fill = Some(PlotFill::None);
+                plot_chart(&chart, rect())
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        PlotOp::Path { stroke, .. } => Some(stroke),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let default = Some(PlotStroke {
+                color: CHART_BACKGROUND_COLOR.to_owned(),
+                width: 1.0,
+            });
+            assert_eq!(strokes(None), vec![default; 2], "{kind}");
+            let hidden = PlotLine {
+                none: true,
+                ..PlotLine::default()
+            };
+            assert_eq!(strokes(Some(hidden)), [None, None], "{kind}");
+        }
+    }
+
+    #[test]
     fn axis_titles_draw_beside_the_axes_they_name() {
         let north = source(&[10.0, 20.0]);
         for chart_type in ["column", "bar", "line"] {
@@ -7035,6 +7078,7 @@ mod tests {
                                 index: Some(index),
                                 explosion: None,
                                 color: "#010203".to_owned(),
+                                line: None,
                             })
                             .collect(),
                     ),

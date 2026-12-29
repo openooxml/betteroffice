@@ -851,6 +851,38 @@ fn chart_display_lists_match_their_serialized_snapshots() {
 }
 
 #[test]
+fn a_slice_can_change_the_series_outline_width_or_turn_it_off() {
+    let chart = json!({
+        "chartType": "pie",
+        "plotGroups": [{
+            "chartType": "pie",
+            "series": [{
+                "values": [3.0, 2.0, 1.0],
+                "line": { "color": "#223344", "widthEmu": 19050 },
+                "points": [
+                    { "index": 1, "line": { "widthEmu": 28575 } },
+                    { "index": 2, "line": { "none": true } }
+                ]
+            }]
+        }]
+    });
+    let display = display_list(chart, 260.0, 180.0);
+    let slices: Vec<_> = display["pages"][0]["primitives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item.get("geometryPath").is_some())
+        .map(|item| &item["stroke"])
+        .collect();
+    assert_eq!(slices.len(), 3);
+    assert_eq!(slices[0]["color"], "#223344");
+    assert_eq!(slices[0]["width"], 2);
+    assert_eq!(slices[1]["color"], "#223344");
+    assert_eq!(slices[1]["width"], 3);
+    assert!(slices[2].is_null());
+}
+
+#[test]
 fn a_three_d_pie_is_drawn_tilted_with_its_side() {
     let wedges_and_sides = |tilt: Value| {
         let chart = json!({

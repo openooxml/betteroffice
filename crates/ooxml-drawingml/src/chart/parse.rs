@@ -133,7 +133,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             continue;
         }
         for (element, series) in children(*chart, "ser").zip(&mut group.series) {
-            if explicit_fill(element).is_none() {
+            if explicit_fill(*chart, element).is_none() {
                 vary_point_colors(*chart, series, budget);
             }
         }
@@ -529,10 +529,15 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
     text_from_rich_text(child(series, "tx"))
 }
 
-fn explicit_fill<E: ChartXml>(element: &E) -> Option<String> {
-    child(element, "spPr")
-        .and_then(|properties| first_deep(properties, "solidFill", 0))
-        .and_then(E::solid_fill_hex)
+fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
+    let properties = child(element, "spPr")?;
+    let fill = match chart.local_name() {
+        "pieChart" | "pie3DChart" | "ofPieChart" | "doughnutChart" | "bubbleChart" => {
+            child(properties, "solidFill")
+        }
+        _ => first_deep(properties, "solidFill", 0),
+    };
+    fill.and_then(E::solid_fill_hex)
 }
 
 /// A series or point the deck gives no `c:spPr` is drawn in the theme's
@@ -592,6 +597,7 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
                 index: Some(index as f64),
                 explosion: None,
                 color: accent_color(chart, index),
+                line: None,
             }),
     );
     budget.spend_points(points.len() - before);
@@ -670,7 +676,7 @@ fn parse_series<E: ChartXml>(
                 .and_then(E::solid_fill_hex);
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
-            let series_fill = explicit_fill(series);
+            let series_fill = explicit_fill(chart, series);
             let varied = varies && series_fill.is_none();
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
@@ -680,7 +686,8 @@ fn parse_series<E: ChartXml>(
                 Some(ChartPoint {
                     index: point_index,
                     explosion: parse_number(val_attr(child(point, "explosion"))),
-                    color: explicit_fill(point)
+                    line: parse_line(child(point, "spPr")),
+                    color: explicit_fill(chart, point)
                         .or_else(|| series_fill.clone())
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {

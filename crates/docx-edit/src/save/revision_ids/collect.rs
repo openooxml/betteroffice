@@ -1465,7 +1465,7 @@ record!(ooxml_drawingml::chart::ChartPlotGroup {
 });
 
 record!(ooxml_drawingml::chart::ChartPoint {
-    color,
+    color, line,
 } skip { index, explosion });
 
 record!(ooxml_drawingml::chart::ChartPointLabel {

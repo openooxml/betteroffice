@@ -83,6 +83,7 @@ export type {
 export type {
   ChartDataLabels,
   ChartGrouping,
+  ChartLine,
   ChartPoint,
   ChartPointLabel,
   ChartPlotGroup,

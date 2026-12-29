@@ -1006,8 +1006,8 @@ mod tests {
         });
         point_series.points = Some(vec![ChartPoint {
             index: Some(1.0),
-            explosion: None,
             color: "#AABBCC".to_owned(),
+            ..ChartPoint::default()
         }]);
         let mut group = group("line", vec![point_series]);
         group.show_data_labels = true;
@@ -1097,8 +1097,8 @@ mod tests {
         let mut point_series = series("Share", &[3.0, 1.0], "#112233");
         point_series.points = Some(vec![ChartPoint {
             index: Some(0.0),
-            explosion: None,
             color: "#AABBCC".to_owned(),
+            ..ChartPoint::default()
         }]);
         let mut group = group("pie", vec![point_series]);
         group.show_data_labels = true;

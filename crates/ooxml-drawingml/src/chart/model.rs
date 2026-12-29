@@ -347,6 +347,9 @@ pub struct ChartPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explosion: Option<f64>,
     pub color: String,
+    /// `c:dPt/c:spPr/a:ln`, overriding the series outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<ChartLine>,
 }
 
 /// A `c:dLbls`, every switch optional so an unset one inherits its parent.

@@ -2897,6 +2897,8 @@ struct ChartSeriesIn {
     smooth: bool,
     #[serde(default)]
     data_labels: Option<ChartDataLabelsIn>,
+    #[serde(default)]
+    line: Option<ChartLineIn>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -2914,6 +2916,8 @@ struct ChartPointIn {
     label: Option<String>,
     #[serde(default)]
     explosion: Option<f64>,
+    #[serde(default)]
+    line: Option<ChartLineIn>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -12018,7 +12022,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
         series: chart
             .series
             .iter()
-            .map(|series| plot_series_from(series, None))
+            .map(|series| plot_series_from(series, None, &chart.chart_type))
             .collect(),
         plot_groups: chart
             .plot_groups
@@ -12029,7 +12033,13 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
                 series: group
                     .series
                     .iter()
-                    .map(|series| plot_series_from(series, group.data_labels.as_ref()))
+                    .map(|series| {
+                        plot_series_from(
+                            series,
+                            group.data_labels.as_ref(),
+                            group.chart_type.as_deref().unwrap_or(&chart.chart_type),
+                        )
+                    })
                     .collect(),
                 overlap: group.overlap,
                 gap_width: group.gap_width,
@@ -12172,6 +12182,7 @@ fn plot_line_from(line: &ChartLineIn) -> PlotLine<'_> {
 fn plot_series_from<'a>(
     series: &'a ChartSeriesIn,
     group_labels: Option<&'a ChartDataLabelsIn>,
+    kind: &str,
 ) -> PlotSeries<'a> {
     let labels = plot_labels_from(
         group_labels,
@@ -12194,6 +12205,7 @@ fn plot_series_from<'a>(
                 label: point.label.as_deref(),
                 label_runs: None,
                 explosion: point.explosion,
+                line: point.line.as_ref().map(plot_line_from),
                 labels,
             })
             .collect(),
@@ -12203,7 +12215,10 @@ fn plot_series_from<'a>(
         bubble_sizes: &series.bubble_sizes,
         smooth: series.smooth,
         labels,
-        line: None,
+        line: match kind {
+            "pie" | "doughnut" | "ofPie" | "bubble" => series.line.as_ref().map(plot_line_from),
+            _ => None,
+        },
         value_format: series.value_format.as_deref(),
     }
 }

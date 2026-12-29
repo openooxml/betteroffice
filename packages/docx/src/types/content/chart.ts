@@ -11,12 +11,19 @@ export type ChartType = 'bar' | 'column' | 'line' | 'pie' | 'doughnut';
 
 export type ChartGrouping = 'standard' | 'clustered' | 'stacked' | 'percentStacked';
 
+export interface ChartLine {
+  none?: boolean;
+  color?: string;
+  widthEmu?: number;
+}
+
 export interface ChartPoint {
   index?: number;
   value?: number;
   category?: string;
   color?: string;
   explosion?: number;
+  line?: ChartLine;
   marker?: { symbol?: string; size?: number; color?: string };
   label?: string;
 }
@@ -70,6 +77,7 @@ export interface ChartSeries {
   valueFormula?: string;
   axisIds?: string[];
   points?: ChartPoint[];
+  line?: ChartLine;
   grouping?: ChartGrouping;
   marker?: { symbol?: string; size?: number; color?: string };
   smooth?: boolean;

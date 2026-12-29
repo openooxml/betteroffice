@@ -90,3 +90,53 @@ fn a_series_is_stroked_at_the_width_its_own_sp_pr_declares() {
     assert_widths(&segments(radar, "#B02E6F"), 4, 2.0);
     assert_widths(&segments(radar, "#666666"), 4, 0.5);
 }
+
+#[test]
+fn slice_and_bubble_outlines_override_the_series_without_replacing_the_fill() {
+    let deck = include_bytes!("fixtures/chart-outlines.pptx");
+    let session = DeckSession::open(deck, 352).unwrap();
+    let renderer = SlideRenderer::new();
+    let slide = renderer
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap();
+    let paints: Vec<_> = slide
+        .display_list
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::Chart { primitives, .. } => Some(primitives),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|primitive| match primitive {
+            Primitive::Shape {
+                geometry,
+                fill: Some(Paint::Solid { color }),
+                stroke,
+                ..
+            } if geometry == "custom" => Some((
+                color.as_str(),
+                stroke
+                    .as_ref()
+                    .map(|line| (line.color.as_str(), line.width)),
+            )),
+            _ => None,
+        })
+        .collect();
+    let white = Some(("#FFFFFF", 1.0));
+    let pink = Some(("#C4296A", 4.0));
+    assert_eq!(
+        paints,
+        [
+            ("#6254E7", None),
+            ("#1FA97A", Some(("#F5B74D", 3.0))),
+            ("#E7A954", None),
+            ("#6254E7", white),
+            ("#1FA97A", white),
+            ("#E7A954", white),
+            ("#56BFC4", None),
+            ("#56BFC4", pink),
+            ("#56BFC4", pink),
+        ]
+    );
+}
