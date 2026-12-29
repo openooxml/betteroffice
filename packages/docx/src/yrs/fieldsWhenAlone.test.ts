@@ -189,6 +189,17 @@ for (const shared of [false, true]) for (const [name, content] of COMMENTED) for
     expect(xml).toContain('New');
   });
 
+const UNIDENTIFIED = comment(0, `<w:p>${run('See ')}${FIELD}</w:p>`);
+for (const shared of [false, true])
+  (shared ? test : alone)(`comments with no paragraph ids that the application read itself stay as they are, ${shared ? 'shared' : 'alone'}`, async () => {
+    const { bytes, client, engine } = await commented([UNIDENTIFIED, comment(1, line(2, run('Plain')))], shared);
+    const given = (await parseDocx(bytes.slice().buffer, { preloadFonts: false })).package.document.comments ?? [];
+    engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
+    const saved = (await client.save({ comments: given, commentsSource: 'host' })).bytes;
+    expect(new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/document.xml'])).toContain('X');
+    expect(commentsOf(saved)).toBe(commentsOf(bytes));
+  });
+
 alone('with an engine from an earlier version a document opened alone is read and saved as before', async () => {
   const read = spyOn(editEngine as unknown as { read_fields_in_changes(enabled: boolean): void }, 'read_fields_in_changes').mockImplementation(() => { throw new TypeError('not a function'); });
   try {

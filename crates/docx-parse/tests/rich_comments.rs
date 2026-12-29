@@ -8,9 +8,9 @@ use docx_parse::relationships::{
 use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire};
 use docx_parse::serializer::{
     S13SaveOptions, S13SaveRequest, SerializerContext, SerializerDeterminism,
-    serialize_comments_part, write_docx_s13,
+    serialize_comments_part, write_docx_s13 as write,
 };
-use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
+use docx_parse::xml::{ParseBudget, ParseError, ParseLimits, parse_xml, with_fields_in_changes};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -108,6 +108,18 @@ fn save_request(bytes: &[u8]) -> S13SaveRequest {
         selective: None,
         paragraph_ids: None,
     }
+}
+
+/// Saves `request` and checks that a document one person has open is written the same from it.
+fn write_docx_s13(request: S13SaveRequest, source: &[u8]) -> Result<Vec<u8>, ParseError> {
+    let parts = |saved: &Result<Vec<u8>, ParseError>| {
+        let saved = saved.as_ref().map_err(|error| format!("{error:?}"))?;
+        Ok::<_, String>(ooxml_opc::unzip_parts(saved).unwrap())
+    };
+    let saved = write(request.clone(), source);
+    let alone = with_fields_in_changes(true, || write(request, source));
+    assert_eq!(parts(&alone), parts(&saved));
+    saved
 }
 
 fn part(bytes: &[u8], name: &str) -> Vec<u8> {
@@ -247,6 +259,20 @@ fn editing_a_plain_comment_saves_the_edit() {
     assert_comment_text(&saved, 1.0, "Edited plain comment");
     let xml = String::from_utf8(part(&saved, "word/comments.xml")).unwrap();
     assert!(!xml.contains("<w:t>Plain</w:t>"));
+}
+
+#[test]
+fn removing_a_table_and_a_control_from_a_comment_saves_the_removal() {
+    let source = fixture();
+    let mut request = save_request(&source);
+    let comment = &mut request.document.comments.as_mut().unwrap()[0];
+    assert!(!comment.block_content.is_empty());
+    comment.block_content.clear();
+    let saved = write_docx_s13(request, &source).unwrap();
+    let xml = String::from_utf8(part(&saved, "word/comments.xml")).unwrap();
+    assert!(xml.contains("Second"));
+    assert!(!xml.contains("<w:tbl>"));
+    assert!(!xml.contains("<w:sdt>"));
 }
 
 #[test]

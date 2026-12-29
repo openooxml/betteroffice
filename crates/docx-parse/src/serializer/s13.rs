@@ -2901,25 +2901,21 @@ fn serialize_comment_parts(
     if comments.is_empty() && !package.contains(COMMENTS_PART) {
         return Ok(());
     }
-    let before = crate::xml::reads_fields_in_changes().then(|| context.clone());
+    let before =
+        (allow_source_splice && crate::xml::reads_fields_in_changes()).then(|| context.clone());
     let mut written = write_comments(comments, package, context, seed, allow_source_splice)?;
     // An application can hand over comments it read itself, without the fields inside changes.
     if !written.from_source
         && let Some(mut other) = before
     {
         let earlier = crate::xml::with_fields_in_changes(false, || {
-            if super::comment_splice::untouched(package.original, seed, comments)? {
-                return Ok(None);
-            }
-            write_comments(comments, package, &mut other, seed, allow_source_splice).map(Some)
-        })?;
-        match earlier {
-            None => return Ok(()),
-            Some(earlier) if earlier.from_source => {
-                written = earlier;
-                *context = other;
-            }
-            Some(_) => {}
+            write_comments(comments, package, &mut other, seed, allow_source_splice)
+        });
+        if let Ok(earlier) = earlier
+            && earlier.from_source
+        {
+            written = earlier;
+            *context = other;
         }
     }
     if !written.from_source && written.nested_bookmarks {
