@@ -5525,6 +5525,8 @@ struct FlowBreak {
     /// For a break inside a content control: its UTF-16 offset into the control's content,
     /// then into each nested control's.
     control_offset: Option<Vec<u32>>,
+    /// The change of the unit beside it, where nobody can tell the two apart.
+    neighbour: Option<Revision>,
 }
 
 fn break_kind(content: &Value) -> Option<BreakType> {
@@ -5534,15 +5536,137 @@ fn break_kind(content: &Value) -> Option<BreakType> {
     }
 }
 
-fn tracked_revision(content: &Value) -> Revision {
-    let info = field(Some(content), "info");
-    let text = |key: &str| {
-        field(info, key).and_then(|value| match value {
-            Value::String(value) if !value.is_empty() => Some(value.clone()),
-            Value::Number(number) => Some(crate::structured::source::number_text(number)),
-            _ => None,
+fn revision_text(info: Option<&Value>, key: &str) -> Option<String> {
+    field(info, key).and_then(|value| match value {
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        Value::Number(number) => Some(crate::structured::source::number_text(number)),
+        _ => None,
+    })
+}
+
+/// The change a stamp of the stream or of a paragraph mark stands for.
+fn stamped_revision(stamp: Option<&Value>, deletion: bool) -> Option<Revision> {
+    let stamp = Some(stamp.filter(|stamp| stamp.is_object())?);
+    let kind = match (deletion, truthy(field(stamp, "isMovePair"))) {
+        (false, false) => RevisionKind::Insertion,
+        (false, true) => RevisionKind::MoveTo,
+        (true, false) => RevisionKind::Deletion,
+        (true, true) => RevisionKind::MoveFrom,
+    };
+    Some(Revision {
+        kind,
+        id: revision_text(stamp, "id").or_else(|| revision_text(stamp, "revisionId")),
+        author: revision_text(stamp, "author"),
+        date: revision_text(stamp, "date"),
+    })
+}
+
+/// The change of the unit in front of `found` or behind it, which can be the paragraph mark, when
+/// it has the kind, author and time of the break's: Word cuts one change into several.
+fn neighbour_change(
+    found: &FlowBreak,
+    units: &[InlineUnit],
+    mark: &JsonObject,
+) -> Option<Revision> {
+    let revision = found.revision.as_ref()?;
+    if found.place != BreakPlace::Paragraph || revision.date.is_none() {
+        return None;
+    }
+    let deletion = matches!(
+        revision.kind,
+        RevisionKind::Deletion | RevisionKind::MoveFrom
+    );
+    let (unit_key, mark_key) = if deletion {
+        ("del", "pPrDel")
+    } else {
+        ("ins", "pPrIns")
+    };
+    let of_one = |stamp: Option<&Value>| {
+        stamped_revision(stamp, deletion).filter(|other| {
+            other.kind == revision.kind
+                && other.author == revision.author
+                && other.date == revision.date
         })
     };
+    let before = found.unit.checked_sub(1).and_then(|unit| units.get(unit));
+    of_one(before.and_then(|unit| unit.attrs.get(unit_key))).or_else(|| {
+        of_one(match units.get(found.unit) {
+            Some(unit) => unit.attrs.get(unit_key),
+            None => mark.get(mark_key),
+        })
+    })
+}
+
+/// The stamps `key` in the content of an inline control and of the controls in it.
+fn control_stamps<'a>(content: Option<&'a Value>, key: &str, output: &mut Vec<&'a Value>) {
+    for child in array(content) {
+        output.extend(field(field(Some(child), "attrs"), key));
+        control_stamps(field(field(Some(child), "payload"), "content"), key, output);
+    }
+}
+
+/// Settles which change each tracked break stays or goes with: its own where the story shows more
+/// of it, and its neighbour's where no story does, so that nobody could decide it.
+fn settle_break_changes(context: &mut LoweringContext) {
+    let own = |record: &InlineRecord| match &record.content {
+        InlineSource::Break {
+            revision: Some(revision),
+            ..
+        } if !record.in_control => Some(revision.clone()),
+        _ => None,
+    };
+    let key = |revision: Revision| {
+        let moved = matches!(revision.kind, RevisionKind::MoveTo | RevisionKind::MoveFrom);
+        let deletion = matches!(
+            revision.kind,
+            RevisionKind::Deletion | RevisionKind::MoveFrom
+        );
+        (deletion, moved, revision.id, revision.author, revision.date)
+    };
+    let records = &mut context.provenance.inline;
+    if !records.iter().any(|record| own(record).is_some()) {
+        return;
+    }
+    let mut shown: HashMap<_, HashSet<&str>> = HashMap::new();
+    for plan in &context.plans {
+        for unit in &plan.units {
+            let payload = |name: &str| match &unit.content {
+                UnitContent::Embed { kind, payload } if kind == name => Some(payload),
+                _ => None,
+            };
+            let mark = payload("pilcrow");
+            let content = payload("sdt").and_then(|payload| payload.get("content"));
+            for (unit_key, mark_key, deletion) in
+                [("ins", "pPrIns", false), ("del", "pPrDel", true)]
+            {
+                let mut stamps = Vec::new();
+                stamps.extend(unit.attrs.get(unit_key));
+                stamps.extend(mark.and_then(|mark| mark.get(mark_key)));
+                control_stamps(content, unit_key, &mut stamps);
+                for revision in stamps
+                    .into_iter()
+                    .filter_map(|stamp| stamped_revision(Some(stamp), deletion))
+                {
+                    let stories = shown.entry(key(revision)).or_default();
+                    stories.insert(plan.story_id.as_str());
+                }
+            }
+        }
+    }
+    for record in records {
+        let Some(revision) = own(record) else {
+            continue;
+        };
+        if let Some(stories) = shown.get(&key(revision.clone())) {
+            let here = stories.contains(record.pin.story.as_str());
+            record.follows = here.then_some(revision);
+        }
+    }
+}
+
+fn tracked_revision(content: &Value) -> Revision {
+    let info = field(Some(content), "info");
+    let text = |key: &str| revision_text(info, key);
     Revision {
         kind: match string(field(Some(content), "type")).unwrap_or_default() {
             "insertion" => RevisionKind::Insertion,
@@ -5573,6 +5697,7 @@ fn run_breaks(
                 place,
                 revision: revision.cloned(),
                 control_offset: None,
+                neighbour: None,
             }),
             None => offset += run_content_unit_count(content),
         }
@@ -7783,6 +7908,7 @@ fn record_breaks(
                 revision: found.revision,
             },
             witness,
+            follows: found.neighbour,
         });
     }
 }
@@ -7907,7 +8033,7 @@ fn visit_story(
                     raw_marks,
                     mut ppr,
                     omitted,
-                    breaks,
+                    mut breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
                 if ppr.contains_key("numPr") && !ppr.contains_key("_originalRunBoundaries") {
@@ -7936,6 +8062,11 @@ fn visit_story(
                     }))
                     .collect();
                 let end = offsets.last().copied().unwrap_or_default();
+                if docx_parse::xml::reads_fields_in_changes() {
+                    for found in &mut breaks {
+                        found.neighbour = neighbour_change(found, &units, &ppr);
+                    }
+                }
                 for omission in omitted {
                     let at = offsets.get(omission.unit).copied().unwrap_or(end);
                     context.provenance.inline.push(InlineRecord {
@@ -7947,6 +8078,7 @@ fn visit_story(
                             element: omission.element,
                         },
                         witness: Witness::Invisible,
+                        follows: None,
                     });
                 }
                 let source_para_id = string(field(Some(block), "paraId"))
@@ -8879,7 +9011,11 @@ fn lower_docx_with(
     let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
+    if docx_parse::xml::reads_fields_in_changes() {
+        settle_break_changes(&mut context);
+    }
     read.provenance = std::mem::take(&mut context.provenance);
+    read.provenance.breaks_follow_changes = docx_parse::xml::reads_fields_in_changes();
     read.seeded_comments = seeded_comments(&context.plans);
     if let Some(parts) = parts {
         let comment_raw = comment_raw_sources(&context.styles, &read, depth);
@@ -9616,7 +9752,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
-        let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
+        let metadata = base.take_source_metadata().expect("DOCX metadata");
         let mut metadata = Arc::try_unwrap(metadata)
             .map_err(|_| "seeded DOCX metadata is still shared".to_owned())?;
         document

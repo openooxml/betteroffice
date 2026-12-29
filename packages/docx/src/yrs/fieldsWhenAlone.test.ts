@@ -10,7 +10,7 @@ import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
 import { readFieldsInChanges } from './fieldsInChanges.support';
-import { createYrsSession } from './index';
+import { createYrsSession, type YrsChangeTarget } from './index';
 import { closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
@@ -35,13 +35,13 @@ type Options = Parameters<ResidentEngineSession['openSourceDocx']>[1] & { collab
 /** What the editor adds for a document one person has open. */
 const ALONE = { fieldsInChanges: true };
 
-async function opened(options: Options) {
+async function opened(options: Options, bytes = SOURCE) {
   const session = await createResidentEngineSession(undefined, options.collaboration?.clientId);
   sessions.push(session);
-  const host = session.openSourceDocx(SOURCE.slice(), options);
+  const host = session.openSourceDocx(bytes.slice(), options);
   const paragraph = (index: number) => ({ story: 'body', paraId: session.paragraphs('body')[index]!.paraId, offset: 0 });
   const body = async () => new TextDecoder().decode(unzipContainer(
-    new Uint8Array(await session.save(SOURCE.slice(), host, undefined, [], { full: false }))
+    new Uint8Array(await session.save(bytes.slice(), host, undefined, [], { full: false }))
   )['word/document.xml']);
   return { session, paragraph, body };
 }
@@ -199,6 +199,167 @@ for (const shared of [false, true])
     expect(new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/document.xml'])).toContain('X');
     expect(commentsOf(saved)).toBe(commentsOf(bytes));
   });
+
+const change = (tag: 'ins' | 'del' | 'moveTo' | 'moveFrom', id: number, author: string, content: string) =>
+  `<w:${tag} w:id="${id}" w:author="${author}" w:date="2026-01-01T00:00:00Z">${tag === 'del' ? content.replaceAll('w:t>', 'w:delText>').replaceAll('<w:t ', '<w:delText ') : content}</w:${tag}>`;
+const breaks = (xml: string) => xml.match(/<w:br w:type="(?:page|column)"\/>/g)?.length ?? 0;
+for (const kind of ['page', 'column'] as const) for (const [tag, decision] of [['del', 'accept'], ['ins', 'reject']] as const) for (const place of ['behind', 'in front of'] as const)
+  alone(`a ${kind} break ${place} the words of ${tag === 'del' ? 'a deletion goes with them when it is accepted' : 'an insertion goes with them when it is rejected'}`, async () => {
+    const mark = `<w:r><w:br w:type="${kind}"/></w:r>`;
+    const tracked = change(tag, 7, 'Ada', place === 'behind' ? `${run('some words')}${mark}` : `${mark}${run('some words')}`);
+    const line = place === 'behind' ? `${run('See ')}${tracked}` : `${tracked}${run(' end')}`;
+    const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
+    session[`${decision}Change`]({ revisionId: '7' });
+    const xml = await body();
+    expect(xml).not.toContain('some words');
+    expect(breaks(xml)).toBe(0);
+    expect(xml).not.toMatch(/<w:(?:ins|del)\b/);
+  });
+
+const MARK = '<w:r><w:br w:type="page"/></w:r>';
+/** The page breaks the engine holds: beside their paragraph, or as the flag of one that begins with it. */
+const held = (session: ResidentEngineSession) => session.storySegments('body').filter(segment =>
+  (segment.kind === 'embed' && (segment.embedKind === 'pageBreak' || segment.embedKind === 'columnBreak')) || (segment.kind === 'pilcrow' && segment.properties.pageBreakBeforeRun === true)).length;
+/** A range as the engine takes it to accept or reject, each end as the number of a paragraph and an offset in it. */
+const within = (session: ResidentEngineSession, [first, startOffset]: [number, number], [last, endOffset]: [number, number]) => {
+  const { [first]: start, [last]: end } = session.paragraphs('body');
+  return { story: 'body', startPara: start!.paraId, startOffset, endPara: end!.paraId, endOffset } as unknown as YrsChangeTarget;
+};
+const everything = (session: ResidentEngineSession) => {
+  const lines = session.paragraphs('body');
+  return within(session, [0, 0], [lines.length - 1, lines.at(-1)!.text.length]);
+};
+
+alone('only the breaks of the change that is accepted go, and undoing brings them back', async () => {
+  const { session, body } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${change('del', 7, 'Ada', `${run('old')}${MARK}`)}${run(' and ')}${change('del', 8, 'Bob', `${run('older')}${MARK}`)}${MARK}${run(' end')}</w:p><w:p>${run('Last')}</w:p>`));
+  session.acceptChange({ revisionId: '7' });
+  expect(breaks(await body())).toBe(2);
+  session.acceptChange({ revisionId: '8' });
+  expect(breaks(await body())).toBe(1);
+  session.undo();
+  session.undo();
+  expect(breaks(await body())).toBe(3);
+  session.acceptChange({ revisionId: '8' });
+  session.acceptChange({ revisionId: '7' });
+  expect(held(session)).toBe(1);
+});
+
+for (const [tag, keep, drop] of [['ins', 'accept', 'reject'], ['del', 'reject', 'accept']] as const) for (const inFront of [true, false]) for (const by of ['its number', 'the whole text'] as const)
+  alone(`a break ${inFront ? 'in front of' : 'behind'} words whose ${tag === 'ins' ? 'insertion was accepted' : 'deletion was rejected'} by ${by} stays when the rest is ${drop}ed, and is pending again once that is undone`, async () => {
+    const tracked = change(tag, 7, 'Ada', inFront ? `${MARK}${run('some words')}` : `${run('some words')}${MARK}`);
+    const { session } = await opened(ALONE, makeDocx(`<w:p>${tracked}${run(' and ')}${change(tag, 8, 'Bob', run('more'))}</w:p><w:p>${run('Last')}</w:p>`));
+    const target = (): YrsChangeTarget => by === 'its number' ? { revisionId: '7' } : everything(session);
+    expect(held(session)).toBe(1);
+    session[`${keep}Change`](target());
+    session[`${drop}Change`](everything(session));
+    expect(held(session)).toBe(1);
+    session.undo();
+    session.undo();
+    expect(held(session)).toBe(1);
+    session[`${drop}Change`](target());
+    expect(held(session)).toBe(0);
+    session.undo();
+    expect(held(session)).toBe(1);
+    session[`${drop}Change`](target());
+    expect(held(session)).toBe(0);
+  });
+
+alone('a break stays while the words of its change are outside the rejected range', async () => {
+  const { session } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${change('ins', 7, 'Ada', `${run('some words')}${MARK}`)}${run(' tail')}</w:p><w:p>${change('ins', 8, 'Bob', run('Last'))}</w:p>`));
+  session.rejectChange(within(session, [0, 16], [1, 3]));
+  expect(session.paragraphs('body')[0]!.text).toBe('See some words tail');
+  expect(held(session)).toBe(1);
+  session.rejectChange(within(session, [0, 4], [0, 14]));
+  expect(session.paragraphs('body')[0]!.text).toBe('See  tail');
+  expect(held(session)).toBe(0);
+});
+
+for (const [first, second, decision] of [['del', 'ins', 'accept'], ['ins', 'del', 'reject']] as const) for (const [inFront, count] of [[true, 1], [false, 1], [false, 3]] as const)
+  alone(`${decision}ing a range takes ${count === 1 ? 'the break' : `${count} breaks`} ${inFront ? 'in front of' : 'behind'} it along and leaves the rest of a suggestion it ends in alone`, async () => {
+    const mark = '<w:r><w:br w:type="column"/></w:r>'.repeat(count);
+    const { session } = await opened(ALONE, makeDocx(`<w:p>${change(first, 7, 'Ada', inFront ? `${mark}${run('X')}` : `${run('X')}${mark}`)}${change(second, 8, 'Bob', run('ab'))}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+    expect(held(session)).toBe(count);
+    // A column break that opens the line is its first unit.
+    const from = inFront ? 1 : 0;
+    session[`${decision}Change`](within(session, [0, from], [0, from + 2]));
+    expect(held(session)).toBe(0);
+    const stamped = session.storySegments('body').flatMap(segment => segment.kind === 'text' && (segment.attributes.ins || segment.attributes.del) ? [segment.text] : []);
+    expect(session.paragraphs('body')[0]!.text).toBe('ab tail');
+    expect(stamped).toEqual(['b']);
+  });
+
+for (const [move, other, decision] of [['moveTo', 'ins', 'reject'], ['moveFrom', 'del', 'accept']] as const)
+  alone(`a break in ${other === 'ins' ? 'an insertion' : 'a deletion'} beside words of the same person's move stays when the move is ${decision}ed, and one in the move goes`, async () => {
+    const line = (own: boolean) => own ? change(move, 7, 'Ada', `${run('moved')}${MARK}`) : `${change(move, 7, 'Ada', run('moved'))}${change(other, 8, 'Ada', MARK)}`;
+    for (const own of [true, false]) {
+      const { session } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${line(own)}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+      session[`${decision}Change`]({ revisionId: '7' });
+      expect(session.paragraphs('body')[0]!.text).toBe('See  tail');
+      expect(held(session)).toBe(own ? 0 : 1);
+    }
+  });
+
+for (const undone of [false, true]) for (const last of ['reject', 'accept'] as const)
+  alone(`a break is pending while a part of its change is, and ${last === 'reject' ? 'goes' : 'stays'} when the last part is ${last}ed${undone ? ', also after an undo' : ''}`, async () => {
+    const { session } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${change('ins', 7, 'Ada', `${run('some words')}${MARK}`)}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+    if (undone) {
+      session.rejectChange({ revisionId: '7' });
+      expect(held(session)).toBe(0);
+      session.undo();
+    }
+    session.rejectChange(within(session, [0, 4], [0, 8]));
+    expect(session.paragraphs('body')[0]!.text).toBe('See  words tail');
+    expect(held(session)).toBe(1);
+    session[`${last}Change`](within(session, [0, 4], [0, 10]));
+    expect(session.paragraphs('body')[0]!.text).toBe(last === 'reject' ? 'See  tail' : 'See  words tail');
+    expect(held(session)).toBe(last === 'reject' ? 0 : 1);
+  });
+
+for (const decision of ['accept', 'reject'] as const)
+  alone(`a break follows the change with its own number and not one of the same person and minute beside it that is ${decision}ed`, async () => {
+    const { session } = await opened(ALONE, makeDocx(`<w:p>${change('del', 1, 'Ada', run('first'))}${change('del', 2, 'Ada', MARK)}</w:p><w:p>${change('del', 2, 'Ada', run('second'))}${run('Last')}</w:p>`));
+    session[`${decision}Change`]({ revisionId: '1' });
+    expect(held(session)).toBe(1);
+    session.acceptChange({ revisionId: '2' });
+    expect(session.paragraphs('body').map(({ text }) => text)).toEqual([decision === 'accept' ? '' : 'first', 'Last']);
+    expect(held(session)).toBe(0);
+  });
+
+alone('a break is pending while a content control in its line holds a part of its change', async () => {
+  const control = `<w:sdt><w:sdtPr><w:id w:val="4"/></w:sdtPr><w:sdtContent>${change('ins', 7, 'Ada', run('Z'))}</w:sdtContent></w:sdt>`;
+  for (const own of [`${run('X')}${change('ins', 7, 'Ada', `${run('Y')}${MARK}`)}`, `${run('XY')}${change('ins', 7, 'Ada', MARK)}`]) {
+    const { session } = await opened(ALONE, makeDocx(`<w:p>${own}${control}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+    session.rejectChange(within(session, [0, 1], [0, 2]));
+    expect(held(session)).toBe(1);
+    session.rejectChange({ revisionId: '7' });
+    expect(held(session)).toBe(0);
+  }
+});
+
+alone('a break beside words that are accepted and then deleted again stays', async () => {
+  const { session } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${change('ins', 7, 'Ada', `${run('some words')}${MARK}`)}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+  session.acceptChange({ revisionId: '7' });
+  const { paraId } = session.paragraphs('body')[0]!;
+  session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 14 } }, { name: 'Ada', date: '2026-02-02T00:00:00Z' });
+  session.acceptChange(everything(session));
+  expect(session.paragraphs('body')[0]!.text).toBe('See  tail');
+  expect(held(session)).toBe(1);
+});
+
+alone('a change that holds nothing but a break is refused without changing the document', async () => {
+  const { session } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${change('ins', 7, 'Ada', MARK)}${run(' tail')}</w:p><w:p>${run('Last')}</w:p>`));
+  expect(() => session.rejectChange({ revisionId: '7' })).toThrow();
+  expect(held(session)).toBe(1);
+});
+
+alone('a break goes with the deleted line it is alone in', async () => {
+  const deleted = '<w:pPr><w:rPr><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>';
+  const { session } = await opened(ALONE, makeDocx(`<w:p>${run('First')}</w:p><w:p>${deleted}${change('del', 8, 'Ada', MARK)}</w:p><w:p>${run('Last')}</w:p>`));
+  expect(held(session)).toBe(1);
+  session.acceptChange({ revisionId: '7' });
+  expect(session.paragraphs('body').map(({ text }) => text)).toEqual(['First', 'Last']);
+  expect(held(session)).toBe(0);
+});
 
 alone('with an engine from an earlier version a document opened alone is read and saved as before', async () => {
   const read = spyOn(editEngine as unknown as { read_fields_in_changes(enabled: boolean): void }, 'read_fields_in_changes').mockImplementation(() => { throw new TypeError('not a function'); });

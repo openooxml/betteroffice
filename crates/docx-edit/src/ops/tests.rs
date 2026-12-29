@@ -729,3 +729,135 @@ fn text_between_a_block_and_its_paragraph_takes_the_look_only() {
         }
     }
 }
+
+/// A package with a page break in a deletion.
+fn tracked_break_package() -> Vec<u8> {
+    let part = |name: &str, xml: &str| (name.to_owned(), xml.as_bytes().to_vec());
+    ooxml_opc::rezip_parts(&[
+        part("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#),
+        part("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#),
+        part("word/document.xml", r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First </w:t></w:r><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r><w:r><w:br w:type="page"/></w:r></w:del></w:p><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:body></w:document>"#),
+    ])
+    .unwrap()
+}
+
+/// [`tracked_break_package`], as one person has it open or as others can too.
+fn with_tracked_break(alone: bool) -> EditingDoc {
+    let bytes = tracked_break_package();
+    let doc = EditingDoc::new(71);
+    docx_parse::xml::with_fields_in_changes(alone, || {
+        crate::seed_from_docx_with_generation(&doc, &bytes, "opening")
+    })
+    .unwrap();
+    doc
+}
+
+fn held(doc: &EditingDoc) -> Vec<(String, u32, BTreeMap<String, Any>)> {
+    let txn = doc.yrs_doc().transact();
+    let story = crate::story_ref(&txn, "body").unwrap();
+    let chunks = snapshot(&story, &txn).into_iter();
+    chunks
+        .map(|chunk| {
+            let kind = match &chunk.kind {
+                ChunkKind::Text(text) => text.to_string(),
+                ChunkKind::Pilcrow(_) => "pilcrow".to_owned(),
+                ChunkKind::Embed(map) => map
+                    .as_ref()
+                    .and_then(|map| crate::map_string(map, &txn, crate::KIND_KEY))
+                    .unwrap_or_default(),
+            };
+            (kind, chunk.len, chunk.attrs)
+        })
+        .collect()
+}
+
+fn holds_break(doc: &EditingDoc) -> bool {
+    held(doc).iter().any(|(kind, ..)| kind == "pageBreak")
+}
+
+#[test]
+fn a_change_settled_on_a_fork_takes_its_break_along_as_in_the_document_itself() {
+    let (direct, settled) = (with_tracked_break(true), with_tracked_break(true));
+    assert!(holds_break(&direct));
+    let change = crate::ChangeTarget::Revision("7".to_owned());
+    direct.accept_change(&EditCtx::system(""), &change).unwrap();
+    let history = crate::UndoSession::new();
+    history.track(&settled);
+    let resolved = settled.settle_revisions(&["7".to_owned()], &[], &history);
+    assert_eq!(resolved.unwrap().unwrap(), ["7"]);
+    assert!(!holds_break(&direct));
+    assert_eq!(held(&settled), held(&direct));
+}
+
+#[test]
+fn an_update_from_outside_ends_what_was_noted_at_opening() {
+    let ways: [fn(&EditingDoc, &[u8]) -> crate::EditResult<()>; 4] = [
+        EditingDoc::apply_update_v1,
+        |doc, update| doc.apply_update_chunks_v1(&[update]),
+        EditingDoc::apply_host_update_v1,
+        EditingDoc::apply_local_update_v1,
+    ];
+    for bring in ways {
+        let (alone, shared) = (with_tracked_break(true), with_tracked_break(false));
+        assert_eq!(held(&alone), held(&shared));
+        assert!(alone.own_layout().is_some() && shared.own_layout().is_none());
+        let other = EditingDoc::new(72);
+        other
+            .apply_update_v1(&shared.encode_state_as_update_v1())
+            .unwrap();
+        let at = Position::new("body", 0);
+        other
+            .insert_text(&EditCtx::system(""), at, "X", FormatPolicy::default())
+            .unwrap();
+        let update = other.encode_state_as_update_v1();
+        let change = crate::ChangeTarget::Revision("7".to_owned());
+        for doc in [&alone, &shared] {
+            bring(doc, &update).unwrap();
+            doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        }
+        assert!(alone.own_layout().is_none());
+        assert_eq!(held(&alone), held(&shared));
+    }
+}
+
+#[test]
+fn a_restored_checkpoint_ends_what_was_noted_at_opening() {
+    let (edited, restored) = (with_tracked_break(true), with_tracked_break(true));
+    let base = crate::checkpoint::base_bytes(&edited);
+    edited
+        .insert_text(
+            &EditCtx::system(""),
+            Position::new("body", 0),
+            "X",
+            FormatPolicy::default(),
+        )
+        .unwrap();
+    assert!(edited.own_layout().is_some() && restored.own_layout().is_some());
+    let checkpoint = edited.checkpoint(&base).unwrap();
+    restored.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(held(&restored), held(&edited));
+    assert!(restored.own_layout().is_none());
+}
+
+#[test]
+fn a_replica_with_the_seed_of_another_client_takes_the_source_over_with_its_notes() {
+    let bytes = tracked_break_package();
+    let limits = docx_parse::ParseLimits::default();
+    docx_parse::xml::with_fields_in_changes(true, || {
+        let seed = |doc: &EditingDoc| {
+            crate::seed_from_docx_with_generation_and_limits(doc, &bytes, "opening", &limits, false)
+        };
+        let doc = EditingDoc::new(73);
+        seed(&doc).unwrap();
+        assert!(doc.own_layout().is_some() && holds_break(&doc));
+        let change = crate::ChangeTarget::Revision("7".to_owned());
+        doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        assert!(!holds_break(&doc));
+        let reserved = EditingDoc::new(crate::SEED_CLIENT_START);
+        let joined = EditingDoc::new(74);
+        joined
+            .join_seeded(&reserved, bytes.clone().into(), 5)
+            .unwrap();
+        assert!(joined.own_layout().is_none() && holds_break(&joined));
+    });
+}

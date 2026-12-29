@@ -255,10 +255,7 @@ impl EditingDoc {
         let seed_clients = self.checked_seed_clients(&seeded)?;
         seeded.capture_comparison_save_seed();
         let mut metadata = seeded
-            .metadata
-            .lock()
-            .unwrap()
-            .take()
+            .take_source_metadata()
             .and_then(Arc::into_inner)
             .ok_or(PeerMetadataError::MissingSource)?;
         let written = metadata.read().comment_writes.snapshot();
@@ -270,6 +267,7 @@ impl EditingDoc {
         self.package_depth.set(seeded.package_depth.get());
         metadata.watch_comments(self);
         self.install_source(metadata, entropy);
+        self.set_own_layout(None);
         self.rebase_comment_writes(written);
         self.mark_seeded();
         self.joined_seed_clients.get_or_init(|| seed_clients);

@@ -1055,6 +1055,9 @@ pub struct EditingDoc {
     seeded_epoch: AtomicU64,
     shape_styles: Mutex<shape_styles::ResolverCache>,
     metadata: Mutex<Option<Arc<seed::SourceMetadata>>>,
+    /// The retained source while what it noted at opening holds here: one person has the document
+    /// open, and nothing was merged into it since.
+    own_layout: RefCell<Option<Arc<seed::SourceMetadata>>>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
@@ -1198,6 +1201,7 @@ impl EditingDoc {
             version_nonce: AtomicU64::new(batch::mint_nonce(client_id, 0)),
             seeded_epoch: AtomicU64::new(u64::MAX),
             metadata: Mutex::new(None),
+            own_layout: RefCell::default(),
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
@@ -1335,11 +1339,29 @@ impl EditingDoc {
     /// Retains the opened package's style and structure context and rotates the version.
     pub(crate) fn install_source(&self, source: seed::SourceMetadata, entropy: u64) {
         let mut projection = self.projection.lock().unwrap();
-        *self.metadata.lock().unwrap() = Some(Arc::new(source));
+        let source = Arc::new(source);
+        let read = source.read();
+        let own = read.pinned && read.provenance.breaks_follow_changes;
+        self.set_own_layout(own.then(|| Arc::clone(&source)));
+        *self.metadata.lock().unwrap() = Some(source);
         projection.invalidate_stories();
         // Story projections read the source, so none built before it is served again.
         self.epoch.fetch_add(1, Ordering::Relaxed);
         self.rotate_version(entropy);
+    }
+
+    pub(crate) fn own_layout(&self) -> Option<Arc<seed::SourceMetadata>> {
+        self.own_layout.borrow().clone()
+    }
+
+    fn set_own_layout(&self, source: Option<Arc<seed::SourceMetadata>>) {
+        *self.own_layout.borrow_mut() = source;
+    }
+
+    /// Hands the retained source over to another replica.
+    pub(crate) fn take_source_metadata(&self) -> Option<Arc<seed::SourceMetadata>> {
+        self.set_own_layout(None);
+        self.metadata.lock().unwrap().take()
     }
 
     pub(crate) fn source_metadata(&self) -> Option<Arc<seed::SourceMetadata>> {
@@ -2773,6 +2795,8 @@ impl EditingDoc {
     ) -> EditResult<()> {
         let _host_edit = matches!(origin, UpdateOrigin::Host)
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
+        // Nobody can tell from an update whose edits it holds.
+        self.set_own_layout(None);
         let watch = identity::IdentityWatch::new(self.yrs_doc());
         let reanchored = comment_references::CommentWatch::new(self);
         let own_clock = self.own_clock();
@@ -2860,6 +2884,7 @@ impl EditingDoc {
         if let Some(index) = self.source_index() {
             fork.retain_source(identity::SourcePackage::Ready(index));
         }
+        fork.set_own_layout(self.own_layout());
         {
             let (txn, forked) = (self.doc.transact(), fork.doc.transact());
             self.with_seen(&txn, |seen| {

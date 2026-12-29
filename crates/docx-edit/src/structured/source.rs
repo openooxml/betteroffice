@@ -90,6 +90,15 @@ impl Pin {
             .and_then(|text| sticky_index(&text, txn, unit, Assoc::After))
     }
 
+    /// The pinned unit's current story index while the story holds it, also once an undo has
+    /// brought it back.
+    pub(crate) fn live<T: ReadTxn>(&self, txn: &T) -> Option<u32> {
+        let id = *self.position.as_ref()?.id()?;
+        let at = |assoc| sticky_offset(&StickyIndex::from_id(id, assoc), txn);
+        let unit = at(Assoc::After)?.index;
+        (at(Assoc::Before)?.index == unit + 1).then_some(unit)
+    }
+
     /// The pinned unit's current story index, each position resolved once per `resolved`.
     pub(crate) fn resolve<T: ReadTxn>(
         &self,
@@ -144,6 +153,10 @@ pub(crate) struct InlineRecord {
     pub control_offset: Option<Vec<u32>>,
     pub content: InlineSource,
     pub witness: Witness,
+    /// The change a tracked break stays or goes with, as the stream stamps it; the break itself
+    /// carries no stamp there.
+    #[serde(skip)]
+    pub follows: Option<Revision>,
 }
 
 /// How a source cell takes part in a vertical merge.
@@ -253,6 +266,9 @@ pub(crate) struct Provenance {
     pub tables: HashMap<String, TableLayout>,
     /// The break embeds seeding moved out of paragraphs.
     pub relocated: Vec<Relocated>,
+    /// The tracked breaks know the change they follow; only in a document one person has open.
+    #[serde(skip)]
+    pub breaks_follow_changes: bool,
     /// The revisions of moved content, whose stream stamps read as plain insertions and
     /// deletions; see [`move_key`].
     #[serde(with = "crate::peer_bootstrap::sorted_set")]
