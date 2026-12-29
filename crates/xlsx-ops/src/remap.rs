@@ -54,19 +54,24 @@ fn structural_target(op: &Op) -> Option<SheetId> {
     }
 }
 
-/// Whether a cell of `wb`, or one that `ops` write, has an empty formula, as Excel writes them into
-/// the cells an array formula fills, or one that names a table. Such a workbook used to refuse every
-/// row and column edit. An undo is asked with its ops: the edit may have taken the last such cell.
+/// Whether a cell of `wb` has an empty formula, as Excel writes them into the cells an array formula
+/// fills, or one that names a table. Such a workbook used to refuse every row and column edit.
 #[doc(hidden)]
-pub fn refused_row_edits(wb: &Workbook, ops: &[Op]) -> bool {
-    let written = ops.iter().filter_map(|op| match op {
-        Op::SetCell { cell, .. } => cell.formula.as_deref(),
-        _ => None,
-    });
+pub fn refused_row_edits(wb: &Workbook) -> bool {
     let cells = wb.sheets.iter().flat_map(Sheet::iter_cells);
-    written
-        .chain(cells.filter_map(|(_, cell)| cell.formula.as_deref()))
-        .any(|formula| formula.trim().is_empty() || names_a_table(formula))
+    cells
+        .filter_map(|(_, cell)| cell.formula.as_deref())
+        .any(is_refused_formula)
+}
+
+/// Whether `op` writes a formula that made a workbook refuse every row and column edit.
+#[doc(hidden)]
+pub fn writes_refused_formula(op: &Op) -> bool {
+    matches!(op, Op::SetCell { cell, .. } if cell.formula.as_deref().is_some_and(is_refused_formula))
+}
+
+fn is_refused_formula(formula: &str) -> bool {
+    formula.trim().is_empty() || names_a_table(formula)
 }
 
 /// Parses only a formula in which the lexer finds a table, not every one with a bracket in a text

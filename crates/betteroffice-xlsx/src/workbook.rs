@@ -67,7 +67,7 @@ use xlsx_ops::{
     BorderLineStyle, BorderPreset, CapturedFormat, CellState, HorizontalAlignment,
     NumberFormatMutation, Op, OpError, Proposal, ProposalGhost, ProposalSet, ProposedEdit,
     Provenance, StylePatch, TextWrapping, Transaction, UndoStack, VerticalAlignment,
-    insertion_keeps_chart_anchor_on_grid,
+    insertion_keeps_chart_anchor_on_grid, refused_row_edits,
 };
 use xlsx_parse::{
     ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula, saves_as,
@@ -364,6 +364,8 @@ struct PreservedStateHistory {
     active_sheet: Option<ActiveSheetHistory>,
     /// Whether the step can no longer be undone or redone, see [`Workbook::close_shifting_steps`].
     closed: bool,
+    /// The step has a row or column edit that this workbook used to refuse.
+    refused_before: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3213,8 +3215,9 @@ impl Workbook {
             axes,
             auxiliary_changed,
         } = self.stage_ops(&mut ops, entry, preview, false)?;
-        let StagedApply { mut model, inverse } = apply;
-        if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == model) {
+        let mut staged = apply;
+        let model = &mut staged.model;
+        if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == *model) {
             if axes != self.preserved.axes || origins != self.preserved.origins {
                 self.validate_alternate_projection(&self.model, &origins, &axes)?;
             }
@@ -3229,7 +3232,7 @@ impl Workbook {
                             .clone_from(&prior.hidden_row_heights);
                         sheet.hidden_col_widths.clone_from(&prior.hidden_col_widths);
                     }
-                    let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut model);
+                    let mut batch = xlsx_ops::InPlaceBatch::without_inverse(model);
                     for op in &ops {
                         batch.apply(op)?;
                     }
@@ -3255,12 +3258,7 @@ impl Workbook {
             return Ok(MutationResult::default());
         }
         mark(EditStage::Validated);
-        let prepared = self.prepare_ops(
-            ops,
-            StagedApply::new(model, inverse),
-            options,
-            moved_answers,
-        )?;
+        let prepared = self.prepare_ops(ops, staged, options, moved_answers)?;
         self.commit_ops(prepared, options, moved_answers, false, mark)
     }
 
@@ -3284,6 +3282,7 @@ impl Workbook {
         let mut origins = self.preserved.origins.clone();
         let mut axes = self.preserved.axes.clone();
         let mut drawings_move = false;
+        let mut refused_before = false;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
@@ -3313,9 +3312,9 @@ impl Workbook {
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            let refused = |model: &WorkbookModel| xlsx_ops::refused_row_edits(model, &[]);
-            let refused = || refused(&self.model) || refused(staged);
-            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op), refused)?;
+            let refused = (shifts_cells(op) || moves_tracks(op)) && refused_row_edits(staged);
+            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op), || refused)?;
+            refused_before |= refused;
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -3411,7 +3410,10 @@ impl Workbook {
             .rebased_proposals(ops)
             .is_some_and(|proposals| proposals != self.proposals.list());
         Ok(StagedOps {
-            apply: StagedApply::new(preview, inverse),
+            apply: StagedApply {
+                refused_before,
+                ..StagedApply::new(preview, inverse)
+            },
             origins,
             axes,
             auxiliary_changed: proposals_changed
@@ -3624,7 +3626,9 @@ impl Workbook {
             return Ok(MutationResult::default());
         };
         ensure_open(self.preserved_undo.last())?;
-        self.ensure_shifts_history(&ops)?;
+        let step = self.preserved_undo.last();
+        let refused_before = step.is_some_and(|step| step.refused_before);
+        self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
@@ -3682,7 +3686,9 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| undo.undo(model))?;
+        self.apply_model_history(deferred, |undo, model| {
+            undo.replay(model, true, refused_before)
+        })?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -3739,7 +3745,9 @@ impl Workbook {
             return Ok(MutationResult::default());
         };
         ensure_open(self.preserved_redo.last())?;
-        self.ensure_shifts_history(&ops)?;
+        let step = self.preserved_redo.last();
+        let refused_before = step.is_some_and(|step| step.refused_before);
+        self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
@@ -3797,7 +3805,9 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| undo.redo(model))?;
+        self.apply_model_history(deferred, |undo, model| {
+            undo.replay(model, false, refused_before)
+        })?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -5073,15 +5083,15 @@ impl Workbook {
         }
     }
 
-    /// Refuses a history step that an edit would be refused for, before it changes anything.
-    fn ensure_shifts_history(&self, ops: &[Op]) -> Result<()> {
-        let moves = |op: &Op| matches!(op, Op::MoveRows { .. } | Op::MoveCols { .. });
-        let Some(last) = ops.iter().rposition(|op| shifts_cells(op) || moves(op)) else {
+    /// Refuses a history step that an edit would be refused for, before it changes anything. What
+    /// would lose something is refused only where the edit, or its undo, always used to be.
+    fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
+        let shifts = |op: &Op| shifts_cells(op) || moves_tracks(op);
+        let Some(last) = ops.iter().rposition(shifts) else {
             return Ok(());
         };
-        let refused = std::cell::OnceCell::new();
-        let refused = || *refused.get_or_init(|| xlsx_ops::refused_row_edits(&self.model, ops));
         let ensure = |model: &WorkbookModel, op: &Op| {
+            let refused = || refused_before || refused_row_edits(model);
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
             ensure_arrays_stay_whole(model, op, cut, refused)?;
@@ -5096,7 +5106,7 @@ impl Workbook {
         let slot = self.source_package.as_ref();
         if !slot.is_some_and(PackageSlot::tables_may_name_cells)
             && !holds_arrays(&self.model, ops)
-            && !(pushes_off_the_sheet(&self.model, ops) && refused())
+            && !pushes_off_the_sheet(&self.model, ops)
         {
             return Ok(());
         }
@@ -5815,6 +5825,7 @@ impl Workbook {
                 proposals_after: None,
                 active_sheet: None,
                 closed: false,
+                refused_before: false,
             });
             self.preserved_redo.clear();
         }
@@ -6953,6 +6964,8 @@ fn validate_model(model: &WorkbookModel) -> Result<()> {
 struct StagedApply {
     model: WorkbookModel,
     inverse: Vec<Op>,
+    /// The ops have a row or column edit that the workbook used to refuse.
+    refused_before: bool,
 }
 
 struct StagedOps {
@@ -6978,7 +6991,11 @@ enum PreviousDimensions<'a> {
 
 impl StagedApply {
     fn new(model: WorkbookModel, inverse: Vec<Op>) -> Self {
-        Self { model, inverse }
+        Self {
+            model,
+            inverse,
+            refused_before: false,
+        }
     }
 }
 
@@ -8022,6 +8039,10 @@ fn shifts_cells(op: &Op) -> bool {
     )
 }
 
+fn moves_tracks(op: &Op) -> bool {
+    matches!(op, Op::MoveRows { .. } | Op::MoveCols { .. })
+}
+
 /// Whether a sheet has an array formula, or `ops` can bring one back.
 fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
     let restores = |op: &Op| matches!(op, Op::RestoreArrayFormula { .. } | Op::RestoreSheet { .. });
@@ -8029,12 +8050,22 @@ fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
     sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
 }
 
-/// Whether one of the insertions in `ops`, or several together, may push something off its sheet.
+/// Whether an insertion in `ops` may push something off its sheet: always yes for several of them,
+/// or where a sheet moves, since `model` is the workbook before the first op.
 fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
     let inserts = |op: &&Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
+    let sheets_move = ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::AddSheet { .. }
+                | Op::RemoveSheet { .. }
+                | Op::MoveSheet { .. }
+                | Op::RestoreSheet { .. }
+        )
+    });
     let mut insertions = ops.iter().filter(inserts);
     match (insertions.next(), insertions.next()) {
-        (Some(only), None) => validate_insert_capacity(model, only).is_err(),
+        (Some(only), None) if !sheets_move => validate_insert_capacity(model, only).is_err(),
         (one, _) => one.is_some(),
     }
 }

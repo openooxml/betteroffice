@@ -81,23 +81,35 @@ impl UndoStack {
 
     /// reverse the most recent transaction, returning the ops applied.
     pub fn undo(&mut self, wb: &mut Workbook) -> Result<Option<Vec<Op>>, OpError> {
-        let Some(ops) = self.undo.last().cloned() else {
-            return Ok(None);
-        };
-        let redo_inverse = apply_history_ops(wb, &ops)?;
-        self.undo.pop();
-        self.redo.push(redo_inverse);
-        Ok(Some(ops))
+        self.replay(wb, true, false)
     }
 
     /// re-apply the most recently undone transaction.
     pub fn redo(&mut self, wb: &mut Workbook) -> Result<Option<Vec<Op>>, OpError> {
-        let Some(ops) = self.redo.last().cloned() else {
+        self.replay(wb, false, false)
+    }
+
+    /// [`Self::undo`], or [`Self::redo`], of a step that may have held a row or column edit the
+    /// workbook used to refuse.
+    ///
+    /// For the workspace crates; not part of the supported API.
+    #[doc(hidden)]
+    pub fn replay(
+        &mut self,
+        wb: &mut Workbook,
+        undo: bool,
+        refused: bool,
+    ) -> Result<Option<Vec<Op>>, OpError> {
+        let (from, to) = match undo {
+            true => (&mut self.undo, &mut self.redo),
+            false => (&mut self.redo, &mut self.undo),
+        };
+        let Some(ops) = from.last().cloned() else {
             return Ok(None);
         };
-        let undo_inverse = apply_history_ops(wb, &ops)?;
-        self.redo.pop();
-        self.undo.push(undo_inverse);
+        let inverse = apply_history_ops(wb, &ops, undo, refused)?;
+        from.pop();
+        to.push(inverse);
         Ok(Some(ops))
     }
 }

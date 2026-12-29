@@ -28,6 +28,7 @@ pub(super) struct PreparedCommit {
     /// projection of it in collaboration.
     pub(super) model: WorkbookModel,
     inverse: Vec<Op>,
+    refused_before: bool,
     authority: PreparedAuthority,
     history: CommitHistory,
 }
@@ -137,6 +138,7 @@ impl Workbook {
                 ops,
                 model: staged.model,
                 inverse: staged.inverse,
+                refused_before: staged.refused_before,
                 authority: PreparedAuthority::Deferred { origin },
                 history,
             });
@@ -149,6 +151,7 @@ impl Workbook {
                 ops,
                 model: staged.model,
                 inverse: staged.inverse,
+                refused_before: staged.refused_before,
                 authority: PreparedAuthority::RangeFormat(Box::new(authority)),
                 history,
             });
@@ -196,6 +199,7 @@ impl Workbook {
             ops,
             model,
             inverse: staged.inverse,
+            refused_before: staged.refused_before,
             authority: PreparedAuthority::Staged(Box::new(authority)),
             history,
         })
@@ -227,6 +231,7 @@ impl Workbook {
             ops,
             mut model,
             inverse,
+            refused_before,
             mut authority,
             history,
         } = prepared;
@@ -321,6 +326,7 @@ impl Workbook {
                 proposals_after: None,
                 active_sheet: None,
                 closed: false,
+                refused_before,
             });
             self.preserved_redo.clear();
         }

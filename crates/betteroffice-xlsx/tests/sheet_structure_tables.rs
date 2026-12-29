@@ -888,12 +888,23 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
 
 /// The undo of a deletion would push a value off the sheet that a program wrote there since. It
 /// changes nothing then, stays the next one, and goes through once the value is gone. Also where the
-/// deletion took every formula that names a table, and where the undo does something else first.
+/// deletion took every formula that names a table, or a program did since, where the undo does
+/// something else first or moves a sheet, and after a crash.
 #[test]
 fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
     let (row, rows, column) = ((true, 1), (true, 2), (false, 1));
-    for ((down, count), formatted) in [(row, false), (rows, false), (rows, true), (column, false)] {
-        let case = format!("{down} {count} {formatted}");
+    for ((down, count), also) in [
+        (row, ""),
+        (rows, ""),
+        (rows, "formatted"),
+        (rows, "recovered"),
+        (row, "cleared"),
+        (row, "moved"),
+        (row, "behind a new sheet"),
+        (column, ""),
+    ] {
+        let case = format!("{down} {count} {also}");
+        let formatted = also == "formatted";
         let styled = r#"<row r="4" s="0" customFormat="1"/>"#;
         let book = book_with(if formatted { styled } else { "" });
         let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
@@ -919,7 +930,25 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
                 "XFD1",
             ),
         };
-        edit(&mut workbook, deletion).unwrap();
+        let mut ops = vec![deletion];
+        match also {
+            "moved" => ops.push(Op::MoveSheet { from: 3, to: 0 }),
+            "behind a new sheet" => ops.push(Op::AddSheet {
+                index: 0,
+                name: "New".into(),
+            }),
+            _ => {}
+        }
+        workbook.apply_ops(ops, OPTIONS).unwrap();
+        if also == "recovered" {
+            let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+            workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
+                .unwrap()
+                .0;
+        }
+        if also == "cleared" {
+            write_on(&mut workbook, "sheet:3", at("A1"), &[""], EditHistory::None);
+        }
         write_on(
             &mut workbook,
             "sheet:3",
@@ -941,20 +970,96 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
     }
 }
 
+/// [`book_with`], but no formula names a table, and with `replaced` in its parts.
+fn without_table_formulas(extra: &str, replaced: &[(&str, &str)]) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&book_with(extra)).unwrap();
+    let formulas = [
+        ("SUM(Amounts[Amt])", "1+2"),
+        ("SUM(Prices[Price])", "10+20"),
+    ];
+    for (_, bytes) in &mut parts {
+        for (from, to) in formulas.iter().chain(replaced) {
+            let xml = String::from_utf8(bytes.clone()).unwrap();
+            *bytes = xml.replace(from, to).into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// One batch can change whether a workbook used to refuse row and column edits. Each edit is asked
+/// as the workbook stands by then, and its undo as that edit was answered.
+#[test]
+fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
+    let column = |workbook: &Workbook| ["A3", "A4", "A5", "A6"].map(|cell| value(workbook, cell));
+    let reads = |sheet, address| formula_cell(sheet, address, "SUM(Amounts[Amt])");
+
+    // the first formula that names a table is written after the row
+    let book = without_table_formulas(COUNTED, &[]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let start = column(&workbook);
+    let ops = vec![insert_rows(3, 3), reads(sheet, "A6")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+
+    // the last one goes before it
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let write = |address, value| Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            value,
+            ..Default::default()
+        },
+    };
+    let clear = |address| write(address, CellValue::Empty);
+    let ops = vec![
+        clear("A1"),
+        clear("A2"),
+        insert_rows(3, 3),
+        write("A6", number(98.0)),
+    ];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    assert_eq!(value(&workbook, "A6"), number(98.0));
+
+    // a deletion cannot rewrite this formula, so the undo takes it out before the row goes
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let across = formula_cell(sheet, "A6", "SUM(First:Data!A1)");
+    workbook
+        .apply_ops(vec![insert_rows(3, 5), across], OPTIONS)
+        .unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+
+    // the undo clears it before the row goes, which a table with a formula on cells waits for
+    let kept =
+        r#"name="Amt"><calculatedColumnFormula>B2*$D$20</calculatedColumnFormula></tableColumn>"#;
+    let book = without_table_formulas(COUNTED, &[(r#"name="Amt"/>"#, kept)]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let ops = vec![insert_rows(0, 0), reads(SheetId(0), "A1")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+}
+
 /// Other workbooks have taken edits through an array all along, and their undo answers as it did:
 /// a formula that was deleted fills its own cell from then on, so nothing that stands beside it by
 /// then is written over.
 #[test]
 fn an_edit_through_an_array_is_undone_as_before_elsewhere() {
-    let mut parts = ooxml_opc::unzip_parts(&book_with(COUNTED)).unwrap();
-    for (name, bytes) in &mut parts {
-        if name == "xl/worksheets/sheet4.xml" {
-            let xml = String::from_utf8(bytes.clone()).unwrap();
-            let xml = xml.replace("SUM(Amounts[Amt])", "1+2");
-            *bytes = xml.replace("SUM(Prices[Price])", "10+20").into_bytes();
-        }
-    }
-    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    let book = without_table_formulas(COUNTED, &[]);
     for (count, written, after) in [(1, "A4", "A5"), (3, "A4", "A7")] {
         let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
         let sheet = other(&workbook);
