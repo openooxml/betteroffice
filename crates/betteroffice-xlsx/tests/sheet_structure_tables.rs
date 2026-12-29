@@ -831,10 +831,11 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
     }
 }
 
-/// In other workbooks an edit may go through an array. When it takes the formula, the results it
-/// leaves are plain values, and an undo does not count what a program wrote there as one of them.
+/// Other workbooks have taken edits through an array all along, and their undo answers as it did:
+/// a formula that was deleted fills its own cell from then on, so nothing that stands beside it by
+/// then is written over.
 #[test]
-fn undo_keeps_a_value_written_over_a_result_that_lost_its_formula() {
+fn an_edit_through_an_array_is_undone_as_before_elsewhere() {
     let mut parts = ooxml_opc::unzip_parts(&book_with(COUNTED)).unwrap();
     for (name, bytes) in &mut parts {
         if name == "xl/worksheets/sheet4.xml" {
@@ -844,38 +845,23 @@ fn undo_keeps_a_value_written_over_a_result_that_lost_its_formula() {
         }
     }
     let book = ooxml_opc::rezip_parts(&parts).unwrap();
-    let open = || Workbook::open_recalculated(&book, OPTIONS).unwrap();
-
-    let mut workbook = open();
-    let sheet = other(&workbook);
-    let (at_row, count) = (2, 1);
-    let formula_row = Op::DeleteRows {
-        sheet,
-        at: at_row,
-        count,
-    };
-    edit(&mut workbook, formula_row).unwrap();
-    write_on(
-        &mut workbook,
-        "sheet:3",
-        at("A4"),
-        &["590"],
-        EditHistory::None,
-    );
-    assert_eq!(value(&workbook, "A4"), number(590.0));
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(value(&workbook, "A5"), number(590.0));
-
-    let mut workbook = open();
-    let start = workbook.model().clone();
-    let whole = Op::DeleteRows {
-        sheet,
-        at: at_row,
-        count: 3,
-    };
-    edit(&mut workbook, whole).unwrap();
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(workbook.model(), &start);
+    for (count, written, after) in [(1, "A4", "A5"), (3, "A4", "A7")] {
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let sheet = other(&workbook);
+        let (at_row, none) = (2, EditHistory::None);
+        let deletion = Op::DeleteRows {
+            sheet,
+            at: at_row,
+            count,
+        };
+        edit(&mut workbook, deletion).unwrap();
+        write_on(&mut workbook, "sheet:3", at(written), &["590"], none);
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(value(&workbook, after), number(590.0), "{count}");
+        assert_eq!(value(&workbook, "A3"), number(1.0), "{count}");
+        let sheet = workbook.model().sheet(sheet).unwrap();
+        assert_eq!(sheet.array_formula(at("A3")), None, "{count}");
+    }
 }
 
 /// A format without a value may move into the array, a formula may not, even one that shows nothing.

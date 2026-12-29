@@ -15,9 +15,9 @@ use crate::add_table::{NewTable, add_table, validate_restore};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
 use crate::remap::{
-    remap_auto_filter, remap_charts, remap_clipped_range, remap_defined_names, remap_formulas,
-    remap_hyperlink_locations, rename_chart_refs, rename_defined_names, rename_hyperlink_location,
-    rename_sheet_references, strand_chart_refs,
+    refused_row_edits, remap_auto_filter, remap_charts, remap_clipped_range, remap_defined_names,
+    remap_formulas, remap_hyperlink_locations, rename_chart_refs, rename_defined_names,
+    rename_hyperlink_location, rename_sheet_references, strand_chart_refs,
 };
 use crate::table_header::{normalize_table_header, rename_table_column, restore_table_column};
 
@@ -2047,9 +2047,9 @@ fn delete_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let results = deleted_results(wb, sheet, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
-    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let old_row_styles = s.row_styles.clone();
     s.row_styles = std::mem::take(&mut s.row_styles)
@@ -2084,10 +2084,10 @@ fn delete_rows(
         inv.push(Op::SetCell {
             sheet,
             at: r,
-            cell: CellState::from(&c),
+            cell: results.cell(r, &c),
         });
     }
-    inv.extend(restore_array_formulas(sheet, deleted_arrays));
+    inv.extend(results.restore(sheet));
     for (row, h) in dropped_heights {
         inv.push(Op::RestoreRowDimension {
             sheet,
@@ -2197,10 +2197,10 @@ fn delete_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let results = deleted_results(wb, sheet, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
-    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let dropped_widths = shift_col_widths_down(s, at, count);
     let dropped_hidden = shift_number_map_down(&mut s.hidden_col_widths, at, count)
@@ -2222,10 +2222,10 @@ fn delete_cols(
         inv.push(Op::SetCell {
             sheet,
             at: r,
-            cell: CellState::from(&c),
+            cell: results.cell(r, &c),
         });
     }
-    inv.extend(restore_array_formulas(sheet, deleted_arrays));
+    inv.extend(results.restore(sheet));
     for (col, w) in dropped_widths {
         inv.push(Op::RestoreColDimension {
             sheet,
@@ -2255,26 +2255,57 @@ fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
     s.remap_cells(|at| remap_ref(at, op))
 }
 
-/// The array formulas `op` deletes with all their results, each with the cells these fill. Only such
-/// a result comes back as one: an undo puts it into new rows or columns, where nothing else stands.
-fn deleted_array_formulas(s: &Sheet, op: &Op) -> Vec<(CellRef, CellRange)> {
-    let deleted = |at| remap_ref(at, op).is_none();
-    s.array_formulas()
-        .filter(|(_, filled)| deleted(filled.start) && deleted(filled.end))
-        .collect()
+/// What a deletion takes of array formulas and their results, in a workbook that used to refuse every
+/// row and column edit. Nothing in others, where an undo answers as it always has.
+#[derive(Default)]
+struct DeletedResults {
+    /// Array formulas that go with all their results, each with the cells these fill.
+    whole: Vec<(CellRef, CellRange)>,
+    /// The cells filled by those that lose some results only.
+    cut: Vec<CellRange>,
 }
 
-fn restore_array_formulas(
-    sheet: SheetId,
-    arrays: Vec<(CellRef, CellRange)>,
-) -> impl Iterator<Item = Op> {
-    arrays
-        .into_iter()
-        .map(move |(anchor, spill)| Op::RestoreArrayFormula {
+fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op) -> DeletedResults {
+    let mut results = DeletedResults::default();
+    let Some(s) = wb.sheet(sheet) else {
+        return results;
+    };
+    let gone = |at| remap_ref(at, op).is_none();
+    for (anchor, filled) in s.array_formulas() {
+        if gone(filled.start) && gone(filled.end) {
+            results.whole.push((anchor, filled));
+        } else if s.cells_in_range(filled).any(|(at, _)| gone(at)) {
+            results.cut.push(filled);
+        }
+    }
+    if results.whole.is_empty() && results.cut.is_empty() || !refused_row_edits(wb) {
+        return DeletedResults::default();
+    }
+    results
+}
+
+impl DeletedResults {
+    /// The deleted `cell` for the undo. A result of a formula that stays comes back empty: as a
+    /// plain value it would be in the way of the next result, which fills it again.
+    fn cell(&self, at: CellRef, cell: &Cell) -> CellState {
+        let mut state = CellState::from(cell);
+        let formula = cell.formula.as_deref().unwrap_or_default();
+        if formula.trim().is_empty() && self.cut.iter().any(|filled| filled.contains(at)) {
+            state.value = CellValue::Empty;
+        }
+        state
+    }
+
+    /// Lets a formula that comes back with all its results fill their cells. These lie in new rows
+    /// or columns, where nothing else can stand.
+    fn restore(self, sheet: SheetId) -> impl Iterator<Item = Op> {
+        let whole = self.whole.into_iter();
+        whole.map(move |(anchor, spill)| Op::RestoreArrayFormula {
             sheet,
             anchor,
             spill,
         })
+    }
 }
 
 /// The size of the run an insert at `at` lands inside: the entries either side of it, when they are

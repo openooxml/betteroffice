@@ -20,7 +20,7 @@ use xlsx_model::sheet_qualifier::{
 use xlsx_model::workbook::{MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
     AnchorCell, AnchorEditAs, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
-    ConditionalFormatting, DefinedName, ErrorValue, SheetId, Workbook,
+    ConditionalFormatting, DefinedName, ErrorValue, Sheet, SheetId, Workbook,
 };
 
 use crate::apply::OpError;
@@ -52,6 +52,20 @@ fn structural_target(op: &Op) -> Option<SheetId> {
         | Op::MoveCols { sheet, .. } => Some(sheet),
         _ => None,
     }
+}
+
+/// Whether a cell of `wb` has an empty formula, as Excel writes them into the cells an array formula
+/// fills, or one that names a table. Such a workbook used to refuse every row and column edit.
+#[doc(hidden)]
+pub fn refused_row_edits(wb: &Workbook) -> bool {
+    let names_a_table = |formula: &str| {
+        formula.contains('[')
+            && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
+    };
+    let cells = wb.sheets.iter().flat_map(Sheet::iter_cells);
+    cells
+        .filter_map(|(_, cell)| cell.formula.as_deref())
+        .any(|formula| formula.trim().is_empty() || names_a_table(formula))
 }
 
 /// rewrite every workbook formula affected by `op`, in place, returning the
