@@ -831,6 +831,34 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
     }
 }
 
+/// The undo of a deletion would push a value out of the last row that a program wrote there since.
+/// It changes nothing then, stays the next one, and goes through once the value is gone.
+#[test]
+fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
+    let mut workbook = Workbook::open_recalculated(&book(), OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let start = workbook.model().value(sheet, at("A1"));
+    let deletion = Op::DeleteRows {
+        sheet,
+        at: 0,
+        count: 1,
+    };
+    edit(&mut workbook, deletion).unwrap();
+    let last = at("A1048576");
+    write_on(&mut workbook, "sheet:3", last, &["590"], EditHistory::None);
+    let written = workbook.model().clone();
+    let depth = workbook.history_state().undo_depth;
+    for _ in 0..2 {
+        let error = workbook.undo(OPTIONS).unwrap_err().to_string();
+        assert!(error.contains("discard content"), "{error}");
+        assert_eq!(workbook.model(), &written);
+        assert_eq!(workbook.history_state().undo_depth, depth);
+    }
+    write_on(&mut workbook, "sheet:3", last, &[""], EditHistory::None);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model().value(sheet, at("A1")), start);
+}
+
 /// Other workbooks have taken edits through an array all along, and their undo answers as it did:
 /// a formula that was deleted fills its own cell from then on, so nothing that stands beside it by
 /// then is written over.

@@ -5081,13 +5081,19 @@ impl Workbook {
             self.ensure_table_formulas_stay(model, op)?;
             ensure_arrays_stay_whole(model, op, |sheet, filled| {
                 cuts(filled, op) && !closes_up(sheet, filled, op)
-            })
+            })?;
+            match validate_insert_capacity(model, op) {
+                Err(error) if xlsx_ops::refused_row_edits(model) => Err(error),
+                _ => Ok(()),
+            }
         };
         if last == 0 {
             return ensure(&self.model, &ops[0]);
         }
         let slot = self.source_package.as_ref();
-        if !slot.is_some_and(PackageSlot::tables_may_name_cells) && !holds_arrays(&self.model, ops)
+        if !slot.is_some_and(PackageSlot::tables_may_name_cells)
+            && !holds_arrays(&self.model, ops)
+            && !xlsx_ops::refused_row_edits(&self.model)
         {
             return Ok(());
         }
