@@ -8020,8 +8020,9 @@ fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
     sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
 }
 
-/// Refuses a row or column edit that `harms` the cells an array formula fills, in a workbook that
-/// marks such cells with empty formulas: the next result would overwrite what the edit put there.
+/// Refuses a row or column edit that `harms` the cells an array formula fills, since the next result
+/// would overwrite what the edit put there. Only in a workbook that marks such cells with empty
+/// formulas or has a formula that names a table: others have taken these edits all along.
 fn ensure_arrays_stay_whole(
     model: &WorkbookModel,
     op: &Op,
@@ -8045,7 +8046,7 @@ fn ensure_arrays_stay_whole(
     };
     let mut cells = model.sheets.iter().flat_map(Sheet::iter_cells);
     let empty = |formula: &str| formula.trim().is_empty();
-    if cells.any(|(_, cell)| cell.formula.as_deref().is_some_and(empty)) {
+    if cells.any(|(_, cell)| cell.formula.as_deref().is_some_and(empty)) || names_a_table(model) {
         return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
     }
     Ok(())

@@ -789,26 +789,93 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
     }
 }
 
-/// Without empty formulas a deletion may take a cell of the result. The undo puts the result back as
-/// one of the array, not as a typed value that blocks it.
+/// 1, 2, 3 in `A3:A5` by one formula, without empty ones, and 99 in `A6`.
+const COUNTED: &str = concat!(
+    r#"<row r="3"><c r="A3"><f t="array" ref="A3:A5">SEQUENCE(3)</f><v>1</v></c></row>"#,
+    r#"<row r="4"><c r="A4"><v>2</v></c></row><row r="5"><c r="A5"><v>3</v></c></row>"#,
+    r#"<row r="6"><c r="A6"><v>99</v></c></row>"#,
+);
+
+/// Every row edit used to be refused in a workbook with a formula that names a table.
 #[test]
-fn undo_of_a_deletion_through_an_array_restores_its_result() {
-    let mut workbook = Workbook::open(&book_with(concat!(
-        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A5">SEQUENCE(ROWS(C3:C5))</f><v>1</v></c></row>"#,
-        r#"<row r="4"><c r="A4"><v>2</v></c></row><row r="5"><c r="A5"><v>3</v></c></row>"#,
-    )))
-    .unwrap();
-    workbook.recalculate_all(OPTIONS);
+fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let sheet = other(&workbook);
     let start = workbook.model().clone();
-    let deletion = shift_below(other(&workbook), false);
-    workbook.apply_ops(vec![deletion], OPTIONS).unwrap();
-    assert_eq!(value(&workbook, "A4"), number(2.0));
-    let edited = workbook.model().clone();
-    assert_ne!(edited, start);
+    let insertion = |at| Op::InsertRows {
+        sheet,
+        at,
+        count: 1,
+    };
+    let deletion = |at, count| Op::DeleteRows { sheet, at, count };
+    for op in [insertion(3), deletion(2, 1), deletion(3, 1), deletion(4, 2)] {
+        let error = edit(&mut workbook, op).unwrap_err();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &start);
+    }
+    for (op, below) in [
+        (insertion(2), "A7"),
+        (insertion(5), "A7"),
+        (deletion(2, 3), "A3"),
+    ] {
+        edit(&mut workbook, op.clone()).unwrap();
+        assert_eq!(value(&workbook, below), number(99.0), "{op:?}");
+        let edited = workbook.model().clone();
+        for _ in 0..2 {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &start, "{op:?}");
+            workbook.redo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &edited, "{op:?}");
+        }
+        workbook.undo(OPTIONS).unwrap();
+    }
+}
+
+/// In other workbooks an edit may go through an array. When it takes the formula, the results it
+/// leaves are plain values, and an undo does not count what a program wrote there as one of them.
+#[test]
+fn undo_keeps_a_value_written_over_a_result_that_lost_its_formula() {
+    let mut parts = ooxml_opc::unzip_parts(&book_with(COUNTED)).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet4.xml" {
+            let xml = String::from_utf8(bytes.clone()).unwrap();
+            let xml = xml.replace("SUM(Amounts[Amt])", "1+2");
+            *bytes = xml.replace("SUM(Prices[Price])", "10+20").into_bytes();
+        }
+    }
+    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    let open = || Workbook::open_recalculated(&book, OPTIONS).unwrap();
+
+    let mut workbook = open();
+    let sheet = other(&workbook);
+    let (at_row, count) = (2, 1);
+    let formula_row = Op::DeleteRows {
+        sheet,
+        at: at_row,
+        count,
+    };
+    edit(&mut workbook, formula_row).unwrap();
+    write_on(
+        &mut workbook,
+        "sheet:3",
+        at("A4"),
+        &["590"],
+        EditHistory::None,
+    );
+    assert_eq!(value(&workbook, "A4"), number(590.0));
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(value(&workbook, "A5"), number(590.0));
+
+    let mut workbook = open();
+    let start = workbook.model().clone();
+    let whole = Op::DeleteRows {
+        sheet,
+        at: at_row,
+        count: 3,
+    };
+    edit(&mut workbook, whole).unwrap();
     workbook.undo(OPTIONS).unwrap();
     assert_eq!(workbook.model(), &start);
-    workbook.redo(OPTIONS).unwrap();
-    assert_eq!(workbook.model(), &edited);
 }
 
 /// A format without a value may move into the array, a formula may not, even one that shows nothing.
@@ -1179,6 +1246,16 @@ const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
 
 /// Writes `inputs` into the cells of `Data` from `from` to the right.
 fn write(workbook: &mut Workbook, from: CellRef, inputs: &[&str], history: EditHistory) {
+    write_on(workbook, "sheet:1", from, inputs, history);
+}
+
+fn write_on(
+    workbook: &mut Workbook,
+    sheet: &str,
+    from: CellRef,
+    inputs: &[&str],
+    history: EditHistory,
+) {
     let to = CellRef::new(from.row, from.col + inputs.len() as u32 - 1);
     let request = EditRequest {
         expect_version: workbook.version(),
@@ -1187,7 +1264,7 @@ fn write(workbook: &mut Workbook, from: CellRef, inputs: &[&str], history: EditH
         calculation: Default::default(),
         steps: vec![EditStep::new(EditOperation::SetCellInputs {
             target: RangeTarget {
-                sheet_id: "sheet:1".into(),
+                sheet_id: sheet.into(),
                 range: RangeAddress::A1 {
                     a1: format!("{}:{}", from.to_a1(), to.to_a1()),
                 },

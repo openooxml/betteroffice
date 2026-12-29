@@ -2049,7 +2049,7 @@ fn delete_rows(
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
-    let cut_arrays = cut_array_formulas(s, op);
+    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let old_row_styles = s.row_styles.clone();
     s.row_styles = std::mem::take(&mut s.row_styles)
@@ -2087,7 +2087,7 @@ fn delete_rows(
             cell: CellState::from(&c),
         });
     }
-    inv.extend(restore_array_formulas(sheet, cut_arrays));
+    inv.extend(restore_array_formulas(sheet, deleted_arrays));
     for (row, h) in dropped_heights {
         inv.push(Op::RestoreRowDimension {
             sheet,
@@ -2200,7 +2200,7 @@ fn delete_cols(
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
-    let cut_arrays = cut_array_formulas(s, op);
+    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let dropped_widths = shift_col_widths_down(s, at, count);
     let dropped_hidden = shift_number_map_down(&mut s.hidden_col_widths, at, count)
@@ -2225,7 +2225,7 @@ fn delete_cols(
             cell: CellState::from(&c),
         });
     }
-    inv.extend(restore_array_formulas(sheet, cut_arrays));
+    inv.extend(restore_array_formulas(sheet, deleted_arrays));
     for (col, w) in dropped_widths {
         inv.push(Op::RestoreColDimension {
             sheet,
@@ -2255,22 +2255,12 @@ fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
     s.remap_cells(|at| remap_ref(at, op))
 }
 
-/// The array formulas that lose cells to the deletion `op`, each with the cells its result fills.
-/// Without them the results an undo puts back would count as typed values and block the array.
-fn cut_array_formulas(s: &Sheet, op: &Op) -> Vec<(CellRef, CellRange)> {
-    let (rows, at, count) = match *op {
-        Op::DeleteRows { at, count, .. } => (true, at, count),
-        Op::DeleteCols { at, count, .. } => (false, at, count),
-        _ => return Vec::new(),
-    };
+/// The array formulas `op` deletes with all their results, each with the cells these fill. Only such
+/// a result comes back as one: an undo puts it into new rows or columns, where nothing else stands.
+fn deleted_array_formulas(s: &Sheet, op: &Op) -> Vec<(CellRef, CellRange)> {
+    let deleted = |at| remap_ref(at, op).is_none();
     s.array_formulas()
-        .filter(|(_, filled)| {
-            let (first, last) = match rows {
-                true => (filled.start.row, filled.end.row),
-                false => (filled.start.col, filled.end.col),
-            };
-            at <= last && first < at.saturating_add(count)
-        })
+        .filter(|(_, filled)| deleted(filled.start) && deleted(filled.end))
         .collect()
 }
 
