@@ -260,10 +260,11 @@ fn draw_text(
     fonts: &FontRegistry,
     opacity: f32,
 ) -> Result<(), String> {
+    let text = run.paint_text.as_deref().unwrap_or(&run.text);
     let text = if run.all_caps {
-        run.text.to_uppercase()
+        text.to_uppercase()
     } else {
-        run.text.clone()
+        text.clone()
     };
     if text.is_empty() {
         return Ok(());
