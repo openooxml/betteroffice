@@ -187,7 +187,7 @@ fn package_with_story(
         parts.push((format!("word/{target}"), story_xml.into_bytes()));
     }
     let document = format!(
-        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}{section}</w:body></w:document>"#
+        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}{section}</w:body></w:document>"#
     );
     parts.insert(
         0,

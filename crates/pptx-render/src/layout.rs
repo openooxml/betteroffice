@@ -24,7 +24,7 @@ use ooxml_text::{
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
+    ListCounters, ListMarker, ParagraphCascade, SlideParents, field_spans, find_placeholder,
     normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
     table_style_text_body, table_text_levels,
 };
@@ -5631,7 +5631,11 @@ fn paragraph_marker(
             paragraph.level,
             paragraph.runs.iter().any(|run| !run.text.is_empty()),
         )
-        .map(|marker| marker.text())
+        .map(|marker| match marker {
+            // PowerPoint draws the first character of a longer `buChar`.
+            ListMarker::Character(value) => value.chars().take(1).collect(),
+            number => number.text(),
+        })
 }
 
 fn resolve_content(
@@ -6773,11 +6777,14 @@ fn layout_paragraph(
     let bullet = shape_bullet(fonts, paragraph, scale)?;
     let offset = clamped_indent(paragraph);
     let bullet_width = line_advance(&bullet);
-    let (first_indent, marker_slot) = if paragraph.marker.is_some() {
+    let (first_indent, marker_slot) = if paragraph.marker.is_none() {
+        (offset, 0.0)
+    } else if paragraph.rtl || (!stacked && clusters[0].text == "\n") {
+        // Right to left it takes no room, and before a leading break it is not drawn.
+        (0.0, 0.0)
+    } else {
         let slot = offset.abs().max(bullet_width);
         (offset.min(0.0) + slot, slot)
-    } else {
-        (offset, 0.0)
     };
     let ranges = if stacked {
         // A hard break shapes to no glyph, so stacking it would leave a blank cell.
@@ -6807,7 +6814,8 @@ fn layout_paragraph(
             && line_index + 1 < line_count
             && !slice.last().is_some_and(|cluster| cluster.mandatory);
         let padding = if stretchable {
-            justification_padding(&justify_clusters(slice), line_room)
+            let room = if paragraph.rtl { width } else { line_room };
+            justification_padding(&justify_clusters(slice), room)
         } else {
             vec![0.0; slice.len()]
         };
@@ -6886,11 +6894,8 @@ fn layout_paragraph(
         && !first.runs.is_empty()
     {
         let bullet_x = if paragraph.rtl {
-            let mut right = first.x + first.width;
-            if matches!(paragraph.align, TextAlign::Left | TextAlign::Justify) {
-                right = right.max(x + width - first_indent);
-            }
-            right + marker_slot - bullet_width
+            // It hangs off the right edge, wherever the line starts.
+            x + width - offset - bullet.iter().map(|cluster| cluster.width).sum::<f32>()
         } else {
             first.x - marker_slot
         };
@@ -8205,9 +8210,22 @@ fn nearest_line(lines: &[PositionedTextLine], x: f32, y: f32) -> Option<&Positio
         .windows(2)
         .any(|pair| pair[1].column_offset != pair[0].column_offset);
     let distance = |line: &PositionedTextLine| {
-        let dx = distance_to_interval(x, line.x, line.x + line.width);
         let dy = distance_to_interval(y, line.y, line.y + line.height);
-        if columns { dx * dx + dy * dy } else { dy }
+        if !columns {
+            return dy;
+        }
+        // A list marker stands apart from its words; the blank between them is not the line's.
+        let dx = line
+            .runs
+            .iter()
+            .take_while(|run| run.start == run.end)
+            .filter(|run| run.color != TRANSPARENT)
+            .map(|run| distance_to_interval(x, run.x, run.x + run.width))
+            .fold(
+                distance_to_interval(x, line.x, line.x + line.width),
+                f32::min,
+            );
+        dx * dx + dy * dy
     };
     lines
         .iter()
@@ -11106,18 +11124,49 @@ mod tests {
     }
 
     #[test]
-    fn a_right_to_left_marker_reserves_room_at_the_leading_edge() {
+    fn a_leading_break_leaves_no_room_for_the_marker_it_hides() {
         let renderer = renderer();
-        let mut item = paragraph(&renderer, "r", "text");
-        item.rtl = true;
-        item.marker = Some("•".to_owned());
-        item.bullet_style = Some(item.runs[0].style.clone());
-        let lines =
-            layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 120.0, 1.0, false, true).unwrap();
-        let first = &lines[0];
-        let marker = &first.runs[0];
-        assert!((marker.x + marker.width - 120.0).abs() < 0.01);
-        assert!((first.x + first.width - marker.x).abs() < 0.01);
+        for (margin, indent) in [(0.0, 0.0), (20.0, -20.0)] {
+            let mut item = paragraph(&renderer, "l", "\none two");
+            item.margin_left_px = margin;
+            let layout = |item: &ResolvedParagraph| {
+                layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true).unwrap()
+            };
+            let plain = layout(&item);
+            item.indent_px = indent;
+            item.marker = Some("•".to_owned());
+            item.bullet_style = Some(item.runs[0].style.clone());
+            assert_eq!(layout(&item), plain);
+            let stacked =
+                layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 60.0, 1.0, true, true).unwrap();
+            let (marker, letter) = (&stacked[0].runs[0], &stacked[0].runs[1]);
+            assert!(marker.x + marker.width <= letter.x + 0.01, "stacked");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_marker_hangs_off_the_edge_and_leaves_the_text_alone() {
+        let renderer = renderer();
+        for alignment in ["r", "l", "ctr", "just"] {
+            for indent in [0.0, -20.0, 20.0] {
+                let mut item = paragraph(&renderer, alignment, "one two three four");
+                item.rtl = true;
+                item.margin_left_px = 20.0;
+                let layout = |item: &ResolvedParagraph| {
+                    layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true)
+                        .unwrap()
+                };
+                let plain = layout(&item);
+                assert!(plain.len() > 1);
+                item.indent_px = indent;
+                item.marker = Some("•".to_owned());
+                item.bullet_style = Some(item.runs[0].style.clone());
+                let mut marked = layout(&item);
+                let marker = marked[0].runs.remove(0);
+                assert!((marker.x + marker.width - (60.0 - indent)).abs() < 0.01);
+                assert_eq!(marked, plain);
+            }
+        }
     }
 
     #[test]
@@ -14160,6 +14209,72 @@ mod tests {
         let stop = &lines[2].caret_stops[0];
         assert!((stop.x - lines[2].x).abs() < 0.01);
         assert!((lines[2].runs[0].x - lines[2].x).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_click_on_a_marker_in_columns_finds_its_own_line() {
+        let renderer = renderer();
+        for (rtl, indent, marker) in [
+            (false, 36.0, "•"),
+            (false, 36.0, "10."),
+            (false, 0.0, "•"),
+            (false, 0.0, "10."),
+            (true, 36.0, "•"),
+        ] {
+            let mut marked = paragraph(&renderer, if rtl { "r" } else { "l" }, "abc");
+            marked.rtl = rtl;
+            marked.margin_left_px = indent;
+            marked.indent_px = -indent;
+            marked.marker = Some(marker.to_owned());
+            marked.bullet_style = Some(marked.runs[0].style.clone());
+            let plain = paragraph(&renderer, if rtl { "l" } else { "r" }, "abc");
+            let mut paragraphs = vec![plain, marked];
+            if rtl {
+                paragraphs.reverse();
+            }
+            paragraphs[1].runs[0].start = 4;
+            let content = ResolvedContent {
+                paragraphs,
+                space_first_last_para: false,
+            };
+            let rect = PxRect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 30.0,
+            };
+            let mut text =
+                layout_content(&renderer.fonts, &content, rect, 1.0, false, true).unwrap();
+            flow_text_columns(&mut text, rect, 2, 4.0, false);
+            assert!(text.lines[1].column_offset > 0.0);
+            let line = &text.lines[usize::from(!rtl)];
+            let run = &line.runs[0];
+            assert_eq!(run.text, marker);
+            if !rtl && indent > 0.0 {
+                let mut lines = text.lines.clone();
+                lines[1].runs[0].color = TRANSPARENT.to_owned();
+                lines[0].width = run.x + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, run.x + 1.0, line.y + 1.0).unwrap();
+                assert_eq!(hit.start, 0, "an undrawn marker catches no click");
+            }
+            for step in 0..=20 {
+                let x = run.x + run.width * step as f32 / 20.0;
+                let hit = nearest_line(&text.lines, x, line.y + line.height / 2.0).unwrap();
+                assert_eq!(hit.start, line.start, "{rtl} {indent} {marker} {step}");
+            }
+            if !rtl && indent > 0.0 {
+                let blank = (run.x + run.width + line.x) / 2.0;
+                let mut lines = text.lines.clone();
+                lines[0].width = blank + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, blank, line.y + line.height / 2.0).unwrap();
+                assert_eq!(
+                    hit.start, 0,
+                    "text that reaches into the blank keeps its clicks"
+                );
+            }
+        }
     }
 
     #[test]

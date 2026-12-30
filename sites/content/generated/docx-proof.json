@@ -1,0 +1,59 @@
+{
+ "edit": "Changed the fee and the drinks clause",
+ "lines": [
+  {
+   "text": "Booking agreement"
+  },
+  {
+   "text": "The Night Shift at the Blue Door, Saturday, 13 March 2027"
+  },
+  {
+   "text": "Fee"
+  },
+  {
+   "text": "The Club pays the Band EUR 800 on the night, in one payment.",
+   "after": "The Club pays the Band EUR 1,000 on the night, in one payment."
+  },
+  {
+   "text": "Music"
+  },
+  {
+   "text": "The Band plays two sets of 45 minutes, with a break of 15 minutes after each set. The first set starts at 20:30."
+  },
+  {
+   "text": "Food"
+  },
+  {
+   "text": "The Club gives each musician one warm meal and free drinks.",
+   "after": "The Club gives each musician one warm meal and two drinks."
+  },
+  {
+   "text": "Cancelling"
+  },
+  {
+   "text": "The Club may cancel at any time and pays nothing."
+  },
+  {
+   "text": ""
+  },
+  {
+   "text": "___________________________"
+  },
+  {
+   "text": "For the Club"
+  },
+  {
+   "text": "___________________________"
+  },
+  {
+   "text": "For the Band"
+  },
+  {
+   "text": ""
+  }
+ ],
+ "parts": {
+  "total": 9,
+  "identical": 7
+ }
+}

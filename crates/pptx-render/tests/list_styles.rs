@@ -498,3 +498,28 @@ fn the_marker_and_text_align_together_when_there_is_no_hanging_indent() {
     assert_eq!(hanging.runs[0].x, 40.0);
     assert_eq!(hanging.x, 88.0);
 }
+
+#[test]
+fn a_bullet_of_several_characters_draws_the_first() {
+    let drawn = |deck: &[u8]| {
+        let session = DeckSession::open(deck, 2951).unwrap();
+        renderer()
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap()
+            .display_list
+    };
+    let mut parts = ooxml_opc::unzip_parts(DECK).unwrap();
+    let mut longer = 0;
+    for (_, bytes) in &mut parts {
+        let Ok(xml) = String::from_utf8(bytes.clone()) else {
+            continue;
+        };
+        longer += xml.matches(r#"<a:buChar char="•"/>"#).count();
+        *bytes = xml
+            .replace(r#"<a:buChar char="•"/>"#, r#"<a:buChar char="•••"/>"#)
+            .into_bytes();
+    }
+    assert!(longer > 0);
+    let several = drawn(&ooxml_opc::rezip_parts(&parts).unwrap());
+    assert_eq!(lines(&several, 3), lines(&drawn(DECK), 3));
+}
