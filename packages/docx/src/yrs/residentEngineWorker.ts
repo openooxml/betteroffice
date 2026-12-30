@@ -6,7 +6,9 @@ import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
@@ -368,10 +370,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   const queriesFor = (frame: RetainedFrame, version: string) => {
     if (selectionQueries?.frame !== frame || selectionQueries.frameEpoch !== frame.frameEpoch ||
       selectionQueries.layoutRevision !== layoutRevision || selectionQueries.version !== version) {
-      selectionQueries?.queries.dispose();
       selectionQueries = {
         frame, frameEpoch: frame.frameEpoch, layoutRevision, version,
-        queries: createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined),
+        queries: residentCaretQueries(engine, frame.displayList),
       };
     }
     return selectionQueries.queries;
@@ -1021,7 +1022,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           residency.caretFocus = focus ? { story: focus.story, paraId: focus.paraId } : undefined;
           if (modelCaret) finalized.caret = { frameEpoch: retainedFrame!.frameEpoch, caretRect: modelCaret };
           if (probed || entering.length || distant.length) {
-            selectionQueries?.queries.dispose();
+            releaseResidentCaretQueries(engine);
             selectionQueries = undefined;
           }
         }
@@ -1209,7 +1210,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   releaseCommandHost = () => {
     commandQueries = null;
     commandShownText = null;
-    selectionQueries?.queries.dispose();
+    releaseResidentCaretQueries(engine);
     selectionQueries = undefined;
     releaseResidentDisplayListQueries(engine);
     releaseResidentSelectionReads(engine);
