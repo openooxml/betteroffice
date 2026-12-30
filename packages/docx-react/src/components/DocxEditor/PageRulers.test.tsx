@@ -42,6 +42,7 @@ function mount(count: number) {
     view, measured, onTopMarginChange, onDragEnd,
     page: (index: number) => view.container.querySelector(`[data-page-index="${index}"]`)!,
     tops: () => [...view.container.querySelectorAll<HTMLElement>('.docx-vertical-ruler')].map((ruler) => parseFloat(ruler.style.top)),
+    stops: () => [...view.container.querySelectorAll('[tabindex="0"]')].map((marker) => marker.getAttribute('aria-label')),
     scrollTo: async (top: number) => {
       scrolled = top;
       measured.mockClear();
@@ -76,4 +77,32 @@ test('a drag goes on and ends once after its page is unmounted', async () => {
   expect(onDragEnd).toHaveBeenCalledTimes(1);
   await scrollTo(20 * PAGE);
   expect(tops()).toEqual([19 * PAGE, 20 * PAGE]);
+});
+
+test('Tab reaches the markers of the first ruler in view only', async () => {
+  const { scrollTo, tops, stops } = mount(50);
+  await scrollTo(10 * PAGE);
+  expect(tops()).toEqual([9 * PAGE, 10 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
+  await scrollTo(10.5 * PAGE);
+  expect(tops()).toEqual([10 * PAGE, 11 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
+});
+
+test('the ruler with the focus keeps its tab stops until it loses the focus or leaves the view', async () => {
+  const { view, scrollTo, tops, stops } = mount(50);
+  const focus = (name: string) => act(() => view.getByRole('slider', { name }).focus());
+  await scrollTo(10 * PAGE);
+  focus('Top margin: Page 11');
+  await scrollTo(9.5 * PAGE);
+  expect(tops()).toEqual([9 * PAGE, 10 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(stops()).toEqual(['Top margin: Page 10', 'Bottom margin: Page 10']);
+  focus('Bottom margin: Page 10');
+  await scrollTo(20 * PAGE);
+  expect(stops()).toEqual(['Top margin: Page 21', 'Bottom margin: Page 21']);
+  await scrollTo(8.5 * PAGE);
+  expect(tops()).toEqual([8 * PAGE, 9 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 9', 'Bottom margin: Page 9']);
 });

@@ -43,15 +43,14 @@ for (const arm of ['&peerless=0', '']) {
     await page.goto('/?format=docx' + arm);
     await page.locator('input[type=file]').last().setInputFiles({ name: 'sections.docx', mimeType: `${WORD}.document`, buffer: await fixture() });
     await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
-    const margin = (ruler: Awaited<ReturnType<typeof rulerBeside>>, name: string) => ruler.getByRole('slider', { name: new RegExp(`^${name}: Page \\d$`) });
+    const margin = async (index: number, name: string) => (await rulerBeside(page, index)).getByRole('slider', { name: `${name}: Page ${index + 1}`, exact: true });
     for (const [index, top, bottom] of [[0, '1.00', '1.00'], [1, '1.00', '1.00'], [2, '0.50', '2.00']] as const) {
-      const ruler = await rulerBeside(page, index);
-      await expect(margin(ruler, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${top}"`);
-      await expect(margin(ruler, 'Bottom margin')).toHaveAttribute('aria-valuetext', `Bottom margin: ${bottom}"`);
+      await expect(await margin(index, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${top}"`);
+      await expect(await margin(index, 'Bottom margin')).toHaveAttribute('aria-valuetext', `Bottom margin: ${bottom}"`);
     }
 
     const drag = async (index: number) => {
-      const marker = margin(await rulerBeside(page, index), 'Top margin');
+      const marker = await margin(index, 'Top margin');
       const box = (await marker.boundingBox())!;
       const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
       await page.mouse.move(x, y);
@@ -62,11 +61,39 @@ for (const arm of ['&peerless=0', '']) {
     // The deprecated hybrid editor saves margin changes only for the last section.
     const first = arm ? '1.00' : '1.50';
     await drag(1);
-    await expect(margin(await rulerBeside(page, 1), 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
-    await expect(margin(await rulerBeside(page, 0), 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
-    await expect(margin(await rulerBeside(page, 2), 'Top margin')).toHaveAttribute('aria-valuetext', 'Top margin: 0.50"');
+    await expect(await margin(1, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
+    await expect(await margin(0, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
+    await expect(await margin(2, 'Top margin')).toHaveAttribute('aria-valuetext', 'Top margin: 0.50"');
     await drag(2);
-    await expect(margin(await rulerBeside(page, 2), 'Top margin')).toHaveAttribute('aria-valuetext', 'Top margin: 1.00"');
-    await expect(margin(await rulerBeside(page, 1), 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
+    await expect(await margin(2, 'Top margin')).toHaveAttribute('aria-valuetext', 'Top margin: 1.00"');
+    await expect(await margin(1, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${first}"`);
+  });
+
+  test(`Tab goes through one vertical ruler and on (${arm ? 'hybrid' : 'default'})`, async ({ page }) => {
+    await page.goto('/?format=docx' + arm);
+    await page.locator('input[type=file]').last().setInputFiles({ name: 'sections.docx', mimeType: `${WORD}.document`, buffer: await fixture() });
+    await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
+    // Only the last section's margins can be moved in the deprecated hybrid editor.
+    const number = arm ? 3 : 2;
+    await rulerBeside(page, number - 1);
+    const names = [`Top margin: Page ${number}`, `Bottom margin: Page ${number}`];
+    const stops = page.locator('.docx-ruler-marker[tabindex="0"]');
+    await expect.poll(() => stops.evaluateAll((markers) => markers.map((marker) => marker.getAttribute('aria-label')))).toEqual(names);
+    const walk = async (key: string) => {
+      const walked: Array<string | null> = [];
+      while (walked.length < 8) {
+        const marker = await page.evaluate(() => document.activeElement?.closest('.docx-ruler-marker')?.getAttribute('aria-label') ?? null);
+        if (!marker) break;
+        walked.push(marker);
+        await page.keyboard.press(key);
+        await page.waitForTimeout(100);
+      }
+      return walked;
+    };
+    await stops.first().focus();
+    expect(await walk('Tab')).toEqual(names);
+    await rulerBeside(page, number - 1);
+    await stops.last().focus();
+    expect(await walk('Shift+Tab')).toEqual([...names].reverse());
   });
 }
