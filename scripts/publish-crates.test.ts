@@ -1072,7 +1072,7 @@ describe('release workflow crates auth', () => {
 });
 
 describe('a second release run', () => {
-  test('finds every crate version online, uploads nothing and ends green', () => {
+  test('finds every crate version online and uploads no crate', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'publish-crates-again-')));
     try {
       const write = (path: string, text: string) => {

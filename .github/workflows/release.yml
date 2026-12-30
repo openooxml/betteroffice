@@ -75,7 +75,7 @@ jobs:
       # The release PR needs the newest commit only. A run that publishes never asks.
       - name: Look for a newer commit on main
         id: newest
-        if: github.event_name == 'push' && github.run_attempt == 1 && steps.pending.outputs.publishing == 'false'
+        if: github.ref == 'refs/heads/main' && inputs.rehearse != true && steps.pending.outputs.publishing == 'false'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -386,6 +386,15 @@ jobs:
         if: needs.plan.outputs.publishing == 'true'
         run: bun scripts/rewrite-workspace-deps.ts
 
+      # Main may have moved since the plan, and a rerun may be old: only the newest commit writes the release PR.
+      - name: Look for a newer commit on main
+        id: newest
+        if: needs.plan.outputs.publishing == 'false'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-superseded.mjs
+
       # Pack the pinned manifests before marking them private for Changesets.
       - name: Pack and hold packages published after the release
         if: needs.plan.outputs.publishing == 'true' && steps.npm-targets.outputs.held != '' && steps.npm-targets.outputs.held != '[]'
@@ -395,6 +404,7 @@ jobs:
 
       - name: Release PR or publish
         id: changesets
+        if: steps.newest.outputs.superseded != 'true'
         uses: changesets/action@v1.9.0
         with:
           version: bun run version-packages

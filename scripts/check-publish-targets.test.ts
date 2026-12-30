@@ -1168,32 +1168,63 @@ describe('release wiring', () => {
       };
     }
 
-    // Pushes to main in the order of their commits. One group, first in, first out: a run starts when the one before it ended.
-    // `notes` says whether change notes wait at that commit, `minutes` how long its work takes, `answer` whether GitHub answers.
-    function line(pushes: { at: number; notes: boolean; minutes: number; answer?: boolean; attempt?: number }[]) {
-      const newest = release.jobs.plan.steps.find((step: any) => step.id === 'newest');
+    const newest = (job: string) => release.jobs[job].steps.find((step: any) => step.id === 'newest');
+    const write = release.jobs.release.steps.find((step: any) => step.id === 'changesets');
+
+    // Runs on main, in the order of their commits. All share one group and start one after another, in the order in which
+    // they joined it. `notes` says whether change notes wait at that commit, `minutes` how long the work takes, `answer`
+    // whether GitHub answers.
+    type Run = { at: number; notes: boolean; minutes: number; joined?: number; answer?: boolean; event?: string };
+    function line(all: Run[]) {
+      const joined = ({ at, joined = at }: Run) => joined;
+      const shown: string[] = [];
       let free = 0;
-      return pushes.map(({ at, notes, minutes, answer = true, attempt = 1 }, index) => {
-        const start = Math.max(at, free);
+      for (const run of [...all].sort((a, b) => joined(a) - joined(b))) {
+        const { notes, minutes, answer = true, event = 'push' } = run;
+        const start = Math.max(joined(run), free);
         const publishing = String(!notes);
-        const asks = holds('newest', newest.if, {
-          'github.event_name': 'push', 'github.run_attempt': attempt, 'steps.pending.outputs.publishing': publishing
+        const superseded = (asks: boolean, now: number) =>
+          asks && answer && all.some((other) => all.indexOf(other) > all.indexOf(run) && other.at <= now) ? 'true' : '';
+        const planned = holds('plan', newest('plan').if, {
+          'github.ref': 'refs/heads/main', 'inputs.rehearse': null, 'steps.pending.outputs.publishing': publishing
         });
-        const later = pushes.some((push, other) => other > index && push.at <= start);
-        const skipped = { 'needs.native-build.result': 'skipped', 'needs.python-build.result': 'skipped', 'needs.test.result': 'skipped' };
-        const works = runs('release', state({
+        const values = state({
+          'github.event_name': event,
           'needs.plan.outputs.publishing': publishing,
-          'needs.plan.outputs.superseded': asks && answer && later ? 'true' : '',
-          ...(notes ? skipped : {})
-        }));
+          'needs.plan.outputs.superseded': superseded(planned, start),
+          ...(notes ? { 'needs.native-build.result': 'skipped', 'needs.python-build.result': 'skipped', 'needs.test.result': 'skipped' } : {})
+        });
+        const works = runs('release', values);
+        const writes = works && holds('release', write.if, {
+          'steps.newest.outputs.superseded': superseded(holds('release', newest('release').if, values), start + minutes)
+        });
         free = start + (works ? minutes : 1);
-        return `${start}: ${works ? (notes ? 'refreshes the release PR' : 'publishes') : 'gives way'}`;
-      });
+        shown[all.indexOf(run)] = `${start}: ${writes ? (notes ? 'refreshes the release PR' : 'publishes') : 'gives way'}`;
+      }
+      return shown;
     }
 
     test('of three quick merges with notes, the first and the newest refresh the release PR', () => {
-      expect(line([{ at: 0, notes: true, minutes: 2 }, { at: 1, notes: true, minutes: 2 }, { at: 2, notes: true, minutes: 2 }])).toEqual([
-        '0: refreshes the release PR', '2: gives way', '3: refreshes the release PR'
+      expect(line([{ at: 0, notes: true, minutes: 2 }, { at: 3, notes: true, minutes: 2 }, { at: 3, notes: true, minutes: 2 }])).toEqual([
+        '0: refreshes the release PR', '3: gives way', '4: refreshes the release PR'
+      ]);
+    });
+
+    test('a refresh does not write the release PR when a later commit lands during its work', () => {
+      expect(line([{ at: 0, notes: true, minutes: 5 }, { at: 3, notes: true, minutes: 5 }])).toEqual([
+        '0: gives way', '5: refreshes the release PR'
+      ]);
+    });
+
+    test('the newest commit writes the release PR when its run starts before an older one', () => {
+      expect(line([{ at: 0, notes: true, minutes: 2, joined: 5 }, { at: 1, notes: true, minutes: 2 }])).toEqual([
+        '5: gives way', '1: refreshes the release PR'
+      ]);
+    });
+
+    test('a refresh that a person started before the release commit gives way to it', () => {
+      expect(line([{ at: 0, notes: true, minutes: 2, joined: 2, event: 'workflow_dispatch' }, { at: 1, notes: false, minutes: 200, joined: 3 }])).toEqual([
+        '2: gives way', '3: publishes'
       ]);
     });
 
@@ -1203,20 +1234,25 @@ describe('release wiring', () => {
       ]);
     });
 
-    test('a refresh in front of a release commit gives way, or ends its work first', () => {
-      expect(line([{ at: 0, notes: true, minutes: 2 }, { at: 1, notes: true, minutes: 2 }, { at: 1, notes: false, minutes: 200 }])).toEqual([
-        '0: refreshes the release PR', '2: gives way', '3: publishes'
+    test('a refresh in front of a release commit ends its work first or gives way', () => {
+      expect(line([{ at: 0, notes: true, minutes: 2 }, { at: 3, notes: true, minutes: 2 }, { at: 3, notes: false, minutes: 200 }])).toEqual([
+        '0: refreshes the release PR', '3: gives way', '4: publishes'
       ]);
     });
 
-    test('without an answer from GitHub, and when a person starts a run again, a refresh does its work', () => {
-      const later = { at: 0, notes: true, minutes: 2 };
-      expect(line([{ at: 0, notes: true, minutes: 2, answer: false }, later])[0]).toBe('0: refreshes the release PR');
-      expect(line([{ at: 0, notes: true, minutes: 2, attempt: 2 }, later])[0]).toBe('0: refreshes the release PR');
-      expect(release.jobs.plan.steps.find((step: any) => step.id === 'newest')['continue-on-error']).toBe(true);
+    test('without an answer from GitHub a refresh does its work', () => {
+      expect(line([{ at: 0, notes: true, minutes: 2, answer: false }, { at: 0, notes: true, minutes: 2 }])[0]).toBe('0: refreshes the release PR');
+      for (const job of ['plan', 'release']) expect(newest(job)['continue-on-error'], job).toBe(true);
     });
 
-    test('a second publish that finds every version online builds and uploads nothing and ends green', () => {
+    test('a run whose plan failed, or that does not know whether it publishes, neither gives way nor writes', () => {
+      expect(runs('release', state({ 'needs.plan.result': 'failure' }))).toBe(false);
+      expect(holds('plan', newest('plan').if, { 'github.ref': 'refs/heads/main', 'inputs.rehearse': null, 'steps.pending.outputs.publishing': '' })).toBe(false);
+      expect(holds('release', newest('release').if, { 'needs.plan.outputs.publishing': '' })).toBe(false);
+      expect(holds('plan', newest('plan').if, { 'github.ref': 'refs/heads/main', 'inputs.rehearse': true, 'steps.pending.outputs.publishing': 'false' })).toBe(false);
+    });
+
+    test('a second publish with no native or Python version left starts none of their builds and uploads', () => {
       const values = state({
         'needs.plan.outputs.native': '[]', 'needs.plan.outputs.python': '[]',
         'needs.native-build.result': 'skipped', 'needs.python-build.result': 'skipped',
