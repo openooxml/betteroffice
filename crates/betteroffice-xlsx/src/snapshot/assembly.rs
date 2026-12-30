@@ -94,6 +94,7 @@ impl Lineage {
             chart_cache: _,
             source_sheet_names: _,
             conditional_cache: _,
+            print_cache: _,
             source_part_hashes: _,
             calculated_now: _,
         } = workbook;
@@ -2144,6 +2145,7 @@ impl WorkbookSnapshotBuilder {
             chart_cache: Mutex::new(ChartCache::default()),
             source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::default(),
+            print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             calculated_now: None,
         });
