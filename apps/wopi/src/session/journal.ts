@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 /** Journal contents read back from disk. The journal holds the full source at rest. */
@@ -186,6 +186,16 @@ export class FileJournal {
     } catch {}
     this.#begun = false;
     this.#broken = false;
+  }
+
+  /** Renames the journal so that the file can be opened without it. Returns the new path. */
+  setAside(now: number): string {
+    this.close();
+    const kept = `${this.path}.unsaved-${now}`;
+    renameSync(this.path, kept);
+    this.#begun = false;
+    this.#broken = false;
+    return kept;
   }
 
   /** Closes the underlying file handle. */

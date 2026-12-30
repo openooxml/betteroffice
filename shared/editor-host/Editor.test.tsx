@@ -349,7 +349,7 @@ test.each([false, true])("xlsx Action_Save commits deferred text through version
   const loaded: Loaded = {
     config: parseWopiConfig({ sessionHandle: "xlsx-handle", format: "xlsx", fileName: "book.xlsx", canWrite: true }),
     api, bridge, file: { bytes: Uint8Array.of(0), format: "xlsx" },
-    join: { format: "xlsx", initialUpdate: Uint8Array.of(0, 0), baselineGeneration: 1, canWrite: true },
+    join: { format: "xlsx", initialUpdate: Uint8Array.of(0, 0), baselineGeneration: 1, canWrite: true, unsavedEdits: false },
     clientId: 7, actions: { views: [] },
   };
   let view: ReturnType<typeof render> | undefined;
@@ -418,6 +418,7 @@ test("the remote font source a host turns off reaches the spreadsheet editor, an
 test("pptx state vector comes from the live replica", async () => {
   const { api } = await mount("pptx", true);
   expect(await api.encodeStateVector()).toEqual(Uint8Array.of(1));
+  expect(await api.encodeStateAsUpdate()).toEqual(Uint8Array.of(2));
 });
 
 test("docx ordered saves read the worker replica through its async API", async () => {

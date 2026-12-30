@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { DocxEditor, type DocxEditorRef, type DocxErrorInfo, type TrackedChangesOptions } from "@betteroffice/docx-react";
-import { XlsxEditor, type XlsxAsyncEditorApi } from "@betteroffice/xlsx-react";
+import { XlsxEditor, type XlsxAsyncEditorApi, type XlsxPosition, type XlsxStructuralOp } from "@betteroffice/xlsx-react";
 import { PptxEditor, type PptxAsyncEditorApi } from "@betteroffice/pptx-react";
 import { configureDefaultFonts } from "@betteroffice/docx/layout";
 import { CollaborationProvider as DocxProvider, type AsyncReplicaAdapter } from "@betteroffice/docx/collaboration";
@@ -157,6 +157,7 @@ export interface EditorApi {
   hasPendingUpdates(): boolean;
   whenReady(): Promise<void>;
   encodeStateVector(): Promise<Uint8Array>;
+  encodeStateAsUpdate(stateVector?: Uint8Array): Promise<Uint8Array>;
   serialize(flushed?: () => void): Promise<Uint8Array>;
   focus(): void;
   print(): void;
@@ -186,6 +187,10 @@ export interface EditorProps {
   onSaveRequest?: () => boolean | void | Promise<boolean | void>;
   downloadOnSave?: boolean;
   remoteFonts?: ComponentProps<typeof XlsxEditor>["remoteFonts"];
+  /** The language whose number separators a workbook uses. */
+  formatLocale?: string;
+  /** Shows the column letters and row numbers of a workbook. */
+  showSheetHeaders?: boolean;
   onChange(): void;
   onLocalUpdate?(): void;
   onError(error: Error): void;
@@ -193,6 +198,10 @@ export interface EditorProps {
   onOpen(file: File): Promise<void>;
   onStatus(status: string): void;
   onViewsChange?(views: EditorView[]): void;
+  /** Applies workbook row, column and sheet edits that collaboration refuses. */
+  onStructuralEdit?(ops: readonly XlsxStructuralOp[]): Promise<void>;
+  /** Where a workbook editor keeps its sheet and selection, and starts from. */
+  workbookPosition?: { current: XlsxPosition | null };
   i18n?: EditorTranslations;
   messages?: Partial<EditorMessages>;
 }
@@ -228,6 +237,8 @@ export default function Editor({
   onSaveRequest,
   downloadOnSave,
   remoteFonts,
+  formatLocale,
+  showSheetHeaders,
   onChange,
   onLocalUpdate,
   onError,
@@ -235,6 +246,8 @@ export default function Editor({
   onOpen,
   onStatus,
   onViewsChange,
+  onStructuralEdit,
+  workbookPosition,
   i18n,
   messages,
 }: EditorProps) {
@@ -404,6 +417,17 @@ export default function Editor({
       if (!active || !api || ref.current !== api) throw disposed;
       return api;
     };
+    const collaboration = async () => {
+      if (!active) throw disposed;
+      const docxReplica = replicas.current.replica;
+      const current = file.format === "docx"
+        ? docxReplica && ("async" in docxReplica ? docxReplica.async : docxReplica)
+        : file.format === "xlsx"
+          ? (await whenReady(xlsx)).collaboration
+          : replicas.current.presentationReplica;
+      if (!current) throw new Error("The collaboration replica is not ready.");
+      return current;
+    };
     callbacks.current.onReady({
       hasPendingUpdates() {
         if (!active) throw disposed;
@@ -426,17 +450,10 @@ export default function Editor({
         if (!active) throw disposed;
       },
       async encodeStateVector() {
-        if (!active) throw disposed;
-        if (file.format === "docx") {
-          const current = replicas.current.replica;
-          if (!current) throw new Error("The collaboration replica is not ready.");
-          return await ("async" in current ? current.async : current).encodeStateVector();
-        }
-        const current = file.format === "xlsx"
-          ? (await whenReady(xlsx)).collaboration
-          : replicas.current.presentationReplica;
-        if (!current) throw new Error("The collaboration replica is not ready.");
-        return await current.encodeStateVector();
+        return await (await collaboration()).encodeStateVector();
+      },
+      async encodeStateAsUpdate(stateVector) {
+        return await (await collaboration()).encodeStateAsUpdate(stateVector);
       },
       print() {
         if (file.format === "docx") docx.current?.print();
@@ -532,6 +549,8 @@ export default function Editor({
         {...(onSaveRequest ? { onSaveRequest: requestSave } : {})}
         {...(downloadOnSave !== undefined ? { downloadOnSave } : {})}
         {...(remoteFonts !== undefined ? { remoteFonts } : {})}
+        formatLocale={formatLocale}
+        showSheetHeaders={showSheetHeaders}
         onSave={(bytes) => {
           if (serialization.current) serialization.current.bytes = bytes;
           else saveBytes(bytes);
@@ -546,6 +565,8 @@ export default function Editor({
                 clientId,
                 ...(initialUpdate ? { initialUpdate } : {}),
                 onReplica: setReplica,
+                ...(onStructuralEdit ? { onStructuralEdit } : {}),
+                ...(workbookPosition ? { position: workbookPosition } : {}),
                 provider:
                   provider instanceof XlsxProvider ? provider : undefined,
               }

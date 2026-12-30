@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import type { FileSession } from "./session/fileSession";
-import { decodeSaveBarrier, requestOrderedSave } from "./sessionApi";
+import { decodeDownloaded, decodeSaveBarrier, requestOrderedSave } from "./sessionApi";
+
+test("a close body tells what the downloaded copy contains, or nothing", () => {
+  const decode = (body: string) => decodeDownloaded(new TextEncoder().encode(body));
+  expect(decode('{"downloaded":{"stateVector":"Bw==","deletions":"CAk="}}'))
+    .toEqual({ stateVector: Uint8Array.of(7), deletions: Uint8Array.of(8, 9) });
+  for (const body of ["", "null", "{}", '{"downloaded":true}', '{"downloaded":{"stateVector":"Bw=="}}']) {
+    expect(decode(body)).toBeNull();
+  }
+});
 
 test("legacy state vectors cannot authorize saves", () => {
   expect(() => decodeSaveBarrier(new TextEncoder().encode('{"stateVector":"AA=="}'))).toThrow("invalidSaveBarrier");

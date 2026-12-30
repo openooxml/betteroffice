@@ -1,4 +1,5 @@
 import type { SaveOptions } from "./postMessage";
+import type { CopyState } from "../../src/baseline";
 import type { SaveBarrier, SocketSaveBarrier } from "../../src/relay/sequence";
 
 interface InputEditor {
@@ -45,6 +46,10 @@ interface CloseDocumentOptions extends SaveDocumentOptions {
   onFailure?(error: unknown): void;
 }
 
+const INPUT_TIMEOUT_MS = 10_000;
+/** A document of a few hundred pages takes over ten seconds to save. */
+const SAVE_TIMEOUT_MS = 60_000;
+
 async function bounded<T>(operation: () => Promise<T>, timeoutMs: number, reason: string | Error, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
@@ -89,7 +94,7 @@ export async function flushDocumentInput(
   flushError = "flushPendingInputTimeout",
 ): Promise<void> {
   if (!editor) throw new Error("The editor is not ready to preserve local work.");
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + INPUT_TIMEOUT_MS;
   do {
     await waitForComposition(options.hasActiveComposition, deadline, compositionError, options.signal);
     options.signal?.throwIfAborted();
@@ -99,22 +104,37 @@ export async function flushDocumentInput(
   } while (options.hasActiveComposition?.());
 }
 
+interface RecoverableEditor extends InputEditor {
+  serialize(): Promise<Uint8Array>;
+  encodeStateVector(): Promise<Uint8Array>;
+  encodeStateAsUpdate(stateVector: Uint8Array): Promise<Uint8Array>;
+}
+
+async function copyState(editor: RecoverableEditor): Promise<CopyState> {
+  const stateVector = await editor.encodeStateVector();
+  return { stateVector, deletions: await editor.encodeStateAsUpdate(stateVector) };
+}
+
+/** `state` is what `bytes` has at least, or null when the editor does not tell. */
 export async function recoverDocument(
-  editor: (InputEditor & { serialize(): Promise<Uint8Array> }) | null,
+  editor: RecoverableEditor | null,
   options: RecoveryOptions,
-): Promise<{ bytes: Uint8Array; copyName?: string } | null> {
+): Promise<{ bytes: Uint8Array; state: CopyState | null; copyName?: string } | null> {
   const controller = new AbortController();
   try {
     if (!editor) throw new Error("The editor is not ready to preserve local work.");
     await flushDocumentInput(editor, options, "Recovery composition timed out. Finish typing, then retry recovery.", "Recovery input flush timed out.");
     options.onFlushed?.();
     if (!options.hasUnsavedLocalChanges?.() && !editor.hasPendingUpdates() && !options.hasUnacknowledgedUpdates()) return null;
-    const bytes = await bounded(() => editor.serialize(), 10_000, "Recovery serialization timed out.", options.signal);
+    const state = options.upload ? null
+      : await bounded(() => copyState(editor), INPUT_TIMEOUT_MS, "Recovery state timed out.", options.signal).catch(() => null);
     options.signal?.throwIfAborted();
-    if (!options.upload) return { bytes };
-    const result = await bounded(() => options.upload!(bytes, controller.signal), 10_000, "Recovery upload timed out.", options.signal);
+    const bytes = await bounded(() => editor.serialize(), SAVE_TIMEOUT_MS, "Recovery serialization timed out.", options.signal);
     options.signal?.throwIfAborted();
-    return { bytes, copyName: result.copyName };
+    if (!options.upload) return { bytes, state };
+    const result = await bounded(() => options.upload!(bytes, controller.signal), SAVE_TIMEOUT_MS, "Recovery upload timed out.", options.signal);
+    options.signal?.throwIfAborted();
+    return { bytes, state, copyName: result.copyName };
   } finally {
     controller.abort();
   }
@@ -140,7 +160,7 @@ export async function saveDocument(
     options.signal?.throwIfAborted();
     checkWritable();
     if (!editor) throw new Error("editorNotReady");
-    const flushDeadline = Date.now() + (options.inputTimeoutMs ?? 3000);
+    const flushDeadline = Date.now() + (options.inputTimeoutMs ?? INPUT_TIMEOUT_MS);
     do {
       step = "composition";
       checkWritable();
@@ -175,7 +195,7 @@ export async function saveDocument(
       const saving = api.save(capturedBarrier, controller.signal);
       progress({ savePostedAt: Date.now() });
       return saving;
-    }, options.saveTimeoutMs ?? 10_000, "saveTimeout", options.signal);
+    }, options.saveTimeoutMs ?? SAVE_TIMEOUT_MS, "saveTimeout", options.signal);
     options.signal?.throwIfAborted();
     step = "result";
     progress({ saveResult: "saved" });
@@ -232,10 +252,22 @@ export async function closeDocument(
 export function finishClose(
   config: { closePostMessage?: boolean; closeUrl: string },
   bridge: { enabled: boolean; uiClose(): void },
-  win: { top: { location: { href: string } } | null },
+  win: { top: { location: { href: string }; close?(): void } | null; document?: { referrer: string } },
   showClosed: () => void,
 ): void {
   if (bridge.enabled && (config.closePostMessage ?? config.closeUrl === "")) bridge.uiClose();
   else if (config.closeUrl !== "" && win.top) win.top.location.href = config.closeUrl;
-  else showClosed();
+  else {
+    showClosed();
+    if (!bridge.enabled) leaveHostPage(win);
+  }
+}
+
+/** Browsers only let a page close a tab that a script opened. Otherwise go to the host's home page. */
+function leaveHostPage(win: Parameters<typeof finishClose>[2]): void {
+  const { top } = win;
+  if (!top) return;
+  top.close?.();
+  const referrer = win.document?.referrer;
+  if (referrer) setTimeout(() => { top.location.href = new URL("/", referrer).href; }, 500);
 }

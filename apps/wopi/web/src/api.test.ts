@@ -142,6 +142,27 @@ test("close forwards the request cancellation signal", async () => {
   expect(new Headers(request?.headers).get("Authorization")).toBe("Bearer handle-1");
 });
 
+test("close tells which edits a download has, unless that is too long to send", async () => {
+  const bodies: unknown[] = [];
+  const api = new SessionApi("handle-1", async (_input, init) => {
+    bodies.push(init?.body);
+    return Response.json({ closed: true });
+  });
+  await api.close(undefined, { stateVector: Uint8Array.of(7), deletions: Uint8Array.of(8, 9) });
+  await api.close(undefined, { stateVector: Uint8Array.of(7), deletions: new Uint8Array(1024 * 1024) });
+  expect(bodies).toEqual(['{"downloaded":{"stateVector":"Bw==","deletions":"CAk="}}', undefined]);
+});
+
+test("an answer to a structural edit names it", async () => {
+  let body: unknown;
+  const api = new SessionApi("handle-1", async (_input, init) => {
+    body = init?.body;
+    return Response.json({ ready: true });
+  });
+  await api.structureReady(3);
+  expect(body).toBe('{"attempt":3}');
+});
+
 test.each([401, 404, 410])("ended event streams stop retrying with status %i", async (status) => {
   let calls = 0;
   const api = new SessionApi("handle", async () => { calls += 1; return new Response(null, { status }); });

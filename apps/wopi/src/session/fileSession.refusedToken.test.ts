@@ -207,7 +207,8 @@ describe("a token the host refuses", () => {
       writable = false;
       const first = await save();
       expect(first.stored).toBe(false);
-      expect(first.calls.map((call) => call.token)).toEqual(tokens.slice(0, 5));
+      // The first one also asks whether the file changed.
+      expect(first.calls.map((call) => call.token)).toEqual(["tok-a", ...tokens.slice(0, 5)]);
       writable = true;
       let tries = 0;
       do tries += 1; while (tries < 4 && !(await save()).stored);
@@ -833,7 +834,7 @@ describe("the token of a user who left", () => {
     const { h, session, lost, calls } = await lastOneLeaves(404);
     try {
       await h.clock.advance(29 * 60_000);
-      expect(calls().map((call) => call.token)).toEqual(Array(59).fill("tok-a"));
+      expect(calls().map((call) => call.token)).toEqual(Array(2 * 59).fill("tok-a"));
       expect(putTokens(h).length).toBe(59);
       expect(session.state).toBe("open");
       await h.clock.advance(60 * 60_000);
@@ -847,7 +848,7 @@ describe("the token of a user who left", () => {
   });
 
   test("saves the last edits when the host is back only shortly before the end", async () => {
-    const { h, session, statuses } = await lastOneLeaves(503);
+    const { h, session, statuses } = await lastOneLeaves(500);
     try {
       await h.clock.advance(28 * 60_000);
       expect(session.dirty).toBe(true);
@@ -1015,7 +1016,7 @@ describe("the token of a user who left", () => {
     const typing = await typist(a.session, a);
     try {
       typing.type("host-down ");
-      statuses["tok-a"] = 503;
+      statuses["tok-a"] = 500;
       await a.session.leave(a.user.id);
       await h.clock.advance(2 * 60_000);
       expect(putTokens(h).length).toBeGreaterThan(2);
@@ -1045,7 +1046,7 @@ describe("the token of a user who left", () => {
         statuses["tok-a"] = 401;
         const before = h.calls.length;
         expect((await session.requestSave(a.user.id)).saved).toBe(false);
-        expect(h.calls.slice(before).map((call) => call.token)).toEqual(["tok-a"]);
+        expect(h.calls.slice(before).map((call) => call.token)).toEqual(["tok-a", "tok-a"]);
       } finally {
         typing.destroy();
         session.abandon();

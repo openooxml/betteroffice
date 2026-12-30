@@ -36,6 +36,8 @@ describe("toSessionEvent", () => {
     expect(toSessionEvent({ event: "writable", data: '{"canWrite":false}' })).toEqual({ type: "writable", canWrite: false });
     expect(toSessionEvent({ event: "writable", data: '{}' })).toBeNull();
     expect(toSessionEvent({ event: "tokenExpiring", data: '{"expiresAt":123}' })).toEqual({ type: "tokenExpiring", expiresAt: 123 });
+    expect(toSessionEvent({ event: "structurePending", data: '{"own":true,"ops":[],"attempt":2}' })).toEqual({ type: "structurePending", own: true, ops: [], attempt: 2 });
+    expect(toSessionEvent({ event: "structurePending", data: '{"own":true,"ops":[]}' })).toBeNull();
     expect(toSessionEvent({ event: "leaderChanged", data: "{}" })).toBeNull();
     expect(toSessionEvent({ event: "saved", data: "nope" })).toBeNull();
   });

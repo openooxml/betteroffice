@@ -12,6 +12,8 @@ export type {
   XlsxEditorApi,
   XlsxPointPosition,
   XlsxEditorCollaborationOptions,
+  XlsxPosition,
+  XlsxStructuralOp,
   XlsxWorkerViewerApi,
   XlsxWorkerViewerProps,
 } from './XlsxEditor.types';

@@ -1,7 +1,7 @@
 import { loadConfig, type WopiConfig } from "./config";
 import { buildDiscovery, capabilities } from "./discovery";
 import { resolveHost } from "./host/allowlist";
-import { createHostClient, type HostClient } from "./host/client";
+import { createHostClient, type CheckFileInfo, type HostClient } from "./host/client";
 import { WopiHostError } from "./host/errors";
 import {
   createProofSigner,
@@ -12,10 +12,12 @@ import {
 import { existsSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import { CollabRelay, findByHandle, isSessionUserAuthorized } from "./relay/relay";
+import { OpenError } from "./replica/replica";
 import { SessionError } from "./session/fileSession";
 import { SessionRegistry } from "./session/registry";
-import { decodeSaveBarrier, encodeJoinPayload, requestOrderedSave, SaveSyncError, sourceContentType } from "./sessionApi";
-import { BASELINE_GENERATION_HEADER, BASELINE_GENERATION_PROTOCOL, parseBaselineGeneration } from "./baseline";
+import { parseStructureOps } from "./session/structure";
+import { decodeDownloaded, decodeSaveBarrier, encodeJoinPayload, requestOrderedSave, SaveSyncError, sourceContentType } from "./sessionApi";
+import { BASELINE_GENERATION_HEADER, BASELINE_GENERATION_PROTOCOL, MAX_CLOSE_BODY_BYTES, parseBaselineGeneration } from "./baseline";
 
 export interface WopiServerDeps {
   config: WopiConfig;
@@ -102,7 +104,10 @@ const SECURITY_HEADERS = {
 
 export const MAX_FORM_BODY_BYTES = 64 * 1024;
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
+const MAX_STRUCTURE_BODY_BYTES = 1024 * 1024;
 const CLOSED_HANDLE_TTL_MS = 10 * 60 * 1000;
+/** Bun drops a connection that is silent for longer: event streams between heartbeats, requests that wait for the host. */
+const IDLE_TIMEOUT_S = 120;
 
 function respond(body: string, contentType: string, status = 200): Response {
   return new Response(body, {
@@ -205,6 +210,24 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
     return { registry, relay };
   };
 
+  const pagePolicy = (frameOrigins: readonly string[]): string => {
+    let collabOrigin = "";
+    try {
+      const publicUrl = new URL(deps.config.publicUrl);
+      collabOrigin = `${publicUrl.protocol === "https:" ? "wss:" : "ws:"}//${publicUrl.host}`;
+    } catch {}
+    return [
+      `frame-ancestors ${frameOrigins.length > 0 ? frameOrigins.join(" ") : "'none'"}`,
+      "default-src 'self'",
+      collabOrigin ? `connect-src 'self' ${collabOrigin}` : "connect-src 'self'",
+      "img-src 'self' blob: data:",
+      "font-src 'self' data:",
+      "style-src 'self' 'unsafe-inline'",
+      "worker-src 'self' blob:",
+      "script-src 'self' 'wasm-unsafe-eval'",
+    ].join("; ");
+  };
+
   const handlePage = async (request: Request, url: URL, mode: "edit" | "view"): Promise<Response> => {
     if (request.method !== "POST") {
       return new Response("Method Not Allowed", {
@@ -228,10 +251,45 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
     const ttlRaw = form.get("access_token_ttl");
     const accessTokenTtl = ttlRaw !== null && /^-?\d+$/.test(ttlRaw.trim()) ? Number(ttlRaw) : 0;
     const { registry: sessions } = ensure();
+    const page = (title: string, config: Record<string, unknown>, status = 200): Response => {
+      const html = [
+        "<!doctype html>",
+        '<html lang="en">',
+        `<head><meta charset="utf-8"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="/app/main.css"></head>`,
+        "<body>",
+        '<div id="root"></div>',
+        `<script type="application/json" id="wopi-config">${escapeJsonForScript({ ...config, locale: url.searchParams.get("ui") })}</script>`,
+        '<script type="module" src="/app/main.js"></script>',
+        "</body>",
+        "</html>",
+        "",
+      ].join("\n");
+      return new Response(html, {
+        status,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": pagePolicy(host.frameOrigins),
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
+      });
+    };
+    /** A browser gets a page with the reason and a Close button, other clients the error alone. */
+    const refuse = (kind: string, status: number, info?: CheckFileInfo): Response =>
+      request.headers.get("accept")?.includes("text/html")
+        ? page(info?.BaseFileName ?? "BetterOffice", {
+            openError: kind,
+            fileName: info?.BaseFileName ?? "",
+            postMessageOrigin: info?.PostMessageOrigin ?? "",
+            closeUrl: info?.CloseUrl ?? "",
+            closePostMessage: info?.ClosePostMessage,
+          }, status)
+        : typedError(kind, status);
     let joined;
     try {
       joined = await sessions.join({ wopiSrc, accessToken, accessTokenTtl, mode, hostId: host.id });
     } catch (err) {
+      if (err instanceof OpenError) return refuse(err.kind, err.kind === "tooLarge" ? 413 : 422, err.info);
       if (err instanceof SessionError) {
         const status =
           err.kind === "notAllowed" || err.kind === "unknownHost"
@@ -243,7 +301,7 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
                 : err.kind === "closed"
                   ? 409
                   : 502;
-        return typedError(err.kind, status);
+        return refuse(err.kind, status, err.info);
       }
       if (err instanceof WopiHostError) {
         const status =
@@ -254,60 +312,23 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
               : err.kind === "tooLarge"
                 ? 413
                 : 502;
-        return typedError(err.kind, status);
+        return refuse(err.kind, status, err.info);
       }
-      return typedError("unknown", 502);
+      return refuse("unknown", 502);
     }
     const session = joined.session;
-    const configJson = escapeJsonForScript({
+    return page(session.fileName || "BetterOffice", {
       sessionHandle: joined.user.id,
       fileName: session.fileName || joined.file.name,
       format: session.format,
       canWrite: joined.user.canWrite,
       viewOnlyReason: joined.viewOnlyReason ?? session.viewOnlyReason ?? null,
+      unsavedEdits: joined.user.canWrite && session.holdsUnsavableEdits,
       postMessageOrigin: joined.user.postMessageOrigin,
       closeUrl: joined.user.closeUrl,
       closePostMessage: joined.user.closePostMessage,
-      locale: url.searchParams.get("ui"),
       userFriendlyName: joined.user.friendlyName,
       tokenExpiresAt: joined.user.expiresAt,
-    });
-    const ancestors = host.frameOrigins.length > 0 ? host.frameOrigins.join(" ") : "'none'";
-    let collabOrigin = "";
-    try {
-      const publicUrl = new URL(deps.config.publicUrl);
-      collabOrigin = `${publicUrl.protocol === "https:" ? "wss:" : "ws:"}//${publicUrl.host}`;
-    } catch {}
-    const csp = [
-      `frame-ancestors ${ancestors}`,
-      "default-src 'self'",
-      collabOrigin ? `connect-src 'self' ${collabOrigin}` : "connect-src 'self'",
-      "img-src 'self' blob: data:",
-      "font-src 'self' data:",
-      "style-src 'self' 'unsafe-inline'",
-      "worker-src 'self' blob:",
-      "script-src 'self' 'wasm-unsafe-eval'",
-    ].join("; ");
-    const html = [
-      "<!doctype html>",
-      '<html lang="en">',
-      `<head><meta charset="utf-8"><title>${escapeHtml(session.fileName || "BetterOffice")}</title><link rel="stylesheet" href="/app/main.css"></head>`,
-      "<body>",
-      '<div id="root"></div>',
-      `<script type="application/json" id="wopi-config">${configJson}</script>`,
-      '<script type="module" src="/app/main.js"></script>',
-      "</body>",
-      "</html>",
-      "",
-    ].join("\n");
-    return new Response(html, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": csp,
-        "Cache-Control": "no-store",
-        ...SECURITY_HEADERS,
-      },
     });
   };
 
@@ -352,7 +373,7 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
       if (request.method !== "GET") return typedError("methodNotAllowed", 405);
       const replica = session.replica;
       if (!replica) return typedError("closed", 409);
-      return json({ ...encodeJoinPayload(replica.joinPayload()), baselineGeneration: session.baselineGeneration, canWrite: user.canWrite && !session.viewOnly }, 200, { "Cache-Control": "no-store" });
+      return json({ ...encodeJoinPayload(replica.joinPayload()), baselineGeneration: session.baselineGeneration, canWrite: user.canWrite && !session.viewOnly, unsavedEdits: user.canWrite && session.holdsUnsavableEdits }, 200, { "Cache-Control": "no-store" });
     }
     if (path === "/api/session/save") {
       if (request.method !== "POST") return typedError("methodNotAllowed", 405);
@@ -387,14 +408,47 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
         return typedError(kind, kind === "unknownUser" ? 401 : kind === "notAllowed" ? 403 : 502);
       }
     }
-    if (path === "/api/session/close") {
+    if (path === "/api/session/structure") {
+      if (request.method !== "POST") return typedError("methodNotAllowed", 405);
+      const body = await readLimited(request, MAX_STRUCTURE_BODY_BYTES);
+      if (body === null) return typedError("tooLarge", 413);
+      if (!isSessionUserAuthorized(session, user)) return typedError("unauthorized", 401);
+      let input: { baselineGeneration?: unknown; ops?: unknown } | null = null;
+      try {
+        input = JSON.parse(new TextDecoder().decode(body));
+      } catch {}
+      const ops = parseStructureOps(input?.ops);
+      if (!ops || typeof input?.baselineGeneration !== "number") return typedError("invalidStructure", 400);
+      try {
+        await session.applyStructure(user.id, input.baselineGeneration, ops);
+        return json({ applied: true }, 200, { "Cache-Control": "no-store" });
+      } catch (err) {
+        if (!(err instanceof SessionError)) return typedError("structureFailed", 502);
+        const status = err.kind === "unknownUser" ? 401 : err.kind === "notAllowed" ? 403 : 409;
+        return json({ error: { kind: err.kind, ...(err.kind === "editRefused" ? { message: err.message } : {}) } }, status);
+      }
+    }
+    if (path === "/api/session/structure-ready") {
       if (request.method !== "POST") return typedError("methodNotAllowed", 405);
       const body = await readLimited(request, MAX_JSON_BODY_BYTES);
       if (body === null) return typedError("tooLarge", 413);
       if (!isSessionUserAuthorized(session, user)) return typedError("unauthorized", 401);
+      let input: { attempt?: unknown } | null = null;
+      try {
+        input = JSON.parse(new TextDecoder().decode(body));
+      } catch {}
+      if (typeof input?.attempt !== "number") return typedError("invalidStructure", 400);
+      session.structureReady(user.id, input.attempt);
+      return json({ ready: true }, 200, { "Cache-Control": "no-store" });
+    }
+    if (path === "/api/session/close") {
+      if (request.method !== "POST") return typedError("methodNotAllowed", 405);
+      const body = await readLimited(request, MAX_CLOSE_BODY_BYTES);
+      if (body === null) return typedError("tooLarge", 413);
+      if (!isSessionUserAuthorized(session, user)) return typedError("unauthorized", 401);
       rememberClosed(user.id);
       try {
-        await session.leave(user.id);
+        await session.leave(user.id, { downloaded: decodeDownloaded(body) });
       } catch (err) {
         if (err instanceof SessionError && err.kind !== "unknownUser") return typedError(err.kind, 502);
       } finally {
@@ -474,8 +528,7 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
   });
 }
 
-/** Bun closes a connection on which nothing was sent for ten seconds. */
-const EVENT_HEARTBEAT_MS = 5000;
+export const EVENT_HEARTBEAT_MS = 5000;
 
 function eventsResponse(session: import("./session/fileSession").FileSession, userId: string, baselineGeneration: number | null): Response {
   const encoder = new TextEncoder();
@@ -535,6 +588,8 @@ function eventsResponse(session: import("./session/fileSession").FileSession, us
         session.on("conflict", (p) => send("conflict", { name: p.name, copyName: p.copyName })),
         session.on("viewOnly", (p) => send("viewOnly", { reason: p.reason })),
         session.on("writable", () => send("writable", { canWrite: session.getUser(userId)?.canWrite === true && !session.viewOnly })),
+        session.on("structurePending", (p) => send("structurePending", { own: p.by === userId, ops: p.ops, attempt: p.attempt })),
+        session.on("structureEnded", () => send("structureEnded", {})),
         session.on("rejoinRequired", (p) => {
           send("rejoinRequired", { reason: p.reason });
           end();
@@ -579,6 +634,7 @@ export function startServer(deps: WopiServerDeps, port = resolvePort()) {
   const handler = createHandler(deps);
   return Bun.serve({
     port,
+    idleTimeout: IDLE_TIMEOUT_S,
     fetch: (request, server) => handler(request, server as unknown as UpgradeServer),
     websocket: handler.relay.websocket as never,
   });

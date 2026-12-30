@@ -54,6 +54,8 @@ export interface XlsxCommandEnvironment {
   readOnly: boolean;
   allowHostProposals?: boolean;
   collaborative: boolean;
+  /** The host applies structural edits a collaborative workbook refuses. */
+  hostStructure?: boolean;
   /** `'chart'` while a chart object is selected instead of cells. */
   selection: XlsxSelectionEnvironment | 'chart' | null;
   canUndo: boolean;
@@ -230,7 +232,7 @@ const WORKBOOK_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'moveSheet',
 ]);
 
-const STRUCTURE_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
+export const STRUCTURE_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'insertRows',
   'insertColumns',
   'deleteRows',
@@ -515,7 +517,7 @@ function evaluate<K extends XlsxCommandId>(
   let evaluation: Evaluation<K>;
   if (env.unsupportedCommands?.has(id) || (WORKBOOK_COMMANDS.has(id) && !env.workbook)) {
     evaluation = { gate: 'unsupported-command' };
-  } else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
+  } else if (STRUCTURE_COMMANDS.has(id) && env.collaborative && !env.hostStructure) evaluation = { gate: 'collaboration-unsupported' };
   else if (!CELL_COMMANDS.has(id)) evaluation = evaluateSession(id, args, env);
   else if (env.selection === null) evaluation = { gate: 'cell-selection-required' };
   else if (env.selection === 'chart') evaluation = { gate: 'unsupported-selection' };
