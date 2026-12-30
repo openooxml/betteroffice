@@ -64,7 +64,7 @@ const closing = (xml: string) => Object.fromEntries(Array.from(xml.matchAll(/<w:
   Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!)]));
 
 /** The text of each paragraph that closes a section, and the header that section shows: its own, or the one of the section before. */
-const shown = (xml: string) => {
+const shown = (xml: string): [string, string | undefined][] => {
   let header: string | undefined;
   return Object.entries(closing(xml)).map(([text, ids]) => [text, header = ids[0] ?? header]);
 };
