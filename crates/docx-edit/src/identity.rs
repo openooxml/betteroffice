@@ -5064,6 +5064,21 @@ impl EditingDoc {
                             (seeded.markers(&was.markers), live.markers(&now.markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
+                        // The story's next paragraph may stand behind a table.
+                        let next_changes = || {
+                            let last = spliced.changed.last().copied().unwrap_or_default();
+                            !steady
+                                || (ordinal + 1..=last)
+                                    .find_map(|at| {
+                                        if spliced.changed.binary_search(&at).is_ok() {
+                                            return Some(true);
+                                        }
+                                        let key = part.backed.get(&at)?.first()?;
+                                        let (next, _) = seeded_units.get(key.as_str())?;
+                                        (*next == story).then_some(false)
+                                    })
+                                    .unwrap_or_default()
+                        };
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
                             package_depth: self.package_depth.get(),
@@ -5081,8 +5096,7 @@ impl EditingDoc {
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             loose_marks: Some(&loose_marks),
-                            next_changes: !steady
-                                || spliced.changed.binary_search(&(ordinal + 1)).is_ok(),
+                            next_changes: Some(&next_changes),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5524,7 +5538,8 @@ pub(crate) fn splits_comment(xml: &str) -> bool {
         xml.split(name)
             .skip(1)
             .filter_map(|rest| {
-                let (_, id) = rest.split('>').next()?.split_once(":id=")?;
+                let (_, id) = rest.split('>').next()?.split_once(":id")?;
+                let id = id.trim_start().strip_prefix('=')?.trim_start();
                 id.get(1..)?.split(['"', '\'']).next()
             })
             .collect()

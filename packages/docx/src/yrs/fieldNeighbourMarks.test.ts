@@ -154,19 +154,23 @@ describe('with a page break in the document', () => {
     expect(saved).toContain('CiXted');
   });
 
-  test('a letter typed twice leaves a comment its reference in the next line', async () => {
+  test.each([END, END.replace('w:id=', 'w:id =')])('a letter typed twice leaves a comment its reference in the next line: %s', async (end) => {
     const twice: Edit = (session, at) => void session.insertText(at(0, 2), 'b');
-    const saved = await save(lines(`${START}${text('abc')}${END}`, `${REFERENCE}${text('cd')}${SIMPLE}`), twice, type(1, 2));
+    const saved = await save(lines(`${START}${text('abc')}${end}`, `${REFERENCE}${text('cd')}${SIMPLE}`), twice, type(1, 2));
     expect(marks(saved)).toEqual([['abbc', 'cXd77'], '[]*']);
   });
 
-  test('two letters swapped after a field leave the page break behind them once', async () => {
+  test.each<[string, string[]]>([
+    ['the next line', []],
+    ['a line behind a table', ['Cell']],
+  ])('two letters swapped after a field and a new style for %s leave the page break once', async (_name, cells) => {
     const swap: Edit = (session, at) => {
       session.deleteRange({ story: 'body', start: at(0, 1), end: at(0, 3) });
       session.insertText(at(0, 1), 'ba');
     };
-    const saved = await save(lines(`${FIELD}${text('ab')}${LINE}${PAGE}`, `${CENTERED}${text('Next')}`), swap, restyle(1));
-    expect(marks(saved)).toEqual([['77ba', 'Next'], '~|']);
+    const table = cells.map((cell) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p>${text(cell)}</w:p></w:tc></w:tr></w:tbl>`).join('');
+    const source = docx(`<w:p>${FIELD}${text('ab')}${LINE}${PAGE}</w:p>${table}<w:p>${CENTERED}${text('Next')}</w:p>`, '', STYLE);
+    expect(marks(await save(source, swap, restyle(1)))).toEqual([['77ba', ...cells, 'Next'], '~|']);
   });
 
   test('letters in two lines leave each page break once', async () => {

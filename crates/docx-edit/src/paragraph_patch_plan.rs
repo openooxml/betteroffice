@@ -31,8 +31,8 @@ pub(crate) struct PatchContext<'a> {
     pub page_numbers: &'a [Range<u32>],
     /// Whether the part holds a mark that a line written on its own may leave twice or nowhere.
     pub loose_marks: Option<&'a dyn Fn() -> bool>,
-    /// Whether the save also writes the next paragraph, or adds or removes one.
-    pub next_changes: bool,
+    /// Whether the save also writes the story's next paragraph, or adds or removes one.
+    pub next_changes: Option<&'a dyn Fn() -> bool>,
 }
 
 impl PatchContext<'_> {
@@ -43,7 +43,8 @@ impl PatchContext<'_> {
         self.source_paragraph
             .and_then(|source| source())
             .is_some_and(|xml| {
-                (self.next_changes && crate::identity::holds_break(xml))
+                (crate::identity::holds_break(xml)
+                    && self.next_changes.is_some_and(|changes| changes()))
                     || crate::identity::splits_comment(xml)
             })
     }
@@ -664,7 +665,8 @@ fn alignment(
             if !homogeneous_replacement(
                 &before[shared_prefix..old_end],
                 &after[shared_prefix..new_end],
-            ) || (before[..old_end].iter().any(field_atom) && context.may_misplace_mark())
+            ) || (before[..old_end].iter().any(field_atom)
+                && (old_end - shared_prefix > REPLACED_TEXT || context.may_misplace_mark()))
                 || !context
                     .source_paragraph
                     .and_then(|load| load())
@@ -776,7 +778,8 @@ fn homogeneous_replacement(before: &[Token], after: &[Token]) -> bool {
         && !subsequence(after, before)
 }
 
-/// The longest text one placed edit may replace: each of its runs is looked up in the source.
+/// The longest text one edit may replace by position or behind a field: each of its runs is looked
+/// up in the source.
 const REPLACED_TEXT: usize = 1_024;
 
 /// Whether `inserted` gets the same run properties from each source run it may continue: those of
@@ -2075,6 +2078,7 @@ fn plan_paragraph_inner(
     let mut replay = Vec::new();
     let mut previous_run: Option<(usize, usize)> = None;
     let parsed = OnceCell::new();
+    let misplaces = OnceCell::new();
     let mut run_changes = Vec::new();
     let mut previous = (0, 0);
     let end = (old.len(), new.len());
@@ -2109,7 +2113,7 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
-                if context.may_misplace_mark() {
+                if *misplaces.get_or_init(|| context.may_misplace_mark()) {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedStructure,
                         "field: insertion at field edge",
@@ -2533,7 +2537,7 @@ mod tests {
             live_markers: &[],
             page_numbers: &[],
             loose_marks: None,
-            next_changes: false,
+            next_changes: None,
         }
     }
 
