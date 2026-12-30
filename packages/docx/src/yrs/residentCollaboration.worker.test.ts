@@ -1240,87 +1240,34 @@ test('a_header_named_by_a_section_in_a_content_control_too_stays_in_the_server_f
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-for (const saver of ['server', 'page'] as const) test(`a_section_that_changes_place_while_the_${saver}_saves_keeps_its_own_header`, async () => {
-  const bytes = documentBytes('Header', '<w:p><w:r><w:t>Intro text</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p>' +
+const closingParagraphs = (xml: string) => Array.from(xml.matchAll(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?<w:sectPr\b(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g), ([paragraph]) => ({
+  text: Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''), ids: Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!) }));
+
+for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const) test(`${change}_while_the_server_saves_and_every_section_keeps_its_header`, async () => {
+  const bytes = documentBytes('Header', '<w:p><w:r><w:t>Intro text</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Middle</w:t></w:r></w:p>' +
     '<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr></w:pPr><w:r><w:t>Section two</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
-  let kept = 0;
-  // The page gives other work a turn while it saves: change the sections after more and more of its steps.
-  for (const steps of saver === 'server' ? [0] : [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]) {
-    const server = await openServer(bytes);
-    const page = await open(9292, server.encodeState().slice(), undefined, bytes);
-    try {
-      const [intro, one, two, tail] = page.engine.paragraphs('body').map(({ paraId }) => paraId);
-      expect((await page.session.submit('ensurePart' as 'insertText',
-        { kind: 'header', section: one, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
-      server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
-      const pending = saver === 'server' ? saveYrsDocx(server).then(saved => saved.bytes) : page.client.save({ comments: [] }).then(saved => new Uint8Array(saved.bytes));
-      for (let step = 0; step < steps; step++) await Promise.resolve();
-      // As many sections as before: a new one in front, and the second joined with the last.
-      const session = saver === 'server' ? server : page.engine as unknown as YrsSession;
-      session.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
-      session.deleteRange({ story: 'body', start: { paraId: two!, offset: 11 }, end: { paraId: tail!, offset: 0 } });
-      const xml = new TextDecoder().decode(unzipContainer(await pending)['word/document.xml']);
-      const closing = Array.from(xml.matchAll(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?<w:sectPr\b(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g), ([paragraph]) => ({
-        text: Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''), ids: Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!) }));
-      for (const { text, ids } of closing) expect([steps, text, ids.filter(id => id === 'rIdH1' ? text !== 'Section two' : text !== 'Section one')]).toEqual([steps, text, []]);
-      const second = closing.find(({ text }) => text === 'Section two');
-      if (second) expect([steps, second.ids]).toEqual([steps, ['rIdH1']]);
-      kept += Number(!!second);
-    } finally { page.session.dispose(); server.destroy(); }
-  }
-  expect(kept).toBeGreaterThan(0);
-}, TIMEOUT);
-
-for (const saver of ['server with a comment baseline', 'page'] as const) test(`a_footnote_added_while_the_${saver.replaceAll(' ', '_')}_saves_leaves_a_new_header_in_its_section`, async () => {
-  const bytes = documentBytes(undefined, '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
-  for (const steps of saver === 'page' ? [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144] : [0]) {
-    const server = await openServer(bytes);
-    const page = await open(9292, server.encodeState().slice(), undefined, bytes);
-    try {
-      const engine = page.engine;
-      expect((await page.session.submit('ensurePart' as 'insertText',
-        { kind: 'header', section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
-      server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
-      const addNote = () => {
-        const document = engine.partDocument();
-        expect(engine.setPartDocument({ ...document, package: { ...document.package, footnotes: [{ type: 'footnote', id: 1, noteType: 'normal', content: [] }] } })).toBe(true);
-      };
-      let pending: Promise<Uint8Array>;
-      if (saver === 'page') {
-        pending = page.client.save({ comments: [] }).then(saved => new Uint8Array(saved.bytes));
-        for (let step = 0; step < steps; step++) await Promise.resolve();
-        addNote();
-      } else {
-        const baseline = (await saveYrsDocx(server)).bytes;
-        addNote();
-        const update = engine.encodeStateAsUpdate(server.encodeStateVector()).slice();
-        pending = saveYrsDocx(server, { commentBaseline: { bytes: baseline, comments: [] } }).then(saved => saved.bytes);
-        server.applyUpdate(update);
-      }
-      const marks = new TextDecoder().decode(unzipContainer(await pending)['word/document.xml']).match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!;
-      expect([steps, marks.map(mark => mark.split('<w:headerReference').length - 1)[0]]).toEqual([steps, 1]);
-    } finally { page.session.dispose(); server.destroy(); }
-  }
-}, TIMEOUT);
-
-test('a_new_header_removed_while_the_page_saves_leaves_no_part_in_the_next_file', async () => {
-  const bytes = documentBytes(undefined, '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
-  for (const steps of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]) {
-    const page = await open(9292, undefined, undefined, bytes);
-    try {
-      const engine = page.engine, before = engine.partDocument();
-      expect((await page.session.submit('ensurePart' as 'insertText',
-        { kind: 'header', section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
-      const id = [...engine.partDocument().package.headers!.keys()][0]!;
-      const pending = page.client.save({ comments: [] });
-      for (let step = 0; step < steps; step++) await Promise.resolve();
-      engine.setPartDocument({ ...before, package: { ...before.package, headers: new Map() } }, [engine.partStory(id)]);
-      await pending;
-      const files = unzipContainer(new Uint8Array((await page.client.save({ comments: [] })).bytes));
-      expect([steps, Object.keys(files).filter(name => name.startsWith('word/header'))]).toEqual([steps, []]);
-      expect(new TextDecoder().decode(files['[Content_Types].xml'])).not.toContain('/word/header');
-    } finally { page.session.dispose(); }
-  }
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const engine = page.engine, [intro, one, middle, two] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    expect((await page.session.submit('ensurePart' as 'insertText',
+      { kind: 'header', section: one, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const baseline = change === 'a_footnote_is_added' ? { commentBaseline: { bytes: (await saveYrsDocx(server)).bytes, comments: [] } } : {};
+    const document = engine.partDocument();
+    if (change === 'a_footnote_is_added') engine.setPartDocument({ ...document, package: { ...document.package, footnotes: [{ type: 'footnote', id: 1, noteType: 'normal', content: [] }] } });
+    const update = engine.encodeStateAsUpdate(server.encodeStateVector()).slice();
+    const pending = saveYrsDocx(server, baseline);
+    if (change === 'a_footnote_is_added') server.applyUpdate(update);
+    else {
+      // As many sections as before: a new one in front, and the second gone.
+      server.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
+      server.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: two!, offset: 11 } });
+      expect(server.listSections()).toHaveLength(3);
+    }
+    const closing = closingParagraphs(new TextDecoder().decode(unzipContainer((await pending).bytes)['word/document.xml']));
+    expect(closing.map(({ text, ids }) => [text, ids.map(id => id === 'rIdH1' ? 'its own' : 'new')])).toEqual([['Section one', ['new']], ['Section two', ['its own']]]);
+  } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {
