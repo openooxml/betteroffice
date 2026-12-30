@@ -4,6 +4,7 @@ import { engineKind, XlsxDocument } from '../wasm/engine';
 import { openWorkbookSession, type WorkbookSession } from './client';
 import type { WorkbookCommand } from './commandProtocol';
 import { createTestWorkbookSession } from './testHelpers';
+import { SessionFailure } from '../../../../shared/office-session';
 
 const NAMESPACE = 'http://schemas.openxmlformats.org';
 
@@ -70,6 +71,27 @@ test.skipIf(engineKind === 'native')('a session goes on after every refused undo
       }
     }
   } finally { await session.dispose(); }
+});
+
+/** A trap leaves the engine unusable, also when it says what a refusal says. */
+test.skipIf(engineKind === 'native').each(['undo', 'redo'] as const)('a trap in an %s ends the session', async (kind) => {
+  const session = await createTestWorkbookSession(await growingArray());
+  let seq = 0;
+  const submit = (method: WorkbookCommand['kind'], payload: unknown = { args: [] }) => session.submit({
+    ...session.commandIdentity, seq: ++seq, basis: session.confirmedBasis, kind: method, payload,
+  } as WorkbookCommand);
+  expect(await submit('editCell', { args: [0, 0, 1, '5'] })).toMatchObject({ status: 'applied' });
+  if (kind === 'redo') expect(await submit('undo')).toMatchObject({ status: 'applied' });
+  const engine = spyOn(XlsxDocument.prototype, kind === 'undo' ? 'undoJson' : 'redoJson').mockImplementation(() => {
+    throw new WebAssembly.RuntimeError(REASONS[0][0]);
+  });
+  try {
+    await expect(submit(kind)).rejects.toBeInstanceOf(SessionFailure);
+    expect(session.failure?.code).toBe('trap');
+  } finally {
+    engine.mockRestore();
+    await session.dispose();
+  }
 });
 
 for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a worker', inWorker]] as const) {
