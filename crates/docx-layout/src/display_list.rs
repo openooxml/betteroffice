@@ -8468,7 +8468,10 @@ fn hold_tab_stops(
             continue;
         }
         let after = items[index + 1..].iter().take_while(|item| {
-            !matches!(item, LinePaintItem::Tab { .. } | LinePaintItem::LineBreak { .. })
+            !matches!(
+                item,
+                LinePaintItem::Tab { .. } | LinePaintItem::LineBreak { .. }
+            )
         });
         let (following, grown) = after.fold((0.0, 0.0), |(following, sum), item| {
             let grown = gain(item);
@@ -8577,8 +8580,7 @@ fn emit_line<'a>(
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
     let usable_width = (band_width - inline_advance).max(0.0);
-    if let Some(items) = authoritative_items.as_mut().filter(|_| !geom.is_rtl)
-    {
+    if let Some(items) = authoritative_items.as_mut().filter(|_| !geom.is_rtl) {
         let stops = attrs
             .and_then(|attrs| attrs.tabs.as_deref())
             .unwrap_or_default();

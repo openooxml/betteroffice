@@ -40,14 +40,26 @@ fn display_list(start: u32, (alignment, position): (&str, u32), content: &str) -
         .map(|kind| format!(r#"<w:headerReference w:type="{kind}" r:id="{kind}"/>"#))
         .concat();
     let mut parts = vec![
-        ("_rels/.rels".to_owned(), format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#)),
-        ("word/document.xml".to_owned(), format!(r#"<w:document {NS}><w:body>{body}<w:sectPr>{references}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:pgNumType w:start="{start}"/><w:titlePg/></w:sectPr></w:body></w:document>"#)),
-        ("word/settings.xml".to_owned(), format!("<w:settings {NS}><w:evenAndOddHeaders/></w:settings>")),
+        (
+            "_rels/.rels".to_owned(),
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/document.xml".to_owned(),
+            format!(
+                r#"<w:document {NS}><w:body>{body}<w:sectPr>{references}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:pgNumType w:start="{start}"/><w:titlePg/></w:sectPr></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/settings.xml".to_owned(),
+            format!("<w:settings {NS}><w:evenAndOddHeaders/></w:settings>"),
+        ),
     ];
     let mut overrides = String::new();
-    let mut relationships = format!(
-        r#"<Relationship Id="settings" Type="{REL}/settings" Target="settings.xml"/>"#
-    );
+    let mut relationships =
+        format!(r#"<Relationship Id="settings" Type="{REL}/settings" Target="settings.xml"/>"#);
     for kind in kinds {
         overrides += &format!(
             r#"<Override PartName="/word/{kind}.xml" ContentType="{OFFICE}.header+xml"/>"#
@@ -109,9 +121,7 @@ fn header(display: &Value, page: usize) -> Vec<Piece> {
                     .or_else(|| map.get("glyphs")?.get(0)?.get("x"))
                     .and_then(Value::as_f64);
                 if let (Some(text), Some(left)) = (map.get("text").and_then(Value::as_str), left) {
-                    let width = map
-                        .get("field")
-                        .and_then(|_| map.get("width")?.as_f64());
+                    let width = map.get("field").and_then(|_| map.get("width")?.as_f64());
                     out.push(Piece {
                         text: text.to_owned(),
                         left,
@@ -191,16 +201,14 @@ fn a_page_number_with_the_total_beside_it_ends_at_the_text_edge() {
 
 #[test]
 fn text_around_a_page_number_keeps_its_place_at_right_and_center_stops() {
-    let content = format!(
-        "NAME{TAB}{}{}{}",
-        text("- "),
-        field("PAGE"),
-        text(" -")
-    );
+    let content = format!("NAME{TAB}{}{}{}", text("- "), field("PAGE"), text(" -"));
     for (alignment, position) in [("right", 6000), ("right", TEXT_WIDTH), ("center", 4513)] {
         let ends = |display: &Value, page: usize| {
             let pieces = header(display, page);
-            let first = pieces.iter().find(|piece| piece.text.trim() == "-").unwrap();
+            let first = pieces
+                .iter()
+                .find(|piece| piece.text.trim() == "-")
+                .unwrap();
             (first.left, pieces.last().unwrap().left)
         };
         for start in STARTS {
