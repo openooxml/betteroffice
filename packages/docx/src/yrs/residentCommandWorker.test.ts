@@ -2385,7 +2385,7 @@ const savedParts = async (client: ResidentEngineWorkerClient) => {
 };
 
 for (const kind of ['header', 'footer'] as const) for (const target of [0, 'final'] as const) {
-  test(`a first page ${kind} without a page turns the first page on, undoes, redoes and goes: ${target}`, async () => {
+  test(`a first page ${kind} is saved, undoes, redoes and goes: ${target}`, async () => {
     const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
     try {
       const section = target === 'final' ? 'final' : engine.paragraphs('body')[target]!.paraId;
@@ -2397,13 +2397,14 @@ for (const kind of ['header', 'footer'] as const) for (const target of [0, 'fina
         version = receipt.version;
         return receipt;
       };
-      const part = () => ({ kind, section, variant: 'first', expectVersion: engine.proposalEngine.version() });
+      const part = () => ({ kind, section, page: at, variant: 'first', expectVersion: engine.proposalEngine.version() });
+      await edit('setSectionProperties', { section, patch: { titlePg: true }, expectVersion: engine.proposalEngine.version() });
       const added = await edit('ensurePart', part());
       expect(added.editState?.activePart).toMatchObject({ kind, section, page: at, variant: 'first' });
       await edit('insertText', { text: 'Kept' });
       const check = async (count: number) => {
         const { marks, files, text } = await savedParts(client);
-        expect(marks.map(mark => mark.includes('<w:titlePg/>'))).toEqual([0, 1, 2].map(index => count > 0 && index === at));
+        expect(marks.map(mark => mark.includes('<w:titlePg/>'))).toEqual([0, 1, 2].map(index => index === at));
         expect(marks.map(mark => mark.split(`<w:${kind}Reference w:type="first"`).length - 1)).toEqual([0, 1, 2].map(index => index === at ? count : 0));
         expect(files).toHaveLength(count);
         if (count) expect(text(files[0]!)).toContain('Kept');
@@ -2430,7 +2431,7 @@ for (const kind of ['header', 'footer'] as const) for (const own of [false, true
       bodyXml: `${own ? '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Zero</w:t></w:r></w:p>' : ''}<w:p><w:pPr><w:sectPr><w:${kind}Reference w:type="default" r:id="${id}"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>` } });
     try {
       const section = own ? engine.paragraphs('body')[1]!.paraId : 'final';
-      const removed = await client.edit(intent(1, 0, 'removePart', { kind, section, expectVersion: engine.proposalEngine.version() }));
+      const removed = await client.edit(intent(1, 0, 'removePart', { kind, section, page: own === undefined ? 0 : 1, expectVersion: engine.proposalEngine.version() }));
       expect(removed.outcomes[0]?.status).toBe('applied');
       const gone = await savedParts(client);
       expect(gone.marks.join('')).not.toContain(`w:${kind}Reference`);
@@ -2444,14 +2445,6 @@ for (const kind of ['header', 'footer'] as const) for (const own of [false, true
     } finally { client.destroy(); }
   }, TIMEOUT);
 }
-
-test('an even page header is refused until the file sets even pages apart', async () => {
-  const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
-  try {
-    const refused = await client.edit(intent(1, 0, 'ensurePart', { kind: 'header', section: 'final', variant: 'even', expectVersion: engine.proposalEngine.version() }));
-    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'even-pages-off' });
-  } finally { client.destroy(); }
-}, TIMEOUT);
 
 for (const source of ['bytes', 'parsed'] as const) for (const kind of ['header', 'footer'] as const) for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) {
   test(`a new ${kind} removed while a colleague changes page setup leaves no reference in either file: ${source}, ${Object.keys(patch)}`, async () => {

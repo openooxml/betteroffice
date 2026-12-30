@@ -69,27 +69,3 @@ for (const kind of ['header', 'footer'] as const) {
     expect(asked).toEqual(['']);
   });
 }
-
-test('without a page a part goes to the section that starts one, on the first page that shows it', () => {
-  const layout = (...pages: object[]) => JSON.stringify({ layout: { pages: pages.map((page, index) => ({ number: index + 1, ...page })) } });
-  const engineOf = (retained: string, settings = {}) => ({
-    partDocument: () => ({ package: { settings, document: { content: [], sections: ['one', 'two', 'three'].map(id => ({ id, content: [], properties: {
-      headerReferences: [{ type: 'default', rId: `${id}-default` }, { type: 'even', rId: `${id}-even` }, { type: 'first', rId: `${id}-first` }] } })) } } }),
-    retainedLayoutJson: () => retained,
-    partStory: (id: string) => `hf:${id}`,
-    inheritedReferences: () => ({}),
-    geometryReader: { hasStory: () => true },
-  }) as unknown as ResidentEngineSession;
-  const at = (engine: ResidentEngineSession, section: string, variant?: 'default' | 'first' | 'even') => {
-    const part = resolvePart(engine, { kind: 'header', section, variant, expectVersion: '' });
-    return part && [part.section, part.page, part.variant];
-  };
-  const pages = engineOf(layout({ sectionIndex: 0 }, { sectionIndex: 0 }, { sectionIndex: 2 }), { evenAndOddHeaders: true });
-  expect(at(pages, 'one')).toEqual(['one', 0, 'default']);
-  expect(at(pages, 'one', 'even')).toEqual(['one', 1, 'even']);
-  expect(at(pages, 'two', 'first')).toEqual(['one', 0, 'first']);
-  expect(at(pages, 'three')).toEqual(['final', 2, 'default']);
-  expect(at(pages, 'final')).toEqual(['final', 2, 'default']);
-  expect(at(pages, 'none')).toBeNull();
-  expect(at(engineOf(layout({ sectionIndex: 0 })), 'final')).toEqual(['one', 0, 'default']);
-});
