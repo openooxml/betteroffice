@@ -910,6 +910,15 @@ fn a_row_edit_stands_alone_where_it_used_to_be_refused() {
             edit(&mut workbook, op).unwrap();
         }
     }
+
+    // other edits share a step as ever
+    let mut workbook = Workbook::open_recalculated(&named, OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let notes = vec![text(sheet, "B1", "note"), text(sheet, "B2", "note")];
+    workbook.apply_ops(notes, OPTIONS).unwrap();
+    assert_ne!(workbook.model(), &start);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
 }
 
 /// A deleted row can hold the very value that an array formula waits for, which would fill its place
