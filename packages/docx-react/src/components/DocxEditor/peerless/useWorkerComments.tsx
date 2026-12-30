@@ -1,9 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { CommentCallbacks } from '../../../hooks/useCommentSidebarItems';
 import { Tooltip } from '../../ui/Tooltip';
 import { MaterialSymbol } from '../../ui/Icons';
 import type { createPeerlessShellController, WorkerCommentAction, WorkerCommentDraft } from './shellController';
 import { useTranslation } from '../../../i18n';
+import type { DocxCommandResult } from '../../../commands/types';
 
 export function useWorkerComments(options: {
   controller: ReturnType<typeof createPeerlessShellController>;
@@ -14,10 +15,16 @@ export function useWorkerComments(options: {
   selectionAnchor(): { y: number; right: number } | null;
   focus(): void;
   onError(error: Error): void;
+  notify(result: DocxCommandResult, answer?: string): void;
 }) {
-  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError } = options;
+  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError, notify } = options;
   const [draft, setDraft] = useState<{ draft: WorkerCommentDraft; y: number } | null>(null);
-  useLayoutEffect(() => setDraft(null), [documentKey]);
+  /** Presses under way, and the threads they deleted: a second press on either is part of the first. */
+  const presses = useRef({ running: new Map<string, Promise<boolean>>(), deleted: new Set<number>() });
+  useLayoutEffect(() => {
+    setDraft(null);
+    return () => { presses.current = { running: new Map(), deleted: new Set() }; };
+  }, [documentKey]);
   const beginAddComment = useCallback(async () => {
     try {
       const next = await controller.beginComment();
@@ -29,18 +36,39 @@ export function useWorkerComments(options: {
   }, [controller, onError, selectionAnchor, setOpen]);
   const callbacks = useMemo<CommentCallbacks>(() => {
     const run = async (action: WorkerCommentAction) => {
+      const answer = action.kind === 'reply' || action.kind === 'changeReply' ? action.text : undefined;
+      const pressed = presses.current;
+      const { deleted } = pressed;
+      // The document may be another or the editor gone by the time the answer comes: what was pressed in the last one is not told over the next.
+      const tell = (result: DocxCommandResult) => { if (presses.current === pressed) notify(result, answer); };
       try {
         const result = await controller.comment(action);
+        if (action.kind === 'delete') {
+          if (result.ok) deleted.add(action.id);
+          else if (result.failure.message === 'unknown-comment' && deleted.has(action.id)) return true;
+        }
         if (!result.ok) onError(new Error(result.failure.message));
+        tell(result);
         return result.ok;
-      } catch (error) { onError(error instanceof Error ? error : new Error(String(error))); return false; }
+      } catch (error) {
+        const { message } = error instanceof Error ? error : new Error(String(error));
+        onError(error instanceof Error ? error : new Error(message));
+        tell({ ok: false, failure: { code: 'command-failed', message } });
+        return false;
+      }
+    };
+    const once = (action: Extract<WorkerCommentAction, { kind: 'resolve' | 'reopen' | 'delete' }>) => {
+      const { running } = presses.current;
+      const key = `${action.kind} ${action.id}`;
+      const press = running.get(key) ?? run(action).finally(() => running.delete(key));
+      running.set(key, press);
     };
     return {
-      onCommentReply: (id, text) => { void run({ kind: 'reply', id, text }); },
-      onTrackedChangeReply: (id, text) => { void run({ kind: 'changeReply', id, text }); },
-      onCommentResolve: (id) => { void run({ kind: 'resolve', id }); setExpanded(item => item === `comment-${id}` ? null : item); },
-      onCommentUnresolve: (id) => { void run({ kind: 'reopen', id }); },
-      onCommentDelete: (id) => { void run({ kind: 'delete', id }); },
+      onCommentReply: (id, text) => run({ kind: 'reply', id, text }),
+      onTrackedChangeReply: (id, text) => run({ kind: 'changeReply', id, text }),
+      onCommentResolve: (id) => { once({ kind: 'resolve', id }); setExpanded(item => item === `comment-${id}` ? null : item); },
+      onCommentUnresolve: (id) => { once({ kind: 'reopen', id }); },
+      onCommentDelete: (id) => { once({ kind: 'delete', id }); },
       onAddComment: async (text) => {
         if (!draft || !await run({ kind: 'add', draft: draft.draft, text })) return false;
         setDraft(current => current === draft ? null : current);
@@ -48,7 +76,7 @@ export function useWorkerComments(options: {
       },
       onCancelAddComment: () => { setDraft(null); focus(); },
     };
-  }, [controller, draft, focus, onError, setExpanded]);
+  }, [controller, draft, focus, notify, onError, setExpanded]);
   return { callbacks, beginAddComment, adding: draft !== null, composerHidden: draft !== null && readOnly, addCommentY: draft?.y ?? null };
 }
 

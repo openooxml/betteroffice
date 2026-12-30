@@ -2,6 +2,7 @@ import { formatConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
+import { isEngineTrap } from '../../../shared/office-session/trap';
 import {
   anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectionDataRequest, selectionHidden, selectionMerges,
   workbookSelectionMerges,
@@ -71,6 +72,7 @@ import { CellClipboard, clipboardMarker, parseCellClipboardText, readCellClipboa
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type SelectedChart } from './worker/chartResize';
 import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from './i18n';
 import { editorExportFaces, useDefaultFonts } from './useDefaultFonts';
 import {
@@ -89,7 +91,7 @@ import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
 import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
-import { useCommandShortcuts } from './commands/useCommandShortcuts';
+import { leavesEditor, useCommandShortcuts } from './commands/useCommandShortcuts';
 import { useSaveRequest } from './commands/useSaveRequest';
 import { useXlsxCommandBinding, type XlsxEditorBridge } from './commands/useXlsxCommands';
 import { isSheetProtectedError } from './commands/workerInputErrors';
@@ -579,7 +581,7 @@ export function XlsxEditorContent({
   const [sheetInfo, setSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
   const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<{ code: XlsxCommandFailureCode } | { message: string } | null>(null);
+  const [refusal, setRefusal] = useState<{ code?: XlsxCommandFailureCode; message?: string } | null>(null);
   /** Shows a failed edit: a sheet protection refusal as a notice, anything else as a failure. */
   const reportEditFailure = useCallback((cause: unknown) => {
     if (isSheetProtectedError(cause)) setRefusal({ code: 'sheet-protected' });
@@ -1931,7 +1933,7 @@ export function XlsxEditorContent({
   // write lands in input order; a write that fails keeps the editor open.
   /** False when the write was refused and the editor stays open on its cell. */
   const commitEditor = useCallback(
-    (move?: Direction): boolean => {
+    (move?: Direction, to: EventTarget | null = null): boolean => {
       if (!handleRef.current || !editing || readOnly) return true;
       const { row, col, value } = editing;
       const live = coordinator.draft;
@@ -1940,11 +1942,12 @@ export function XlsxEditorContent({
           ? live
           : draftFor('cell', row, col, value);
       if (!coordinator.submit(draft)) return false;
-      suppressBlurRef.current = true;
+      const left = leavesEditor(to, rootRef.current, commandController);
+      suppressBlurRef.current = !left;
       setEditing(null);
       const base = selectionAt({ row, col });
       setSelection(move ? moveFocus(base, move, { limits: limits(), hidden: selectionHidden(frameRef.current?.grid), merges: merges() }) : base);
-      focusContainer();
+      if (!left) focusContainer();
       showRejected(activeSheetRef.current);
       return true;
     },
@@ -2211,6 +2214,7 @@ export function XlsxEditorContent({
   const deliverSave = useCallback(
     (bytes: Uint8Array) => {
       if (onSave) onSave(bytes);
+      setRefusal((shown) => shown?.code === 'command-failed' ? null : shown);
       if (downloadOnSave ?? !onSave) downloadBytes(bytes, fileName ?? 'workbook.xlsx', XLSX_MIME);
     },
     [onSave, fileName, downloadOnSave]
@@ -2915,7 +2919,17 @@ export function XlsxEditorContent({
   const requestSave = useSaveRequest({
     document: () => handleRef.current,
     onSaveRequest,
-    fail: (error) => setError(error instanceof Error ? error.message : String(error)),
+    fail(error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (isEngineTrap(error)) {
+        setError(cause.message);
+        return commandReason('command-failed', { translate: t }).message;
+      }
+      try { onErrorRef.current?.(cause); } catch {}
+      const message = t('editor.failedToSave' as string as TranslationKey);
+      setRefusal({ code: 'command-failed', message });
+      return message;
+    },
   });
   const bridge: XlsxEditorBridge = {
     requestSave,
@@ -2946,7 +2960,7 @@ export function XlsxEditorContent({
     apply: applyResult,
     beginSheetRename: () => setRenaming(activeSheetRef.current),
     fail: (cause) => setError(cause instanceof Error ? cause.message : String(cause)),
-    refuse: (code, message) => setRefusal(message === undefined ? { code } : { message }),
+    refuse: (code, message) => setRefusal({ code, message }),
     setZoom,
     setProposalsPanelOpen,
     setReplaceOpen: (open) => { if (open) openReplaceDialog(); else setReplaceOpen(false); },
@@ -3355,12 +3369,12 @@ export function XlsxEditorContent({
                         e.preventDefault();
                       }
                     }}
-                    onBlur={() => {
+                    onBlur={(event) => {
                       if (suppressBlurRef.current) {
                         suppressBlurRef.current = false;
                         return;
                       }
-                      commitEditor();
+                      commitEditor(undefined, event.relatedTarget);
                     }}
                     style={{
                       position: 'absolute',
@@ -3422,7 +3436,7 @@ export function XlsxEditorContent({
       {error && <WorkbookFailure kind="open" details={error} />}
       {refusal && (
         <div data-testid="xlsx-input-refusal" role="alert">
-          {'code' in refusal ? commandReason(refusal.code, { translate: t }).message : refusal.message}
+          {refusal.message ?? (refusal.code && commandReason(refusal.code, { translate: t }).message)}
         </div>
       )}
 

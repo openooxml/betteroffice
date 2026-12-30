@@ -808,7 +808,7 @@ fn grouped_decimal_text_preserves_array_aggregate_and_matrix_semantics() {
     let plain = ["SUM(MMULT(A1,2))", r#"LET(x,{1,2},SUM(x,A1&""))"#].map(String::from);
     assert_eq!(
         recalc("1234.56", &[], None, &plain),
-        [number(2469.12), number(1237.56)]
+        [value_error(), number(1237.56)]
     );
 
     let products = [

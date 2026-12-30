@@ -212,7 +212,7 @@ impl EditingDoc {
                 .unwrap_or_default();
             self.load_state_v1(&state)
                 .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
-            self.rebase_comment_writes(written);
+            self.rebase_loaded_comment_writes(written);
             self.joined_seed_clients.get_or_init(|| seed_clients);
         }
         Ok(())

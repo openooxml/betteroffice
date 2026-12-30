@@ -282,8 +282,8 @@ export function ToolbarDropdown({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) close();
+      const path = event.composedPath();
+      if (!path.includes(triggerRef.current!) && !path.includes(menuRef.current!)) close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close();

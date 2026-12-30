@@ -10,7 +10,7 @@ import type { SessionTransport } from '../../../../shared/office-session/transpo
 import { SessionFailure } from '../../../../shared/office-session/types';
 import type { PptxReadResult, PptxStoryText } from '../edits';
 import type { PresentationCommandFailure } from '../worker';
-import type { SlideDisplayList } from '../types';
+import type { DeckSnapshot, SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
@@ -745,6 +745,47 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
     } finally { await client?.dispose(); host.dispose(); }
   });
 
+  for (const next of ['typing behind it', 'an edit of the app'] as const)
+  test(`an undo that somebody else's move at the same moment rules out does nothing and says so; then ${next} (${mode})`, async () => {
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const place = (snapshot: DeckSnapshot) => {
+        const { x, y } = snapshot.slides[0]!.shapes.find(({ id }) => id === story.shapeId)!;
+        return { x, y };
+      };
+      const peer = host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 1);
+      try {
+        host.handle().moveShape(story.slideId, story.shapeId, 900_000, 900_000);
+        const vector = peer.encodeStateVector();
+        peer.moveShapeJson(JSON.stringify({ slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 }));
+        await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes: peer.encodeDiff(vector).slice().buffer } });
+        const selected = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 2) } });
+        let known = selected.version;
+        client.subscribe((ack) => { if (ack.change) known = ack.change.version; });
+        const seq = selected.throughSeq + 1;
+        const undoing = client.dispatch({ kind: 'undo', payload: input });
+        const typing = next === 'typing behind it' ? client.dispatch({ kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq }, text: 'Z' } }) : undefined;
+        const undone = await undoing;
+        expect(undone.outcomes[0]).toEqual({ seq, status: 'noop', reason: 'stale-basis', committed: true });
+        expect(undone.editState).toMatchObject({ canUndo: false, canRedo: false });
+        expect(undone.selection).toEqual(selected.selection);
+        expect(place(undone.change!.snapshot)).toEqual({ x: 900_000, y: 900_000 });
+        const then = await (typing ?? client.dispatch({ kind: 'applyEdits', payload: { ...input, request: {
+          expectVersion: known, steps: [{ op: 'insertText', at: 'start', text: 'Z', target: {
+            kind: 'range', slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId, start: 2, end: 2 } }] } } }));
+        expect(then.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+        expect(host.handle().story(story.storyId).paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('alZpha');
+        const seen = JSON.parse(peer.applyUpdateJson(host.handle().encodeStateAsUpdate())) as DeckSnapshot;
+        expect(place(seen)).toEqual({ x: 900_000, y: 900_000 });
+        expect(seen).toEqual(host.handle().snapshot());
+      } finally { peer.free(); }
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
   test(`late observation and a recovered worker each start with complete pictures (${mode})`, async () => {
     const bytes = await deck();
     let initialUpdate: Uint8Array | undefined;
@@ -1328,6 +1369,61 @@ test('p1_refusal_preserves_document_and_allows_next_command', async () => {
   } finally { await session.dispose(); }
 });
 
+test('no key passes the end of a paragraph whose slide number is shown with more digits than the file holds', async () => {
+  for (const shown of [10, 100, 10000]) {
+    const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+    const path = 'ppt/slides/slide1.xml';
+    const more = ['X', 'Y'].map((text) => `<a:p><a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r></a:p>`).join('');
+    zip.file(path, (await zip.file(path)!.async('string')).replace('</a:p>', `</a:p>${more}`));
+    zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    for (const [from, motion, extend, focus, text] of [
+      [0, 'lineEnd', false, 1, '9x\nX\nY'], [0, 'lineEnd', true, 1, 'x\nX\nY'], [0, 'down', false, 3, '9\nXx\nY'],
+      [3, 'lineEnd', false, 3, '9\nXx\nY'], [5, 'lineEnd', false, 5, '9\nX\nYx'],
+    ] as const) {
+      const session = await open(undefined, false, bytes);
+      try {
+        const story = (await session.read()).stories[0]!;
+        expect(story.text).toBe('9\nX\nY');
+        const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+        expect(box?.kind === 'textBox' && box.lines[0]!.runs.map((run) => run.text).join('')).toBe(`${shown}`);
+        const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+          ...input, at: { source: 'confirmed', selection: selection(story, from) }, motion, extend } }));
+        expect([shown, from, motion, moved.outcomes[0]!.status, moved.selection?.anchor, moved.selection?.focus])
+          .toEqual([shown, from, motion, 'applied', extend ? from : focus, focus]);
+        await session.rpc.call.command(envelope(moved, 2, { kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq: 1 }, text: 'x' } }, undefined, 1));
+        expect((await session.read(2)).stories[0]!.text).toBe(text);
+      } finally { await session.dispose(); }
+    }
+    const session = await open(undefined, false, bytes);
+    try {
+      const at = { ...selection((await session.read()).stories[0]!, 2), affinity: 'upstream' as const };
+      const stayed = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: at }, motion: 'up', extend: true } }));
+      expect([shown, stayed.selection?.anchor, stayed.selection?.focus]).toEqual([shown, 2, 2]);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('Tab into a table cell with a longer slide number selects what the file holds', async () => {
+  const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+  const path = 'ppt/slides/slide1.xml', source = await zip.file(path)!.async('string');
+  const cell = (paragraph: string) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraph}</a:txBody><a:tcPr/></a:tc>`;
+  const number = /<a:p>.*<\/a:p>/.exec(source)![0];
+  zip.file(path, source.replace(/<p:sp>.*<\/p:sp>/, `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="900000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/><a:gridCol w="3000000"/></a:tblGrid><a:tr h="900000">${cell('<a:p><a:r><a:t>A</a:t></a:r></a:p>')}${cell(number)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', '<p:presentation firstSlideNum="10" '));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const { stories } = await session.read();
+    expect(stories.map(({ text }) => text)).toEqual(['A', '9']);
+    const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(stories[0]!) }, motion: 'nextCell', extend: false } }));
+    expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0, focus: 1 });
+    expect((await session.read(1)).stories[1]!.text).toBe('9');
+  } finally { await session.dispose(); }
+});
+
 test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => {
   const zip = await JSZip.loadAsync(await deck(['tail']));
   const path = 'ppt/slides/slide1.xml';
@@ -1818,6 +1914,45 @@ test('p1_public_client_rebases_original_range_without_implicit_afterSeq', async 
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(host.document().canUndo()).toBe(false);
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+});
+
+test('every kind of line end in inserted text starts a paragraph and leaves no character behind', async () => {
+  for (const kind of ['replaceText', 'insertText'] as const) {
+    const session = await open(['alpha']);
+    try {
+      const before = (await session.read()).stories;
+      const at = { source: 'confirmed' as const, selection: selection(before[0]!, 5) };
+      const ack = await session.rpc.call.command(envelope(session.state, 1,
+        { kind, payload: { ...input, at, text: ' one\r\ntwo\rthree\nfour\r\n\r\nfive' } }));
+      expect(ack.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+      const story = (await session.read(1)).stories[0]!;
+      expect(story.text).toBe('alpha one\ntwo\nthree\nfour\n\nfive');
+      expect(story.paragraphs).toHaveLength(6);
+      expect(ack.selection).toMatchObject({ anchor: story.text.length, focus: story.text.length });
+      const xml = await (await JSZip.loadAsync(session.document().saveBytes())).file('ppt/slides/slide1.xml')!.async('string');
+      expect(xml).not.toMatch(/\r|&#(?:x0*D|0*13);/i);
+      await session.rpc.call.command(envelope(ack, 2, { kind: 'undo', payload: input }));
+      expect((await session.read(2)).stories).toEqual(before);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('more paragraphs than a text can show are refused before they are written, and typing goes on', async () => {
+  const session = await open(['alpha\nbeta']);
+  try {
+    const before = (await session.read()).stories;
+    const paste = (anchor: number, focus: number, lines: number): PresentationCommandIntent => ({ kind: 'replaceText', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(before[0]!, anchor, focus) }, text: 'x\n'.repeat(lines) } });
+    let seq = 0;
+    for (const [anchor, focus, lines] of [[5, 5, 19_999], [0, 10, 20_000]] as const) {
+      const refused = await session.rpc.call.command(envelope(session.state, ++seq, paste(anchor, focus, lines)));
+      expect(refused.outcomes).toEqual([expect.objectContaining({ seq, status: 'refused', reason: 'unsupported', committed: false })]);
+      expect((await session.read()).stories).toEqual(before);
+    }
+    const typed = await session.rpc.call.command(envelope(session.state, ++seq, insert(selection(before[0]!, 5), '!')));
+    expect(typed.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect((await session.read(seq)).stories[0]!.text).toBe('alpha!\nbeta');
+  } finally { await session.dispose(); }
 });
 
 test('p1_rebase_insertion_ties_preserve_carets_and_range_edges', async () => {

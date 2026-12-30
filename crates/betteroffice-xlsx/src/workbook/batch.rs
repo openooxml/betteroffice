@@ -3841,13 +3841,14 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let names_changed = self.model.defined_names != prepared.model.defined_names
             && prepared.ops.iter().any(writes_filter_or_name);
-        let tracks_changed = prepared.ops.iter().any(|op| {
+        let tracks_or_filter_changed = prepared.ops.iter().any(|op| {
             matches!(
                 op,
                 Op::SetColWidth { .. }
                     | Op::SetColVisibility { .. }
                     | Op::SetRowHeight { .. }
                     | Op::SetRowVisibility { .. }
+                    | Op::SetAutoFilter { .. }
             )
         });
         let model = &mut prepared.model;
@@ -3859,7 +3860,7 @@ impl Workbook {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => super::assume_unevaluated(&graph, &self.last_calculation),
         }
-        let recalculated = if tables_changed || tracks_changed || names_changed {
+        let recalculated = if tables_changed || tracks_or_filter_changed || names_changed {
             xlsx_calc::engine::recalc_all_kept(model, &mut graph, now_serial, self.rand_seed)
         } else {
             recalc_after_with_seed(model, &mut graph, seeds, now_serial, self.rand_seed)

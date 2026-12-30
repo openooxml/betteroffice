@@ -248,6 +248,16 @@ impl PreservedPackage {
         Some((family, rows))
     }
 
+    /// The part the workbook relates to as the metadata of its cells.
+    pub(crate) fn cell_metadata(&self) -> Option<&[u8]> {
+        let target = self
+            .workbook_relationships
+            .iter()
+            .find(|relationship| relationship.has_type("sheetMetadata"))?
+            .target()?;
+        self.part_bytes(&resolve_part_path("xl", target))
+    }
+
     /// Returns retained bytes for a package part.
     pub fn part_bytes(&self, path: &str) -> Option<&[u8]> {
         find_part(&self.parts, path)

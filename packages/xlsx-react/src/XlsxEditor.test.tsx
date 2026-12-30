@@ -1078,6 +1078,12 @@ describe('XlsxEditor fill handle', () => {
     expect(fill).toHaveBeenCalledTimes(1);
     expect(view.error()).toBeNull();
     expect(workbook.save()).toEqual(before);
+
+    const notice = view.view.getByTestId('xlsx-input-refusal');
+    const save = spyOn(workbook, 'save');
+    await act(async () => { fireEvent.keyDown(view.view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(notice.isConnected).toBe(true);
   });
 
   it('does not render the handle by default', async () => {
@@ -1703,6 +1709,22 @@ describe('XlsxEditor chart objects', () => {
     await settle();
     expect(view.canUndo()).toBe(false);
     expect(view.outlineAt().x).toBe(Math.round(chart.rect.x));
+  });
+
+  it('keeps the workbook in view after a failed save and says that the changes are still there', async () => {
+    let fails = true;
+    const view = await mountEditor(charted, () => { if (fails) throw new Error('raw text'); });
+    const save = () => act(async () => { fireEvent.keyDown(view.surface, { key: 's', ctrlKey: true }); });
+
+    await save();
+    const shown = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent;
+    expect(shown('xlsx-input-refusal')).toBe('The workbook could not be saved. Your changes are still here.');
+    expect(shown('xlsx-error')).toBeUndefined();
+    expect(document.body.textContent).not.toContain('raw text');
+
+    fails = false;
+    await save();
+    expect(shown('xlsx-input-refusal')).toBeUndefined();
   });
 
   it('lands a pending burst before a save reads the workbook', async () => {
@@ -5034,8 +5056,9 @@ describe('XlsxEditor host controls', () => {
     const mounted = readySignal<XlsxEditorApi>();
     let requests = 0;
     const saved: Uint8Array[] = [];
-    render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()}
-      onReady={(ready) => { api = ready; mounted.onReady(ready); }}
+    const errors: string[] = [];
+    const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()}
+      onReady={(ready) => { api = ready; mounted.onReady(ready); }} onError={(error) => errors.push(error.message)}
       onSave={(bytes) => saved.push(bytes)} onSaveRequest={async () => {
         if (++requests === 1) throw new Error('Host save failed');
         return true;
@@ -5044,8 +5067,15 @@ describe('XlsxEditor host controls', () => {
     await act(async () => {
       const failed = await api.commands.execute('save', null);
       expect(failed).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    });
+    expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.');
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(errors).toEqual(['Host save failed']);
+    await act(async () => {
       expect(await api.commands.execute('save', null)).toEqual({ ok: true, status: 'executed' });
     });
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
     expect(saved).toHaveLength(1);
     expect(requests).toBe(2);
   });

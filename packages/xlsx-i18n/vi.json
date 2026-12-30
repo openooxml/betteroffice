@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Hãy mở lại sổ làm việc để tiếp tục chỉnh sửa.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "failedToSave": "Không thể lưu sổ làm việc. Các thay đổi của bạn vẫn còn ở đây.",
     "reloadPage": "Tải lại trang",
     "showDetails": "Hiển thị chi tiết",
     "openPrompt": "Mở tệp XLSX",

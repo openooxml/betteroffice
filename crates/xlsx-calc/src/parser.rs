@@ -425,8 +425,10 @@ impl<'a> Parser<'a> {
         if self.source[pos..].starts_with('\'') {
             return Ok(kind);
         }
-        if self.mode != ParseMode::FormulaSource
-            || !crate::deps::names_other_workbook(&self.source[pos..])
+        let own = matches!(kind, TokKind::Name { .. }) && self.source[pos..].starts_with("[0]!");
+        if !own
+            && (self.mode != ParseMode::FormulaSource
+                || !crate::deps::names_other_workbook(&self.source[pos..]))
         {
             return Err(err());
         }
@@ -442,6 +444,11 @@ impl<'a> Parser<'a> {
             {
                 Err(err())
             }
+            // index 0 is this workbook, whose own name a sheet's does not hide
+            TokKind::Name { name, .. } if own => Ok(TokKind::Name {
+                scope: None,
+                name: format!("[0]!{name}"),
+            }),
             TokKind::TableRef { table, spec, .. } => Ok(TokKind::TableRef {
                 sheet: None,
                 table,

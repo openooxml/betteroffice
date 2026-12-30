@@ -560,3 +560,172 @@ fn paragraph_edits_copy_only_the_selected_paragraphs() {
         }
     }
 }
+
+#[test]
+fn what_is_typed_behind_a_block_takes_the_look_of_its_paragraph() {
+    use crate::seed::fixture::{Package, para, run};
+    let look = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Title</w:t></w:r>"#;
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let column = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let cell = para("00000021", &run("cell"));
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    let control = format!("<w:sdt><w:sdtContent>{cell}</w:sdtContent></w:sdt>");
+    let title = para("00000012", look);
+    for (name, body) in [
+        ("a paragraph", para("00000011", &run("Head")) + &title),
+        ("a page break", para("00000011", page) + &title),
+        (
+            "a column break",
+            para("00000012", &format!("{column}{look}")),
+        ),
+        ("a table", table + &title),
+        ("a control", control + &title),
+    ] {
+        for typed in ["text", "tab", "line break"] {
+            let doc = EditingDoc::new(74107);
+            crate::seed_from_docx(&doc, &Package::new(&body).bytes()).unwrap();
+            let units = |doc: &EditingDoc| -> Vec<(String, bool)> {
+                let segments = doc.story_segments("body").unwrap();
+                let unit = |segment: &crate::StorySegment| match &segment.content {
+                    crate::SegmentContent::Text(text) => text.chars().map(String::from).collect(),
+                    crate::SegmentContent::Pilcrow(_) => vec!["mark".to_owned()],
+                    crate::SegmentContent::OtherEmbed { kind, .. } => vec![kind.clone()],
+                };
+                segments
+                    .iter()
+                    .flat_map(|segment| {
+                        let bold = segment.attributes.contains_key("bold");
+                        unit(segment).into_iter().map(move |unit| (unit, bold))
+                    })
+                    .collect()
+            };
+            let at = units(&doc)
+                .iter()
+                .position(|(unit, _)| unit == "T")
+                .unwrap();
+            let place = Position::new("body", at as u32);
+            let ctx = EditCtx::local("", "");
+            let unit = match typed {
+                "text" => {
+                    doc.insert_text(&ctx, place, "q", FormatPolicy::Inherit)
+                        .unwrap();
+                    "q"
+                }
+                "tab" => {
+                    doc.insert_tab(&ctx, place).unwrap();
+                    "\t"
+                }
+                _ => {
+                    doc.insert_hard_break(&ctx, place).unwrap();
+                    crate::BREAK_KIND
+                }
+            };
+            assert_eq!(
+                units(&doc)[at],
+                (unit.to_owned(), true),
+                "{typed} behind {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_between_a_block_and_its_paragraph_takes_the_look_only() {
+    use crate::seed::fixture::{Package, para, run};
+    let content = r#"<w:r><w:rPr><w:b/></w:rPr><w:br/><w:t>2026</w:t></w:r>"#;
+    let link = format!(r#"<w:hyperlink w:anchor="spot">{content}</w:hyperlink>"#);
+    let field = [
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText> REF spot </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        &link,
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    ]
+    .concat();
+    let turned = format!(r#"<w:bdo w:val="rtl">{content}</w:bdo>"#);
+    let hidden = content.replace("<w:b/>", "<w:b/><w:vanish/>");
+    let letters = r#"<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/><w:b/>"#;
+    let pictures = content.replace("<w:b/>", letters);
+    let hidden_by_style = content.replace("<w:b/>", r#"<w:rStyle w:val="Gone"/><w:b/>"#);
+    let styles = format!(
+        r#"<w:styles {}><w:style w:type="character" w:styleId="Gone"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>"#,
+        crate::seed::fixture::NS
+    );
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let column = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let cell = para("00000021", &run("cell"));
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    let control = format!("<w:sdt><w:sdtContent>{cell}</w:sdtContent></w:sdt>");
+    for (key, content) in [
+        ("fieldResult", field),
+        ("hyperlink", link),
+        ("directionScopes", turned),
+        ("hidden", hidden),
+        ("runStyle", hidden_by_style),
+        ("fontFamily", pictures),
+    ] {
+        let own = para("00000012", &content);
+        for (front, block, body) in [
+            ("a paragraph", false, para("00000011", &run("Head")) + &own),
+            ("a table", true, table.clone() + &own),
+            ("a control", true, control.clone() + &own),
+            ("a page break", true, para("00000011", page) + &own),
+            (
+                "a column break",
+                true,
+                para("00000012", &format!("{column}{content}")),
+            ),
+        ] {
+            for (suggested, replaced) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+                // Behind a paragraph a suggestion joins the field and is not saved: left open.
+                if !block && suggested {
+                    continue;
+                }
+                let doc = EditingDoc::new(74109);
+                let bytes = Package::new(&body).styles(&styles).bytes();
+                crate::seed_from_docx(&doc, &bytes).unwrap();
+                let segments = doc.story_segments("body").unwrap();
+                let first = segments
+                    .iter()
+                    .position(|segment| segment.attributes.contains_key(key))
+                    .unwrap();
+                let at = segments[..first]
+                    .iter()
+                    .map(|segment| match &segment.content {
+                        crate::SegmentContent::Text(text) => text.chars().count() as u32,
+                        _ => 1,
+                    })
+                    .sum::<u32>();
+                let ctx = EditCtx::local("Ada", "");
+                let ctx = if suggested { ctx.suggesting() } else { ctx };
+                doc.replace_range(&ctx, StoryRange::new("body", at, at + replaced), "q")
+                    .unwrap();
+                let segments = doc.story_segments("body").unwrap();
+                let typed = segments
+                    .iter()
+                    .find_map(|segment| match &segment.content {
+                        crate::SegmentContent::Text(text) if text.starts_with('q') => {
+                            Some(&segment.attributes)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let looks = !block || !matches!(key, "hidden" | "runStyle" | "fontFamily");
+                let joins = !block && key != "hyperlink";
+                assert_eq!(
+                    [
+                        typed.contains_key("bold"),
+                        typed.contains_key(key),
+                        typed.contains_key(INS)
+                    ],
+                    [looks, joins, suggested],
+                    "{key} behind {front}, suggested {suggested}, replaced {replaced}"
+                );
+            }
+        }
+    }
+}

@@ -1088,6 +1088,10 @@ mod tests {
         );
         assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
         assert_eq!(
+            formula("OFFSET(Data!B9,,,2,)"),
+            Some("OFFSET(Data!B10,,,2,)".into())
+        );
+        assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
         );

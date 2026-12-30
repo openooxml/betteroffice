@@ -15,7 +15,9 @@ use pptx_parse::{
 };
 use yrs::Transact;
 
-use crate::deck::{map_string, required_map, shape_base, shape_parts, slide_ref};
+use crate::deck::{
+    map_string, required_map, shape_base, shape_parts, slide_ref, snapshot_selected_slides,
+};
 use crate::{
     DeckSession, EditError, EditResult, ParagraphSnapshot, SHAPES, ShapeSnapshot, SlideSnapshot,
     StorySnapshot, TextRunSnapshot, TextStyle,
@@ -35,7 +37,9 @@ impl DeckSession {
                 }
             })
         }
-        for slide in &self.snapshot()?.slides {
+        let owner = self.story_owners.owner(&self.doc.transact(), story_id)?;
+        let slide_ids: Vec<_> = owner.into_iter().map(|(slide_id, _)| slide_id).collect();
+        for slide in &snapshot_selected_slides(&self.doc, &self.package, &slide_ids)?.slides {
             if let Some(shape) = find_shape(&slide.shapes, story_id) {
                 let story = shape
                     .text_stories

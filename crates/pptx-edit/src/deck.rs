@@ -2937,6 +2937,8 @@ fn snapshot_slide<T: ReadTxn>(
     slide_id: &str,
     walk: &mut ShapeWalk<'_>,
 ) -> EditResult<SlideSnapshot> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_slide_read();
     let SlideParts {
         mut snapshot,
         shape_ids,
@@ -3087,7 +3089,6 @@ fn snapshot_with_media(
     })
 }
 
-#[cfg(any(feature = "engine", test))]
 pub(crate) fn snapshot_selected_slides(
     doc: &Doc,
     package: &PptxPackage,

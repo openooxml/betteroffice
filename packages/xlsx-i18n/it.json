@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Riapri la cartella di lavoro per continuare a modificarla.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la cartella di lavoro. Le modifiche sono ancora qui.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "openPrompt": "Apri un file XLSX",

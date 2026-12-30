@@ -1,4 +1,4 @@
-import type { YrsStoryRange } from './index';
+import type { YrsLoc, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
 import { DisplayPositionIndex } from './displayPositionIndex';
 import { commandSelectionRange } from './residentCommandAnchors';
@@ -15,6 +15,19 @@ export interface DocxRangeHighlights {
   unbuiltPages: number[];
 }
 
+/** Where a selection from `loc` is drawn from: in front of a block that leads the paragraph if `loc` is, or its text. */
+function drawnFrom(index: DisplayPositionIndex, loc: YrsLoc, root: string): number | null {
+  const text = index.positionOf(loc, root);
+  const projection = index.projection(root);
+  for (let at = (text ?? 0) - 1; projection && at >= 0; at--) {
+    const edge = projection.blockBoundaryAt(at);
+    const own = edge?.story === loc.story && edge.paraId === loc.paraId;
+    if (at === text! - 1 && !(own && edge.offset > loc.offset)) break;
+    if (own && edge.offset === loc.offset) return at;
+  }
+  return text;
+}
+
 export async function readResidentRangeHighlights(
   engine: ResidentEngineSession, frame: RetainedFrame, ranges: readonly YrsStoryRange[], layoutRevision: number
 ): Promise<DocxRangeHighlights> {
@@ -25,10 +38,10 @@ export async function readResidentRangeHighlights(
     const resolved = commandSelectionRange(engine, {
       anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end },
     });
-    if (!resolved) return [];
+    if (!resolved || (resolved.start.paraId === resolved.end.paraId && resolved.start.offset === resolved.end.offset)) return [];
     const root = range.story === 'body' || range.story.startsWith('body:') ? 'body'
       : range.story.split(':').slice(0, 2).join(':');
-    const from = index.positionOf({ ...resolved.start, story: range.story }, root);
+    const from = drawnFrom(index, { ...resolved.start, story: range.story }, root);
     const to = index.positionOf({ ...resolved.end, story: range.story }, root);
     if (from === null || to === null || from >= to) return [];
     const [kind, id] = root.split(':');

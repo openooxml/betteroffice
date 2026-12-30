@@ -287,11 +287,9 @@ impl DeckSession {
 
     pub fn history_step(&self, redo: bool) -> EditResult<HistoryReceipt> {
         self.enable_history_receipts()?;
-        self.typing_link.take();
-        let mut undo = self.undo.borrow_mut();
-        let state = undo.history.as_ref().unwrap().state.clone();
+        let state = (self.undo.borrow().history.as_ref().unwrap().state).clone();
         state.lock().unwrap().receipt = Some(HistoryReceipt::default());
-        let applied = if redo { undo.redo() } else { undo.undo() };
+        let applied = self.step_history(redo);
         let mut receipt = state.lock().unwrap().receipt.take().unwrap();
         receipt.applied = applied;
         let txn = self.doc.transact();
@@ -385,7 +383,19 @@ impl DeckUndoManager {
         Ok(())
     }
 
-    fn step(&mut self, redo: bool) -> bool {
+    /// Drops what the last undo or redo left for its way back.
+    pub(crate) fn forget_step(&mut self, doc: &Doc, redo: bool) {
+        let mut undo = self.inner.undo_stack().to_vec();
+        let mut again = self.inner.redo_stack().to_vec();
+        let way_back = if redo { &mut undo } else { &mut again };
+        way_back.pop();
+        self.replaced = self.replaced.map(|replaced| replaced.min(undo.len()));
+        if let Ok(inner) = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, again) {
+            self.inner = inner;
+        }
+    }
+
+    pub(crate) fn step(&mut self, redo: bool) -> bool {
         let stacks = |inner: &yrs::undo::UndoManager<()>| {
             if redo {
                 (inner.redo_stack().last().cloned(), inner.undo_stack().len())

@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Åbn projektmappen igen for at fortsætte redigeringen.",
     "loadError": "Editoren kunne ikke indlæses",
     "loadErrorDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "failedToSave": "Projektmappen kunne ikke gemmes. Dine ændringer er her stadig.",
     "reloadPage": "Genindlæs siden",
     "showDetails": "Vis detaljer",
     "openPrompt": "Åbn en XLSX-fil",

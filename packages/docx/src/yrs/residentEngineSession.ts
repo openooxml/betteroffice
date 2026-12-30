@@ -1170,12 +1170,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     saveDocument: async (host, comments, record) => {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
-      const { saveEditorDocument } = await import('./editorSave');
+      const { saveWorkerDocument } = await import('./residentSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
       return withoutMissingReferences(async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
-        const saved = await saveEditorDocument(facade, document, comments, record);
+        const saved = await saveWorkerDocument(facade, document, comments, record);
         document.originalBuffer = saved;
         record.base = document;
         pending.clear();

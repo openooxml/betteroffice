@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../i18n';
 import { Z_INDEX } from '../styles/zIndex';
+import { happenedIn } from '../../../../shared/react-toolbar/treeEvents';
 
 export interface InlineHeaderFooterEditorProps {
   position: 'header' | 'footer';
@@ -77,7 +78,7 @@ export function InlineHeaderFooterEditor({
   useEffect(() => {
     if (!showOptions) return;
     const handleClick = (event: MouseEvent) => {
-      if (optionsRef.current && !optionsRef.current.contains(event.target as Node)) {
+      if (optionsRef.current && !happenedIn(optionsRef.current, event)) {
         setShowOptions(false);
       }
     };
