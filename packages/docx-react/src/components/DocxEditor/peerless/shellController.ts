@@ -974,7 +974,6 @@ export function createPeerlessShellController(initial: Options) {
   const unknownComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'unknown-comment' } };
   const replacedComment: DocxCommandResult = { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
   const changedComment: DocxCommandResult = { ok: false, failure: { code: 'target-changed', message: 'changed-comment' } };
-  const workerComments = async () => (await options.read({ kind: 'commentLiveness', includeComments: true })).value.comments ?? [];
   /** All a comment holds but its state, its date and its anchor. */
   const kept = (comment: Comment) =>
     JSON.stringify({ ...comment, done: undefined, status: undefined, date: undefined, dateUtc: undefined, anchorRange: undefined });
@@ -1009,9 +1008,12 @@ export function createPeerlessShellController(initial: Options) {
         let id: string | undefined;
         const step = await untilCurrent(async (again): Promise<Awaited<ReturnType<typeof commentTicket>>> => {
           let version = '';
+          let listed: string | undefined;
           if (shown && !written) {
-            written = await workerComments();
+            const first = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
+            written = first.value.comments ?? [];
+            listed = first.version;
           }
           if (id === undefined) {
             const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
@@ -1019,6 +1021,8 @@ export function createPeerlessShellController(initial: Options) {
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
+          // What changed since the list was read is compared before it is decided.
+          version = listed ?? version;
           if (shown && written && (again || index > 0)) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };

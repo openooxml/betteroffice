@@ -42,8 +42,10 @@ function threadBytes(done: boolean) {
   ])));
 }
 
-/** The editor's own way to a real worker, with the comments of the opened file on the page; `meanwhile` runs in the engine right before each comment command, as an edit of somebody else the page has not heard of. */
-async function openThread(meanwhile: (engine: { insertText: (...args: never[]) => unknown; updateComment(id: string, patch: { body?: unknown; done?: boolean; date?: string }): void; paragraphs(story: string): { paraId: string }[] }, command: number) => void, done = false) {
+type Meanwhile = (engine: { insertText: (...args: never[]) => unknown; updateComment(id: string, patch: { body?: unknown; done?: boolean; date?: string }): void; paragraphs(story: string): { paraId: string }[] }, command: number) => void;
+
+/** The editor's own way to a real worker, with the comments of the opened file on the page; `meanwhile` runs in the engine right before each comment command, as an edit of somebody else the page has not heard of, and `listed` behind each list of comments the page reads, of which the first then fails. */
+async function openThread(meanwhile: Meanwhile, done = false, listed?: Meanwhile) {
   const worker = startWorker(9412);
   const client = new DocxSourceWorkerClient(worker);
   const source = threadBytes(done);
@@ -76,8 +78,16 @@ async function openThread(meanwhile: (engine: { insertText: (...args: never[]) =
   const unsubscribe = session.subscribe(state => viewStore.acceptWorkerState(identity, state));
   const echoPainter = createEchoPainter({ canvasForPage: () => null });
   const admission = createInputAdmission({ session, viewStore, echoPainter });
-  const read = client.documentRead.bind(client);
-  const comments = async () => (await read({ kind: 'commentLiveness', includeComments: true })).value.comments!;
+  let lists = 0;
+  const read = (async (request: Parameters<typeof client.documentRead>[0]) => {
+    if (request.kind !== 'commentLiveness' || !listed) return client.documentRead(request);
+    lists += 1;
+    if (lists === 1) throw new Error('Worker read was superseded');
+    const answer = await client.documentRead(request);
+    listed(engine as never, lists - 1);
+    return answer;
+  }) as typeof client.documentRead;
+  const comments = async () => (await client.documentRead({ kind: 'commentLiveness', includeComments: true })).value.comments!;
   const shown: Comment[] = opened.document.package.document.comments!;
   const controller = createPeerlessShellController({ read, readAt: client.documentReadAt.bind(client), focus() {}, zoom: 1, author: 'Me', comments: () => shown });
   controller.attach({ session, viewStore, admission, commands: createPeerlessCommandBinding(admission), echoPainter,
@@ -88,7 +98,6 @@ async function openThread(meanwhile: (engine: { insertText: (...args: never[]) =
       await session.dispose(); client.destroy();
     } };
 }
-type Meanwhile = Parameters<typeof openThread>[0];
 const typesElsewhere: Meanwhile = engine => { engine.insertText(...([{ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'x'] as never[])); };
 
 test('a thread of the opened file is deleted, resolved, opened again and answered while somebody types elsewhere', async () => {
@@ -175,6 +184,21 @@ test('a thread whose first comment gets another picture while its replies go kee
     expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
     expect(await thread.ids()).toContain(0);
   } finally { await thread.close(); }
+}, 20_000);
+
+test('a comment that somebody changes right behind the first list the page reads is not decided', async () => {
+  for (const kind of ['delete', 'resolve'] as const) for (const change of [(body: string) => body.replace('Root', 'Boot'), elsewise.picture!]) {
+    let body = '';
+    const thread = await openThread(() => {}, false, (engine, list) => { if (list === 1) engine.updateComment('0', { body: JSON.parse(change(body)) }); });
+    try {
+      body = JSON.stringify((await thread.comments())[0]!.content);
+      expect(change(body)).not.toBe(body);
+      await new Promise<void>(done => setImmediate(done));
+      expect(await thread.controller.comment({ kind, id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+      expect((await thread.comments())[0]).toMatchObject({ id: 0, content: JSON.parse(change(body)) });
+      expect((await thread.comments())[0]!.done).toBeFalsy();
+    } finally { await thread.close(); }
+  }
 }, 20_000);
 
 test('a comment of which somebody changes only the date is deleted', async () => {
