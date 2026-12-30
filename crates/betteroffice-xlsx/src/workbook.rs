@@ -3282,8 +3282,8 @@ impl Workbook {
         let mut origins = self.preserved.origins.clone();
         let mut axes = self.preserved.axes.clone();
         let mut drawings_move = false;
+        let several = several_structure_edits(ops);
         let mut refused_before = false;
-        let mut array_taken = None;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
@@ -3313,12 +3313,13 @@ impl Workbook {
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            let refused = edited_tracks_sheet(op).is_some() && refused_row_edits(staged);
-            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op), || refused)?;
-            refused_before |= refused;
-            if !refused && array_taken.is_none() {
-                array_taken = takes_from_array(staged, op);
+            let refused = edited_tracks_sheet(op).and_then(|_| refused_row_edits(staged));
+            if several && let Some((sheet, cell)) = refused {
+                return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
+            let cut = |_: &Sheet, filled| cuts(filled, op);
+            ensure_arrays_stay_whole(staged, op, cut, || refused.is_some())?;
+            refused_before |= refused.is_some();
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -3388,11 +3389,6 @@ impl Workbook {
                 _ => {}
             }
             rename_sheet_view(&mut names, op);
-        }
-        // One edit takes from an array as it always could, another in the batch used to be refused.
-        // So is the batch, since its undo could not give the array back.
-        if refused_before && let Some((sheet, cell)) = array_taken {
-            return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
         }
         let inverse = batch.finish();
         validate_model_sheets(&preview)?;
@@ -5099,7 +5095,7 @@ impl Workbook {
             return Ok(());
         };
         let ensure = |model: &WorkbookModel, op: &Op| {
-            let refused = || refused_before || refused_row_edits(model);
+            let refused = || refused_before || refused_row_edits(model).is_some();
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
             ensure_arrays_stay_whole(model, op, cut, refused)?;
@@ -8078,24 +8074,23 @@ fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
     sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
 }
 
-/// Whether an insertion in `ops` may push something off its sheet: always yes for several of them,
-/// or where a sheet moves, since `model` is the workbook before the first op.
+/// Whether an insertion in `ops` may push something off its sheet. `model` is the workbook before
+/// the first, so a step that shifts more than once may always.
 fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
     let inserts = |op: &&Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
-    let sheets_move = ops.iter().any(|op| {
-        matches!(
-            op,
-            Op::AddSheet { .. }
-                | Op::RemoveSheet { .. }
-                | Op::MoveSheet { .. }
-                | Op::RestoreSheet { .. }
-        )
+    ops.iter().find(inserts).is_some_and(|insertion| {
+        several_structure_edits(ops) || validate_insert_capacity(model, insertion).is_err()
+    })
+}
+
+/// Whether `ops` put in, take out or move rows, columns or sheets more than once.
+fn several_structure_edits(ops: &[Op]) -> bool {
+    let edits = ops.iter().filter(|op| match op {
+        Op::AddSheet { .. } | Op::RemoveSheet { .. } | Op::RestoreSheet { .. } => true,
+        Op::MoveSheet { from, to } => from != to,
+        _ => edited_tracks_sheet(op).is_some(),
     });
-    let mut insertions = ops.iter().filter(inserts);
-    match (insertions.next(), insertions.next()) {
-        (Some(only), None) if !sheets_move => validate_insert_capacity(model, only).is_err(),
-        (one, _) => one.is_some(),
-    }
+    edits.count() > 1
 }
 
 /// Refuses a row or column edit that `harms` the cells an array formula fills, since the next result
@@ -8121,15 +8116,6 @@ fn ensure_arrays_stay_whole(
         return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
     }
     Ok(())
-}
-
-/// The first array formula that the row or column edit `op` cuts, or deletes with all its results.
-fn takes_from_array(model: &WorkbookModel, op: &Op) -> Option<(SheetId, CellRef)> {
-    let sheet = edited_tracks_sheet(op)?;
-    let mut arrays = model.sheet(sheet)?.array_formulas();
-    let taken = |filled| cuts(filled, op) || xlsx_ops::remap_ref(filled.start, op).is_none();
-    let (cell, _) = arrays.find(|(_, filled)| taken(*filled))?;
-    Some((sheet, cell))
 }
 
 /// Whether `op`, a deletion that [`cuts`] the array filling `range`, leaves its first cell and moves

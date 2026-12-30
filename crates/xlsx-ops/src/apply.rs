@@ -1526,17 +1526,12 @@ pub fn apply_ops(wb: &mut Workbook, ops: &[Op]) -> Result<Vec<Op>, OpError> {
 pub(crate) fn apply_history_ops(
     wb: &mut Workbook,
     ops: &[Op],
-    undo: bool,
     refused: bool,
 ) -> Result<Vec<Op>, OpError> {
-    apply_batch(wb, ops, Some((undo, refused)))
+    apply_batch(wb, ops, Some(refused))
 }
 
-fn apply_batch(
-    wb: &mut Workbook,
-    ops: &[Op],
-    history: Option<(bool, bool)>,
-) -> Result<Vec<Op>, OpError> {
+fn apply_batch(wb: &mut Workbook, ops: &[Op], history: Option<bool>) -> Result<Vec<Op>, OpError> {
     if let [op @ Op::SetCell { .. }] = ops {
         #[cfg(test)]
         if FORCE_CLONE_ROLLBACK.get() {
@@ -1556,11 +1551,11 @@ thread_local! {
 fn apply_ops_cloned(
     wb: &mut Workbook,
     ops: &[Op],
-    history: Option<(bool, bool)>,
+    history: Option<bool>,
 ) -> Result<Vec<Op>, OpError> {
     let mut next = wb.clone();
     let mut batch = InPlaceBatch::new(&mut next).with_cell_restoration(history.is_some());
-    (batch.undo, batch.refused) = history.unwrap_or_default();
+    batch.refused = history.unwrap_or_default();
     for op in ops {
         batch.apply(op)?;
     }
@@ -1583,16 +1578,13 @@ pub struct InPlaceBatch<'a> {
     restore_cells: bool,
     /// the defined-name edits just applied started from a table their inverse restores
     in_name_run: bool,
-    /// whether the ops undo a step
-    undo: bool,
     /// whether the step they undo or redo had a row or column edit the workbook used to refuse
     refused: bool,
-    /// the positions in `per_op` of the insertions of rows or columns the workbook used to refuse
-    insertions: HashSet<usize>,
-    /// whether the ops now bring back what a deletion took, up to its hyperlinks
-    deletion_returns: bool,
-    /// the cells with a formula written since the first of `insertions`, each with its position
-    formulas: HashSet<(usize, SheetId, CellRef)>,
+    /// whether an op put in, took out or moved rows, columns or sheets
+    shifted: bool,
+    /// the one that did, with its position in `per_op`, if it is an insertion of rows or columns the
+    /// workbook used to refuse, or the undo of such a deletion
+    insertion: Option<(usize, Op)>,
 }
 
 /// A name table's entries by scope and ASCII-folded name: the first, and whether another
@@ -1632,11 +1624,9 @@ impl<'a> InPlaceBatch<'a> {
             names: None,
             restore_cells: false,
             in_name_run: false,
-            undo: false,
             refused: false,
-            insertions: HashSet::new(),
-            deletion_returns: false,
-            formulas: HashSet::new(),
+            shifted: false,
+            insertion: None,
         }
     }
 
@@ -1740,141 +1730,76 @@ impl<'a> InPlaceBatch<'a> {
         };
         visit(&inverse.0);
         self.in_name_run = matches!(op, Op::SetDefinedName { .. } | Op::DeleteDefinedName { .. });
-        self.note_insertion(op, &inverse.0);
+        self.note_shift(op);
         if let Some(per_op) = &mut self.per_op {
             per_op.push(inverse.0);
         }
         Ok(())
     }
 
-    /// Notes what [`forget_what_goes_anyway`] has to know of `op`.
-    fn note_insertion(&mut self, op: &Op, inverse: &[Op]) {
+    fn note_shift(&mut self, op: &Op) {
         let Some(position) = self.per_op.as_ref().map(Vec::len) else {
             return;
         };
-        match op {
-            Op::InsertRows { .. } | Op::InsertCols { .. } => {
-                let arrays = |sheet: &Sheet| sheet.array_formulas().next().is_some();
-                if self.refused || self.wb.sheets.iter().any(arrays) && refused_row_edits(self.wb) {
-                    self.insertions.insert(position);
-                }
-                self.deletion_returns = self.undo;
-            }
-            Op::SetHyperlinks { .. } => self.deletion_returns = false,
-            _ if !self.insertions.is_empty() && !self.deletion_returns => {
-                let written = inverse.iter().filter_map(written_cell);
-                let formulas = written.filter(|&(sheet, at)| holds_formula(self.wb, sheet, at));
-                self.formulas
-                    .extend(formulas.map(|(sheet, at)| (position, sheet, at)));
-            }
-            _ => {}
+        if !shifts_cells(op) {
+            return;
         }
+        let arrays = |sheet: &Sheet| sheet.array_formulas().next().is_some();
+        let refused = matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. })
+            && !std::mem::replace(&mut self.shifted, true)
+            && (self.refused
+                || self.wb.sheets.iter().any(arrays) && refused_row_edits(self.wb).is_some());
+        self.shifted = true;
+        self.insertion = refused.then(|| (position, op.clone()));
     }
 
     /// The inverse of every op applied: replayed in order, it restores the workbook as it was
     /// before the first.
+    ///
+    /// Where the workbook used to refuse the insertion of rows or columns, it leaves out what was
+    /// written into them: they are deleted anyway. Taking a cell out before that would hand a result
+    /// calculated since to the next step as a plain value. A formula there is still taken out, since
+    /// a deletion may not be able to rewrite it.
     pub fn finish(self) -> Vec<Op> {
-        let mut inverse = Vec::new();
-        let mut positions = Vec::new();
-        let per_op = self.per_op.unwrap_or_default();
-        for (position, chunk) in per_op.into_iter().enumerate().rev() {
-            if !self.insertions.is_empty() {
-                positions.extend(chunk.iter().map(|_| position));
+        let mut per_op = self.per_op.unwrap_or_default();
+        if let Some((position, insertion)) = &self.insertion {
+            for inverse in &mut per_op[position + 1..] {
+                inverse.retain(|back| {
+                    written_cell(back).is_none_or(|(sheet, at)| {
+                        !lies_in(sheet, at, insertion) || holds_formula(self.wb, sheet, at)
+                    })
+                });
             }
-            inverse.extend(chunk);
         }
-        if !self.insertions.is_empty() {
-            forget_what_goes_anyway(&mut inverse, &positions, &self.insertions, &self.formulas);
-        }
-        inverse
+        per_op.into_iter().rev().flatten().collect()
     }
 }
 
-/// Drops from the way back every write into rows or columns that it deletes later on, where the
-/// workbook used to refuse putting them in. The deletion takes their cells as they are by then.
-/// Taking them out one by one first would hand a result calculated since to the next step as a
-/// plain value. A cell that a formula was written into last is still taken out, since a deletion may
-/// not be able to rewrite it. `positions` tells which op each one takes back.
-fn forget_what_goes_anyway(
-    inverse: &mut Vec<Op>,
-    positions: &[usize],
-    insertions: &HashSet<usize>,
-    formulas: &HashSet<(usize, SheetId, CellRef)>,
-) {
-    let moves: Vec<(usize, Op)> = inverse
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| moves_addresses(op))
-        .map(|(index, op)| (index, op.clone()))
-        .collect();
-    let mut taken_out = HashMap::new();
-    let mut index = 0;
-    inverse.retain(|op| {
-        let here = index;
-        index += 1;
-        let Some((sheet, at)) = written_cell(op) else {
-            return true;
-        };
-        let later = moves.partition_point(|&(index, _)| index <= here);
-        let Some((deletion, last)) = deleted_by(&moves[later..], sheet, at) else {
-            return true;
-        };
-        if !insertions.contains(&positions[deletion]) {
-            return true;
-        }
-        // the first write on the way back undoes the last one of the edit
-        let written_last = (positions[here], sheet, at);
-        *taken_out
-            .entry((deletion, last.row, last.col))
-            .or_insert_with(|| formulas.contains(&written_last))
-    });
-}
-
-fn moves_addresses(op: &Op) -> bool {
-    matches!(
-        op,
+/// Whether `op` puts in, takes out or moves rows, columns or sheets.
+fn shifts_cells(op: &Op) -> bool {
+    match *op {
         Op::InsertRows { .. }
-            | Op::DeleteRows { .. }
-            | Op::InsertCols { .. }
-            | Op::DeleteCols { .. }
-            | Op::MoveRows { .. }
-            | Op::MoveCols { .. }
-            | Op::AddSheet { .. }
-            | Op::RemoveSheet { .. }
-            | Op::MoveSheet { .. }
-            | Op::RestoreSheet { .. }
-    )
-}
-
-/// Which of `moves` deletes the rows or columns the cell is in by then, and where it is.
-fn deleted_by(moves: &[(usize, Op)], sheet: SheetId, at: CellRef) -> Option<(usize, CellRef)> {
-    let (mut sheet, mut at) = (sheet.0 as usize, at);
-    for (index, op) in moves {
-        match *op {
-            Op::AddSheet { index, .. } if index <= sheet => sheet += 1,
-            Op::RestoreSheet { sheet: added, .. } if added.0 as usize <= sheet => sheet += 1,
-            Op::RemoveSheet { index } if index == sheet => return None,
-            Op::RemoveSheet { index } if index < sheet => sheet -= 1,
-            Op::MoveSheet { from, to } if from == sheet => sheet = to,
-            Op::MoveSheet { from, to } if from < sheet && sheet <= to => sheet -= 1,
-            Op::MoveSheet { from, to } if to <= sheet && sheet < from => sheet += 1,
-            Op::InsertRows { sheet: edited, .. }
-            | Op::DeleteRows { sheet: edited, .. }
-            | Op::InsertCols { sheet: edited, .. }
-            | Op::DeleteCols { sheet: edited, .. }
-            | Op::MoveRows { sheet: edited, .. }
-            | Op::MoveCols { sheet: edited, .. }
-                if edited.0 as usize == sheet =>
-            {
-                match remap_ref(at, op) {
-                    Some(moved) => at = moved,
-                    None => return Some((*index, at)),
-                }
-            }
-            _ => {}
+        | Op::DeleteRows { .. }
+        | Op::InsertCols { .. }
+        | Op::DeleteCols { .. }
+        | Op::AddSheet { .. }
+        | Op::RemoveSheet { .. }
+        | Op::RestoreSheet { .. } => true,
+        Op::MoveSheet { from, to } => from != to,
+        Op::MoveRows {
+            row: at,
+            count,
+            before,
+            ..
         }
+        | Op::MoveCols {
+            col: at,
+            count,
+            before,
+            ..
+        } => count > 0 && !(at..=at.saturating_add(count)).contains(&before),
+        _ => false,
     }
-    None
 }
 
 /// The cell that `op` writes, or the one whose array formula it sets the reach of.
@@ -1884,6 +1809,16 @@ fn written_cell(op: &Op) -> Option<(SheetId, CellRef)> {
         Op::RestoreArrayFormula { sheet, anchor, .. } => Some((*sheet, *anchor)),
         _ => None,
     }
+}
+
+/// Whether the cell is in the rows or columns that `insertion` put in.
+fn lies_in(sheet: SheetId, cell: CellRef, insertion: &Op) -> bool {
+    let (into, track, at, count) = match *insertion {
+        Op::InsertRows { sheet, at, count } => (sheet, cell.row, at, count),
+        Op::InsertCols { sheet, at, count } => (sheet, cell.col, at, count),
+        _ => return false,
+    };
+    into == sheet && track >= at && track - at < count
 }
 
 fn holds_formula(wb: &Workbook, sheet: SheetId, at: CellRef) -> bool {
@@ -2446,7 +2381,7 @@ fn deleted_results(wb: &Workbook, sheet: SheetId, op: &Op, refused: bool) -> Del
         }
     }
     let any = !results.whole.is_empty() || !results.cut.is_empty();
-    if !any || !refused && !refused_row_edits(wb) {
+    if !any || !refused && refused_row_edits(wb).is_none() {
         return DeletedResults::default();
     }
     results

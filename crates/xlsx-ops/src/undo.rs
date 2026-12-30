@@ -107,7 +107,7 @@ impl UndoStack {
         let Some(ops) = from.last().cloned() else {
             return Ok(None);
         };
-        let inverse = apply_history_ops(wb, &ops, undo, refused)?;
+        let inverse = apply_history_ops(wb, &ops, refused)?;
         from.pop();
         to.push(inverse);
         Ok(Some(ops))

@@ -790,39 +790,27 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
     }
 }
 
-/// A step can do more beside the array than put the row in: the result there stays one all the same.
+/// A step can put the row in and fill it: the result there stays one all the same.
 #[test]
-fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_else_the_step_does() {
+fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_the_step_writes() {
     let sheet = SheetId(3);
-    let (at_col, count) = (5, 1);
     let row = || shift_below(sheet, true);
-    let column = || Op::InsertCols {
-        sheet,
-        at: at_col,
-        count,
-    };
     let format = |from, to| Op::SetRangeNumberFormat {
         sheet,
         range: betteroffice_xlsx::CellRange::new(at(from), at(to)),
         format: betteroffice_xlsx::NumberFormatMutation::Percent,
     };
-    let across = || formula_cell(sheet, "A5", "SUM(First:Data!A1)");
-    let clear = || Op::SetCell {
+    let clear = Op::SetCell {
         sheet,
         at: at("A5"),
         cell: Default::default(),
     };
-    let front = || Op::AddSheet {
-        index: 0,
-        name: "New".into(),
-    };
+    let across = formula_cell(sheet, "A5", "SUM(First:Data!A1)");
     for (case, ops) in [
         vec![row(), format("A5", "B5")],
-        vec![row(), column(), format("A5", "B5")],
-        vec![format("A5", "B5"), row(), column()],
-        vec![row(), insert_rows(3, 0), format("A6", "B6")],
-        vec![row(), across(), clear()],
-        vec![row(), format("A5", "B5"), front()],
+        vec![format("A5", "B5"), row()],
+        vec![row(), across, clear],
+        vec![row(), text(sheet, "B5", "note"), format("A5", "B5")],
     ]
     .into_iter()
     .enumerate()
@@ -831,18 +819,57 @@ fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_else_the_step_does
         workbook.recalculate_all(OPTIONS);
         let start = workbook.model().clone();
         workbook.apply_ops(ops, OPTIONS).unwrap();
+        assert_eq!(value(&workbook, "A5"), number(3.0), "{case}");
         let edited = workbook.model().clone();
-        let results = |model: &xlsx_model::Workbook| {
-            let sheet = model.sheets.iter().find(|sheet| sheet.name == "Other");
-            let cells = sheet.unwrap().iter_cells();
-            cells.filter(|(_, cell)| cell.value == number(3.0)).count()
-        };
-        assert_eq!(results(&edited), results(&start) + 1, "{case}");
         for round in 0..4 {
             workbook.undo(OPTIONS).unwrap();
             assert_eq!(workbook.model().sheets, start.sheets, "{case} {round}");
             workbook.redo(OPTIONS).unwrap();
             assert_eq!(workbook.model().sheets, edited.sheets, "{case} {round}");
+        }
+    }
+}
+
+/// Several row, column or sheet edits in one step stay refused where each used to be, or only one of
+/// them. One after the other they go through.
+#[test]
+fn several_edits_in_one_step_stay_refused() {
+    let named = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
+    let plain = without_table_formulas(COUNTED, &[]);
+    let sheet = SheetId(3);
+    let row = || insert_rows(3, 6);
+    let column = Op::InsertCols {
+        sheet,
+        at: 5,
+        count: 1,
+    };
+    let front = Op::AddSheet {
+        index: 0,
+        name: "New".into(),
+    };
+    let moved = Op::MoveSheet { from: 3, to: 0 };
+    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
+    for (case, (book, ops)) in [
+        (&named, vec![row(), row()]),
+        (&named, vec![row(), column]),
+        (&named, vec![row(), front]),
+        (&named, vec![row(), moved]),
+        (&plain, vec![row(), reads, row()]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut workbook = Workbook::open_recalculated(book, OPTIONS).unwrap();
+        let start = workbook.model().clone();
+        let error = workbook.apply_ops(ops.clone(), OPTIONS).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("cannot be safely rewritten"),
+            "{case}: {error}"
+        );
+        assert_eq!(workbook.model(), &start, "{case}");
+        for op in ops {
+            edit(&mut workbook, op).unwrap();
         }
     }
 }
@@ -919,7 +946,7 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
 /// The undo of a deletion would push a value off the sheet that a program wrote there since. It
 /// changes nothing then, stays the next one, and goes through once the value is gone. Also where the
 /// deletion took every formula that names a table, or a program did since, where the undo does
-/// something else first or moves a sheet, and after a crash.
+/// something else first, and after a crash.
 #[test]
 fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
     let (row, rows, column) = ((true, 1), (true, 2), (false, 1));
@@ -929,8 +956,6 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
         (rows, "formatted"),
         (rows, "recovered"),
         (row, "cleared"),
-        (row, "moved"),
-        (row, "behind a new sheet"),
         (column, ""),
     ] {
         let case = format!("{down} {count} {also}");
@@ -960,21 +985,8 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
                 "XFD1",
             ),
         };
-        let mut ops = vec![deletion];
-        match also {
-            "moved" => ops.push(Op::MoveSheet { from: 3, to: 0 }),
-            "behind a new sheet" => ops.push(Op::AddSheet {
-                index: 0,
-                name: "New".into(),
-            }),
-            _ => {}
-        }
-        workbook.apply_ops(ops, OPTIONS).unwrap();
-        let place = match also {
-            "moved" => "sheet:0",
-            "behind a new sheet" => "sheet:4",
-            _ => "sheet:3",
-        };
+        edit(&mut workbook, deletion).unwrap();
+        let place = "sheet:3";
         if also == "recovered" {
             let saved = workbook.recovery_checkpoint_with_history(1, None, true);
             workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
@@ -1051,12 +1063,6 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         assert_eq!(workbook.model(), &start, "{round}");
         workbook.redo(OPTIONS).unwrap();
     }
-
-    // one edit goes through the array, which others take; the next used to be refused
-    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
-    let ops = vec![insert_rows(3, 3), reads(sheet, "B1"), insert_rows(3, 7)];
-    assert!(workbook.apply_ops(ops, OPTIONS).is_err());
-    assert_eq!(workbook.model(), &start);
 
     // the last one goes before it
     let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();

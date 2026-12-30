@@ -19,7 +19,7 @@ use xlsx_model::sheet_qualifier::{
 };
 use xlsx_model::workbook::{MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
-    AnchorCell, AnchorEditAs, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
+    AnchorCell, AnchorEditAs, Cell, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
     ConditionalFormatting, DefinedName, ErrorValue, Sheet, SheetId, Workbook,
 };
 
@@ -54,14 +54,17 @@ fn structural_target(op: &Op) -> Option<SheetId> {
     }
 }
 
-/// Whether a cell of `wb` has an empty formula, as Excel writes them into the cells an array formula
-/// fills, or one that names a table. Such a workbook used to refuse every row and column edit.
+/// The first cell of `wb` that has an empty formula, as Excel writes them into the cells an array
+/// formula fills, or one that names a table. Such a workbook used to refuse every row and column
+/// edit.
 #[doc(hidden)]
-pub fn refused_row_edits(wb: &Workbook) -> bool {
-    let cells = wb.sheets.iter().flat_map(Sheet::iter_cells);
-    cells
-        .filter_map(|(_, cell)| cell.formula.as_deref())
-        .any(is_refused_formula)
+pub fn refused_row_edits(wb: &Workbook) -> Option<(SheetId, CellRef)> {
+    wb.sheets.iter().enumerate().find_map(|(index, sheet)| {
+        let mut cells = sheet.iter_cells();
+        let refused = |cell: &Cell| cell.formula.as_deref().is_some_and(is_refused_formula);
+        let (at, _) = cells.find(|(_, cell)| refused(cell))?;
+        Some((SheetId(index as u32), at))
+    })
 }
 
 /// Whether `op` writes a formula that made a workbook refuse every row and column edit.
