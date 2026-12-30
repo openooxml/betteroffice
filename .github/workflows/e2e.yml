@@ -24,7 +24,7 @@ concurrency:
   # As in ci.yml: on main only the newest commit is tested.
   group: "e2e-${{ github.event.pull_request.number || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: release') && 'main' || github.run_id }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 defaults:
   run:

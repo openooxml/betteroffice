@@ -863,6 +863,7 @@ describe('main tests only its newest commit', () => {
     expect(dispatched('e2e.yml', 'refs/heads/main')).toBe('e2e-7');
     expect(dispatched('native-packages.yml', 'refs/heads/main')).toBe('native-packages-refs/heads/main');
     expect(dispatched('native-packages.yml', 'refs/heads/feature')).toBe('native-packages-refs/heads/feature');
+    for (const file of files) expect(fill(workflowOf(file).concurrency.queue, { github: EVENTS.dispatch }), file).toBe('single');
   });
 
   test('pull requests keep one group each and cancel their own older run', () => {

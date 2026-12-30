@@ -24,7 +24,7 @@ concurrency:
   # its turn comes: cancelling it would show as failed. A release commit does not wait and is always tested.
   group: "ci-${{ github.event.pull_request.number || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: release') && 'main' || github.run_id }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 defaults:
   run:
