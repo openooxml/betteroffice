@@ -389,9 +389,12 @@ export class TextMeasureFontRegistry {
     return this.chainResults.get(chainKey(family, bold, italic))?.own;
   }
 
-  /** Whether the settled own face of a family is an embedded or app face. */
+  /** Whether an embedded or app face serves the family. */
   isFamilyFaceSupplied(family: string, bold: boolean, italic: boolean): boolean {
-    return this.chainResults.get(chainKey(family, bold, italic))?.supplied === true;
+    const settled = this.chainResults.get(chainKey(family, bold, italic));
+    if (settled) return settled.supplied === true;
+    return [this.facesByFamily, this.appFacesByFamily].some(faces =>
+      this.pickEmbeddedFace(family, bold, italic, faces) !== undefined);
   }
 
   coverageOf(id: number): FontCoverage | undefined {

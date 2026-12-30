@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import * as fontManager from '@betteroffice/fonts';
 import { DEFAULT_COMPATIBILITY_FLAGS } from '../../docx/settingsParser';
+import { coverageBits } from './cmapCoverage';
 import { configureDefaultFonts, IMPLICIT_FONT_COVERAGE, IMPLICIT_SYMBOL_SHAPING, PARAGRAPH_MARK_FACE, resolveDefaultFontProvider } from './defaultFontProvider';
 import type { EmbeddedFaceInput } from './fontRegistry';
 import {
@@ -657,7 +658,7 @@ test('a missing family with a condensed hint is measured as the default fonts me
 
 test('a hint works when the last-resort face of the missing family is also the own face of another', () => silently(async () => {
   const { chains } = await drawnWith([missing('Arial'), regular, missing('Garden', ['Calibri'])]);
-  expect(chains['garden|0|0']).toEqual(chains[regular.key]!);
+  expect(chains['garden|0|0']![0]).toBe(chains[regular.key]![0]);
   expect(chains['garden|0|0']![0]).not.toBe(chains['arial|0|0']![0]);
 }));
 
@@ -687,6 +688,107 @@ test('an exact alternate takes a supplied face and never a stand-in for it', () 
   const calibri = face('Calibri', 61, 62, 63);
   expect((await drawnWith([narrow], [calibri])).head(narrow.key).bytes).toEqual(new Uint8Array(calibri.data));
 }));
+
+test('Aptos Narrow keeps its Japanese fallback behind hosted Calibri', () => silently(async () => {
+  const japanese = fontManager.resolveScriptFallbackFace('cjk-jp', false, false)!.byteLength;
+  const resolveScriptFallback = mock(() => async () => new ArrayBuffer(japanese));
+  const create = spyOn(fontManager, 'createFontProvider').mockReturnValue({
+    ...providerFor(new ArrayBuffer(2)), resolveScriptFallback,
+  });
+  const hosted = Object.assign({ resolve: () => undefined }, {
+    [Symbol.for('@betteroffice/docx/hostedFontFamilies')]: new Set(['calibri']),
+  });
+  try {
+    const source = createRustMeasureSource({
+      bundled: hosted, engine: { registerFont: bytes => bytes.byteLength, clearFonts() {} },
+    });
+    const narrow = missing('Aptos Narrow', ['Calibri'], true);
+    narrow.scripts = ['cjk-jp'];
+    narrow.characters = ['日'];
+    source.setEmbeddedFaces([], [face('Calibri', 1)]);
+    await source.prepareFontRequirements([narrow, regular]);
+    const chains = source.measurementConfigForRequirements([narrow, regular])!.fontChains;
+    expect(chains[narrow.key]).toEqual([1, 2, japanese]);
+    expect(chains[regular.key]).toEqual([1]);
+    expect(resolveScriptFallback).toHaveBeenCalledWith('cjk-jp', false, false, narrow.family);
+  } finally { create.mockRestore(); }
+}));
+
+test('sharing a Calibri face keeps Japanese and Chinese fallbacks in their own chains', async () => {
+  const load = (id: number, covered: string) => Object.assign(async () => Uint8Array.of(id).buffer, {
+    coverage: coverageBits(character => character === covered),
+  });
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: {
+      resolve: family => family === 'Calibri' ? load(1, 'A') : undefined,
+      resolveLastResort: family => family === 'Calibri' ? load(2, 'B') : load(3, 'C'),
+      resolveScriptFallback: script => script === 'cjk-jp' ? load(4, 'D') : load(5, 'E'),
+    },
+  });
+  const japanese: ResidentFontRequirement = { ...regular, scripts: ['cjk-jp'], characters: ['日'] };
+  const chinese: ResidentFontRequirement = { ...missing('Garden'), scripts: ['cjk-sc'], characters: ['中'] };
+  const plain = [japanese, chinese];
+  await source.prepareFontRequirements(plain);
+  const before = source.measurementConfigForRequirements(plain)!.fontChains;
+  expect(before[japanese.key]).toEqual([1, 2, 4]);
+  expect(before[chinese.key]).toEqual([3, 5]);
+  const hinted = [japanese, { ...chinese, alternates: ['Calibri'] }];
+  expect(source.measurementConfigForRequirements(hinted)).toBeUndefined();
+  await source.prepareFontRequirements(hinted);
+  const after = source.measurementConfigForRequirements(hinted)!.fontChains;
+  expect(after[japanese.key]).toEqual(before[japanese.key]!);
+  expect(after[chinese.key]).toEqual([1, ...before[chinese.key]!]);
+  const covers = source.coverageCheck(hinted);
+  expect(covers([{ ...chinese, characters: ['A', 'C', 'E'] }])).toBe(true);
+  expect(covers([{ ...chinese, characters: ['D'] }])).toBe(false);
+  expect(covers([{ ...japanese, characters: ['E'] }])).toBe(false);
+});
+
+test('an unsupplied exact alternate never asks the provider for that family', async () => {
+  const resolve = mock((family: string) => family === 'Calibri' ? async () => Uint8Array.of(1).buffer : undefined);
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: { resolve, resolveLastResort: () => async () => Uint8Array.of(2).buffer },
+  });
+  const narrow = missing('Aptos Narrow', ['Calibri'], true);
+  await source.prepareFontRequirements([narrow]);
+  expect(source.measurementConfigForRequirements([narrow])?.fontChains[narrow.key]).toEqual([2]);
+  expect(resolve.mock.calls.map(([family]) => family)).toEqual([narrow.family]);
+  source.setEmbeddedFaces([face('Calibri', 3)]);
+  expect(source.measurementConfigForRequirements([narrow])).toBeUndefined();
+  await source.prepareFontRequirements([narrow]);
+  expect(source.measurementConfigForRequirements([narrow])?.fontChains[narrow.key]).toEqual([3, 2]);
+});
+
+test('a slow alternate does not delay another requested family', async () => {
+  let start!: () => void;
+  let release!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const slow = new Promise<ArrayBuffer>(resolve => { release = resolve; });
+  const other = mock(async () => Uint8Array.of(1).buffer);
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: {
+      resolve(family) {
+        if (family === 'Slow') return () => { start(); return slow; };
+        return family === 'Calibri' ? other : undefined;
+      },
+      resolveLastResort: () => async () => Uint8Array.of(2).buffer,
+    },
+  });
+  const requirements = [missing('Garden', ['Slow']), regular];
+  const preparing = source.prepareFontRequirements(requirements);
+  await started;
+  try {
+    expect(other).toHaveBeenCalledTimes(1);
+    expect(source.measurementConfigForRequirements(requirements)).toBeUndefined();
+  } finally {
+    release(Uint8Array.of(3).buffer);
+    await preparing;
+  }
+  expect(source.measurementConfigForRequirements(requirements)?.fontChains['garden|0|0']).toEqual([3, 2]);
+});
 
 test('an alternate that is missing itself is not replaced by its own alternate', () => silently(async () => {
   const zeta = face('Zeta', 71, 72, 73);

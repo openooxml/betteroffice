@@ -288,9 +288,7 @@ impl Document {
         let mut aliases = BackstopFonts::new();
         fonts.backstop(&requirements, policy, &mut aliases);
         if policy == FontPolicy::Fallback {
-            #[cfg(feature = "fonts")]
-            fonts.resolve_alternates(&self.font_manager, &requirements)?;
-            fonts.alternates(&requirements, &mut aliases);
+            self.resolve_alternates(&mut fonts, &requirements, &mut aliases);
         }
         let report = fonts.substitutions(&crate::font::run_counts(&requirements), &aliases);
         #[cfg(feature = "fonts")]
@@ -460,6 +458,52 @@ mod font_table_tests {
         doc.render_png(PngTarget { page: 0 }, &RenderOptions::default())
             .unwrap()
             .bytes
+    }
+
+    #[cfg(feature = "fonts")]
+    fn with_missing_pack(family: &str, hints: &str) -> Document {
+        use betteroffice_fonts::{BundledFontOptions, FontManager, FontPack, FontSource};
+
+        let mut doc = open(family, "", hints);
+        let source = FontSource::Bundled(BundledFontOptions {
+            packs: vec![FontPack::Intl],
+            base_url: Some("missing-font-pack".into()),
+        });
+        doc.font_manager = FontManager::new(&source, Default::default()).unwrap().into();
+        doc
+    }
+
+    #[cfg(feature = "fonts")]
+    #[test]
+    fn a_registered_alternate_works_without_its_pack_file() {
+        let mut doc = with_missing_pack("Garden", &alt_name("Noto Sans Thai"));
+        let registered = doc
+            .register_font("Noto Sans Thai", false, false, CARLITO)
+            .unwrap();
+        let (face, _, report) = drawn(&doc);
+        assert_eq!(face, registered);
+        assert_eq!(report, ["Garden -> Noto Sans Thai"]);
+        let (_, aliases, _) = doc
+            .model_display_list(FontPolicy::Fallback, &|_| true)
+            .unwrap();
+        let chain = &aliases["garden|0|0"].0;
+        assert_eq!(chain[0].to_u32(), registered);
+        assert_eq!(chain[1..], [ooxml_text::FontId::base_latin(false, false)]);
+    }
+
+    #[cfg(feature = "fonts")]
+    #[test]
+    fn a_missing_pack_file_skips_only_the_unavailable_alternate() {
+        let hinted = with_missing_pack("Garden", &alt_name("Noto Sans Thai"));
+        assert_eq!(png(&hinted), png(&with_missing_pack("Garden", "")));
+        let mut next = with_missing_pack("Garden", &alt_name("Noto Sans Thai, Orchard"));
+        let orchard = next.register_font("Orchard", false, false, CARLITO).unwrap();
+        assert_eq!(drawn(&next).0, orchard);
+        assert!(
+            with_missing_pack("Noto Sans Thai", "")
+                .model_display_list(FontPolicy::Fallback, &|_| true)
+                .is_err()
+        );
     }
 
     #[test]

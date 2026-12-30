@@ -35,6 +35,8 @@ pub(crate) struct FontRegistry {
     /// application faces and the face the font manager resolves it to.
     #[cfg(feature = "fonts")]
     own: HashSet<(String, ooxml_text::FontId)>,
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
+    alternate_faces: HashMap<String, (ooxml_text::FontId, String)>,
     registrations: usize,
 }
 
@@ -226,97 +228,15 @@ impl FontRegistry {
             });
     }
 
-    /// The chain under `key` when it starts with the family's own face.
+    /// The first face under `key` when it is the family's own.
     #[cfg(any(feature = "raster", feature = "pdf"))]
-    fn own_chain(&self, key: &str) -> Option<&[ooxml_text::FontId]> {
-        let chain = self.chains.get(key)?;
-        let head = *chain.first()?;
+    fn own_face(&self, key: &str) -> Option<ooxml_text::FontId> {
+        let head = *self.chains.get(key)?.first()?;
         #[cfg(feature = "fonts")]
         if !self.own.contains(&(key.to_owned(), head)) {
             return None;
         }
-        #[cfg(not(feature = "fonts"))]
-        let _ = head;
-        Some(chain)
-    }
-
-    /// The alternate drawn for `need`, with its chain key, when the family has no own face.
-    #[cfg(any(feature = "raster", feature = "pdf"))]
-    fn alternate_of<'a>(&self, need: &'a FontRequirement) -> Option<(&'a str, String)> {
-        if self
-            .own_chain(&chain_key(&need.family, need.bold, need.italic))
-            .is_some()
-        {
-            return None;
-        }
-        need.alternates.iter().find_map(|family| {
-            let key = chain_key(family, need.bold, need.italic);
-            let usable = self.own_chain(&key).is_some()
-                && (!need.exact_alternates || self.stand_in_for(&key).is_none());
-            usable.then_some((family.as_str(), key))
-        })
-    }
-
-    /// The face standing in for the family of `key`, unless a caller supplied the family.
-    #[cfg(any(feature = "raster", feature = "pdf"))]
-    fn stand_in_for(&self, key: &str) -> Option<&Substituted> {
-        let supplied = self.embedded.get(key).copied().unwrap_or(0)
-            + self.application.get(key).copied().unwrap_or(0);
-        self.substituted.get(key).filter(|_| supplied == 0)
-    }
-
-    /// Registers, for every family without a face of its own, its alternates up to the one drawn.
-    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
-    pub(crate) fn resolve_alternates(
-        &mut self,
-        manager: &FontManager,
-        needs: &[FontRequirement],
-    ) -> Result<()> {
-        for need in needs {
-            let key = chain_key(&need.family, need.bold, need.italic);
-            if need.alternates.is_empty() || self.own_chain(&key).is_some() {
-                continue;
-            }
-            for family in &need.alternates {
-                let key = chain_key(family, need.bold, need.italic);
-                let alternate = FontRequirement {
-                    key: key.clone(),
-                    family: family.clone(),
-                    alternates: Vec::new(),
-                    ..need.clone()
-                };
-                self.resolve(manager, &[alternate])?;
-                // A later alternate may already have a face: only the one just loaded ends the search.
-                if self.alternate_of(need).is_some_and(|(_, used)| used == key) {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Draws every family without a face of its own with its first available alternate.
-    #[cfg(any(feature = "raster", feature = "pdf"))]
-    pub(crate) fn alternates(&self, needs: &[FontRequirement], aliases: &mut BackstopFonts) {
-        for need in needs {
-            let Some((family, alternate)) = self.alternate_of(need) else {
-                continue;
-            };
-            let used = self
-                .stand_in_for(&alternate)
-                .map_or(family, |stand_in| stand_in.used.as_str());
-            aliases.insert(
-                chain_key(&need.family, need.bold, need.italic),
-                (
-                    self.chains[&alternate].clone(),
-                    Substituted {
-                        requested: need.family.trim().to_owned(),
-                        used: used.to_owned(),
-                        reason: SubstitutionReason::Fallback,
-                    },
-                ),
-            );
-        }
+        Some(head)
     }
 
     #[cfg(feature = "raster")]
@@ -531,6 +451,102 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// The own face of `family`, with the name it is reported under, when it may draw `need`.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn alternate_face(
+        &self,
+        fonts: &mut FontRegistry,
+        need: &FontRequirement,
+        family: &str,
+    ) -> Option<(ooxml_text::FontId, String)> {
+        let key = chain_key(family, need.bold, need.italic);
+        let supplied = fonts.embedded.contains_key(&key) || fonts.application.contains_key(&key);
+        if need.exact_alternates && !supplied {
+            return None;
+        }
+        if let Some(id) = fonts.own_face(&key) {
+            let used = fonts
+                .substituted
+                .get(&key)
+                .filter(|_| !supplied)
+                .map_or(family, |stand_in| stand_in.used.as_str());
+            return Some((id, used.to_owned()));
+        }
+        if need.exact_alternates {
+            return None;
+        }
+        #[cfg(not(feature = "fonts"))]
+        {
+            None
+        }
+        #[cfg(feature = "fonts")]
+        {
+            if let Some(face) = fonts.alternate_faces.get(&key) {
+                return Some(face.clone());
+            }
+            let manager = &self.font_manager;
+            if !manager.resolves_family_face(family, need.bold, need.italic) {
+                return None;
+            }
+            let face = manager
+                .resolve(family, need.bold, need.italic, &[], LastResortOffice::Word)
+                .into_iter()
+                .next()?;
+            let base = fonts.register_bytes(&face.load().ok()?).ok()?;
+            let id = fonts.measured_as(base, face.measure_as.as_deref().unwrap_or(family));
+            fonts.registrations += 1;
+            let used = if family.eq_ignore_ascii_case(&face.family) {
+                family.to_owned()
+            } else {
+                face.family
+            };
+            fonts.alternate_faces.insert(key, (id, used.clone()));
+            Some((id, used))
+        }
+    }
+
+    /// Puts the face of the first available alternate in front of the chain of every family
+    /// without a face of its own. An alternate that fails to load counts as missing.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    pub(crate) fn resolve_alternates(
+        &self,
+        fonts: &mut FontRegistry,
+        needs: &[FontRequirement],
+        aliases: &mut BackstopFonts,
+    ) {
+        for need in needs {
+            let key = chain_key(&need.family, need.bold, need.italic);
+            if need.alternates.is_empty() || fonts.own_face(&key).is_some() {
+                continue;
+            }
+            let alternate = need
+                .alternates
+                .iter()
+                .find_map(|family| self.alternate_face(fonts, need, family));
+            let Some((id, used)) = alternate else {
+                continue;
+            };
+            let mut ids = aliases
+                .remove(&key)
+                .map(|(ids, _)| ids)
+                .or_else(|| fonts.chains.get(&key).cloned())
+                .unwrap_or_default();
+            ids.retain(|&other| other != id);
+            ids.insert(0, id);
+            aliases.insert(
+                key,
+                (
+                    ids,
+                    Substituted {
+                        requested: need.family.trim().to_owned(),
+                        used,
+                        reason: SubstitutionReason::Fallback,
+                    },
+                ),
+            );
+        }
     }
 
     /// Resolves, or backstops, the fonts `page` draws. With `count_runs`, returns the
