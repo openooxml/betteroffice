@@ -153,6 +153,40 @@ test('a repeated character is placed past formatted runs and a line break', asyn
   expect(await saved(source('abba'), type(8, 'b'))).toBe(paragraph(source('abbba')));
 });
 
+test('letters typed again stand where letters of their own would', async () => {
+  const field = FIELDS['a field with data'];
+  const line = (id: number, content: string) => `<w:p w14:paraId="0000002${id}">${content}</w:p>`;
+  const source = docx(line(1, text('ab', FIT) + text('bba') + field + text('ab', FIT)) +
+    line(2, text('aab') + field + text('ba', FIT) + text('ab')) + line(3, text('bab', FIT) + text('ab') + field));
+  /** For each paragraph, whether each of its letters stands in a run that has the source's own formatting. */
+  const places = (body: string) => body.split('</w:p>').map((paragraph) => [...paragraph.matchAll(/<w:r>(.*?)<\/w:r>/gs)].flatMap(
+    ([, content]) => [...(content!.match(/<w:t(?: [^>]*)?>([^<]*)/)?.[1] ?? '')].map(() => content!.includes('fitText'))));
+  let compared = 0;
+  for (let seed = 1; seed <= 24; seed += 1) {
+    const course = (letter: (step: number, repeated: string) => string): Edit => (session) => {
+      let state = seed;
+      const pick = (count: number) => (state = (state * 48271) % 2147483647) % count;
+      for (let step = 0; step < 6; step += 1) {
+        const paragraphs = session.paragraphSpans('body');
+        const { paraId, length } = paragraphs[pick(paragraphs.length)]!;
+        const at = { story: 'body', paraId, offset: pick(length + 1) };
+        if (pick(6) === 0) session.splitParagraph(at);
+        else session.insertText(at, letter(step, 'ab'[pick(2)]!));
+      }
+    };
+    const repeated = places((await save(source, [course((_step, again) => again)])).body);
+    const own = places((await save(source, [course((step) => 'UVWXYZ'[step]!)])).body);
+    expect(repeated.length).toBe(own.length);
+    for (const [index, letters] of repeated.entries()) {
+      // A paragraph written from the model has none of that formatting.
+      if (!letters.includes(true) || !own[index]!.includes(true)) continue;
+      expect(letters).toEqual(own[index]!);
+      compared += 1;
+    }
+  }
+  expect(compared).toBeGreaterThan(40);
+});
+
 test('a replacement that starts with the replaced letter keeps the rest of the paragraph', async () => {
   const field = FIELDS['a field with data'];
   expect(await saved(field + text('some text', FIT), replace(6, 10, 'term')))
@@ -193,6 +227,24 @@ test('a table cell keeps its paragraph', async () => {
     const enter: Edit = (session) => void session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 2 });
     const behind = docx(`<w:p>${text('Intro')}</w:p>${cell(text('ab ', FIT) + field + text('.'))}`);
     expect((await save(behind, [type(3, ' '), enter], story)).body).toContain(cell(text('ab  ', FIT) + field + text('.')));
+  }
+});
+
+test('text typed at the edge of a field beside a changed table leaves the other paragraphs alone', async () => {
+  const shared = run('<w:t>aa</w:t><w:fldChar w:fldCharType="begin"/>') + run('<w:instrText xml:space="preserve"> PAGE </w:instrText>') +
+    run('<w:fldChar w:fldCharType="separate"/>') + text('1') + run('<w:fldChar w:fldCharType="end"/><w:t>aa</w:t>');
+  const line = (id: string, content: string) => `<w:p w14:paraId="000000${id}">${content}</w:p>`;
+  const cited = line('32', text('Last ', FIT) + FIELDS['a field with data'] + text(' end'));
+  const cell = (id: string) => `<w:tc><w:tcPr/>${line(id, text('Cell'))}</w:tc>`;
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('33')}${cell('34')}</w:tr></w:tbl>`;
+  const source = docx(paragraph(text('nnaa', FIT) + shared + text('aba')) + cited + table + line('35', text('End', FIT)));
+  const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+  const changes: Edit[] = [
+    (session) => void session.mergeCells({ anchor: at(0), head: at(1) }),
+    (session) => void session.setCellShading({ anchor: at(0), head: at(0) }, 'FFFF00'),
+  ];
+  for (const change of changes) {
+    expect((await save(source, [type(4, 'X'), change])).body).toContain(cited);
   }
 });
 

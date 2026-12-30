@@ -227,15 +227,6 @@ describe('with a page break in the document', () => {
     }
   });
 
-  test('text typed at the edge of a field and two cells merged leave the other lines alone', async () => {
-    const shared = '<w:r><w:t>aa</w:t><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/><w:t>aa</w:t></w:r>';
-    const cell = (value: string) => `<w:tc><w:tcPr/><w:p>${text(value)}</w:p></w:tc>`;
-    const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('Cell')}${cell('Next')}</w:tr></w:tbl>`;
-    const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
-    const saved = await save(docx(`<w:p>${text('ab')}${shared}</w:p><w:p>${CITED}</w:p>${table}<w:p>${text('End')}</w:p>`, '', STYLE), type(0, 4), (session) => void session.mergeCells({ anchor: at(0), head: at(1) }));
-    expect(saved).toContain(CITED);
-  });
-
   test('letters in two lines leave each page break once', async () => {
     const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
     expect(count(saved).breaks).toBe(2);
