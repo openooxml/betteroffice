@@ -2357,30 +2357,54 @@ fn a_tab_past_the_line_edge_keeps_a_picture_and_text_on_the_line() {
     );
 }
 
+/// A picture beside the line would cover text that ends at the edge.
 #[test]
-fn a_tab_past_the_line_edge_leaves_no_room_for_a_floating_picture() {
+fn a_tab_at_or_past_the_line_edge_keeps_the_text_clear_of_a_floating_picture() {
+    for overshoot_twips in [0, 300, 720] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "text", "text": "00" },
+                    { "kind": "tab" },
+                    { "kind": "text", "text": "0" },
+                    { "kind": "image", "width": 48.0, "height": 20.0,
+                      "wrapType": "square", "displayMode": "float",
+                      "position": { "horizontal": { "posOffset": 0 } } }
+                ],
+                "attrs": { "tabs": [{ "val": "right", "pos": TOC_LINE_WIDTH_TWIPS + overshoot_twips }] }
+            }),
+            TOC_LINE_WIDTH_PX,
+        )
+        .unwrap();
+        assert_eq!(v["lines"].as_array().unwrap().len(), 1);
+        approx(
+            v["lines"][0]["width"].as_f64().unwrap(),
+            TOC_LINE_WIDTH_PX + f64::from(overshoot_twips) / 15.0 - 48.0,
+            "the picture's width is kept free before the stop",
+        );
+    }
+}
+
+#[test]
+fn a_floating_picture_before_a_tab_past_the_line_edge_changes_nothing() {
     let v = measure_with(
         json!({
             "kind": "paragraph",
             "runs": [
-                { "kind": "text", "text": "00" },
-                { "kind": "tab" },
-                { "kind": "text", "text": "0" },
                 { "kind": "image", "width": 48.0, "height": 20.0,
                   "wrapType": "square", "displayMode": "float",
-                  "position": { "horizontal": { "posOffset": 0 } } }
+                  "position": { "horizontal": { "align": "right" } } },
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "0" }
             ],
-            "attrs": { "tabs": [{ "val": "right", "pos": TOC_LINE_WIDTH_TWIPS + 720 }] }
+            "attrs": { "tabs": [{ "val": "right", "pos": TOC_LINE_WIDTH_TWIPS + 30 }] }
         }),
         TOC_LINE_WIDTH_PX,
     )
     .unwrap();
-    assert_eq!(v["lines"].as_array().unwrap().len(), 1);
-    approx(
-        v["lines"][0]["width"].as_f64().unwrap(),
-        TOC_LINE_WIDTH_PX,
-        "the text ends at the line edge",
-    );
+    assert_eq!(v["lines"].as_array().unwrap().len(), 2);
 }
 
 #[test]

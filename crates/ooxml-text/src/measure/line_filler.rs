@@ -185,6 +185,8 @@ struct Filler<'a> {
     /// Per prepared run, the width of the text after it that continues the
     /// word it ends in; see [`word_continuations`].
     continuations: Vec<f32>,
+    /// Whether the paragraph has a floating picture or one with a line of its own.
+    picture_outside: bool,
 }
 
 /// Paragraph space-before in px, floored at zero.
@@ -303,6 +305,12 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
         cumulative_height,
         pending_float_skip,
         continuations: word_continuations(p.prepared, p.context.runs),
+        picture_outside: p.prepared.iter().any(|run| {
+            matches!(
+                run,
+                PreparedRun::SkippedImage { .. } | PreparedRun::OwnLineImage(_)
+            )
+        }),
     };
     filler.run()?;
 
@@ -618,7 +626,7 @@ impl Filler<'_> {
         width
     }
 
-    fn tab_width(&self, following: tabs::FollowingWidth) -> tabs::TabAdvance {
+    fn tab_width(&self, following: f32) -> tabs::TabAdvance {
         let line_x = self.cur.width + self.cur.left_offset;
         let is_first_line = self.lines.is_empty();
         let content_x = self.p.indent_left_px
@@ -633,19 +641,27 @@ impl Filler<'_> {
         } else {
             self.p.body_width
         };
-        let line_edge_is_paragraph_edge = self.cur.left_offset == 0.0
+        let line_edge = if self.cur.left_offset == 0.0
             && self.cur.right_offset == 0.0
             && self.cur.available == full_width
             && self.cur.segment_zones.as_deref().is_none_or(
                 |segments| matches!(segments, [segment] if segment.available_width == full_width),
-            );
+            ) {
+            if self.picture_outside {
+                tabs::LineEdge::BesidePicture
+            } else {
+                tabs::LineEdge::Paragraph
+            }
+        } else {
+            tabs::LineEdge::Narrowed
+        };
         tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
-            line_edge_is_paragraph_edge,
+            line_edge,
             self.p.default_tab_twips,
         )
     }
@@ -654,32 +670,21 @@ impl Filler<'_> {
     /// `center` stops anchor on. Every image kind contributes its declared
     /// width here, floating and own-line images included, even though neither
     /// adds width to the line advance itself.
-    fn following_width_after(&self, tab_index: usize) -> tabs::FollowingWidth {
-        let mut declared = 0.0f32;
-        let mut in_line = 0.0f32;
-        let mut same_line = true;
+    fn following_width_after(&self, tab_index: usize) -> f32 {
+        let mut width = 0.0f32;
         for prun in &self.p.prepared[tab_index + 1..] {
-            let width = match prun {
+            match prun {
                 PreparedRun::Tab(_) | PreparedRun::LineBreak => break,
-                PreparedRun::Text(t) => span_width(&t.chars, t.letter_spacing),
-                PreparedRun::Field(f) => f.width,
-                PreparedRun::InlineImage(img) => img.width,
-                PreparedRun::OwnLineImage(img) => {
-                    same_line = false;
-                    img.width
-                }
-                PreparedRun::SkippedImage { width, .. } => {
-                    declared += width;
-                    continue;
-                }
-                PreparedRun::Hidden { .. } => continue,
-            };
-            declared += width;
-            if same_line {
-                in_line += width;
+                PreparedRun::Text(t) => width += span_width(&t.chars, t.letter_spacing),
+                PreparedRun::Field(f) => width += f.width,
+                // Every image kind contributes declared width after a tab.
+                PreparedRun::InlineImage(img) => width += img.width,
+                PreparedRun::OwnLineImage(img) => width += img.width,
+                PreparedRun::SkippedImage { width: w, .. } => width += w,
+                PreparedRun::Hidden { .. } => {}
             }
         }
-        tabs::FollowingWidth { declared, in_line }
+        width
     }
 
     /// Fills a text run word by word, a word being the span up to the next

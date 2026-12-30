@@ -8437,7 +8437,7 @@ fn east_asian_justify_share(
 
 /// Lets the tabs of a line take up what its page numbers are wider or narrower here than the
 /// stored text they were measured with, so that the text beside them stays at its stop.
-/// `start` and `edge` bound the line in the coordinates of the stops.
+/// `start` and `edge` bound the line in the coordinates of the stops, which it must not pass for it.
 fn hold_tab_stops(
     items: &mut [LinePaintItem<'_>],
     stops: &[TabStopIn],
@@ -8446,25 +8446,28 @@ fn hold_tab_stops(
     edge: f64,
 ) {
     const NEAR: f64 = 0.05;
-    let gain = |item: &LinePaintItem<'_>| match item {
-        LinePaintItem::Text(text) => text
-            .field
-            .and_then(|field| ctx.field_width(field.pm_start))
-            .filter(|(_, here)| *here > 0.0)
-            .map_or(0.0, |(measured, here)| here - measured),
-        _ => 0.0,
+    // As measured, and here. A total that is not known yet counts as stored.
+    let widths = |item: &LinePaintItem<'_>| {
+        let field = match item {
+            LinePaintItem::Text(text) => text.field,
+            _ => None,
+        };
+        match field.and_then(|field| ctx.field_width(field.pm_start)) {
+            Some((stored, here)) if here > 0.0 => (stored, here),
+            Some((stored, _)) => (stored, stored),
+            None => (item.width(), item.width()),
+        }
     };
-    if items.iter().all(|item| gain(item) == 0.0) {
-        return;
-    }
+    let mut held_tabs = Vec::new();
     let mut measured_x = start;
     let mut shift = 0.0;
-    for index in 0..items.len() {
-        let grown = gain(&items[index]);
-        let width = items[index].width();
-        if !matches!(items[index], LinePaintItem::Tab { .. }) {
-            measured_x += width - grown;
-            shift += grown;
+    let mut shift_as_measured = 0.0;
+    for (index, item) in items.iter().enumerate() {
+        let measured = widths(item).0;
+        if !matches!(item, LinePaintItem::Tab { .. }) {
+            shift += item.width() - measured;
+            shift_as_measured += item.width() - measured;
+            measured_x += measured;
             continue;
         }
         let after = items[index + 1..].iter().take_while(|item| {
@@ -8473,11 +8476,11 @@ fn hold_tab_stops(
                 LinePaintItem::Tab { .. } | LinePaintItem::LineBreak { .. }
             )
         });
-        let (following, grown) = after.fold((0.0, 0.0), |(following, sum), item| {
-            let grown = gain(item);
-            (following + item.width() - grown, sum + grown)
+        let (following, grown) = after.fold((0.0, 0.0), |(following, grown), item| {
+            let (measured, here) = widths(item);
+            (following + measured, grown + here - measured)
         });
-        let text_start = measured_x + width;
+        let text_start = measured_x + measured;
         let text_end = text_start + following;
         let taken = stops
             .iter()
@@ -8496,13 +8499,19 @@ fn hold_tab_stops(
                 }
             })
             .unwrap_or(0.0);
-        measured_x += width;
-        let held = width - shift - taken;
-        if held >= 1.0
-            && let LinePaintItem::Tab { width: tab, .. } = &mut items[index]
-        {
-            *tab = held;
-            shift += held - width;
+        let held = measured - shift - taken;
+        if held >= 1.0 && held != measured {
+            held_tabs.push((index, held));
+            shift += held - measured;
+        }
+        measured_x = text_start;
+    }
+    if measured_x + shift > edge + NEAR && shift > shift_as_measured {
+        return;
+    }
+    for (index, held) in held_tabs {
+        if let LinePaintItem::Tab { width, .. } = &mut items[index] {
+            *width = held;
         }
     }
 }

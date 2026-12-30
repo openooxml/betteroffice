@@ -2864,6 +2864,61 @@ fn centered_hf_field_line_recenters_per_page() {
     );
 }
 
+/// "10 of " before a total of one digit stands where the whole line ends at the right stop, also
+/// while the total is not known and paints nothing.
+#[test]
+fn a_page_number_before_an_unknown_total_stands_where_the_known_one_leaves_it() {
+    let left_of_page = |total: f64| {
+        let advances = [(0, 1, 10.0), (1, 1, 150.0), (2, 1, 10.0), (3, 4, 20.0), (4, 1, 10.0)]
+            .map(|(run, end, advance)| {
+                serde_json::json!({ "runIndex": run, "startChar": 0, "endChar": end, "advance": advance })
+            });
+        let header = serde_json::json!({
+            "rId": "rId9", "kind": "header", "type": "default", "height": 20.0,
+            "measured": [{
+                "block": { "kind": "paragraph", "id": 1, "pmStart": 0, "pmEnd": 20,
+                    "attrs": { "tabs": [{ "val": "end", "pos": 3000 }] },
+                    "runs": [
+                        { "kind": "text", "text": "T", "pmStart": 1 },
+                        { "kind": "tab", "pmStart": 2 },
+                        { "kind": "field", "fieldType": "PAGE", "fallback": "1", "pmStart": 3 },
+                        { "kind": "text", "text": " of ", "pmStart": 4 },
+                        { "kind": "field", "fieldType": "NUMPAGES", "fallback": "2", "pmStart": 8 }
+                    ] },
+                "measure": { "kind": "paragraph", "totalHeight": 20.0, "lines": [
+                    { "headRun": 0, "headChar": 0, "tailRun": 4, "tailChar": 1, "runAdvances": advances,
+                      "width": 200.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 20.0 }] }
+            }],
+            "fieldWidths": [
+                { "pmStart": 3, "fallbackWidth": 10.0, "perPage": [20.0] },
+                { "pmStart": 8, "fallbackWidth": 10.0, "perPage": [total] }
+            ]
+        });
+        let dl = build_dl(
+            &serde_json::json!({
+                "measured": [], "options": {},
+                "layout": { "pages": [{
+                    "size": { "w": 200.0, "h": 300.0 },
+                    "margins": { "left": 0.0, "right": 0.0, "header": 20.0 },
+                    "number": 10, "fragments": []
+                }] },
+                "headersFooters": { "variants": [header] }
+            })
+            .to_string(),
+        );
+        let header = dl.pages[0].header.as_ref().expect("header region");
+        text_prims(&header.primitives)
+            .iter()
+            .find(|x| x.0 == "10")
+            .expect("page number")
+            .1
+    };
+    for total in [0.0, 10.0] {
+        let left = left_of_page(total);
+        assert!((left - 150.0).abs() < 0.01, "total {total} wide: {left}");
+    }
+}
+
 /// PAGE paints the section label; NUMPAGES paints the document total.
 #[test]
 fn page_fields_paint_section_labels() {

@@ -37,6 +37,7 @@ pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
 /// Maximum coincidence tolerance: two positions closer than
 /// `min(STOP_COINCIDENCE_TWIPS, interval / 2)` count as the same stop.
 const STOP_COINCIDENCE_TWIPS: f32 = 20.0;
+const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 /// A pen this close to a stop rests *on* it: an `end` stop parks the pen exactly
 /// on itself, and the twips-px-twips round trip in f32 reads a whisker short.
 /// The observed error is 1e-4 twips and authored stops are whole twips apart,
@@ -228,12 +229,16 @@ impl TabAdvance {
     }
 }
 
-/// Width of the runs after a tab up to the next one: all they declare, which
-/// stops anchor on, and what of it stands in the tab's line.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct FollowingWidth {
-    pub declared: f32,
-    pub in_line: f32,
+/// What bounds the line a tab stands in on its far side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineEdge {
+    /// The paragraph's own edge.
+    Paragraph,
+    /// The paragraph's own edge, with a picture of the paragraph outside the
+    /// line that text at the edge could run under.
+    BesidePicture,
+    /// A floating object, or the edge is not known.
+    Narrowed,
 }
 
 pub(super) fn calculate_tab_width(
@@ -248,12 +253,9 @@ pub(super) fn calculate_tab_width(
         current_x_px,
         declared,
         left_indent_twips,
-        FollowingWidth {
-            declared: following_width_px,
-            in_line: following_width_px,
-        },
+        following_width_px,
         available_width_px,
-        false,
+        LineEdge::Narrowed,
         interval_twips,
     )
 }
@@ -265,9 +267,9 @@ pub(super) fn calculate_line_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
-    following: FollowingWidth,
+    following_width_px: f32,
     available_width_px: f32,
-    line_edge_is_paragraph_edge: bool,
+    line_edge: LineEdge,
     interval_twips: f32,
 ) -> TabAdvance {
     let interval = default_interval_twips(Some(interval_twips));
@@ -283,14 +285,26 @@ pub(super) fn calculate_line_tab_width(
         return TabAdvance::start(default_grid_advance(current_x_px, interval));
     };
 
-    let line_edge_twips = px_to_twips(current_x_px + available_width_px);
-    let following_width_px = following.declared;
-    let clamped_width = available_width_px - following.in_line.max(0.0);
-    if line_edge_is_paragraph_edge
-        && matches!(kind, StopKind::End | StopKind::Center | StopKind::Decimal)
+    let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
+    let clamped_width = available_width_px - following_width_px.max(0.0);
+    let ends_at_edge = match line_edge {
+        LineEdge::Paragraph => {
+            matches!(kind, StopKind::End | StopKind::Center | StopKind::Decimal)
+                && overshoot_twips >= -PEN_ON_STOP_TWIPS
+        }
+        LineEdge::BesidePicture => {
+            matches!(kind, StopKind::End | StopKind::Decimal)
+                && overshoot_twips > PEN_ON_STOP_TWIPS
+                && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
+                && !declared
+                    .iter()
+                    .any(|stop| stop.pos > pos && stop.val != "clear")
+        }
+        LineEdge::Narrowed => false,
+    };
+    if ends_at_edge
         && clamped_width >= 1.0
         && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
-        && pos >= line_edge_twips - PEN_ON_STOP_TWIPS
     {
         return TabAdvance {
             width: clamped_width,

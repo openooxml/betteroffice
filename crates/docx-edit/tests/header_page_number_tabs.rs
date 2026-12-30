@@ -19,9 +19,13 @@ fn text(value: &str) -> String {
     format!(r#"<w:r><w:t xml:space="preserve">{value}</w:t></w:r>"#)
 }
 
+fn stored_field(kind: &str, stored: &str) -> String {
+    format!(r#"<w:fldSimple w:instr=" {kind} "><w:r><w:t>{stored}</w:t></w:r></w:fldSimple>"#)
+}
+
 /// A field whose stored result is "1".
 fn field(kind: &str) -> String {
-    format!(r#"<w:fldSimple w:instr=" {kind} "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#)
+    stored_field(kind, "1")
 }
 
 const TAB: &str = "<w:r><w:tab/></w:r>";
@@ -240,5 +244,16 @@ fn text_after_a_page_number_and_a_left_tab_keeps_its_place() {
                 &format!("page {}", start as usize + page),
             );
         }
+    }
+}
+
+/// The total takes less room than stored, the number after the tab more.
+#[test]
+fn two_page_numbers_that_change_against_each_other_stay_inside_the_text_edge() {
+    let content = format!("{}{TAB}{}", stored_field("NUMPAGES", "100"), field("PAGE"));
+    let display = display_list(10, ("left", TEXT_WIDTH - 180), &content);
+    for page in 0..PAGES {
+        let right = header(&display, page).last().unwrap().right.unwrap();
+        assert!(right < EDGE + 0.01, "page {}: {right}", 10 + page);
     }
 }
