@@ -1369,6 +1369,61 @@ test('p1_refusal_preserves_document_and_allows_next_command', async () => {
   } finally { await session.dispose(); }
 });
 
+test('no key passes the end of a paragraph whose slide number is shown with more digits than the file holds', async () => {
+  for (const shown of [10, 100, 10000]) {
+    const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+    const path = 'ppt/slides/slide1.xml';
+    const more = ['X', 'Y'].map((text) => `<a:p><a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r></a:p>`).join('');
+    zip.file(path, (await zip.file(path)!.async('string')).replace('</a:p>', `</a:p>${more}`));
+    zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    for (const [from, motion, extend, focus, text] of [
+      [0, 'lineEnd', false, 1, '9x\nX\nY'], [0, 'lineEnd', true, 1, 'x\nX\nY'], [0, 'down', false, 3, '9\nXx\nY'],
+      [3, 'lineEnd', false, 3, '9\nXx\nY'], [5, 'lineEnd', false, 5, '9\nX\nYx'],
+    ] as const) {
+      const session = await open(undefined, false, bytes);
+      try {
+        const story = (await session.read()).stories[0]!;
+        expect(story.text).toBe('9\nX\nY');
+        const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+        expect(box?.kind === 'textBox' && box.lines[0]!.runs.map((run) => run.text).join('')).toBe(`${shown}`);
+        const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+          ...input, at: { source: 'confirmed', selection: selection(story, from) }, motion, extend } }));
+        expect([shown, from, motion, moved.outcomes[0]!.status, moved.selection?.anchor, moved.selection?.focus])
+          .toEqual([shown, from, motion, 'applied', extend ? from : focus, focus]);
+        await session.rpc.call.command(envelope(moved, 2, { kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq: 1 }, text: 'x' } }, undefined, 1));
+        expect((await session.read(2)).stories[0]!.text).toBe(text);
+      } finally { await session.dispose(); }
+    }
+    const session = await open(undefined, false, bytes);
+    try {
+      const at = { ...selection((await session.read()).stories[0]!, 2), affinity: 'upstream' as const };
+      const stayed = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: at }, motion: 'up', extend: true } }));
+      expect([shown, stayed.selection?.anchor, stayed.selection?.focus]).toEqual([shown, 2, 2]);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('Tab into a table cell with a longer slide number selects what the file holds', async () => {
+  const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+  const path = 'ppt/slides/slide1.xml', source = await zip.file(path)!.async('string');
+  const cell = (paragraph: string) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraph}</a:txBody><a:tcPr/></a:tc>`;
+  const number = /<a:p>.*<\/a:p>/.exec(source)![0];
+  zip.file(path, source.replace(/<p:sp>.*<\/p:sp>/, `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="900000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/><a:gridCol w="3000000"/></a:tblGrid><a:tr h="900000">${cell('<a:p><a:r><a:t>A</a:t></a:r></a:p>')}${cell(number)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', '<p:presentation firstSlideNum="10" '));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const { stories } = await session.read();
+    expect(stories.map(({ text }) => text)).toEqual(['A', '9']);
+    const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(stories[0]!) }, motion: 'nextCell', extend: false } }));
+    expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0, focus: 1 });
+    expect((await session.read(1)).stories[1]!.text).toBe('9');
+  } finally { await session.dispose(); }
+});
+
 test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => {
   const zip = await JSZip.loadAsync(await deck(['tail']));
   const path = 'ppt/slides/slide1.xml';
