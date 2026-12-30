@@ -826,13 +826,19 @@ describe('worker XLSX commands', () => {
     expect(errors).toEqual([failure]);
   });
 
-  test.each(['undo', 'redo'] as const)('a refused %s declines the step and keeps the session', async (id) => {
+  test.each([
+    ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['undo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['undo', 'row insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['redo', 'column insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+  ] as const)('a refused %s declines the step and keeps the session: %s', async (id, reason, message) => {
     const { store, edits, bridge, errors } = harness();
     bridge.refuse = mock((_reason: { message: string }) => {});
     edits[id].mockImplementation(() => {
-      throw new Error('Table Sales keeps a formula that names cells. Edit it in another application.');
+      throw new Error(reason);
     });
-    const message = 'commands.reasons.editUnsupportedTable';
     expect(await store.execute(id, null)).toEqual({ ok: false, failure: { code: 'edit-unsupported', message } });
     expect(bridge.refuse).toHaveBeenCalledWith({ message });
     expect(bridge.apply).not.toHaveBeenCalled();

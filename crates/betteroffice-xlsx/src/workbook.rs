@@ -364,8 +364,9 @@ struct PreservedStateHistory {
     active_sheet: Option<ActiveSheetHistory>,
     /// Whether the step can no longer be undone or redone, see [`Workbook::close_shifting_steps`].
     closed: bool,
-    /// The step has a row or column edit that this workbook used to refuse.
-    refused_before: bool,
+    /// Whether the step has a row or column edit that this workbook used to refuse; `None` after a
+    /// recovery, whose file does not say.
+    refused_before: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -3632,8 +3633,8 @@ impl Workbook {
         };
         ensure_open(self.preserved_undo.last())?;
         let step = self.preserved_undo.last();
-        let refused_before = step.is_some_and(|step| step.refused_before);
-        self.ensure_shifts_history(&ops, refused_before)?;
+        let refused_before = step.map_or(Some(false), |step| step.refused_before);
+        let refused_before = self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
@@ -3751,8 +3752,8 @@ impl Workbook {
         };
         ensure_open(self.preserved_redo.last())?;
         let step = self.preserved_redo.last();
-        let refused_before = step.is_some_and(|step| step.refused_before);
-        self.ensure_shifts_history(&ops, refused_before)?;
+        let refused_before = step.map_or(Some(false), |step| step.refused_before);
+        let refused_before = self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
@@ -5069,7 +5070,7 @@ impl Workbook {
         let holds = |package: &xlsx_parse::PreservedPackage| {
             (0..)
                 .map_while(|sheet| package.source_cell_facts(sheet))
-                .any(|facts| facts.data_tables || facts.dropped_array_ranges)
+                .any(|facts| facts.has_data_tables() || facts.dropped_array_ranges)
         };
         if slot.materialized().is_some_and(|package| !holds(package)) {
             return Ok(());
@@ -5089,39 +5090,48 @@ impl Workbook {
     }
 
     /// Refuses a history step that an edit would be refused for, before it changes anything. What
-    /// would lose something is refused only where the edit, or its undo, always used to be.
-    fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
+    /// would lose something is refused only where the edit, or its undo, always used to be. Returns
+    /// whether the edit was one the workbook used to refuse: `refused_before`, and after a recovery
+    /// what the ops tell.
+    fn ensure_shifts_history(&self, ops: &[Op], refused_before: Option<bool>) -> Result<bool> {
         let Some(last) = ops.iter().rposition(|op| edited_tracks_sheet(op).is_some()) else {
-            return Ok(());
+            return Ok(refused_before.unwrap_or(false));
         };
+        // the deletion may have taken the formula that would tell
+        let inserts = |op: &Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
+        let known = refused_before.unwrap_or_else(|| {
+            ops.iter().any(inserts) && ops.iter().any(xlsx_ops::writes_refused_formula)
+        });
         let ensure = |model: &WorkbookModel, op: &Op| {
-            let refused = || refused_before || refused_row_edits(model).is_some();
+            let refused = || known || refused_row_edits(model).is_some();
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
             ensure_arrays_stay_whole(model, op, cut, refused)?;
             match validate_insert_capacity(model, op) {
-                Err(error) if refused() => Err(error),
-                _ => Ok(()),
+                Err(error) if refused() => return Err(error),
+                _ => {}
             }
+            Ok(refused_before.unwrap_or_else(|| edited_tracks_sheet(op).is_some() && refused()))
         };
         if last == 0 {
             return ensure(&self.model, &ops[0]);
         }
         let slot = self.source_package.as_ref();
         if !slot.is_some_and(PackageSlot::tables_may_name_cells)
-            && !holds_arrays(&self.model, ops)
+            && !holds_arrays(&self.model)
             && !pushes_off_the_sheet(&self.model, ops)
         {
-            return Ok(());
+            return Ok(known);
         }
         let mut preview = self.model.clone();
         let mut batch =
             xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
+        let mut refused = false;
         for op in &ops[..last] {
-            ensure(batch.workbook(), op)?;
+            refused |= ensure(batch.workbook(), op)?;
             batch.apply(op)?;
         }
-        ensure(batch.workbook(), &ops[last])
+        Ok(refused | ensure(batch.workbook(), &ops[last])?)
     }
 
     /// Closes the recorded row and column edits to undo and redo. They hold the column names, and
@@ -5829,7 +5839,7 @@ impl Workbook {
                 proposals_after: None,
                 active_sheet: None,
                 closed: false,
-                refused_before: false,
+                refused_before: Some(false),
             });
             self.preserved_redo.clear();
         }
@@ -8067,11 +8077,9 @@ fn edited_tracks_sheet(op: &Op) -> Option<SheetId> {
     }
 }
 
-/// Whether a sheet has an array formula, or `ops` can bring one back.
-fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
-    let restores = |op: &Op| matches!(op, Op::RestoreArrayFormula { .. } | Op::RestoreSheet { .. });
+fn holds_arrays(model: &WorkbookModel) -> bool {
     let mut sheets = model.sheets.iter();
-    sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
+    sheets.any(|sheet| sheet.array_formulas().next().is_some())
 }
 
 /// Whether an insertion in `ops` may push something off its sheet. `model` is the workbook before
@@ -8086,7 +8094,7 @@ fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
 /// Whether `ops` put in, take out or move rows, columns or sheets more than once.
 fn several_structure_edits(ops: &[Op]) -> bool {
     let edits = ops.iter().filter(|op| match op {
-        Op::AddSheet { .. } | Op::RemoveSheet { .. } | Op::RestoreSheet { .. } => true,
+        Op::AddSheet { .. } | Op::RemoveSheet { .. } => true,
         Op::MoveSheet { from, to } => from != to,
         _ => edited_tracks_sheet(op).is_some(),
     });

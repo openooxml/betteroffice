@@ -50,6 +50,15 @@ describe('refusal banner mapping', () => {
     expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
   });
 
+  test('rows or columns that would leave the sheet are declined without a cause', () => {
+    for (const axis of ['row', 'column']) {
+      for (const what of ['discard content at', 'push a chart anchor past']) {
+        const message = `${axis} insertion would ${what} the sheet boundary`;
+        expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+      }
+    }
+  });
+
   test('a fill refusal names the fill message and says nothing changed', () => {
     const error = new PeerlessWorkerCommandRefusal(structural('fill'), null, null,
       { kind: 'fillRange', payload: { args: [0, 'A1', 'A1:A2'] } } as never);

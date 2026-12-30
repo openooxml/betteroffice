@@ -39,10 +39,9 @@ pub use input::{
 pub use op::OracleOp;
 pub use op::{CellState, Op, Provenance, Transaction};
 pub use proposals::{Proposal, ProposalGhost, ProposalSet, ProposedEdit};
-pub use remap::{
-    ProposalSheets, insertion_keeps_chart_anchor_on_grid, refused_row_edits,
-    remap_proposal_formula, writes_refused_formula,
-};
+pub use remap::{ProposalSheets, insertion_keeps_chart_anchor_on_grid, remap_proposal_formula};
+#[doc(hidden)]
+pub use remap::{refused_row_edits, writes_refused_formula};
 #[doc(hidden)]
 pub use table_header::{
     normalize_table_header, references_table_column, table_header_at, table_header_write_at,

@@ -836,7 +836,7 @@ pub struct SourceCellFacts {
     /// Whether an array formula's range was too large or malformed to keep.
     pub dropped_array_ranges: bool,
     /// Whether a formula stands for a what-if data table, whose cells are its attributes.
-    pub data_tables: bool,
+    pub(crate) data_tables: bool,
     /// Inline strings authored with formatted runs, with the text the model keeps.
     pub rich_inline: BTreeMap<(u32, u32), String>,
     /// A formula read from a wrapped cell whose address can recur in another branch.
@@ -852,6 +852,11 @@ pub struct SourceCellFacts {
 impl SourceCellFacts {
     pub fn has_sheet_data_alternates(&self) -> bool {
         self.non_inert_alternate || !self.alternate_spans.is_empty()
+    }
+
+    /// Whether a formula stands for a what-if data table.
+    pub fn has_data_tables(&self) -> bool {
+        self.data_tables
     }
 }
 

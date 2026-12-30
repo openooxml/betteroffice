@@ -194,7 +194,7 @@ impl RecoveryPreservedHistory {
             proposals_after: self.proposals_after,
             active_sheet: self.active_sheet,
             closed: self.closed,
-            refused_before: false,
+            refused_before: None,
         };
         pulse();
         Ok(history)
@@ -1021,14 +1021,6 @@ impl Workbook {
                 .into_iter()
                 .map(|entry| entry.restore(states))
                 .collect::<Result<_>>()?;
-            // The file does not say which edits the workbook used to refuse. Any other is asked
-            // again by its undo, but this deletion took the formula that tells.
-            let inserts = |op: &Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
-            let (undo, _) = workbook.undo.recovery_stacks();
-            for (entry, ops) in workbook.preserved_undo.iter_mut().zip(undo) {
-                entry.refused_before =
-                    ops.iter().any(inserts) && ops.iter().any(xlsx_ops::writes_refused_formula);
-            }
         }
         Ok((
             workbook,

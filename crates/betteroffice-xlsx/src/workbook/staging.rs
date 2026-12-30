@@ -326,7 +326,7 @@ impl Workbook {
                 proposals_after: None,
                 active_sheet: None,
                 closed: false,
-                refused_before,
+                refused_before: Some(refused_before),
             });
             self.preserved_redo.clear();
         }

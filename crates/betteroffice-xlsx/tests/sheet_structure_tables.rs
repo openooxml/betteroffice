@@ -826,8 +826,14 @@ fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_the_step_writes() 
         cell: Default::default(),
     };
     let across = formula_cell(sheet, "A5", "SUM(First:Data!A1)");
+    let rename = || Op::RenameSheet {
+        sheet,
+        name: "Renamed".into(),
+    };
     for (case, ops) in [
         vec![row(), format("A5", "B5")],
+        vec![rename(), row(), format("A5", "B5")],
+        vec![row(), rename(), format("A5", "B5")],
         vec![format("A5", "B5"), row()],
         vec![row(), across, clear],
         vec![row(), text(sheet, "B5", "note"), format("A5", "B5")],
@@ -847,6 +853,48 @@ fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_the_step_writes() 
             workbook.redo(OPTIONS).unwrap();
             assert_eq!(workbook.model().sheets, edited.sheets, "{case} {round}");
         }
+    }
+}
+
+/// The same when a program clears every formula that names a table before the step is undone.
+#[test]
+fn a_new_row_keeps_the_result_of_the_array_beside_it_after_the_last_table_formula_is_gone() {
+    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
+    let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    edit(&mut workbook, shift_below(sheet, true)).unwrap();
+    for cell in ["A1", "A2"] {
+        write_on(&mut workbook, "sheet:3", at(cell), &[""], EditHistory::None);
+    }
+    let column = |workbook: &Workbook| ["A3", "A4", "A5"].map(|cell| value(workbook, cell));
+    for round in 0..3 {
+        assert_eq!(column(&workbook), [1.0, 2.0, 3.0].map(number), "{round}");
+        workbook.undo(OPTIONS).unwrap();
+        let [first, second, third] = column(&workbook);
+        assert_eq!([first, second], [1.0, 2.0].map(number), "{round}");
+        assert_eq!(third, CellValue::Empty, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+}
+
+/// The same after a crash, which forgets that the workbook used to refuse the step.
+#[test]
+fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash() {
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
+    let sheet = other(&workbook);
+    workbook.recalculate_all(OPTIONS);
+    let start = workbook.model().sheets.clone();
+    edit(&mut workbook, shift_below(sheet, true)).unwrap();
+    let edited = workbook.model().sheets.clone();
+    for round in 0..3 {
+        let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+        workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
+            .unwrap()
+            .0;
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, edited, "{round}");
     }
 }
 

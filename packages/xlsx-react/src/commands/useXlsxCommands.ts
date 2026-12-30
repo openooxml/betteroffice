@@ -110,7 +110,6 @@ const STRUCTURE_STEP_REFUSALS = [
   /^sheet \d+ is not an editable worksheet$/,
   /^(?:invalid|duplicate) sheet name: /,
   /^(?:row|column) operation (?:count must be positive|exceeds sheet bounds)$/,
-  /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
   /^the anchor of .+ would leave the sheet grid$/,
   /^defined name .+ has a formula above the length limit$/s,
   /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry)$/,
