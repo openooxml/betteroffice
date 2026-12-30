@@ -541,6 +541,16 @@ test('a comment action refused because somebody typed elsewhere is done once', a
   }
 });
 
+test('a comment action that is done at once reads the list of comments only between the steps of a thread', async () => {
+  for (const action of actions) {
+    const { controller, read } = await opened();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    read.mockClear();
+    expect(await controller.comment(action)).toEqual({ ok: true, status: 'executed' });
+    expect({ kind: action.kind, lists: read.mock.calls.filter(([{ kind }]) => kind === 'commentLiveness').length }).toEqual({ kind: action.kind, lists: action.kind === 'delete' ? 1 : 0 });
+  }
+});
+
 test('a comment action whose first read breaks off is done', async () => {
   for (const action of actions) {
     const { controller, read, events } = await opened();
