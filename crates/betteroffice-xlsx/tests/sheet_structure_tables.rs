@@ -1115,6 +1115,26 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         workbook.redo(OPTIONS).unwrap();
     }
 
+    // nor does a recovery make it one the workbook used to refuse
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let displaced = Op::DeleteRows {
+        sheet,
+        at: 5,
+        count: 1,
+    };
+    let ops = vec![insert_rows(3, 3), displaced, reads(sheet, "B1")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    let edited = column(&workbook);
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    let mut workbook = restored.unwrap().0;
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), edited, "{round}");
+    }
+
     // the formula goes with the rows of the whole array
     let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
     let start = workbook.model().clone();
