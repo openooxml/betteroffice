@@ -3153,22 +3153,21 @@ fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     (maximum, multibyte)
 }
 
-/// The number above every quoted `rId<number>` in `xml`, also one that names no entry.
-fn number_above_ids(xml: &[u8]) -> u64 {
-    let mut above = 1;
-    for (start, bytes) in xml.windows(4).enumerate() {
-        if let [b'"' | b'\'', b'r', b'I', b'd'] = bytes
-            && let Some(number) = xml[start + 4..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .try_fold(0u64, |number, digit| {
-                    number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
-                })
-        {
-            above = above.max(number.saturating_add(1));
+/// The numbers of every quoted `rId<number>` in `xml`, also of one that names no entry.
+fn quoted_id_numbers(xml: &[u8]) -> impl Iterator<Item = u64> {
+    xml.windows(4).enumerate().filter_map(|(start, bytes)| {
+        if !matches!(bytes, [b'"' | b'\'', b'r', b'I', b'd']) {
+            return None;
         }
-    }
-    above
+        let digits = xml[start + 4..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        std::str::from_utf8(&xml[start + 4..start + 4 + digits])
+            .ok()?
+            .parse()
+            .ok()
+    })
 }
 
 /// Attribute location: source XML span or staged `appended` element span.
@@ -4044,6 +4043,7 @@ fn process_hyperlink_part<'a>(
     let mut relationships = read_rels_or_stub(package, relationships_path)?;
     let (folder, name) = relationships_path.rsplit_once("_rels/").unwrap_or_default();
     let mut owner = package.bytes(&format!("{folder}{}", name.trim_end_matches(".rels")));
+    let mut taken = HashSet::new();
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -4080,10 +4080,11 @@ fn process_hyperlink_part<'a>(
             }
 
             if let Some(xml) = owner.take() {
-                relationships.next_number = relationships
-                    .next_number
-                    .max(number_above_ids(relationships.xml.as_bytes()))
-                    .max(number_above_ids(xml));
+                taken.extend(quoted_id_numbers(relationships.xml.as_bytes()));
+                taken.extend(quoted_id_numbers(xml));
+            }
+            while taken.contains(&relationships.next_number) {
+                relationships.next_number = relationships.next_number.wrapping_add(1);
             }
             let new_relationship_id = relationships.next_id();
             relationships.push_new(
@@ -7522,16 +7523,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_id_stands_above_every_quoted_one() {
-        for (xml, above) in [
-            ("", 1),
-            (r#"<a r:id="rId7"/><a r:id="rId3"/>"#, 8),
-            ("<a r:id='rId7'/>", 8),
-            (r#"<a r:id="rId"/><a r:id="rIdOld9"/><t>rId12</t>"#, 1),
-            (r#"<a r:id="rId99999999999999999999"/><a r:id="rId2"/>"#, 3),
-        ] {
-            assert_eq!(number_above_ids(xml.as_bytes()), above, "{xml}");
-        }
+    fn quoted_ids_are_read_in_both_quotes() {
+        let xml = r#"<a r:id="rId7"/><a r:id='rId3'/><a r:id="rId"/><a r:id="rIdOld9"/>
+            <a r:id="rId99999999999999999999"/><t>rId12</t><a r:id="rId5x"/>"#;
+        let numbers: Vec<_> = quoted_id_numbers(xml.as_bytes()).collect();
+        assert_eq!(numbers, [7, 3, 5]);
     }
 
     fn relationship_index(xml: &str) -> RelationshipsIndex {
