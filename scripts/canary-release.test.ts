@@ -853,8 +853,9 @@ describe('native canary workflow', () => {
       ['Check root contents', 'npm pack --dry-run --json | jq -e --slurpfile manifest package.json \'(["index.js", "index.d.ts"] + [$manifest[0].exports // {} | .. | strings | ltrimstr("./")]) - [.[0].files[].path] == []\'', undefined],
       ['Check the license in every tarball', 'node scripts/check-packed-license.mjs bindings/${{ inputs.binding }}-native', undefined],
       ['Validate packages', 'bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release', 'inputs.dry_run'],
+      ['Look for the version on npm', 'pending=$(node scripts/native-bindings.mjs --pending)\nif jq -e --arg binding "$BINDING" \'index($binding) != null\' <<< "$pending" > /dev/null; then\n  echo "missing=true" >> "$GITHUB_OUTPUT"\nelse\n  echo "::notice::This version of @betteroffice/$BINDING-native is on npm, so nothing is uploaded."\nfi\n', '${{ !inputs.dry_run }}'],
       ['Note the npm fallback token', 'if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi\n', '${{ !inputs.dry_run }}'],
-      ['Publish packages', 'npm publish --access public', '${{ !inputs.dry_run }}']
+      ['Publish packages', 'npm publish --access public', "${{ !inputs.dry_run && steps.npm.outputs.missing == 'true' }}"]
     ]);
   });
 

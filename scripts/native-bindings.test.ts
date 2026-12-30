@@ -596,8 +596,43 @@ describe('native package release wiring', () => {
     const upload = job.steps.find((step: any) => step.name === 'Publish packages');
     expect(validate.if).toBe("inputs.canary_version == '' && inputs.dry_run");
     expect(validate.run).toContain('--dry-run --no-gh-release');
-    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.missing == 'true' }}");
     expect(upload.run).toBe('npm publish --access public');
+  });
+
+  test('uploads of one package follow one another, dry runs and canaries never wait for them', () => {
+    const { group, ...rest } = publish.jobs.publish.concurrency;
+    expect(rest).toEqual({ 'cancel-in-progress': false, queue: 'max' });
+    expect(group).toBe("publish-native-${{ (inputs.canary_version != '' || inputs.dry_run) && github.run_id || inputs.binding }}");
+    expect(publish.concurrency).toBeUndefined();
+    expect(publish.jobs.dist.concurrency).toBeUndefined();
+  });
+
+  test.each([
+    ['a version that npm lacks is uploaded', 'docx', '["docx","xlsx"]', 0, 'missing=true\n', ''],
+    ['a version that a first run has uploaded is left alone and the run ends green', 'docx', '["xlsx"]', 0, '', 'is on npm, so nothing is uploaded'],
+    ['nothing pending leaves every package alone', 'pptx', '[]', 0, '', 'is on npm, so nothing is uploaded'],
+    ['npm that cannot be read stops the run before the upload', 'docx', null, 1, '', '']
+  ])('%s', (_, binding, pending, status, written, said) => {
+    const steps = publish.jobs.publish.steps;
+    const look = steps.find((step: any) => step.id === 'npm');
+    expect(look.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
+    expect(steps.indexOf(look)).toBeLessThan(steps.findIndex((step: any) => step.name === 'Publish packages'));
+    const directory = mkdtempSync(join(tmpdir(), 'native-publish-guard-'));
+    try {
+      const output = join(directory, 'output');
+      writeFileSync(output, '');
+      writeFileSync(join(directory, 'node'), `#!/bin/sh\n[ "$*" = 'scripts/native-bindings.mjs --pending' ] || exit 9\n${pending === null ? 'exit 1' : `echo '${pending}'`}\n`, { mode: 0o755 });
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', look.run], {
+        encoding: 'utf8',
+        env: { PATH: `${directory}:${process.env.PATH}`, BINDING: binding, GITHUB_OUTPUT: output }
+      });
+      expect(result.status, result.stderr).toBe(status);
+      expect(readFileSync(output, 'utf8')).toBe(written);
+      expect(result.stdout).toContain(said);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('publisher downloads the loader before assembling and checking packages', () => {

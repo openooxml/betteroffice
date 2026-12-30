@@ -55,6 +55,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.canary_version != '' && 40 || 15 }}
     environment: npm-${{ inputs.binding }}
+    # One upload of a package at a time: a second start of the same version waits here, then finds it on npm.
+    concurrency:
+      group: publish-native-${{ (inputs.canary_version != '' || inputs.dry_run) && github.run_id || inputs.binding }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
@@ -129,6 +134,19 @@ jobs:
         if: inputs.canary_version == '' && inputs.dry_run
         run: bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release
 
+      - name: Look for the version on npm
+        id: npm
+        if: ${{ inputs.canary_version == '' && !inputs.dry_run }}
+        env:
+          BINDING: ${{ inputs.binding }}
+        run: |
+          pending=$(node scripts/native-bindings.mjs --pending)
+          if jq -e --arg binding "$BINDING" 'index($binding) != null' <<< "$pending" > /dev/null; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::This version of @betteroffice/$BINDING-native is on npm, so nothing is uploaded."
+          fi
+
       - name: Note the npm fallback token
         if: ${{ inputs.canary_version == '' && !inputs.dry_run }}
         env:
@@ -137,7 +155,7 @@ jobs:
           if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi
 
       - name: Publish packages
-        if: ${{ inputs.canary_version == '' && !inputs.dry_run }}
+        if: ${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.missing == 'true' }}
         working-directory: bindings/${{ inputs.binding }}-native
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_FALLBACK_TOKEN }}
