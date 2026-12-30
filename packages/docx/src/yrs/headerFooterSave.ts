@@ -203,8 +203,9 @@ export function lackingReferences(
  * type, and every other character as it is. One that is not in `held` is left out, and all are when `xml` does not have as many such sections.
  */
 function withReferences(xml: string, sections: readonly SectionReferences[], held: ReadonlySet<string>): string {
-  const found = elements(xml, `p|pPr|sectPr|sectPrChange|${REFERENCES}`) ?? [];
-  const closing = found.filter(({ name, parent }) => name === 'sectPr' && parent?.name === 'pPr' && parent.parent?.name === 'p');
+  const found = elements(xml, `tc|txbxContent|p|pPr|sectPr|sectPrChange|${REFERENCES}`) ?? [];
+  const inBody = (element: XmlElement): boolean => !element.parent || !['p', 'tc', 'txbxContent'].includes(element.parent.name) && inBody(element.parent);
+  const closing = found.filter(({ name, parent }) => name === 'sectPr' && parent?.name === 'pPr' && parent.parent?.name === 'p' && inBody(parent.parent));
   if (closing.length !== sections.length) return xml;
   const plain = markup(xml), root = /<[\w.-]+(?::[\w.-]+)?(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(plain)?.[0] ?? '';
   const namespaces = attributes(root).filter(([, uri]) => uri === RELATIONSHIPS || uri === STRICT_RELATIONSHIPS);

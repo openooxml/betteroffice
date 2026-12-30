@@ -1271,6 +1271,26 @@ for (const saver of ['server', 'page'] as const) test(`a_section_that_changes_pl
   expect(kept).toBeGreaterThan(0);
 }, TIMEOUT);
 
+test('a_new_header_removed_while_the_page_saves_leaves_no_part_in_the_next_file', async () => {
+  const bytes = documentBytes(undefined, '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
+  for (const steps of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]) {
+    const page = await open(9292, undefined, undefined, bytes);
+    try {
+      const engine = page.engine, before = engine.partDocument();
+      expect((await page.session.submit('ensurePart' as 'insertText',
+        { kind: 'header', section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+      const id = [...engine.partDocument().package.headers!.keys()][0]!;
+      const pending = page.client.save({ comments: [] });
+      for (let step = 0; step < steps; step++) await Promise.resolve();
+      engine.setPartDocument({ ...before, package: { ...before.package, headers: new Map() } }, [engine.partStory(id)]);
+      await pending;
+      const files = unzipContainer(new Uint8Array((await page.client.save({ comments: [] })).bytes));
+      expect([steps, Object.keys(files).filter(name => name.startsWith('word/header'))]).toEqual([steps, []]);
+      expect(new TextDecoder().decode(files['[Content_Types].xml'])).not.toContain('/word/header');
+    } finally { page.session.dispose(); }
+  }
+}, TIMEOUT);
+
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {
   const bytes = documentBytes(undefined, `${['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
   const page = await open(9292, undefined, undefined, bytes);
@@ -1282,6 +1302,8 @@ test('in a shared document an earlier section whose margins changed takes no fir
     const before = page.engine.proposalEngine.version();
     expect(await submit('ensurePart', { kind: 'header', section: first, page: 0 })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
     expect(page.engine.proposalEngine.version()).toBe(before);
+    expect((await page.session.submit('undo' as 'insertText', {} as never).ack).status).toBe('applied');
+    expect((await submit('ensurePart', { kind: 'footer', section: first, page: 0 })).status).toBe('applied');
     expect((await submit('ensurePart', { kind: 'header', section: second, page: 0 })).status).toBe('applied');
     expect((await submit('ensurePart', { kind: 'header', section: 'final', page: 0 })).status).toBe('applied');
   } finally { page.session.dispose(); }

@@ -184,6 +184,20 @@ test('comments, instructions and character data are no paragraphs, sections or r
     .toBe(xml(section()).replace(paragraph('Two', section(reference('rId1'))), paragraph('Two', section())));
 });
 
+test('only the paragraphs of the body close sections, and what a tracked change held stays', () => {
+  const change = `<w:sectPrChange w:id="1" w:author="A"><w:sectPr>${reference('rId1')}</w:sectPr></w:sectPrChange>`;
+  const inside = paragraph('No', section(reference('rId1')));
+  const xml = (first: string) => document(`<w:p><w:pPr><w:sectPr>${first}<!-- </w:sectPr> --><w:sectPrExtra></w:sectPrExtra>${reference('rId1')}${change}</w:sectPr><w:pPrChange w:id="2" w:author="A"><w:pPr><w:sectPr/></w:pPr></w:pPrChange></w:pPr></w:p>`,
+    `<w:tbl><w:tr><w:tc>${inside}</w:tc></w:tr></w:tbl>`, `<w:p><w:r><w:pict><w:txbxContent>${inside}</w:txbxContent></w:pict></w:r></w:p>`, section());
+  expect(withHeader(withNew({ 'word/document.xml': xml('') }), [newHeader])).toBe(xml(reference('rIdNew')).replace(`</w:sectPrExtra>${reference('rId1')}`, '</w:sectPrExtra>'));
+});
+
+test('a file with the strict namespaces and a comment in front of its document gets a strict reference', () => {
+  const strict = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
+  const xml = (first: string) => `<?xml version="1.0"?><!-- <meta> --><x:document xmlns:x="http://purl.oclc.org/ooxml/wordprocessingml/main"><x:body><x:p><x:pPr><x:sectPr>${first}</x:sectPr></x:pPr></x:p><x:sectPr/></x:body></x:document>`;
+  expect(withHeader(withNew({ 'word/document.xml': xml('') }), [newHeader])).toBe(xml(`<x:headerReference xmlns:r="${strict}" x:type="default" r:id="rIdNew"/>`));
+});
+
 test('a removed header is found when its reference writes the id with a character code', () => {
   const before = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rI&#100;1'), reference('rI&#x64;New', 'first'))), section()) });
   const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));

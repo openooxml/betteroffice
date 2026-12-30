@@ -441,20 +441,21 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const current = partBase && (stored.body ? withPartMetadata(partBase, stored).package : partBase.package);
     const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
     // Reading all paragraphs is dear in a long document, and only a new header before the last section needs their order.
-    const shown = added.size ? partDocument().package.document.sections ?? [] : [];
+    const shownBody = added.size ? partDocument().package.document : undefined, shown = shownBody?.sections ?? [];
     const early = shown.slice(0, -1).some(({ properties }) => named(properties).some(id => added.has(id)));
     const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
     const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    for (const id of added) savedParts.add(id);
-    const same = session.part_metadata_json() === metadata &&
-      (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
+    const { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    // The file may hold a part that came or went while it was written.
+    const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
+    for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
+    const same = !late && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
-    const { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     const removed = same ? removedHeadersFooters(partBase.package, current, () => [
       ...[...seededSectionMarks.values()].map(mark => JSON.parse(mark) as SectionProperties), partBase!.package.document.finalSectionProperties,
     ], storyOf, hasStory) : new Set<string>();
@@ -462,7 +463,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
       added, id => hasStory(storyOf(id))) : null;
     if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
-    const unopened = new Set([...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
+    const unopened = new Set([...(same && early ? sections : readSections()).flatMap(({ authored }) => named(authored)),
+      ...listed(same && shownBody || partDocument().package.document)].filter(id => !opened.has(id)));
     return unopened.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, unopened, removed, lacking) : saved;
   };
   const partLayoutInput = (input: string): string => {
