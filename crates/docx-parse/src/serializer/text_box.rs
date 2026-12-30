@@ -96,10 +96,19 @@ pub(super) fn replay_group(
     if bodies.len() != baseline_bodies.len() {
         return Ok(None);
     }
-    let mask: Vec<bool> = baseline_bodies
+    let mut mask: Vec<bool> = baseline_bodies
         .iter()
         .map(|body| !body.content.is_empty())
         .collect();
+    // Boxes without a line of their own count too where the group would be given up otherwise.
+    if mask.iter().filter(|kept| **kept).count() != containers.len()
+        && (mask.contains(&true) || bodies.iter().any(|body| !body.content.is_empty()))
+        && let Some((sources, _)) = crate::shape::group_text_box_sources(drawing)
+        && sources.len() == bodies.len()
+        && sources.values().flatten().count() == containers.len()
+    {
+        mask = sources.values().map(Option::is_some).collect();
+    }
     let mapped = mask.iter().filter(|kept| **kept).count() == containers.len();
     let mut kept = 0;
     let mut hashes = Vec::with_capacity(bodies.len());
