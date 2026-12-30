@@ -591,16 +591,42 @@ fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result
 /// when it is not a date this locale (US order) recognises or the workbook's
 /// date system cannot hold it.
 pub(crate) fn parse_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
-    let fields = date_fields(raw)?;
-    let (y, m, d) = match fields.as_slice() {
-        [a, b, c] => three_fields(a, b, c)?,
-        [a, b] => two_fields(a, b)?,
-        _ => return None,
-    };
+    let (y, m, d) = date_parts(raw)?;
     let y = match y {
         Some(y) => y,
         None => current_year(ctx)?,
     };
+    date_serial(y, m, d, ctx)
+}
+
+/// [`parse_date_text`] for a date that names its year and no time. one with
+/// dots, as `1.3.2026`, stays a text to excel in US order.
+pub(crate) fn parse_full_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
+    let (y, m, d) = date_parts(raw).filter(|_| parts_stand_apart(raw))?;
+    date_serial(y?, m, d, ctx)
+}
+
+/// whether `raw` is words and numbers with one of `/`, `-`, `,` and a space
+/// between each two, or a comma and a space.
+fn parts_stand_apart(raw: &str) -> bool {
+    raw.replace(", ", ",")
+        .split(['/', '-', ',', ' '])
+        .all(|part| {
+            !part.is_empty()
+                && (part.bytes().all(|byte| byte.is_ascii_digit())
+                    || part.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        })
+}
+
+fn date_parts(raw: &str) -> Option<(Option<i64>, i64, i64)> {
+    match date_fields(raw)?.as_slice() {
+        [a, b, c] => three_fields(a, b, c),
+        [a, b] => two_fields(a, b),
+        _ => None,
+    }
+}
+
+fn date_serial(y: i64, m: i64, d: i64, ctx: &EvalContext<'_>) -> Option<i64> {
     if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) {
         return None;
     }

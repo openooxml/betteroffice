@@ -169,8 +169,12 @@ Array-aware evaluation covers `SEQUENCE`, `FILTER`, `SORT`, `SORTBY`,
 
 Shared by the *IF/*IFS family (`criteria.rs`). A criterion is an optional
 leading comparison (`>=`, `<=`, `<>`, `>`, `<`, `=`) followed by a value; with
-no operator the comparison is equality. Numeric-looking values compare as
-numbers; everything else compares as case-insensitive text. For `=`/`<>` the
+no operator the comparison is equality. Numeric-looking values and dates that
+name their year compare as numbers: equality also finds a number written as
+text, which `<>` finds as well, and `<` and `>` find only numbers. A sign
+other than `=` and `<>` without a value finds nothing. `TRUE` and `FALSE` find truth values, which are
+neither 1 and 0 nor texts. `""` finds blank cells and empty texts, `"="` only
+blank cells. Everything else compares as case-insensitive text. For `=`/`<>` the
 text may contain the wildcards `*` (any run) and `?` (any single character),
 with `~` escaping a literal `*`, `?`, or `~`.
 
