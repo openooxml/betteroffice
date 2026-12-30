@@ -545,7 +545,7 @@ pub(crate) struct SourceIndex {
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
     mirror_margins: OnceLock<bool>,
-    /// `(root story, part)` of every header and footer the package names.
+    /// `(root story, part)` of every header and footer a Strict package names.
     #[serde(skip)]
     headers: OnceLock<Vec<(String, String)>>,
     #[serde(skip)]
@@ -674,8 +674,9 @@ impl SourceIndex {
         })
     }
 
-    /// The internal relationships of the main document part and the parts they name.
-    fn main_relationships(&self) -> Vec<(docx_parse::relationships::Relationship, String)> {
+    /// The internal relationships of the main document part of a Strict file and the parts they
+    /// name. Every version reads those of other files.
+    fn strict_relationships(&self) -> Vec<(docx_parse::relationships::Relationship, String)> {
         use docx_parse::relationships::{
             RelationshipTarget, parse_relationships, resolve_relationship_target,
         };
@@ -688,6 +689,10 @@ impl SourceIndex {
         );
         let mut budget = docx_parse::ParseBudget::new(&limits);
         self.read_part(&rels)
+            .filter(|bytes| {
+                String::from_utf8_lossy(bytes)
+                    .contains("http://purl.oclc.org/ooxml/officeDocument/relationships/")
+            })
             .and_then(|bytes| parse_relationships(&bytes, &rels, &mut budget).ok())
             .into_iter()
             .flat_map(|relationships| relationships.into_values())
@@ -713,7 +718,7 @@ impl SourceIndex {
         use docx_parse::relationships::relationship_types::{FOOTER, HEADER};
 
         self.headers.get_or_init(|| {
-            self.main_relationships()
+            self.strict_relationships()
                 .into_iter()
                 .filter(|(relationship, _)| {
                     matches!(relationship.relationship_type.as_str(), HEADER | FOOTER)
@@ -7609,29 +7614,47 @@ mod tests {
     }
 
     #[test]
-    fn only_headers_missing_when_the_document_was_filled_keep_their_bytes() {
-        let bytes = ooxml_opc::rezip_parts(&crate::seed::fixture::principal_parts()).unwrap();
+    fn only_headers_missing_when_a_strict_document_was_filled_keep_their_bytes() {
         let header = "hf:rIdHeader1";
         let kept =
             |doc: &EditingDoc| doc.unread_headers(&doc.source_index().unwrap(), &story_states(doc));
-        let opener = save_plan_doc();
-        assert!(story_states(&opener).contains_key(header));
-        opener.delete_story(header).unwrap();
-        assert!(kept(&opener).is_empty());
-        for read in [true, false] {
-            let filled = save_plan_doc();
-            if !read {
-                filled.delete_story(header).unwrap();
+        for strict in [true, false] {
+            let mut parts = crate::seed::fixture::principal_parts();
+            for (path, bytes) in &mut parts {
+                if strict && path == "word/_rels/document.xml.rels" {
+                    *bytes = String::from_utf8_lossy(bytes)
+                        .replace(
+                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+                            "http://purl.oclc.org/ooxml/officeDocument/relationships/",
+                        )
+                        .into_bytes();
+                }
             }
-            let peer = EditingDoc::new(43);
-            peer.retain_source_docx(bytes.clone());
-            peer.load_state_v1(&filled.encode_state_as_update_v1())
-                .unwrap();
-            peer.note_headers_when_filled();
-            assert_eq!(kept(&peer).is_empty(), read);
-            if read {
-                peer.delete_story(header).unwrap();
-                assert!(kept(&peer).is_empty());
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let opened = || {
+                let doc = EditingDoc::new(41);
+                crate::seed_from_docx(&doc, &bytes).unwrap();
+                assert!(story_states(&doc).contains_key(header));
+                doc
+            };
+            let opener = opened();
+            opener.delete_story(header).unwrap();
+            assert!(kept(&opener).is_empty());
+            for read in [true, false] {
+                let filled = opened();
+                if !read {
+                    filled.delete_story(header).unwrap();
+                }
+                let peer = EditingDoc::new(43);
+                peer.retain_source_docx(bytes.clone());
+                peer.load_state_v1(&filled.encode_state_as_update_v1())
+                    .unwrap();
+                peer.note_headers_when_filled();
+                assert_eq!(kept(&peer).is_empty(), read || !strict);
+                if read {
+                    peer.delete_story(header).unwrap();
+                    assert!(kept(&peer).is_empty());
+                }
             }
         }
     }
