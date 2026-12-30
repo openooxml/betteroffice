@@ -21,6 +21,18 @@ pub(crate) fn sum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// PRODUCT of every numeric argument; no numbers -> 0 (excel).
 pub(crate) fn product(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    // excel leaves an omitted argument out here, where the others count a zero
+    let given: Vec<Expr>;
+    let args = if args.iter().any(super::omitted) {
+        given = args
+            .iter()
+            .filter(|arg| !super::omitted(arg))
+            .cloned()
+            .collect();
+        &given
+    } else {
+        args
+    };
     match collect_numbers(args, ctx) {
         Ok(nums) => super::stats::product_of(&nums),
         Err(e) => err(e),
