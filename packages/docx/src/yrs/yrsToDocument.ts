@@ -2356,8 +2356,9 @@ function restoreRecordedBreaks(
   }
   const separate = insertBoundaries(
     content,
-    kept.map(({ offset }, id) => {
-      const mapped = mapRecordedOffset(offset, recorded, live, alignment);
+    kept.map(({ offset, mark }, id) => {
+      // Words typed into a line that held only the break stand in front of it.
+      const mapped = mark && recorded === '' ? length : mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
     (boundary) => {

@@ -125,6 +125,12 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
+  it('stays behind words typed into the line it had for itself', async () => {
+    const session = await opened(docx(ins(PAGE), 'ins'));
+    type(session, OWN, 'x');
+    expect((await saved(session)).slice(1)).toEqual(['xi(#)', 'Next']);
+  });
+
   it('stays in its change for someone who joined', async () => {
     const bytes = docx(ins(PAGE + t('Own')), 'ins');
     const session = await joined(bytes, await opened(bytes));
