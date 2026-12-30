@@ -22,8 +22,8 @@ use crate::deck::{
     shape_base, shape_parts, slide_parts, slide_ref,
 };
 use crate::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, common_ends, effective_list, shape_cascade,
-    slide_hidden, source_paragraph,
+    ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, common_ends, effective_list,
+    shape_cascade, slide_hidden, source_paragraph,
 };
 use crate::story::{snapshot_story, story_ref, style_from_run_properties};
 use crate::target::{ParagraphView, StoryView};
@@ -1797,6 +1797,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         shown: bool,
     ) {
         let mut counters = ListCounters::default();
+        let mut owns = OwnParagraphs::default();
         for (index, (paragraph, snapshot)) in view
             .paragraphs
             .iter()
@@ -1828,9 +1829,12 @@ impl<T: ReadTxn> Walker<'_, T> {
                 },
                 None => None,
             };
-            let properties = input
-                .cascade
-                .properties(index, snapshot.level, authored.as_ref());
+            let properties = input.cascade.story_properties(
+                index,
+                snapshot.level,
+                authored.as_ref(),
+                &owns.of(&input.story.id, snapshot),
+            );
             let has_text = snapshot.runs.iter().any(|run| !run.text.is_empty());
             let list = paragraph_list(
                 &mut counters,

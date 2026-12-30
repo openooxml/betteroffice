@@ -27,6 +27,8 @@ mod outline_gradients;
 #[cfg(test)]
 mod owner_lookup_tests;
 pub mod paragraph;
+#[cfg(all(test, feature = "engine"))]
+mod pasted_lines_tests;
 mod peer;
 mod proposal_diff;
 mod proposals;
@@ -218,8 +220,17 @@ impl DeckSession {
                 "update exceeds {MAX_UPDATE_BYTES} bytes"
             )));
         }
-        let doc = session_doc(client_id);
+        let mut doc = session_doc(client_id);
         hydrate_doc(&doc, update)?;
+        let lost = broken_shapes::lacking(None, &doc);
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(update).map_err(EditError::InvalidUpdate)?;
+            let empty = Update::new().encode_v1();
+            if let Some(rest) = broken_shapes::without(&empty, &incoming, lost) {
+                doc = session_doc(client_id);
+                hydrate_decoded(&doc, rest)?;
+            }
+        }
         let first_id = written_items(&doc, client_id);
         deck::migrate_doc(&doc)?;
         collect_garbage(&doc, None);
@@ -415,13 +426,19 @@ impl DeckSession {
             )));
         }
         let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
-        let staged = doc_with_client_id(self.client_id);
-        hydrate_doc(&staged, &self.encode_state_as_update_v1())?;
-        let carried = remote_cleanup::apply_staged_update(
-            &mut staged.transact_mut_with(REMOTE_ORIGIN),
-            incoming,
-        )
-        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        let deletes = !incoming.delete_set().is_empty();
+        let (mut staged, mut carried) = self.stage_update(incoming)?;
+        let lost = if deletes {
+            broken_shapes::lacking(Some(&self.doc), &staged)
+        } else {
+            Vec::new()
+        };
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
+            if let Some(rest) = broken_shapes::without(&self.state_update_v1(), &incoming, lost) {
+                (staged, carried) = self.stage_update(rest)?;
+            }
+        }
         let (_, snapshot) = deck::validate_doc(&staged)?;
         let watched: std::collections::BTreeSet<String> = self
             .undo
@@ -463,6 +480,18 @@ impl DeckSession {
             collect_garbage(&self.doc, Some(&carried));
         }
         Ok(snapshot)
+    }
+
+    /// A copy of the deck that has taken `incoming` in, and the deletions that brought.
+    fn stage_update(&self, incoming: Update) -> EditResult<(Doc, IdSet)> {
+        let staged = doc_with_client_id(self.client_id);
+        hydrate_doc(&staged, &self.state_update_v1())?;
+        let carried = remote_cleanup::apply_staged_update(
+            &mut staged.transact_mut_with(REMOTE_ORIGIN),
+            incoming,
+        )
+        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        Ok((staged, carried))
     }
 
     /// A remote update whose integration also deleted formatting it did not carry is followed by

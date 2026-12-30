@@ -630,7 +630,7 @@ function drawRunText(
       paint(text, x);
       return;
     }
-    drawWithoutLigatures(ctx, text, x, run.rtl, paint);
+    drawWithoutLigatures(ctx, text, x, run, paint);
   } finally {
     ctx.restore();
   }
@@ -640,7 +640,7 @@ function drawWithoutLigatures(
   ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
-  rtl: boolean | undefined,
+  run: TextRunPrimitive | GlyphRunPrimitive,
   paint: (text: string, x: number) => void
 ): void {
   const chars = [...text];
@@ -655,11 +655,13 @@ function drawWithoutLigatures(
     if (last?.disable === disable) last.text += ch;
     else spans.push({ text: ch, disable });
   }
-  if (!spans.some(span => span.disable)) {
+  const rtlLetter = /(?=\p{L})[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+  const reordered = run.field && spans.length > 1 && (run.rtl || rtlLetter.test(text));
+  if (reordered || !spans.some(span => span.disable)) {
     paint(text, x);
     return;
   }
-  if (rtl) spans.reverse();
+  if (run.rtl) spans.reverse();
   let pen = x;
   for (const span of spans) {
     ctx.save();

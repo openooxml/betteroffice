@@ -82,7 +82,7 @@ test('menus take the mouse inside a shadow root', async ({ page }) => {
   await page.getByTestId('xlsx-scroll').focus();
   await page.locator('[aria-haspopup][aria-label="Horizontal alignment"]').click();
   await entry('Right').click();
-  await page.locator('[aria-haspopup][aria-label="Font family"]').click();
+  await page.locator('[aria-haspopup][aria-label^="Font family: "]').click();
   await entry('Cambria').click();
   const { default: JSZip } = await import('jszip');
   const styles = async () => {

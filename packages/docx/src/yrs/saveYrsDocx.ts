@@ -19,7 +19,9 @@ import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { withoutMissingHeadersFooters } from './headerFooterSave';
+import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
@@ -703,6 +705,9 @@ async function writeSessionSaveInternal(
     : undefined;
   const created = defined.filter(definition => inUse?.has(definition.key));
   if (created.length) await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
+  // The file of an earlier save no longer holds the comments deleted before it, the text of the model can still hold their marks.
+  const left = output.package.document.comments && new Set(output.package.document.comments.map(comment => comment.id));
+  const deletedCommentIds = left ? (sessionSourcePackage(session)?.keys.commentIds ?? []).filter(id => !left.has(id)).map(String) : [];
   const write = async (sectionEdits: RustParagraphIds['sectionEdits']) => {
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
@@ -714,7 +719,7 @@ async function writeSessionSaveInternal(
           ...(sessionMaterializedSource(session)?.package.document.comments ?? []).map(comment => String(comment.id)),
           ...[...(options.commentIdentities?.values() ?? [])].map(identity => String(identity.id)),
         ])].filter(id => !output.package.document.comments?.some(comment => String(comment.id) === id)),
-      } : {}),
+      } : deletedCommentIds.length ? { removedCommentIds: deletedCommentIds } : {}),
       ...(sectionEdits ? { sectionEdits } : {}),
       assignments: capture.plan.assignments,
       ...(whole.length ? { wholeParts: whole.map(({ part, sha256, changed }) => ({ part, sha256, changed })) } : {}),
@@ -753,14 +758,18 @@ async function writeSessionSaveInternal(
       )
       : undefined;
     const lists = listPlan?.definitions ?? [];
-    const modelled = withSourceOrdinals(output, spliced);
-    const bodyOrdinals = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart)
+    const planned = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart);
+    const written = !planned && !sectionEdits && workerSavedSessions.has(session)
+      ? withoutInheritedReferences(output, () => sessionMaterializedSource(session), capture.identities)
+      : output;
+    const modelled = withSourceOrdinals(written, spliced);
+    const bodyOrdinals = planned
       ? undefined
-      : wholeBodySourceOrdinals(output, capture.identities);
+      : wholeBodySourceOrdinals(written, capture.identities);
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
     const { buffer, warnings } = await writeDocumentWithRustOrdinals(
       lists.length ? withCreatedListIds(modelled, numIds) : modelled,
-      source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals
+      source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals, fieldsInChangesSessions.has(session)
     );
     let structure = 0;
     const keptParagraphs: DocxKeptParagraph[] = [];

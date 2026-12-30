@@ -62,6 +62,7 @@ import {
   type PresentationCommandFrameTag,
   type PresentationCommandIdentity,
   type PresentationCommandMethods,
+  type PresentationCommandMotion,
   type PresentationCommandOutcome,
   type PresentationCommandRefusalReason,
   type PresentationCommandSelection,
@@ -79,6 +80,8 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
 const MAX_FONT_BYTES = 64 * 1024 * 1024;
+/** The renderer draws no text with more paragraphs, and finds out only after an edit was written. */
+const MAX_TEXT_PARAGRAPHS = 20_000;
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
 export const commandDefaultFontModule = { load: (): Promise<FontModule> => import('./commandDefaultFonts') };
@@ -1421,9 +1424,9 @@ export function registerPresentationCommandHandlers(
         typeof command.payload.extend !== 'boolean') return 'invalid-payload';
       const geometry = authoritativeGeometry(at.slideId);
       if (!geometry) return 'bad-target';
-      const moved = navigateGeometry(geometry, at,
-        command.payload.motion, command.payload.extend, story.text);
-      return moved ? { kind: 'selection', selection: moved } : 'bad-target';
+      const { motion, extend } = command.payload;
+      const moved = navigateGeometry(geometry, at, motion, extend, story.text);
+      return moved ? { kind: 'selection', selection: withinText(geometry, target(moved) ?? story, at, moved, motion, extend) } : 'bad-target';
     }
     if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment') {
       const start = Math.min(at.anchor, at.focus);
@@ -1523,6 +1526,9 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'compositionCommit' && text === '') {
       return { kind: 'text', selection: { ...at }, start, end, text };
     }
+    const breaks = text.split('\n').length - 1;
+    if (breaks > 0 && breaks + story.paragraphs.filter((paragraph) => paragraph.end < start || paragraph.end >= end).length >
+      MAX_TEXT_PARAGRAPHS) return 'unsupported';
     const cached = stories.get(storyKey(at))!;
     const joinsParagraphs = story.paragraphs.some((paragraph) => start <= paragraph.end && paragraph.end < end);
     for (const paragraph of story.paragraphs) {
@@ -2454,6 +2460,25 @@ function commonEnds(source: string, target: string): [number, number] {
   }
   if (!boundary(source, source.length - suffix) || !boundary(target, target.length - suffix)) suffix -= 1;
   return [prefix, suffix];
+}
+
+/** A slide number can be shown with more digits than the text holds: then no key passes the end of that text, and End,
+ *  Up and Down stay in their paragraph. */
+function withinText(geometry: CommandHitGeometryIndex, { text, paragraphs }: PptxStoryText, from: PresentationCommandSelection,
+  moved: PresentationCommandSelection, motion: PresentationCommandMotion, extend: boolean): PresentationCommandSelection {
+  let limit = text.length;
+  if ((motion === 'lineEnd' || motion === 'up' || motion === 'down') && moved.focus !== from.focus) {
+    const entry = findLine(geometry, moved);
+    const lines = [...geometry.lines.values()].find((story) => entry && story.includes(entry));
+    if (entry && lines && lines[lines.length - 1]!.line.end > text.length) {
+      // Paragraphs are one offset apart; the lines of one paragraph follow each other without a gap.
+      const paragraph = motion === 'lineEnd' ? paragraphs.findIndex(({ end }) => from.focus <= end)
+        : lines.slice(1, lines.indexOf(entry) + 1).filter(({ line }, at) => line.start > lines[at]!.line.end).length;
+      limit = paragraphs[paragraph]?.end ?? limit;
+    }
+  }
+  if (moved.focus <= limit) return moved;
+  return { ...moved, anchor: extend || moved.anchor !== moved.focus ? moved.anchor : limit, focus: limit, affinity: 'downstream' };
 }
 
 function boundary(text: string, offset: number): boolean {

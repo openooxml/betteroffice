@@ -1,5 +1,48 @@
 # @betteroffice/xlsx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- 4407a07: In the default Excel editor, pressing Ctrl+S while the content of an open cell still loads no longer loses a digit typed meanwhile, or leaves the workbook unable to edit and save.
+- 1dd03ba: A click from a cell you are typing in, into a field or on a button of your own page, now leaves the keyboard there. Before, the sheet took it back and the next text replaced the cell.
+- 1dd03ba: In the default Excel editor, Korean typed into an empty cell on Linux arrives, and taking back composed text leaves the cell open instead of closing it and losing the keyboard.
+- 1dd03ba: In the default Excel editor, clicking another cell or a header while text is still being composed with an input method keeps that text and moves on, instead of losing it to what is typed next.
+- 1dd03ba: A failed save by key, button or command no longer ends the workbook session: the changes stay and the next save can work. `onError` receives the error, also one your `onSave` throws. An engine crash still ends the session.
+- 1dd03ba: After saving while a cell is still being typed, the keyboard stays in the sheet: what you type next arrives.
+- d28eb8a: Pasted text keeps its quotation marks: a formula such as `=IF(A1>0,"yes","no")` works after pasting, and lines such as `5" nail` stay in their own cells.
+- 1dd03ba: Printing after a command the editor refused no longer ends the workbook session with "Reopen the workbook to keep editing". If the sheet cannot be drawn for printing, the editor says so and the workbook stays open.
+- 1dd03ba: The default Excel editor can be typed into inside a shadow root, for example in a web component, and its shortcuts work there.
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [a5105d9]
+- Updated dependencies [26599e8]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [32602b1]
+- Updated dependencies [26599e8]
+- Updated dependencies [9890ed8]
+- Updated dependencies [26599e8]
+- Updated dependencies [092d63e]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [7f2cc82]
+- Updated dependencies [d28eb8a]
+- Updated dependencies [26599e8]
+- Updated dependencies [983d7f0]
+- Updated dependencies [93148ed]
+- Updated dependencies [26599e8]
+  - @betteroffice/xlsx@0.8.1
+  - @betteroffice/xlsx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
 ## 0.8.0
 
 ### Minor Changes

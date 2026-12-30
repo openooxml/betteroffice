@@ -41,6 +41,41 @@ test('review_commands_support_reanchoring_and_resolve_all_revision_sites', async
   expect(arm.engine.geometryReader.listRevisions()).toEqual([]);
 }, TIMEOUT);
 
+const info = (id: number) => `w:id="${id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"`;
+const text = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
+const gone = (id: number, value: string) => `<w:del ${info(id)}><w:r><w:delText xml:space="preserve">${value}</w:delText></w:r></w:del>`;
+const mark = (id: number, tag = 'del') => `<w:rPr><w:${tag} ${info(id)}/></w:rPr>`;
+const cell = (id: number) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:pPr>${mark(id)}</w:pPr>${gone(id + 1, 'cell')}</w:p></w:tc>`;
+const row = (id: number) => `<w:tr><w:trPr><w:del ${info(id)}/></w:trPr>${cell(id + 1)}</w:tr>`;
+for (const [name, bodyXml, takes] of [
+  ['a deleted table', `<w:p>${text('Before')}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>${row(10)}${row(20)}</w:tbl><w:p>${text('After ')}${gone(30, 'x')}</w:p>`, true],
+  ['a joined paragraph', `<w:p><w:pPr><w:jc w:val="center"/>${mark(1)}<w:pPrChange ${info(2)}><w:pPr/></w:pPrChange></w:pPr>${gone(3, 'First')}</w:p><w:p>${text('Second ')}${gone(4, 'x')}</w:p>`, false],
+  ['a move', `<w:p><w:moveFrom ${info(1)}>${text('moved ')}</w:moveFrom>${text('one')}</w:p><w:p>${text('two ')}<w:moveTo ${info(2)}>${text('moved ')}</w:moveTo>${gone(3, 'x')}</w:p>`, false],
+] as const) test(`accepting the listed changes of ${name} one after the other leaves none, and only a change taken along is refused`, async () => {
+  const arm = await openCommandEngine([], { bodyXml });
+  const listed = [...new Set(arm.engine.geometryReader.listRevisions().map(revision => revision.revisionId))];
+  const refused = listed.flatMap(revisionId => {
+    const result = execute(arm, command(arm, 'acceptRevision', { revisionId, expectVersion: arm.engine.proposalEngine.version() }));
+    return result.status === 'applied' ? [] : [result];
+  });
+  for (const result of refused) expect(result).toMatchObject({ status: 'refused', reason: 'unknown-revision' });
+  if (takes) expect(refused.length).toBeGreaterThan(0);
+  expect(arm.engine.geometryReader.listRevisions()).toEqual([]);
+}, TIMEOUT);
+
+test('a listed change that somebody else decided meanwhile is refused as one that is gone', async () => {
+  const bodyXml = `<w:p>${text('One ')}${gone(1, 'a')}${text(' two ')}${gone(2, 'b')}</w:p>`;
+  const arm = await openCommandEngine([], { bodyXml });
+  const listed = arm.engine.geometryReader.listRevisions().map(revision => revision.revisionId);
+  const other = await openCommandEngine([], { bodyXml, clientId: 8102, checkpoint: arm.engine.encodeState() });
+  other.engine.acceptChange({ revisionId: listed[0]! });
+  arm.engine.applyUpdate(other.engine.encodeState());
+  const accept = (revisionId: string) => execute(arm, command(arm, 'acceptRevision', { revisionId, expectVersion: arm.engine.proposalEngine.version() }));
+  expect(accept(listed[0]!)).toMatchObject({ status: 'refused', reason: 'unknown-revision' });
+  expect(accept(listed[1]!)).toMatchObject({ status: 'applied' });
+  expect(arm.engine.geometryReader.listRevisions()).toEqual([]);
+}, TIMEOUT);
+
 test('review snapshots of a preview succeed without a comment projection', async () => {
   const arm = await openCommandEngine(['Alpha beta', 'Second'], { preview: 1 });
   const frame = applyFrameDelta(null, decodeFrameDelta(arm.engine.buildDisplayListFrame('{}', 0)));

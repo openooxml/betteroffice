@@ -278,7 +278,7 @@ export function FontSizePicker({
             )}
             {...reason.triggerProps}
             title={reason.title}
-            aria-label={t('fontSize.selectAriaLabel')}
+            aria-label={`${t('fontSize.selectAriaLabel')}: ${displayValue}`}
             aria-haspopup="listbox"
             aria-expanded={isDropdownOpen}
             data-testid="font-size-display"

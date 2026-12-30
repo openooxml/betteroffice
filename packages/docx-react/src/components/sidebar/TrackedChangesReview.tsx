@@ -14,7 +14,7 @@ export function ReviewSummary({ authors, count, orientation, acceptAll }: {
     <span className="docx-review-summary__authors">{authors.filter((author, index) => authors.findIndex(candidate => candidate.name === author.name) === index)
       .slice(0, 3).map(author => <ReviewAvatar key={author.name} author={author} />)}</span>
     <span className="docx-review-summary__count" title={t('trackedChanges.changeCount', { count })}>{orientation === 'horizontal' ? t('trackedChanges.changeCount', { count }) : count}</span>
-    <button type="button" className="docx-review-accept-all" title={t('trackedChanges.acceptAllChanges')} aria-label={t('trackedChanges.acceptAllChanges')}
+    <button type="button" className="docx-review-accept-all" title={t('trackedChanges.acceptAllChanges')} aria-label={orientation === 'vertical' ? t('trackedChanges.acceptAllChanges') : undefined}
       onClick={acceptAll}>{orientation === 'horizontal' ? t('trackedChanges.acceptAll') : <svg className="docx-review-accept-all__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8.6 4.4 11.4 10.2 4.8M7.6 11.2 8 11.4 14.4 4.8" /></svg>}</button>
   </div>;
 }

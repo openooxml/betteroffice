@@ -610,6 +610,25 @@ describe('Canvas text-run slot clipping', () => {
 });
 
 describe('Canvas substitute widths', () => {
+  it('paints mixed-direction field text in one call with the field direction', async () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.textRendering = 'auto';
+    ctx.measureText = () => ({ width: 20 }) as TextMetrics;
+    const calls: Array<[string, string]> = [];
+    ctx.fillText = text => { calls.push([text, ctx.direction]); };
+    const text = 'page אבג 12';
+    for (const rtl of [false, true]) {
+      await drawPrimitive(ctx, { ...textRun(text, 0, 100, 'Calibri', rtl), field: { type: 'REF' } });
+    }
+    expect(calls).toEqual([[text, 'ltr'], [text, 'rtl']]);
+    calls.length = 0;
+    const withoutRtlLetters = ['page 2026年', 'page ١٢'];
+    for (const text of withoutRtlLetters) {
+      await drawPrimitive(ctx, { ...textRun(text, 0, 100, 'Calibri', true), field: { type: 'REF' } });
+    }
+    expect(calls).toEqual(withoutRtlLetters.map(text => [text, 'rtl']));
+  });
+
   it('suppresses optional ligatures for text and glyph fallback and restores canvas state', async () => {
     const fontFeatures = undefined;
     for (const path of ['text', 'glyphRun', 'modernEffects'] as const) {

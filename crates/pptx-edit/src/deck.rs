@@ -2937,6 +2937,8 @@ fn snapshot_slide<T: ReadTxn>(
     slide_id: &str,
     walk: &mut ShapeWalk<'_>,
 ) -> EditResult<SlideSnapshot> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_slide_read();
     let SlideParts {
         mut snapshot,
         shape_ids,
@@ -3009,6 +3011,33 @@ pub(crate) fn slide_parts<T: ReadTxn>(
     })
 }
 
+impl SlideScope {
+    /// The part each live slide answers to when a link names it. A copy shares its original's
+    /// part, so it answers only once the original is gone.
+    #[doc(hidden)]
+    pub fn link_part_paths(
+        package: &PptxPackage,
+        slides: &[(&str, Option<&str>)],
+    ) -> Vec<Option<String>> {
+        let live: HashSet<&str> = slides.iter().map(|(id, _)| *id).collect();
+        let originals: HashMap<&str, String> = package
+            .presentation
+            .slides
+            .iter()
+            .enumerate()
+            .map(|(index, slide)| (slide.part_path.as_str(), seeded_slide_id(index, slide.id)))
+            .filter(|(_, id)| live.contains(id.as_str()))
+            .collect();
+        slides
+            .iter()
+            .map(|(id, path)| {
+                path.filter(|path| originals.get(path).is_none_or(|original| original == id))
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn slide_scope(
     doc: &Doc,
     package: &PptxPackage,
@@ -3037,13 +3066,20 @@ pub(crate) fn slide_scope(
     )?;
     let marks = crate::links::SlideLinks::collect(&txn, &slide)?;
     let slide_part_paths = if crate::paragraph::slide_link_dependencies(package, &slide, &marks) {
-        ids.iter()
+        let paths = ids
+            .iter()
             .map(|id| {
                 let slide = live_entry(&slides, &txn, id)
                     .ok_or_else(|| EditError::SlideNotFound(id.clone()))?;
                 Ok(map_string(&slide, &txn, "sourcePartPath"))
             })
-            .collect::<EditResult<Vec<_>>>()?
+            .collect::<EditResult<Vec<_>>>()?;
+        let slides: Vec<_> = ids
+            .iter()
+            .zip(&paths)
+            .map(|(id, path)| (id.as_str(), path.as_deref()))
+            .collect();
+        SlideScope::link_part_paths(package, &slides)
     } else {
         Vec::new()
     };
@@ -3087,7 +3123,6 @@ fn snapshot_with_media(
     })
 }
 
-#[cfg(any(feature = "engine", test))]
 pub(crate) fn snapshot_selected_slides(
     doc: &Doc,
     package: &PptxPackage,

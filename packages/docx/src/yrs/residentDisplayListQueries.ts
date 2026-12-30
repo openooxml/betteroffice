@@ -44,3 +44,25 @@ export function releaseResidentDisplayListQueries(owner: object): void {
   held.delete(owner);
   endDisplayListQueriesLine(owner);
 }
+
+const caretLines = new WeakMap<object, object>();
+
+/**
+ * The query engine over the `list` a caret moves in for the session `owner`. Held beside the one of
+ * the drawn list, which a caret does not always move in. One that recorded a source error serves its
+ * list until the next one, so a page that does not parse is not tried again for every key.
+ */
+export function residentCaretQueries(
+  owner: object, list: DisplayList, create: typeof createDisplayListQueries = createDisplayListQueries
+): DisplayListQueries {
+  let line = caretLines.get(owner);
+  if (!line) caretLines.set(owner, line = {});
+  const current = held.get(line);
+  if (current?.list === list && current.engine === loadedRustDisplayListQueryEngine()) return current.queries;
+  return residentDisplayListQueries(line, list, create);
+}
+
+export function releaseResidentCaretQueries(owner: object): void {
+  const line = caretLines.get(owner);
+  if (line) releaseResidentDisplayListQueries(line);
+}
