@@ -24,7 +24,7 @@ use ooxml_text::{
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
+    ListCounters, ListMarker, ParagraphCascade, SlideParents, field_spans, find_placeholder,
     normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
     table_style_text_body, table_text_levels,
 };
@@ -5631,7 +5631,11 @@ fn paragraph_marker(
             paragraph.level,
             paragraph.runs.iter().any(|run| !run.text.is_empty()),
         )
-        .map(|marker| marker.text())
+        .map(|marker| match marker {
+            // PowerPoint draws the first character of a longer `buChar`.
+            ListMarker::Character(value) => value.chars().take(1).collect(),
+            number => number.text(),
+        })
 }
 
 fn resolve_content(
@@ -6773,11 +6777,14 @@ fn layout_paragraph(
     let bullet = shape_bullet(fonts, paragraph, scale)?;
     let offset = clamped_indent(paragraph);
     let bullet_width = line_advance(&bullet);
-    let (first_indent, marker_slot) = if paragraph.marker.is_some() {
+    let (first_indent, marker_slot) = if paragraph.marker.is_none() {
+        (offset, 0.0)
+    } else if paragraph.rtl || (!stacked && clusters[0].text == "\n") {
+        // Right to left it takes no room, and before a leading break it is not drawn.
+        (0.0, 0.0)
+    } else {
         let slot = offset.abs().max(bullet_width);
         (offset.min(0.0) + slot, slot)
-    } else {
-        (offset, 0.0)
     };
     let ranges = if stacked {
         // A hard break shapes to no glyph, so stacking it would leave a blank cell.
@@ -6807,7 +6814,8 @@ fn layout_paragraph(
             && line_index + 1 < line_count
             && !slice.last().is_some_and(|cluster| cluster.mandatory);
         let padding = if stretchable {
-            justification_padding(&justify_clusters(slice), line_room)
+            let room = if paragraph.rtl { width } else { line_room };
+            justification_padding(&justify_clusters(slice), room)
         } else {
             vec![0.0; slice.len()]
         };
@@ -6886,11 +6894,8 @@ fn layout_paragraph(
         && !first.runs.is_empty()
     {
         let bullet_x = if paragraph.rtl {
-            let mut right = first.x + first.width;
-            if matches!(paragraph.align, TextAlign::Left | TextAlign::Justify) {
-                right = right.max(x + width - first_indent);
-            }
-            right + marker_slot - bullet_width
+            // It hangs off the right edge, wherever the line starts.
+            x + width - offset - bullet.iter().map(|cluster| cluster.width).sum::<f32>()
         } else {
             first.x - marker_slot
         };
@@ -11106,18 +11111,49 @@ mod tests {
     }
 
     #[test]
-    fn a_right_to_left_marker_reserves_room_at_the_leading_edge() {
+    fn a_leading_break_leaves_no_room_for_the_marker_it_hides() {
         let renderer = renderer();
-        let mut item = paragraph(&renderer, "r", "text");
-        item.rtl = true;
-        item.marker = Some("•".to_owned());
-        item.bullet_style = Some(item.runs[0].style.clone());
-        let lines =
-            layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 120.0, 1.0, false, true).unwrap();
-        let first = &lines[0];
-        let marker = &first.runs[0];
-        assert!((marker.x + marker.width - 120.0).abs() < 0.01);
-        assert!((first.x + first.width - marker.x).abs() < 0.01);
+        for (margin, indent) in [(0.0, 0.0), (20.0, -20.0)] {
+            let mut item = paragraph(&renderer, "l", "\none two");
+            item.margin_left_px = margin;
+            let layout = |item: &ResolvedParagraph| {
+                layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true).unwrap()
+            };
+            let plain = layout(&item);
+            item.indent_px = indent;
+            item.marker = Some("•".to_owned());
+            item.bullet_style = Some(item.runs[0].style.clone());
+            assert_eq!(layout(&item), plain);
+            let stacked =
+                layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 60.0, 1.0, true, true).unwrap();
+            let (marker, letter) = (&stacked[0].runs[0], &stacked[0].runs[1]);
+            assert!(marker.x + marker.width <= letter.x + 0.01, "stacked");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_marker_hangs_off_the_edge_and_leaves_the_text_alone() {
+        let renderer = renderer();
+        for alignment in ["r", "l", "ctr", "just"] {
+            for indent in [0.0, -20.0, 20.0] {
+                let mut item = paragraph(&renderer, alignment, "one two three four");
+                item.rtl = true;
+                item.margin_left_px = 20.0;
+                let layout = |item: &ResolvedParagraph| {
+                    layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true)
+                        .unwrap()
+                };
+                let plain = layout(&item);
+                assert!(plain.len() > 1);
+                item.indent_px = indent;
+                item.marker = Some("•".to_owned());
+                item.bullet_style = Some(item.runs[0].style.clone());
+                let mut marked = layout(&item);
+                let marker = marked[0].runs.remove(0);
+                assert!((marker.x + marker.width - (60.0 - indent)).abs() < 0.01);
+                assert_eq!(marked, plain);
+            }
+        }
     }
 
     #[test]
