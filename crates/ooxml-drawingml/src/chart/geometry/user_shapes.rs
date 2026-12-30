@@ -322,7 +322,9 @@ fn emit_outline<S: PlotSink + ?Sized>(
     fill: Option<&String>,
     stroke: Option<&PlotStroke>,
 ) {
-    let fill = fill.filter(|_| outline.fill != PresetPathFill::None).cloned();
+    let fill = fill
+        .filter(|_| outline.fill != PresetPathFill::None)
+        .cloned();
     let stroke = stroke.filter(|_| outline.stroke).cloned();
     if fill.is_none() && stroke.is_none() {
         return;
