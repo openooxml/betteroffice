@@ -99,7 +99,8 @@ fn ensure_validations_allow(wb: &Workbook, edit: Edit) -> Result<(), OpError> {
         .ok_or(OpError::SheetNotFound(edit.sheet()))?;
     for (index, sheet) in wb.sheets.iter().enumerate() {
         let owner = SheetId(index as u32);
-        for held in &sheet.data_validation_edits {
+        let edits = sheet.data_validation_edits.iter();
+        for held in edits.filter(|held| !held.only_holds()) {
             let affected = (owner == edit.sheet() && edit.affects(held.range, true))
                 || held
                     .rule

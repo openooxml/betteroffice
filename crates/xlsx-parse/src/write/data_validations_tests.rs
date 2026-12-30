@@ -7,6 +7,7 @@ fn edit(at: &str, rule: Option<DataValidationRule>) -> DataValidationEdit {
     DataValidationEdit {
         range: CellRange::parse_a1(at).unwrap(),
         rule,
+        source: None,
     }
 }
 
@@ -27,7 +28,7 @@ fn custom(formula: &str) -> DataValidationRule {
 /// The worksheet `source` becomes under `edits`.
 fn edited(source: &str, edits: &[DataValidationEdit]) -> String {
     let template = XmlTemplate::capture(source.as_bytes()).unwrap();
-    let edited = edited_template(&template, edits, FormulaNames::default())
+    let edited = edited_template(&template, &template, edits, FormulaNames::default())
         .unwrap()
         .unwrap();
     String::from_utf8(edited.render(Vec::new(), worksheet_child_rank).unwrap()).unwrap()

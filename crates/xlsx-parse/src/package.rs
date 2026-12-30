@@ -402,6 +402,19 @@ impl PreservedPackage {
         crate::write::sheet_data_validations(wb, index, Some(self), origins, axes)
     }
 
+    /// Those of [`Self::data_validations`] that no edit of the session has touched, each with its
+    /// number in the sheet's part.
+    #[doc(hidden)]
+    pub fn file_data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<(u32, crate::SheetDataValidation)>, ParseError> {
+        crate::write::file_data_validations(wb, index, self, origins, axes)
+    }
+
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
     /// would strand.
     #[doc(hidden)]

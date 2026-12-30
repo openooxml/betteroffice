@@ -28,7 +28,8 @@ pub use conditional_formats::{
 pub use data_validations::MAX_DATA_VALIDATION_EDITS;
 #[doc(hidden)]
 pub use data_validations::{
-    authored_data_validation, check_data_validation, data_validation_range,
+    authored_data_validation, check_data_validation, data_validation_op, data_validation_range,
+    taken_over,
 };
 pub use formatting::{
     BorderLineStyle, BorderPatch, BorderPreset, CapturedFormat, HorizontalAlignment, KeptFacets,

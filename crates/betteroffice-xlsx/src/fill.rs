@@ -189,7 +189,7 @@ pub(crate) fn fill_range_ops(
     if target
         .data_validation_edits
         .iter()
-        .any(|edit| covers_partially(&[edit.range], destination))
+        .any(|edit| !edit.only_holds() && covers_partially(&[edit.range], destination))
     {
         return Err(FillError::Preserve("data validations"));
     }

@@ -420,8 +420,13 @@ fn data_validation_ops_have_fixed_tags_and_round_trip() {
         xlsx_model::DataValidationEdit {
             range,
             rule: Some(rule.clone()),
+            source: None,
         },
-        xlsx_model::DataValidationEdit { range, rule: None },
+        xlsx_model::DataValidationEdit {
+            range,
+            rule: None,
+            source: Some(2),
+        },
     ];
     for (tag, op) in [
         (48, Op::AddDataValidation { sheet, range, rule }),

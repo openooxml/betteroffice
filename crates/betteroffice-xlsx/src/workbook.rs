@@ -93,6 +93,7 @@ use crate::authority::{
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
+use crate::data_validation::FileRules;
 use crate::move_range::{
     MoveBudget, MoveError, MovedAnswer, move_range_ops, preserved_move_unsupported_part,
 };
@@ -1392,6 +1393,22 @@ impl Workbook {
     pub fn try_encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
         self.ensure_can_be_shared()?;
         Ok(self.authority()?.encode_state_as_update_v1())
+    }
+
+    /// The data validations of `sheet` in `model` that no edit has touched, by their number in the
+    /// file.
+    fn file_data_validations(
+        &self,
+        model: &WorkbookModel,
+        sheet: SheetId,
+        origins: &[Option<usize>],
+        axes: &[Option<xlsx_parse::SheetAxes>],
+    ) -> Result<Vec<(u32, xlsx_parse::SheetDataValidation)>> {
+        let Some(package) = &self.source_package else {
+            return Ok(Vec::new());
+        };
+        let package = package.materialize()?;
+        Ok(package.file_data_validations(model, sheet.0 as usize, origins, axes)?)
     }
 
     fn ensure_can_be_shared(&self) -> Result<()> {
@@ -3312,6 +3329,7 @@ impl Workbook {
         let mut refused_before = false;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
+        let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for op in ops.iter_mut() {
@@ -3353,6 +3371,10 @@ impl Workbook {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
             refused_before |= refused.is_some();
+            let read = |sheet| self.file_data_validations(staged, sheet, &origins, &axes);
+            if let Some(taken) = file_rules.taken_over(staged, op, read)? {
+                *op = taken;
+            }
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {

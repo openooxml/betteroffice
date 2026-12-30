@@ -809,6 +809,7 @@ fn op(tag: u8) -> S<Op> {
                         CellRange::parse_a1("B2:XFD1048576").unwrap(),
                     ]),
                     rule: opt(validation(Just("Yes".to_owned()).boxed())),
+                    source: opt(select(vec![0, 7])),
                 }),
                 0..4
             )

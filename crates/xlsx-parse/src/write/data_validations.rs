@@ -4,10 +4,11 @@
 //! reading goes through the same markup a save writes.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
-use xlsx_calc::{ColumnRange, RowRange};
+use xlsx_calc::{ColumnRange, RowRange, rebased_formula};
 use xlsx_model::{
     CellRange, CellRef, DataValidationEdit, DataValidationErrorStyle, DataValidationOperator,
     DataValidationRule, DataValidationType,
@@ -15,10 +16,9 @@ use xlsx_model::{
 
 use super::annotations::{attribute_span, splice, xml_reader};
 use super::worksheet_child_rank;
-use crate::axis::SheetAxes;
 use crate::formula::translate_formula;
 use crate::future_functions::{FormulaNames, excel_formula};
-use crate::package::XmlTemplate;
+use crate::package::{XmlChild, XmlTemplate};
 use crate::read::unescape_name;
 use crate::xml::{
     attr, formula_text, local_name, resolve_entity, xml_err, xstring_attribute_value,
@@ -42,17 +42,120 @@ fn unreadable() -> ParseError {
     ParseError::UnsupportedEdit("the sheet's data validations cannot be read".into())
 }
 
-/// `template` with `edits` laid over its data validations.
+/// The attribute that numbers a rule while the others follow rows and columns; no file gets it.
+const NUMBER: &str = "betterofficeRule";
+
+/// Whether `child` of `template` is an element that holds data validations, and the extension list
+/// among them.
+fn holds_rules(template: &XmlTemplate, child: &XmlChild) -> Option<bool> {
+    let extension = child.local_name == "extLst";
+    ((extension || child.local_name == ELEMENT)
+        && !child.bytes.is_empty()
+        && template.is_root_child_named(child, &child.local_name))
+    .then_some(extension)
+}
+
+/// `template` with an empty element in place of each rule the session took over. It keeps the
+/// rule's place and number while the others follow rows and columns; `all` numbers those as well.
+pub(super) fn numbered(
+    template: &XmlTemplate,
+    edits: &[DataValidationEdit],
+    all: bool,
+) -> Result<XmlTemplate, ParseError> {
+    let taken: BTreeSet<u32> = edits
+        .iter()
+        .filter(|edit| edit.only_holds())
+        .filter_map(|edit| edit.source)
+        .collect();
+    let mut numbered = template.clone();
+    let mut number = 0;
+    for (index, child) in template.children.iter().enumerate() {
+        let Some(extension) = holds_rules(template, child) else {
+            continue;
+        };
+        let source = std::str::from_utf8(&child.bytes).map_err(|_| unreadable())?;
+        let mut marks = Vec::new();
+        for rule in &Fragment::read(source, extension)?.rules {
+            let name = rule.span.start + 1..rule.name_end;
+            if taken.contains(&number) {
+                let empty = format!("<{} {NUMBER}=\"{number}\"/>", &source[name]);
+                marks.push((rule.span.clone(), empty));
+            } else if all {
+                marks.push((name.end..name.end, format!(" {NUMBER}=\"{number}\"")));
+            }
+            number += 1;
+        }
+        if let Some(bytes) = splice(source, marks) {
+            numbered.children[index].bytes = bytes;
+        }
+    }
+    Ok(numbered)
+}
+
+/// The rules a [`numbered`] template still has of the file, each with its number.
+pub(super) fn untaken(
+    template: &XmlTemplate,
+) -> Result<Vec<(u32, SheetDataValidation)>, ParseError> {
+    let mut found = Vec::new();
+    for child in &template.children {
+        if let Some(extension) = holds_rules(template, child) {
+            let source = std::str::from_utf8(&child.bytes).map_err(|_| unreadable())?;
+            found.extend(Fragment::read(source, extension)?.numbered_validations());
+        }
+    }
+    Ok(found)
+}
+
+/// How many elements are left of each rule of `template` the session took over, and their markup:
+/// the rule's own, on the cells and with the formulas the session gives it.
+fn left_of_taken(
+    template: &XmlTemplate,
+    edits: &[DataValidationEdit],
+    names: FormulaNames<'_>,
+) -> Result<BTreeMap<u32, (usize, String)>, ParseError> {
+    let mut blocks: BTreeMap<u32, Vec<DataValidationEdit>> = BTreeMap::new();
+    for edit in edits {
+        if let Some(number) = edit.source {
+            let blocks = blocks.entry(number).or_default();
+            blocks.extend(edit.rule.is_some().then(|| edit.clone()));
+        }
+    }
+    let mut left = BTreeMap::new();
+    let mut number = 0;
+    for child in &template.children {
+        let Some(extension) = holds_rules(template, child) else {
+            continue;
+        };
+        let source = std::str::from_utf8(&child.bytes).map_err(|_| unreadable())?;
+        for rule in &Fragment::read(source, extension)?.rules {
+            if let Some(blocks) = blocks.remove(&number) {
+                left.insert(number, rule.on_blocks(source, &settled(&blocks)?, names)?);
+            }
+            number += 1;
+        }
+    }
+    match blocks.is_empty() {
+        true => Ok(left),
+        false => Err(unreadable()),
+    }
+}
+
+/// `template` with `edits` laid over its data validations. It is `opened`, the one of the file,
+/// [`numbered`] and with rows and columns followed.
 pub(super) fn edited_template(
     template: &XmlTemplate,
+    opened: &XmlTemplate,
     edits: &[DataValidationEdit],
     names: FormulaNames<'_>,
 ) -> Result<Option<XmlTemplate>, ParseError> {
     if edits.is_empty() {
         return Ok(None);
     }
-    let cuts = edits.iter().map(|edit| edit.range).collect::<Vec<_>>();
-    let mut added = settled(edits)?;
+    let left = left_of_taken(opened, edits, names)?;
+    let own = edits.iter().filter(|edit| edit.source.is_none());
+    let own: Vec<_> = own.cloned().collect();
+    let cuts = own.iter().map(|edit| edit.range).collect::<Vec<_>>();
+    let mut added = settled(&own)?;
     let holder = template
         .children
         .iter()
@@ -76,7 +179,7 @@ pub(super) fn edited_template(
                 edited.children[index].bytes = template.qualify_fragment(&fragment)?;
             }
         } else if let Some(bytes) =
-            Fragment::read(source, extension)?.edited(&cuts, &added, false, names)?
+            Fragment::read(source, extension)?.edited(&cuts, &added, &left, names)?
         {
             edited.children[index].bytes = bytes;
         }
@@ -86,51 +189,6 @@ pub(super) fn edited_template(
         edited = XmlTemplate::capture(&bytes)?;
     }
     Ok(Some(edited))
-}
-
-/// `template` without the cells `edits` take, before its rows and columns follow `axes`. A rule is
-/// cut where the file has it, so what is left keeps its references through edits to the others, and
-/// no row put in between cleared cells brings it back.
-pub(super) fn source_template_cut(
-    template: &XmlTemplate,
-    edits: &[DataValidationEdit],
-    axes: Option<&SheetAxes>,
-) -> Result<Option<XmlTemplate>, ParseError> {
-    let Some(axes) = axes.filter(|_| !edits.is_empty()) else {
-        return Ok(None);
-    };
-    let mut cuts = Vec::new();
-    for DataValidationEdit { range, .. } in edits {
-        let cols = axes.cols.source_ranges(range.start.col..range.end.col + 1);
-        for rows in axes.rows.source_ranges(range.start.row..range.end.row + 1) {
-            cuts.extend(cols.iter().map(|cols| {
-                CellRange::new(
-                    CellRef::new(rows.start, cols.start),
-                    CellRef::new(rows.end - 1, cols.end - 1),
-                )
-            }));
-        }
-    }
-    // the element stays for the rules that go into it, with the attributes the file gave it
-    let filled = !settled(edits)?.is_empty();
-    let mut cut = template.clone();
-    for child in &mut cut.children {
-        let extension = child.local_name == "extLst";
-        if child.bytes.is_empty()
-            || !(extension || child.local_name == ELEMENT)
-            || !template.is_root_child_named(child, &child.local_name)
-        {
-            continue;
-        }
-        let source = std::str::from_utf8(&child.bytes).map_err(|_| unreadable())?;
-        let kept = filled && !extension;
-        let bytes =
-            Fragment::read(source, extension)?.edited(&cuts, &[], kept, FormulaNames::default())?;
-        if let Some(bytes) = bytes {
-            child.bytes = bytes;
-        }
-    }
-    Ok(Some(cut))
 }
 
 /// The `dataValidations` element of a sheet no file holds yet.
@@ -180,9 +238,9 @@ impl Placed {
         let (from, to) = (next.ranges[0].start, self.ranges[0].start);
         let mut rule = next.rule.clone();
         for formula in rule.formulas_mut() {
-            match translate_formula(formula, from, to) {
-                Ok(moved) => *formula = moved,
-                Err(_) => return false,
+            match rebased_formula(formula, from, to) {
+                Some((moved, true)) => *formula = moved,
+                _ => return false,
             }
         }
         rule == self.rule
@@ -286,11 +344,8 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
     if let Some(first) = rest.iter().position(|range| range.start == anchor) {
         rest[..=first].rotate_right(1);
     } else if formulas.iter().any(|formula| is_relative(formula)) {
-        let blocks = rest
-            .into_iter()
-            .flat_map(|range| on_sheet(range, anchor, formulas));
         return Some(
-            blocks
+            rest.into_iter()
                 .map(|range| Piece {
                     ranges: vec![range],
                     moved: Some((anchor, range.start)),
@@ -302,46 +357,6 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
         ranges: rest,
         moved: None,
     }])
-}
-
-/// `range` in blocks, so that the cells for which a reference of `formulas`, read from `anchor`,
-/// would lie left of or above the sheet do not cost the others theirs.
-fn on_sheet(range: CellRange, anchor: CellRef, formulas: &[&str]) -> Vec<CellRange> {
-    let lost = |formula: &str| formula.matches("#REF!").count();
-    let reads = |to: CellRef| {
-        formulas.iter().all(|formula| {
-            translate_formula(formula, anchor, to).is_ok_and(|moved| lost(&moved) == lost(formula))
-        })
-    };
-    // the farther left or up, the fewer references stay on the sheet, and all do at the anchor
-    let first = |from: u32, anchor: u32, reads: &dyn Fn(u32) -> bool| {
-        let (mut low, mut high) = (from, anchor.max(from));
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if reads(middle) {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        low
-    };
-    let row = first(range.start.row, anchor.row, &|row| {
-        reads(CellRef::new(row, anchor.col))
-    });
-    let col = first(range.start.col, anchor.col, &|col| {
-        reads(CellRef::new(anchor.row, col))
-    });
-    if (row, col) == (range.start.row, range.start.col)
-        || row > range.end.row
-        || col > range.end.col
-    {
-        return vec![range];
-    }
-    let whole = CellRange::new(CellRef::new(row, col), range.end);
-    let mut blocks = vec![whole];
-    blocks.extend(range.without(whole));
-    blocks
 }
 
 fn is_relative(formula: &str) -> bool {
@@ -463,9 +478,15 @@ struct Group {
     ext: Option<Range<usize>>,
 }
 
+/// Cells of a rule and, where they differ, the formulas it has there.
+type Part<'a> = (&'a [CellRange], Vec<Option<Cow<'a, str>>>);
+
 struct Rule {
     group: usize,
     span: Range<usize>,
+    /// Where the element's name ends, and the number [`numbered`] gave it.
+    name_end: usize,
+    number: Option<u32>,
     uid: Option<Range<usize>>,
     sqref: Option<(Range<usize>, String)>,
     formulas: Vec<Text>,
@@ -630,37 +651,50 @@ impl<'s> Fragment<'s> {
     fn validations(&self) -> Vec<SheetDataValidation> {
         self.rules
             .iter()
-            .filter_map(|rule| {
-                let ranges = rule
-                    .sqref
-                    .iter()
-                    .flat_map(|(_, text)| text.split_whitespace())
-                    .filter_map(cells)
-                    .collect::<Vec<_>>();
-                (!ranges.is_empty()).then(|| SheetDataValidation {
-                    ranges,
-                    rule: rule.read(),
-                    extension: self.extension,
-                })
-            })
+            .filter_map(|rule| self.validation(rule))
             .collect()
     }
 
-    /// The element without the cells of `cuts` in its rules and with `added`
-    /// after them; empty when nothing is left and it is not to be `kept`,
-    /// `None` when it stays as it is.
+    fn numbered_validations(&self) -> Vec<(u32, SheetDataValidation)> {
+        self.rules
+            .iter()
+            .filter_map(|rule| Some((rule.number?, self.validation(rule)?)))
+            .collect()
+    }
+
+    fn validation(&self, rule: &Rule) -> Option<SheetDataValidation> {
+        let ranges = rule
+            .sqref
+            .iter()
+            .flat_map(|(_, text)| text.split_whitespace())
+            .filter_map(cells)
+            .collect::<Vec<_>>();
+        (!ranges.is_empty()).then(|| SheetDataValidation {
+            ranges,
+            rule: rule.read(),
+            extension: self.extension,
+        })
+    }
+
+    /// The element without the cells of `cuts` in its rules, with what is `left`
+    /// of a numbered one in its place and with `added` after them; empty when
+    /// nothing is left, `None` when it stays as it is.
     fn edited(
         &self,
         cuts: &[CellRange],
         added: &[Placed],
-        kept: bool,
+        taken: &BTreeMap<u32, (usize, String)>,
         names: FormulaNames<'_>,
     ) -> Result<Option<Vec<u8>>, ParseError> {
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         let mut left = vec![0_usize; self.groups.len()];
         let mut changed = vec![false; self.groups.len()];
         for rule in &self.rules {
-            match rule.carved(self.source, cuts)? {
+            let edited = match rule.number {
+                Some(number) => Some(taken.get(&number).cloned().ok_or_else(unreadable)?),
+                None => rule.carved(self.source, cuts)?,
+            };
+            match edited {
                 None => left[rule.group] += 1,
                 Some((pieces, text)) => {
                     left[rule.group] += pieces;
@@ -681,7 +715,7 @@ impl<'s> Fragment<'s> {
             if !changed[index] {
                 continue;
             }
-            if left[index] == 0 && !(kept && Some(index) == last) {
+            if left[index] == 0 {
                 let span = group.ext.as_ref().unwrap_or(&group.span);
                 edits.retain(|(edit, _)| edit.start < span.start || edit.end > span.end);
                 dropped += usize::from(!self.extension || group.ext.is_some());
@@ -744,8 +778,11 @@ impl Rule {
         let kind = attr(element, b"type")?
             .and_then(|kind| DataValidationType::parse(&kind))
             .unwrap_or(DataValidationType::Any);
+        let number = attr(element, NUMBER.as_bytes())?.and_then(|number| number.parse().ok());
         Ok(Self {
             group,
+            name_end: span.start + 1 + element.name().as_ref().len(),
+            number,
             span,
             uid,
             sqref,
@@ -811,7 +848,7 @@ impl Rule {
         source: &str,
         cuts: &[CellRange],
     ) -> Result<Option<(usize, String)>, ParseError> {
-        let Some((sqref_span, text)) = &self.sqref else {
+        let Some((_, text)) = &self.sqref else {
             return Ok(None);
         };
         let ranges = text
@@ -827,14 +864,51 @@ impl Rule {
         let Some(pieces) = carve(&ranges, cuts, &formulas) else {
             return Ok(None);
         };
+        let mut parts = Vec::with_capacity(pieces.len());
+        for piece in &pieces {
+            let mut formulas = Vec::with_capacity(self.formulas.len());
+            for text in &self.formulas {
+                formulas.push(piece.formula(&text.value)?.map(Cow::Owned));
+            }
+            parts.push((piece.ranges.as_slice(), formulas));
+        }
+        self.repeated(source, &parts).map(Some)
+    }
+
+    /// The rule's element once for each of `blocks`, of this rule as the session has it now.
+    fn on_blocks(
+        &self,
+        source: &str,
+        blocks: &[Placed],
+        names: FormulaNames<'_>,
+    ) -> Result<(usize, String), ParseError> {
+        let blocks = blocks.iter().map(|block| {
+            let texts = self.formulas.iter();
+            let moved = texts.map(|text| {
+                let now = match text.content {
+                    Content::First => block.rule.formula1.as_deref(),
+                    _ => block.rule.formula2.as_deref(),
+                };
+                now.filter(|now| *now != text.value.trim())
+                    .map(|now| excel_formula(now, names))
+            });
+            (block.ranges.as_slice(), moved.collect::<Vec<_>>())
+        });
+        self.repeated(source, &blocks.collect::<Vec<_>>())
+    }
+
+    /// The rule's element once for each of `pieces`: the ranges it has there, and in place of its
+    /// formulas those that are given.
+    fn repeated(&self, source: &str, pieces: &[Part<'_>]) -> Result<(usize, String), ParseError> {
+        let (sqref_span, _) = self.sqref.as_ref().ok_or_else(unreadable)?;
         let element = &source[self.span.clone()];
         let within = |span: &Range<usize>| span.start - self.span.start..span.end - self.span.start;
         let mut out = String::new();
-        for (index, piece) in pieces.iter().enumerate() {
-            let mut edits = vec![(within(sqref_span), sqref(&piece.ranges))];
-            for text in &self.formulas {
-                if let Some(moved) = piece.formula(&text.value)? {
-                    edits.push((within(&text.span), formula_text(&moved)));
+        for (index, (ranges, formulas)) in pieces.iter().enumerate() {
+            let mut edits = vec![(within(sqref_span), sqref(ranges))];
+            for (text, moved) in self.formulas.iter().zip(formulas) {
+                if let Some(moved) = moved {
+                    edits.push((within(&text.span), formula_text(moved)));
                 }
             }
             if index > 0
@@ -845,7 +919,7 @@ impl Rule {
             let bytes = splice(element, edits).unwrap_or_default();
             out.push_str(std::str::from_utf8(&bytes).map_err(|_| unreadable())?);
         }
-        Ok(Some((pieces.len(), out)))
+        Ok((pieces.len(), out))
     }
 }
 

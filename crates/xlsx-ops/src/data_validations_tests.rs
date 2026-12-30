@@ -337,38 +337,49 @@ fn edits_follow_rows_and_columns() {
 }
 
 /// A rule reads its references from a cell it still has, so a row only the others named may go.
-/// Rows put in at the edge of cleared cells are cleared too.
 #[test]
-fn cells_taken_from_a_rule_stay_out_of_later_row_edits() {
+fn cells_taken_from_a_rule_do_not_cost_the_others_a_reference() {
     let sheet = SheetId(0);
-    let clear = |at: &str| Op::RemoveDataValidation {
-        sheet,
-        range: range(at),
-    };
     let mut wb = book();
     apply(&mut wb, &add("B1:B2", custom("A3>0"))).unwrap();
+    let clear = Op::RemoveDataValidation {
+        sheet,
+        range: range("B1"),
+    };
     assert_eq!(
-        round_trip(&mut wb, &clear("B1")),
-        [
-            ("B2".into(), Some("A4>0".into())),
-            ("B1".into(), None::<String>)
-        ]
+        round_trip(&mut wb, &clear),
+        [("B2".into(), Some("A4>0".into())), ("B1".into(), None)]
     );
     let (at, count) = (2, 1);
     assert_eq!(
         round_trip(&mut wb, &Op::DeleteRows { sheet, at, count }),
         [("B2".into(), Some("A3>0".into())), ("B1".into(), None)]
     );
+}
 
+/// What is held of the file's rules says nothing of its own cell and goes with no row.
+#[test]
+fn a_rule_of_the_file_is_taken_over_as_its_first_cells_read_it() {
+    let sheet = SheetId(0);
     let mut wb = book();
-    for cell in ["A1", "A2"] {
-        apply(&mut wb, &clear(cell)).unwrap();
-    }
-    let (at, count) = (1, 2);
-    assert_eq!(
-        round_trip(&mut wb, &Op::InsertRows { sheet, at, count }),
-        [("A1:A3".into(), None), ("A2:A4".into(), None)]
+    let ranges = [range("C1"), range("A2:C2")];
+    let taken = taken_over("Form", 4, &ranges, &custom("B1>0")).unwrap();
+    let op = data_validation_op(&wb, sheet, range("A1:C1"), None, taken).unwrap();
+    let held = [("A1".into(), None), ("A2:C2".into(), Some("XFD2>0".into()))];
+    assert_eq!(round_trip(&mut wb, &op), held);
+    assert!(
+        wb.sheets[0]
+            .data_validation_edits
+            .iter()
+            .all(|edit| edit.source == Some(4))
     );
+    let (at, count) = (0, 2);
+    assert_eq!(
+        round_trip(&mut wb, &Op::DeleteRows { sheet, at, count }),
+        [("A1".into(), None)]
+    );
+    let straddles = taken_over("Form", 0, &ranges, &custom("SUM(A1:B1)>0"));
+    assert!(straddles.unwrap_err().to_string().contains("'Form'"));
 }
 
 #[test]

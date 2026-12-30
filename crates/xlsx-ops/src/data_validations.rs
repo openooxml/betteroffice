@@ -1,11 +1,11 @@
 use xlsx_calc::lexer::MAX_FORMULA_BYTES;
 use xlsx_calc::parser::{Expr, parse_formula_for_rewrite};
-use xlsx_calc::{ColumnRange, RowRange};
+use xlsx_calc::rebased_formula;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::sheet_qualifier::sheet_names_equal;
 use xlsx_model::{
     CellRange, CellRef, DataValidationEdit, DataValidationOperator, DataValidationRule,
-    DataValidationType, Sheet, SheetId, Workbook,
+    DataValidationType, SheetId, Workbook,
 };
 
 use crate::apply::move_axis;
@@ -380,58 +380,128 @@ pub fn data_validation_range(range: CellRange) -> Result<CellRange, OpError> {
     Ok(range)
 }
 
-/// `edit` on the cells outside `cut`. Each block they form reads its rule from its own first cell,
-/// so no later edit meets a reference that only the cells taken away had.
-fn without(edit: &DataValidationEdit, cut: CellRange) -> Option<Vec<DataValidationEdit>> {
-    if !edit.range.overlaps(&cut) {
-        return Some(vec![edit.clone()]);
-    }
-    let from = edit.range.start;
-    let blocks = edit.range.without(cut).into_iter().map(|range| {
-        let mut rule = edit.rule.clone();
-        for formula in rule.iter_mut().flat_map(DataValidationRule::formulas_mut) {
-            *formula = rebased(formula, from, range.start)?;
-        }
-        Some(DataValidationEdit { range, rule })
-    });
-    blocks.collect()
-}
-
 pub(crate) fn edit_data_validations(
     wb: &mut Workbook,
     sheet: SheetId,
     range: CellRange,
     rule: Option<&DataValidationRule>,
 ) -> Result<Vec<Op>, OpError> {
-    wb.sheet(sheet).ok_or(OpError::SheetNotFound(sheet))?;
+    let Op::SetDataValidations {
+        from, mut edits, ..
+    } = data_validation_op(wb, sheet, range, rule, Vec::new())?
+    else {
+        unreachable!("an edit sets data validations");
+    };
+    if rule.is_none() {
+        edits.push(DataValidationEdit {
+            range: data_validation_range(range)?,
+            rule: None,
+            source: None,
+        });
+    }
+    replace_data_validations(wb, sheet, from as usize, edits).map(|undo| vec![undo])
+}
+
+/// Puts `rule` on `range`, or leaves it without one. `taken` are the rules of the file on some of
+/// its cells, as [`taken_over`] gives them: from here on they are the session's.
+#[doc(hidden)]
+pub fn data_validation_op(
+    wb: &Workbook,
+    sheet: SheetId,
+    range: CellRange,
+    rule: Option<&DataValidationRule>,
+    taken: Vec<DataValidationEdit>,
+) -> Result<Op, OpError> {
+    let held = wb.sheet(sheet).ok_or(OpError::SheetNotFound(sheet))?;
     let range = data_validation_range(range)?;
     let rule = rule
         .map(|rule| authored_data_validation(wb, sheet, rule))
         .transpose()?;
-    let Sheet {
-        name,
-        data_validation_edits: edits,
-        ..
-    } = &mut wb.sheets[sheet.0 as usize];
+    let edits = &held.data_validation_edits;
     let from = edits
         .iter()
-        .position(|edit| edit.range.overlaps(&range))
+        .position(|edit| covers_some(edit, range))
         .unwrap_or(edits.len());
-    let mut kept = Vec::with_capacity(edits.len() - from);
-    for edit in &edits[from..] {
-        kept.extend(without(edit, range).ok_or_else(|| unrewritable(name))?);
+    let mut kept = Vec::with_capacity(edits.len() - from + taken.len() + 1);
+    for edit in edits[from..].iter().chain(&taken) {
+        kept.extend(without(edit, range).ok_or_else(|| unrewritable(&held.name))?);
     }
-    if from + kept.len() >= MAX_DATA_VALIDATION_EDITS {
+    if rule.is_some() {
+        kept.push(DataValidationEdit {
+            range,
+            rule,
+            source: None,
+        });
+    }
+    if from + kept.len() > MAX_DATA_VALIDATION_EDITS {
         return Err(invalid("the sheet has too many data validation edits"));
     }
-    let previous = edits.split_off(from);
-    edits.extend(kept);
-    edits.push(DataValidationEdit { range, rule });
-    Ok(vec![Op::SetDataValidations {
+    Ok(Op::SetDataValidations {
         sheet,
         from: from as u32,
-        edits: previous,
-    }])
+        edits: kept,
+    })
+}
+
+/// The file's rule `number` of the sheet `name` as edits of the session, one for each range, read
+/// from its own first cell, after one that says the session holds it.
+#[doc(hidden)]
+pub fn taken_over(
+    name: &str,
+    number: u32,
+    ranges: &[CellRange],
+    rule: &DataValidationRule,
+) -> Result<Vec<DataValidationEdit>, OpError> {
+    let first = ranges.first().ok_or_else(|| unrewritable(name))?.start;
+    let holds = DataValidationEdit {
+        range: CellRange::new(CellRef::new(0, 0), CellRef::new(0, 0)),
+        rule: None,
+        source: Some(number),
+    };
+    let mut edits = vec![holds];
+    for &range in ranges {
+        let rule = read_from(rule, first, range.start).ok_or_else(|| unrewritable(name))?;
+        edits.push(DataValidationEdit {
+            range,
+            rule: Some(rule),
+            source: Some(number),
+        });
+    }
+    Ok(edits)
+}
+
+/// `rule` as `to` reads it where `from` did; `None` where it would lose a reference.
+fn read_from(rule: &DataValidationRule, from: CellRef, to: CellRef) -> Option<DataValidationRule> {
+    let mut rule = rule.clone();
+    for formula in rule.formulas_mut() {
+        let (moved, whole) = rebased_formula(formula, from, to)?;
+        *formula = whole.then_some(moved)?;
+    }
+    Some(rule)
+}
+
+fn covers_some(edit: &DataValidationEdit, range: CellRange) -> bool {
+    !edit.only_holds() && edit.range.overlaps(&range)
+}
+
+/// `edit` on the cells outside `cut`. Each block they form reads its rule from its own first cell,
+/// so no later edit meets a reference that only the cells taken away had.
+fn without(edit: &DataValidationEdit, cut: CellRange) -> Option<Vec<DataValidationEdit>> {
+    if !covers_some(edit, cut) {
+        return Some(vec![edit.clone()]);
+    }
+    let blocks = edit.range.without(cut).into_iter().map(|range| {
+        let rule = match &edit.rule {
+            Some(rule) => Some(read_from(rule, edit.range.start, range.start)?),
+            None => None,
+        };
+        Some(DataValidationEdit {
+            range,
+            rule,
+            source: edit.source,
+        })
+    });
+    blocks.collect()
 }
 
 /// Replaces the edits of `sheet` from the first one that differs, returning
@@ -487,15 +557,11 @@ pub(crate) fn remap_data_validations(wb: &mut Workbook, op: &Op) -> Result<Vec<O
     let sheets = ProposalSheets::new(&names);
     let planned = plan(wb, None, |owner, edit| {
         let mut edit = edit.clone();
-        if owner == target {
+        if owner == target && !edit.only_holds() {
             let Some((range, anchor)) =
                 moved_range(edit.range, op).map_err(|()| unrewritable(&names[owner.0 as usize]))?
             else {
                 return Ok(None);
-            };
-            let range = match &edit.rule {
-                Some(_) => range,
-                None => with_inserted(edit.range, range, op),
             };
             if anchor != edit.range.start {
                 for formula in edit
@@ -503,7 +569,7 @@ pub(crate) fn remap_data_validations(wb: &mut Workbook, op: &Op) -> Result<Vec<O
                     .iter_mut()
                     .flat_map(DataValidationRule::formulas_mut)
                 {
-                    *formula = rebased(formula, edit.range.start, anchor)
+                    (*formula, _) = rebased_formula(formula, edit.range.start, anchor)
                         .ok_or_else(|| unrewritable(&names[owner.0 as usize]))?;
                 }
             }
@@ -641,39 +707,6 @@ fn moved_range(range: CellRange, op: &Op) -> Result<Option<(CellRange, CellRef)>
     )))
 }
 
-/// `now`, where the cleared cells `range` are after `op`, with the rows or columns `op` puts in at
-/// their edge: a rule taken from the cells beside them does not reach the new ones.
-fn with_inserted(range: CellRange, mut now: CellRange, op: &Op) -> CellRange {
-    type Ends = (u32, u32);
-    let grown = |(first, last): Ends, (start, end): Ends, at: u32, count: u32, limit: u32| {
-        if first == at {
-            (at, end)
-        } else if last + 1 == at {
-            (start, end.saturating_add(count).min(limit - 1))
-        } else {
-            (start, end)
-        }
-    };
-    match *op {
-        Op::InsertRows { at, count, .. } => {
-            let (rows, moved) = (
-                (range.start.row, range.end.row),
-                (now.start.row, now.end.row),
-            );
-            (now.start.row, now.end.row) = grown(rows, moved, at, count, MAX_ROWS);
-        }
-        Op::InsertCols { at, count, .. } => {
-            let (cols, moved) = (
-                (range.start.col, range.end.col),
-                (now.start.col, now.end.col),
-            );
-            (now.start.col, now.end.col) = grown(cols, moved, at, count, MAX_COLS);
-        }
-        _ => {}
-    }
-    now
-}
-
 /// A span of rows or columns after an edit, and where its first one was.
 struct Span {
     first: u32,
@@ -752,111 +785,6 @@ fn moved((first, last): (u32, u32), at: u32, count: u32, before: u32) -> Result<
         last: first_now + (last - first),
         anchor,
     }))
-}
-
-/// `formula` as read from `to` instead of `from`, naming the cells it named
-/// for `to`.
-fn rebased(formula: &str, from: CellRef, to: CellRef) -> Option<String> {
-    let expr = parse_formula_for_rewrite(formula).ok()?;
-    let shift = Shift {
-        rows: i64::from(to.row) - i64::from(from.row),
-        cols: i64::from(to.col) - i64::from(from.col),
-    };
-    let mut changed = false;
-    let rebased = shift.expr(&expr, &mut changed);
-    Some(if changed {
-        rebased.to_formula()
-    } else {
-        formula.to_owned()
-    })
-}
-
-struct Shift {
-    rows: i64,
-    cols: i64,
-}
-
-impl Shift {
-    fn axis(index: u32, by: i64, absolute: bool, limit: u32) -> Option<u32> {
-        if absolute {
-            return Some(index);
-        }
-        u32::try_from(i64::from(index) + by)
-            .ok()
-            .filter(|index| *index < limit)
-    }
-
-    fn cell(&self, cell: CellRef) -> Option<CellRef> {
-        Some(CellRef {
-            row: Self::axis(cell.row, self.rows, cell.abs_row, MAX_ROWS)?,
-            col: Self::axis(cell.col, self.cols, cell.abs_col, MAX_COLS)?,
-            ..cell
-        })
-    }
-
-    fn reference(&self, expr: &Expr) -> Option<Expr> {
-        Some(match expr {
-            Expr::Ref { sheet, cell } => Expr::Ref {
-                sheet: sheet.clone(),
-                cell: self.cell(*cell)?,
-            },
-            Expr::Range { sheet, range } => Expr::Range {
-                sheet: sheet.clone(),
-                range: CellRange {
-                    start: self.cell(range.start)?,
-                    end: self.cell(range.end)?,
-                },
-            },
-            Expr::ColumnRange { sheet, range } => Expr::ColumnRange {
-                sheet: sheet.clone(),
-                range: ColumnRange {
-                    start: Self::axis(range.start, self.cols, range.abs_start, MAX_COLS)?,
-                    end: Self::axis(range.end, self.cols, range.abs_end, MAX_COLS)?,
-                    ..*range
-                },
-            },
-            Expr::RowRange { sheet, range } => Expr::RowRange {
-                sheet: sheet.clone(),
-                range: RowRange {
-                    start: Self::axis(range.start, self.rows, range.abs_start, MAX_ROWS)?,
-                    end: Self::axis(range.end, self.rows, range.abs_end, MAX_ROWS)?,
-                    ..*range
-                },
-            },
-            _ => expr.clone(),
-        })
-    }
-
-    fn expr(&self, expr: &Expr, changed: &mut bool) -> Expr {
-        match expr {
-            Expr::Unary { op, expr } => Expr::Unary {
-                op: *op,
-                expr: Box::new(self.expr(expr, changed)),
-            },
-            Expr::Percent(expr) => Expr::Percent(Box::new(self.expr(expr, changed))),
-            Expr::Binary { op, lhs, rhs } => Expr::Binary {
-                op: *op,
-                lhs: Box::new(self.expr(lhs, changed)),
-                rhs: Box::new(self.expr(rhs, changed)),
-            },
-            Expr::RangeJoin { start, end } => Expr::RangeJoin {
-                start: Box::new(self.expr(start, changed)),
-                end: Box::new(self.expr(end, changed)),
-            },
-            Expr::FuncCall { name, func, args } => Expr::FuncCall {
-                name: name.clone(),
-                func: *func,
-                args: args.iter().map(|arg| self.expr(arg, changed)).collect(),
-            },
-            _ => {
-                let shifted = self
-                    .reference(expr)
-                    .unwrap_or(Expr::Error(xlsx_model::ErrorValue::Ref));
-                *changed |= shifted != *expr;
-                shifted
-            }
-        }
-    }
 }
 
 #[cfg(test)]

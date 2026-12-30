@@ -45,6 +45,7 @@ use super::{
     written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
+use crate::data_validation::FileRules;
 use crate::fill::{FillError, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
 use crate::{
@@ -3207,7 +3208,8 @@ impl Workbook {
         let mut preview = self.model.clone();
         let mut changed = vec![StepChanges::default(); steps.len()];
         let mut pending = Vec::with_capacity(ops.len());
-        for (step, op) in ops {
+        let mut file_rules = FileRules::default();
+        for (step, mut op) in ops {
             let planned = &steps[step as usize];
             let change = &mut changed[step as usize];
             let layout = planned.claims.layout.is_some() || name_table_operation(&op);
@@ -3222,6 +3224,11 @@ impl Workbook {
                 }
                 if !layout {
                     validate_op(&preview, &op)?;
+                }
+                let (origins, axes) = (&self.preserved.origins, &self.preserved.axes);
+                let read = |sheet| self.file_data_validations(&preview, sheet, origins, axes);
+                if let Some(taken) = file_rules.taken_over(&preview, &op, read)? {
+                    op = taken;
                 }
                 if let Op::SetCell { sheet, at, cell } = &op
                     && table_header_at(&preview.tables, *sheet, *at).is_some()
@@ -3421,8 +3428,7 @@ impl Workbook {
                 op,
                 Op::AddConditionalFormat { .. }
                     | Op::RemoveConditionalFormat { .. }
-                    | Op::AddDataValidation { .. }
-                    | Op::RemoveDataValidation { .. }
+                    | Op::SetDataValidations { .. }
             )
         }) && let Some(package) = &self.source_package
             && let Err(error) = xlsx_parse::serialize_workbook_with_package_and_axes(

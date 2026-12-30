@@ -1642,8 +1642,11 @@ pub(crate) fn annotations_follow(
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
         let own = &wb.sheets[index].data_validation_edits;
-        let cut = data_validations::source_template_cut(&source.template, own, axes)?;
-        let template = cut.as_ref().unwrap_or(&source.template);
+        let numbered = match own.is_empty() {
+            true => None,
+            false => Some(data_validations::numbered(&source.template, own, false)?),
+        };
+        let template = numbered.as_ref().unwrap_or(&source.template);
         let renamed = renamed_template(template, &edits);
         moves |= annotations::followed_validations(
             renamed.as_ref().unwrap_or(template),
@@ -1692,6 +1695,15 @@ pub(crate) fn sheet_data_validations(
     data_validations::validations(followed.as_ref().unwrap_or(&source.template))
 }
 
+/// The data validations of a workbook no file holds yet.
+#[doc(hidden)]
+pub fn new_workbook_data_validations(
+    wb: &Workbook,
+    index: usize,
+) -> Result<Vec<SheetDataValidation>, ParseError> {
+    sheet_data_validations(wb, index, None, &[], &[])
+}
+
 /// [`followed_template`] with the data validation `edits` of the sheet in it.
 fn followed_with_validations(
     source: &PreservedSheet,
@@ -1701,21 +1713,41 @@ fn followed_with_validations(
     axes: Option<&SheetAxes>,
     axes_by_name: &annotations::SheetAxesByName<'_>,
 ) -> Result<Option<XmlTemplate>, ParseError> {
-    let cut = data_validations::source_template_cut(&source.template, edits, axes)?;
-    let template = cut.as_ref().unwrap_or(&source.template);
-    let followed = followed(template, &source.path, renames, axes, axes_by_name)?;
-    let followed = followed.or(cut);
-    let template = followed.as_ref().unwrap_or(&source.template);
-    Ok(data_validations::edited_template(template, edits, names)?.or(followed))
+    let opened = &source.template;
+    let numbered = data_validations::numbered(opened, edits, false)?;
+    let moved = followed(&numbered, &source.path, renames, axes, axes_by_name)?;
+    let template = moved.as_ref().unwrap_or(&numbered);
+    Ok(data_validations::edited_template(template, opened, edits, names)?.or(moved))
 }
 
-/// The data validations of a workbook no file holds yet.
-#[doc(hidden)]
-pub fn new_workbook_data_validations(
+/// The data validations the file still holds on the sheet at `index`, each with its number there:
+/// those no edit of the session has touched, where its rows and columns are now.
+pub(crate) fn file_data_validations(
     wb: &Workbook,
     index: usize,
-) -> Result<Vec<SheetDataValidation>, ParseError> {
-    sheet_data_validations(wb, index, None, &[], &[])
+    package: &PreservedPackage,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<Vec<(u32, SheetDataValidation)>, ParseError> {
+    let claimed = claimed_origins(package, origins);
+    let source = claimed.get(index).copied().flatten();
+    let source = source.map(|origin| &package.sheets[origin]);
+    let (Some(sheet), Some(source)) = (
+        wb.sheets.get(index),
+        source.filter(|source| source.is_worksheet()),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let edits = &sheet.data_validation_edits;
+    let numbered = data_validations::numbered(&source.template, edits, true)?;
+    let moved = followed(
+        &numbered,
+        &source.path,
+        &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
+        sheet_axes.get(index).and_then(Option::as_ref),
+        &annotations::sheet_axes_by_name(wb, sheet_axes),
+    )?;
+    data_validations::untaken(moved.as_ref().unwrap_or(&numbered))
 }
 
 fn renamed_template(

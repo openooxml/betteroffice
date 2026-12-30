@@ -151,11 +151,23 @@ impl DataValidationRule {
     }
 }
 
-/// One validation edit of a session: `rule` over `range`, or none left there.
-/// A later edit wins over an earlier one and over the rules the file holds.
+/// One validation edit of a session: `rule` over `range`, or none left there. No two of a sheet
+/// share a cell, and none shares one with a rule the file still holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataValidationEdit {
     pub range: CellRange,
     pub rule: Option<DataValidationRule>,
+    /// The rule of the file this is a block of, by its number in the sheet's part. Such an edit
+    /// without a rule only says that the session holds what is left of it; its range says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u32>,
+}
+
+impl DataValidationEdit {
+    /// Whether this is no rule and clears no cell, but says that the session holds one of the file.
+    #[doc(hidden)]
+    pub fn only_holds(&self) -> bool {
+        self.rule.is_none() && self.source.is_some()
+    }
 }

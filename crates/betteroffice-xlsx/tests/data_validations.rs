@@ -430,68 +430,113 @@ fn listed_and_saved(workbook: &Workbook) -> Vec<(String, String)> {
     rules
 }
 
-/// Cells taken from a rule, of the file or of this session, are out of it for good: a row that only
-/// they named may go, on any sheet, and one put in beside them gets no rule.
+fn rows(sheet: u32, at: u32, count: u32, insert: bool) -> Op {
+    let sheet = SheetId(sheet);
+    match insert {
+        true => Op::InsertRows { sheet, at, count },
+        false => Op::DeleteRows { sheet, at, count },
+    }
+}
+
+/// Cells taken from a rule, of the file or of this session, are out of it for good, and the others
+/// read what they read when it happened, whatever rows went or came before and after.
 #[test]
-fn cells_taken_from_a_rule_stay_out_when_rows_go_and_come() {
-    let rows = |sheet: u32, at: u32, insert: bool| {
-        let (sheet, count) = (SheetId(sheet), 1);
-        match insert {
-            true => Op::InsertRows { sheet, at, count },
-            false => Op::DeleteRows { sheet, at, count },
-        }
-    };
-    for (formula, cleared, op, left) in [
-        (
-            "A3>0",
-            &["B1"][..],
-            rows(0, 2, false),
-            &[("B2", "A3>0")][..],
-        ),
+fn cells_taken_from_a_rule_leave_the_others_as_they_read_then() {
+    let (first, second) = (clear("B1"), clear("B2"));
+    let gone = |at| rows(0, at, 1, false);
+    let new = rows(0, 1, 1, true);
+    let lists = rows(1, 2, 1, false);
+    for (formula, steps, left) in [
+        ("A3>0", vec![first.clone(), gone(2)], &[("B2", "A3>0")][..]),
+        ("A3>0", vec![gone(2), first.clone()], &[("B2", "#REF!>0")]),
+        ("A3>0", vec![gone(3), first.clone()], &[("B2", "A4>0")]),
+        ("A3>0", vec![first.clone(), gone(3)], &[("B2", "#REF!>0")]),
         (
             "Lists!A3>0",
-            &["B1"],
-            rows(1, 2, false),
+            vec![first.clone(), lists],
             &[("B2", "Lists!A3>0")],
         ),
-        ("A3>0", &["B1", "B2"], rows(0, 1, true), &[]),
+        (
+            "$D$1>0",
+            vec![new.clone(), first.clone()],
+            &[("B2:B3", "$D$1>0")],
+        ),
+        (
+            "$D$1>0",
+            vec![first.clone(), new.clone()],
+            &[("B3", "$D$1>0")],
+        ),
+        ("A3>0", vec![first, second, new], &[]),
     ] {
         let (element, add) = custom("B1:B2", formula);
         let mut added = Workbook::open(&package("", "")).unwrap();
         added.apply_ops(vec![add], OPTIONS).unwrap();
         for mut workbook in [Workbook::open(&package(&element, "")).unwrap(), added] {
-            for cell in cleared {
-                workbook.apply_ops(vec![clear(cell)], OPTIONS).unwrap();
+            let mut seen = vec![listed_and_saved(&workbook)];
+            for step in &steps {
+                workbook.apply_ops(vec![step.clone()], OPTIONS).unwrap();
+                seen.push(listed_and_saved(&workbook));
             }
-            let before = listed(&workbook);
-            workbook.apply_ops(vec![op.clone()], OPTIONS).unwrap();
-            let left = left
-                .iter()
-                .map(|(at, rule)| (*at, format!("custom {rule}")));
-            let left: Vec<_> = left.map(|(at, rule)| (at.to_owned(), rule)).collect();
-            assert_eq!(listed_and_saved(&workbook), left, "{formula} {op:?}");
-            workbook.undo(OPTIONS).unwrap();
-            assert_eq!(listed(&workbook), before);
+            let left = left.iter();
+            let left: Vec<_> = left
+                .map(|(at, rule)| ((*at).to_owned(), format!("custom {rule}")))
+                .collect();
+            assert_eq!(seen.last(), Some(&left), "{formula} {steps:?}");
+            // rows that hold nothing and move no rule leave no step to undo
+            while workbook.undo(OPTIONS).unwrap().applied {}
+            assert_eq!(listed_and_saved(&workbook), seen[0], "{formula} {steps:?}");
+            while workbook.redo(OPTIONS).unwrap().applied {}
+            assert_eq!(listed_and_saved(&workbook), left, "{formula} {steps:?}");
         }
     }
 
     let mut workbook = Workbook::open(&source()).unwrap();
-    for cell in ["A3", "A4"] {
-        workbook.apply_ops(vec![clear(cell)], OPTIONS).unwrap();
+    for op in [clear("A3"), clear("A4"), rows(0, 3, 1, true)] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
     }
-    workbook.apply_ops(vec![rows(0, 3, true)], OPTIONS).unwrap();
     assert_eq!(listed_and_saved(&workbook)[0].0, "A1:A2 A6:A11");
 }
 
-/// A reference that leaves the sheet for one cell of a rule stays whole for the others.
+/// The last rule of the extension list goes with its list, whichever of its cells went first.
 #[test]
-fn a_rule_without_its_first_cell_keeps_what_the_others_can_read() {
+fn an_extension_rule_goes_with_its_last_cell() {
+    let (gone, cleared) = (rows(0, 1, 4, false), clear("D1"));
+    for steps in [[gone.clone(), cleared.clone()], [cleared, gone]] {
+        let mut workbook = Workbook::open(&package("", TAIL)).unwrap();
+        for step in steps {
+            workbook.apply_ops(vec![step], OPTIONS).unwrap();
+        }
+        assert!(listed_and_saved(&workbook).is_empty());
+        let xml = part(&workbook.save().unwrap(), SHEET);
+        assert!(!xml.contains("extLst"), "{xml}");
+    }
+}
+
+/// Two rules are one only while both say the same.
+#[test]
+fn rules_that_lost_a_reference_do_not_join() {
+    let mut workbook = new_workbook();
+    let (sheet, at, count) = (SheetId(0), 2, 1);
+    for op in [
+        custom("A1", "C1>0").1,
+        custom("A2", "B1>0").1,
+        Op::DeleteCols { sheet, at, count },
+    ] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+    }
+    let apart = pairs(&[("A1", "custom #REF!>0"), ("A2", "custom B1>0")]);
+    assert_eq!(listed_and_saved(&workbook), apart);
+}
+
+/// A reference left of the first column reads the last one, as Excel does.
+#[test]
+fn a_rule_without_its_first_cell_keeps_what_the_others_read() {
     let (rules, _) = custom("C1 A2:C2", "B1>0");
     let mut workbook = Workbook::open(&package(&rules, "")).unwrap();
     workbook.apply_ops(vec![clear("C1")], OPTIONS).unwrap();
     assert_eq!(
         listed_and_saved(&workbook),
-        pairs(&[("B2:C2", "custom A2>0"), ("A2", "custom #REF!>0")])
+        pairs(&[("A2:C2", "custom XFD2>0")])
     );
 }
 

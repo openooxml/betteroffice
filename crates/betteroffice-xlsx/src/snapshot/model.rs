@@ -2755,6 +2755,7 @@ mod tests {
         let edit = |rule: Option<xlsx_model::DataValidationRule>| xlsx_model::DataValidationEdit {
             range: xlsx_model::CellRange::parse_a1("B2:C5").unwrap(),
             rule,
+            source: Some(1),
         };
         let list = xlsx_model::DataValidationRule {
             values: vec!["Yes".into(), "No".into()],

@@ -804,7 +804,11 @@ fn goldens() -> Vec<Golden> {
             op: Op::SetDataValidations {
                 sheet,
                 from: 1,
-                edits: vec![xlsx_model::DataValidationEdit { range, rule: None }],
+                edits: vec![xlsx_model::DataValidationEdit {
+                    range,
+                    rule: None,
+                    source: None,
+                }],
             },
             json: concat!(
                 r##"{"type":"setDataValidations","sheet":2,"from":1,"edits":[{"##,
