@@ -36,20 +36,25 @@ pub(crate) struct PatchContext<'a> {
     pub loose_marks: Option<&'a dyn Fn() -> bool>,
     /// Whether the save may also write the story's next paragraph, or adds or removes one.
     pub next_changes: Option<&'a dyn Fn() -> bool>,
+    /// Whether the save changes a table of the part.
+    pub tables_change: bool,
 }
 
 impl PatchContext<'_> {
-    /// Whether a mark of the paragraph may stand in the file twice or nowhere when only this line
-    /// is saved on its own. The model keeps a page or column break with the next paragraph, and a
-    /// comment's reference with the end of its range.
-    pub(crate) fn may_misplace_mark(&self) -> bool {
-        self.source_paragraph
-            .and_then(|source| source())
-            .is_some_and(|xml| {
-                (crate::identity::holds_break(xml)
-                    && self.next_changes.is_some_and(|changes| changes()))
-                    || crate::identity::splits_comment(xml)
-            })
+    /// Whether the paragraph is not to be saved on its own. A mark of it may stand in the file
+    /// twice or nowhere then: the model keeps a page or column break with the next paragraph, and a
+    /// comment's reference with the end of its range. Beside a changed table, a line with a field
+    /// saved so writes the whole part from the model.
+    pub(crate) fn stays_with_the_part(&self) -> bool {
+        self.tables_change
+            || self
+                .source_paragraph
+                .and_then(|source| source())
+                .is_some_and(|xml| {
+                    (crate::identity::holds_break(xml)
+                        && self.next_changes.is_some_and(|changes| changes()))
+                        || crate::identity::splits_comment(xml)
+                })
     }
 
     fn legacy(&self, code: PatchErrorCode, detail: impl Into<String>) -> LegacyParagraphV1 {
@@ -668,7 +673,7 @@ fn alignment(
             if !homogeneous_replacement(
                 &before[shared_prefix..old_end],
                 &after[shared_prefix..new_end],
-            ) || (before[..old_end].iter().any(field_atom) && context.may_misplace_mark())
+            ) || (before[..old_end].iter().any(field_atom) && context.stays_with_the_part())
                 || !context
                     .source_paragraph
                     .and_then(|load| load())
@@ -2178,7 +2183,7 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
-                if *misplaces.get_or_init(|| context.may_misplace_mark()) {
+                if *misplaces.get_or_init(|| context.stays_with_the_part()) {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedStructure,
                         "field: insertion at field edge",
@@ -2612,6 +2617,7 @@ mod tests {
             checkboxes: false,
             loose_marks: None,
             next_changes: None,
+            tables_change: false,
         }
     }
 

@@ -5300,6 +5300,7 @@ impl EditingDoc {
                             checkboxes,
                             loose_marks: Some(&loose_marks),
                             next_changes: Some(&next_changes),
+                            tables_change: !spliced.table_patches.is_empty(),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5344,7 +5345,7 @@ impl EditingDoc {
                             .or_else(|legacy| {
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
-                                    || context.may_misplace_mark()
+                                    || context.stays_with_the_part()
                                 {
                                     return Err(legacy);
                                 }
