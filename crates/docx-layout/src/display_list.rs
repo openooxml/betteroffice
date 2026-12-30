@@ -93,6 +93,7 @@ use ooxml_drawingml::chart::{
     chart_aria_label, chart_data, chart_plots_no_points, fallback_label_width, label_number_format,
     plot_chart_into,
 };
+#[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -21092,7 +21093,14 @@ mod tests {
             serde_json::to_value(prims).unwrap()
         };
         let mut read = 0;
-        for number in [json!(5), json!(5.0), json!(5.5), json!(-0.0), json!(null), json!("5")] {
+        for number in [
+            json!(5),
+            json!(5.0),
+            json!(5.5),
+            json!(-0.0),
+            json!(null),
+            json!("5"),
+        ] {
             for key in ["id", "width", "pmStart", "wrapType", "unknown"] {
                 for values in [json!([2.0, 1.25]), json!([null, 3]), json!([])] {
                     let mut value = json!({

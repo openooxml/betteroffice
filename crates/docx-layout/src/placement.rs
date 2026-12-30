@@ -736,10 +736,9 @@ fn place_table_fragment<'a>(
         repeated_header: false,
         frame: Some([fragment.x, fragment.y, fragment.width, fragment.height]),
     }));
-    let (Some((block, measure)), Some(fragment)) = (
-        geometry.mirror.as_ref(),
-        table_fragment_mirror(fragment),
-    ) else {
+    let (Some((block, measure)), Some(fragment)) =
+        (geometry.mirror.as_ref(), table_fragment_mirror(fragment))
+    else {
         return false;
     };
     for visible in visible_table_content(&fragment, block, measure) {
