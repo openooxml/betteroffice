@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 
@@ -270,6 +271,28 @@ describe('a page break inside a tracked change', () => {
     expect(lines[2]).toBe('#');
     type(session, FIRST, 'x');
     expect((await saved(session)).join('|').split('#')).toHaveLength(3);
+  });
+});
+
+(readFieldsInChanges ? describe : describe.skip)('a page break inside a tracked change that holds a field', () => {
+  beforeEach(() => readFieldsInChanges!(true));
+  afterEach(() => readFieldsInChanges!(false));
+  const field = `<w:fldSimple w:instr=" PAGE ">${t('7')}</w:fldSimple>`;
+
+  for (const [own, expected] of [
+    [ins(t('Own') + field + PAGE), 'i(Own7#)'], [ins(field + PAGE + t('Own')), 'i(7#Own)'], [ins(t('Own') + PAGE + field), 'i(Own#7)'],
+  ] as const) {
+    it(`stays in ${expected} when another line is edited`, async () => {
+      const session = openedAsSet(await opened(docx(own)));
+      type(session, FIRST, 'x');
+      expect((await saved(session)).slice(1)).toEqual([expected, 'Next']);
+    });
+  }
+
+  it('does not take a break of the line in front', async () => {
+    const session = openedAsSet(await opened(docx(ins(t('Own') + field + PAGE), undefined, line(NEXT, ins(t('Next') + PAGE)) + line('1A2B3C04', t('Last')))));
+    type(session, '1A2B3C04', 'x', 4);
+    expect((await saved(session)).slice(1)).toEqual(['i(Own7#)', 'i(Next#)', 'Lastx']);
   });
 });
 

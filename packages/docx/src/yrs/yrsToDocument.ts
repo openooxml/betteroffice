@@ -2140,7 +2140,7 @@ function openedBreaks(paragraph: Paragraph | undefined): OpenedBreaks | undefine
       text += units ?? '';
     }
     if (child.type === 'run') return;
-    const units = storyText(child);
+    const units = change && isField(child) ? (fieldsInChanges ? '\uFFFC' : '') : storyText(child);
     known &&= units !== null;
     text += units ?? '';
   };
@@ -5066,7 +5066,8 @@ class SaveContext {
     mark: YrsLoc,
     behind: string | undefined,
     items: readonly InlineItem[],
-    live: LiveParagraphBreaks
+    live: LiveParagraphBreaks,
+    lengths: ReadonlyMap<string, number>
   ): LiveParagraphBreaks['places'] {
     const { story, paraId } = mark;
     const now = items.map((item) => item.kind === 'text' ? item.text : isBlockBreak(item) ? '' : '\uFFFC').join('');
@@ -5082,13 +5083,12 @@ class SaveContext {
       const at = this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
       return at && same(item(at), end.client, clock) ? at : undefined;
     };
-    // In front of the row and of its hoisted breaks stands the mark of the paragraph before. Without it,
-    // the mark at `mark` can be that of a paragraph this one was joined to.
+    // In front of the row and of its hoisted breaks stands the mark of the paragraph before. Otherwise the
+    // row is not as long as `text`, or `mark` is that of a paragraph this one was joined to.
     for (let before = 1; ; before += 1) {
       const front = placed(end.clock - text.length - before);
-      if (!front) return undefined;
+      if (!front || front.offset !== (front.paraId === paraId ? hoisted - before : lengths.get(front.paraId))) return undefined;
       if (front.paraId !== paraId) break;
-      if (front.offset !== hoisted - before) return undefined;
     }
     if (leading === 1 && (breaks[0]!.type !== 'page' || breaks[0]!.offset > 0)) return undefined;
     for (const [offset, kind] of live.trailing.entries()) {
@@ -5659,6 +5659,8 @@ class SaveContext {
     const segments = this.session.storySegments(storyId);
     const trailingByParagraph = new Map<string, BlockBreakKind[]>();
     const behindBreaks = new Map<string, string>();
+    const lengths = new Map<string, number>();
+    let length = 0;
     let broken: string | undefined;
     const spanningEmbeds = new Map<string, Attrs[]>();
     let hasSpanningFieldProjection = false;
@@ -5668,11 +5670,14 @@ class SaveContext {
       if (segment.kind === 'pilcrow') {
         if (broken !== undefined) behindBreaks.set(broken, segment.paraId);
         broken = undefined;
+        lengths.set(segment.paraId, length);
+        length = 0;
         closing = segment.paraId;
         trailingByParagraph.set(closing, []);
         if (paragraphSpanning.length > 0) spanningEmbeds.set(segment.paraId, paragraphSpanning);
         paragraphSpanning = [];
       } else {
+        length += segment.kind === 'text' ? segment.text.length : 1;
         if (segment.kind === 'embed' && segment.embedKind === 'field' && payloadSpansParagraphs(segment.payload)) {
           paragraphSpanning.push(segment.payload);
           if (segment.payload.spanningFieldProjection !== undefined) hasSpanningFieldProjection = true;
@@ -5806,7 +5811,7 @@ class SaveContext {
         if (opened) {
           liveBreaks.places = this.breakPlaces(
             opened, { story: storyId, paraId: segment.paraId, offset: storyOffset - paragraphStart },
-            behindBreaks.get(segment.paraId), items, liveBreaks
+            behindBreaks.get(segment.paraId), items, liveBreaks, lengths
           );
         }
         const inputs = [
