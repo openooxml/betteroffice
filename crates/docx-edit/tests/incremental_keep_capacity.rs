@@ -4,7 +4,11 @@ use serde_json::{Value, json};
 
 fn paragraph(id: u32, lines: usize, attrs: Value) -> Value {
     let justified = attrs["alignment"] == "justify";
-    let text = if justified { "中文文文文文文文" } else { "x" };
+    let text = if justified {
+        "中文文文文文文文"
+    } else {
+        "x"
+    };
     let chars = text.encode_utf16().count();
     let rows: Vec<_> = (0..lines)
         .map(|line| {
