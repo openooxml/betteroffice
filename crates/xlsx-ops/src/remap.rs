@@ -70,16 +70,29 @@ pub fn refused_row_edits(wb: &Workbook) -> Option<(SheetId, CellRef)> {
     })
 }
 
-/// Parses only a formula in which the lexer finds a table, not every one with a bracket in a text
-/// or a number format.
+/// Reads only a formula with a bracket outside its texts and quoted names, and parses only one in
+/// which the lexer finds a table.
 fn names_a_table(formula: &str) -> bool {
     let table = |tokens: Vec<Token>| {
         let mut tokens = tokens.iter();
         tokens.any(|token| matches!(token.kind, TokKind::TableRef { .. }))
     };
-    formula.contains('[')
+    opens_a_bracket(formula)
         && lex_for_rewrite(formula).is_ok_and(table)
         && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
+}
+
+fn opens_a_bracket(formula: &str) -> bool {
+    let mut quote = None;
+    formula.contains('[')
+        && formula.bytes().any(|byte| {
+            match quote {
+                Some(open) if byte == open => quote = None,
+                None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+                _ => {}
+            }
+            quote.is_none() && byte == b'['
+        })
 }
 
 /// rewrite every workbook formula affected by `op`, in place, returning the
@@ -4395,6 +4408,25 @@ mod tests {
         let inv = remap_formulas(&mut w, &op).unwrap();
         assert_eq!(formula(&w, SheetId(1), "A1").as_deref(), Some("A5+1"));
         assert!(inv.is_empty(), "no formula changed, no inverse");
+    }
+
+    #[test]
+    fn a_bracket_in_a_text_or_a_quoted_name_is_no_table() {
+        for (source, refused) in [
+            (r#"TEXT(A1,"[h]:mm")"#, false),
+            ("'[1]Data'!B1", false),
+            (r#""a ""[b]"" c"&'It''s [1]'!A1"#, false),
+            ("[1]Data!B1", false),
+            ("SUM(Sales[Amt])", true),
+            (r#""it's"&Sales[Amt]"#, true),
+            (r#"TEXT(A1,"[h]")&'It''s'!A1&Sales[Col'#]"#, true),
+            (" ", true),
+        ] {
+            let mut w = wb(&["Sheet1"]);
+            set_formula(&mut w, SheetId(0), "B1", source);
+            let found = refused_row_edits(&w).map(|(_, cell)| cell);
+            assert_eq!(found, refused.then(|| r("B1")), "{source}");
+        }
     }
 
     #[test]

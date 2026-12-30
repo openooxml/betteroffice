@@ -3283,6 +3283,7 @@ impl Workbook {
         let mut axes = self.preserved.axes.clone();
         let mut drawings_move = false;
         let alone = ops.len() == 1;
+        let mut taken = false;
         let mut refused_before = false;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
@@ -3313,7 +3314,10 @@ impl Workbook {
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            let refused = edited_tracks_sheet(op).and_then(|_| refused_row_edits(staged));
+            // a row or column edit writes no formula, so the answer to the one before it still holds
+            let tracks = edited_tracks_sheet(op).filter(|_| !taken);
+            let refused = tracks.and_then(|_| refused_row_edits(staged));
+            taken = edited_tracks_sheet(op).is_some() && refused.is_none();
             if refused.is_some() && !alone {
                 return Err(Error::InvalidOperation(STEP_OF_ITS_OWN.to_owned()));
             }
