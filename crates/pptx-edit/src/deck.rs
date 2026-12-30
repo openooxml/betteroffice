@@ -2041,6 +2041,7 @@ pub(crate) struct SourceImport<'a> {
     /// The doc's package, mutated by each pass and synced back once.
     pub(crate) package: PptxPackage,
     source_snapshot: Option<DeckSnapshot>,
+    source_json: Option<Arc<serde_json::Value>>,
     pub(crate) recovery: crate::source_run_properties::RecoveryCache,
 }
 
@@ -2050,6 +2051,7 @@ impl<'a> SourceImport<'a> {
             source,
             package,
             source_snapshot: None,
+            source_json: None,
             recovery: Default::default(),
         }
     }
@@ -2060,6 +2062,16 @@ impl<'a> SourceImport<'a> {
             self.source_snapshot = Some(baseline_snapshot(self.source)?);
         }
         Ok(self.source_snapshot.as_ref().unwrap())
+    }
+
+    /// `source` as JSON, built once and reused across passes.
+    pub(crate) fn source_json(&mut self) -> EditResult<Arc<serde_json::Value>> {
+        if self.source_json.is_none() {
+            let json = serde_json::to_value(self.source)
+                .map_err(|error| EditError::Json(error.to_string()))?;
+            self.source_json = Some(Arc::new(json));
+        }
+        Ok(self.source_json.clone().unwrap())
     }
 
     /// Writes the accumulated package back iff an import changed it.
@@ -2958,6 +2970,16 @@ fn schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<f64> {
 
 fn validate_schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<()> {
     schema_version(meta, txn).map(|_| ())
+}
+
+/// Reads a package that was changed as JSON. It takes the reader that opens stored packages: one
+/// for `Value` would be a second copy of everything a package holds.
+pub(crate) fn reread_package(package: serde_json::Value) -> EditResult<PptxPackage> {
+    let bytes = serde_json::to_vec(&package);
+    drop(package);
+    bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| EditError::Json(crate::model::message_without_place(&error)))
 }
 
 fn package_from_meta<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<PptxPackage> {

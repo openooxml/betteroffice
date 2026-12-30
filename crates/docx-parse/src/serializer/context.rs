@@ -379,6 +379,35 @@ impl SerializerContext {
         self.structure_dropped.push(dropped);
     }
 
+    /// Adds a paragraph that lost elements to what the save reports of `part`.
+    pub(crate) fn add_dropped_paragraph(&mut self, part: &str, paragraph: DroppedParagraph) {
+        let known = |entry: &DroppedStructure| entry.part == part;
+        let at = self.structure_dropped.iter().position(known);
+        let at = at.unwrap_or_else(|| {
+            self.structure_dropped.push(DroppedStructure {
+                part: part.to_owned(),
+                dropped: Vec::new(),
+                paragraphs: Vec::new(),
+            });
+            self.structure_dropped.len() - 1
+        });
+        let entry = &mut self.structure_dropped[at];
+        let add = |names: &mut Vec<String>| {
+            for name in &paragraph.dropped {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        };
+        add(&mut entry.dropped);
+        let mut paragraphs = entry.paragraphs.iter_mut();
+        if let Some(same) = paragraphs.find(|other| other.ordinal == paragraph.ordinal) {
+            add(&mut same.dropped);
+        } else if entry.paragraphs.len() < 200 {
+            entry.paragraphs.push(paragraph);
+        }
+    }
+
     /// Adds a kept paragraph's details to the save's report.
     pub(crate) fn add_kept_paragraph(&mut self, paragraph: KeptParagraph) {
         self.kept_paragraphs.push(paragraph);
