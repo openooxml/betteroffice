@@ -8135,8 +8135,7 @@ fn blocked_array(model: &WorkbookModel, op: &Op) -> Option<(SheetId, CellRef)> {
     Some((sheet, at))
 }
 
-/// Whether the way back holds a result of an array formula in `filled` as a plain value, and does not
-/// bring the array back with it.
+/// Whether the way back holds a result of an array formula in `filled` as a plain value.
 fn keeps_a_result(filled: &[(SheetId, CellRef, CellRange)], back: &[Op]) -> bool {
     let blank = |formula: &String| formula.trim().is_empty();
     let plain = |op: &Op| match op {
@@ -8148,11 +8147,8 @@ fn keeps_a_result(filled: &[(SheetId, CellRef, CellRange)], back: &[Op]) -> bool
     let plain: Vec<_> = back.iter().filter_map(plain).collect();
     let mut arrays = filled.iter();
     arrays.any(|&(sheet, anchor, range)| {
-        let result = |&(on, at): &(SheetId, CellRef)| on == sheet && at != anchor && range.contains(at);
-        let whole = |op: &Op| {
-            matches!(op, Op::RestoreArrayFormula { sheet: on, anchor: at, .. } if (*on, *at) == (sheet, anchor))
-        };
-        plain.iter().any(result) && !back.iter().any(whole)
+        let mut plain = plain.iter();
+        plain.any(|&(on, at)| on == sheet && at != anchor && range.contains(at))
     })
 }
 

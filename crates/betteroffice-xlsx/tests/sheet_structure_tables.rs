@@ -667,6 +667,11 @@ fn an_edit_through_an_array_with_empty_formulas_is_refused() {
         let edited = kept(&workbook);
         workbook.undo(options).unwrap();
         assert_eq!(workbook.model(), &opened, "{op:?}");
+        // a whole array comes back, but goes again only by hand
+        if matches!(op, Op::DeleteRows { at: 2, .. } | Op::DeleteCols { .. }) {
+            refuses(&mut workbook, true, "array formula fills");
+            continue;
+        }
         workbook.redo(options).unwrap();
         assert_eq!(kept(&workbook), edited, "{op:?}");
         workbook.undo(options).unwrap();
@@ -883,7 +888,7 @@ fn an_insertion_that_an_array_has_grown_into_is_not_undone() {
 }
 
 /// An array can also stand where a deleted row would come back, or in cells that the step wrote
-/// into, or be taken out as a whole where it no longer comes back as one.
+/// into.
 #[test]
 fn a_step_that_would_keep_a_result_as_a_value_is_refused() {
     let open = || {
@@ -915,21 +920,6 @@ fn a_step_that_would_keep_a_result_as_a_value_is_refused() {
     write(&mut workbook, at("F1"), &["3"], EditHistory::None);
     assert_eq!(value(&workbook, "A5"), number(3.0));
     refuses(&mut workbook, false, "array formula fills");
-
-    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
-    let start = workbook.model().clone();
-    let whole = Op::DeleteRows {
-        sheet: SheetId(3),
-        at: 2,
-        count: 3,
-    };
-    edit(&mut workbook, whole).unwrap();
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(workbook.model(), &start);
-    for cell in ["A1", "A2"] {
-        program(&mut workbook, cell, "");
-    }
-    refuses(&mut workbook, true, "array formula fills");
 }
 
 /// A deleted row can hold the very value that an array formula waits for, which would fill its place
@@ -974,6 +964,7 @@ fn no_row_is_deleted_beside_an_array_without_room() {
         &[""],
         EditHistory::Separate,
     );
+    workbook.recalculate_all(OPTIONS);
     assert_eq!(value(&workbook, "A5"), number(3.0));
     let filled = workbook.model().sheets.clone();
     edit(&mut workbook, Op::DeleteRows { sheet, at, count }).unwrap();
@@ -1117,6 +1108,10 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
         for _ in 0..2 {
             workbook.undo(OPTIONS).unwrap();
             assert_eq!(workbook.model(), &start, "{op:?}");
+            if matches!(op, Op::DeleteRows { .. }) {
+                refuses(&mut workbook, true, "array formula fills");
+                return;
+            }
             workbook.redo(OPTIONS).unwrap();
             assert_eq!(workbook.model(), &edited, "{op:?}");
         }
@@ -1264,11 +1259,9 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
     workbook
         .apply_ops(vec![reads(sheet, "B1"), deletion], OPTIONS)
         .unwrap();
-    for round in 0..3 {
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &start, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-    }
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
+    refuses(&mut workbook, true, "array formula fills");
 
     // the last one goes before it
     let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();

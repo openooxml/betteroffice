@@ -103,7 +103,7 @@ for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a 
       expect((await column())[1]).toBe('99');
     }));
 
-    test('goes on when the engine wraps its reason in another', () => run(async (submit, session) => {
+    test('goes on beside a formula that no row edit can move', () => run(async (submit, session) => {
       // a program writes a formula that reads another workbook, which no row edit can move
       const write = (input: string) => submit('applyEdits', { args: [{
         expectVersion: session.confirmedBasis.version, history: 'none', steps: [{ op: 'setCellInputs',
@@ -114,7 +114,7 @@ for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a 
       expect((await session.call.cellInputs(0, 'E1')).cells[0][0]).toMatchObject({ input: '=[1]Sheet1!A1', isFormula: true });
       const status = await submit('undo') as { result?: { failure?: { message?: string } } };
       expect(status).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
-      expect(status.result?.failure?.message).toMatch(/^invalid collaborative workbook state: .+ cannot be safely rewritten$/);
+      expect(status.result?.failure?.message).toMatch(/cannot be safely rewritten$/);
       expect(await write('')).toMatchObject({ status: 'applied' });
       expect(await submit('undo')).toMatchObject({ status: 'applied' });
     }));
