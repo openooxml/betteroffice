@@ -1604,8 +1604,14 @@ pub(crate) fn mod_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// INT(number): down to a whole number, at fifteen digits as excel takes it.
+/// from 10^14 on those hold no decimals, and the number is cut as it is.
 pub(crate) fn int(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    unary(args, ctx, f64::floor)
+    unary(args, ctx, |x| {
+        let whole = x.abs() >= 1e14;
+        let x = if whole { x } else { at_fifteen_digits(x) };
+        x.floor()
+    })
 }
 
 /// every cell of the arguments as a number, refusing anything that is not one.
@@ -1857,13 +1863,19 @@ pub(super) fn at_fifteen_digits(value: f64) -> f64 {
     let size = value.abs();
     let whole = size.round();
     let gap = (size - whole).abs();
-    if size >= 1e15 || gap > 1e-14 * size {
+    if !beside_a_whole_number(value) {
         value
     } else if gap <= 5e-16 * size {
         whole.copysign(value)
     } else {
         fifteen(value)
     }
+}
+
+/// whether fifteen digits can make a whole number of `value`.
+fn beside_a_whole_number(value: f64) -> bool {
+    let size = value.abs();
+    size < 1e15 && (size - size.round()).abs() <= 1e-14 * size
 }
 
 /// `value` at fifteen significant digits.
@@ -1886,9 +1898,10 @@ fn unary(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
     }
 }
 
-/// scale by 10^digits, apply a rounding rule, unscale. a number already exact
-/// at `digits` is kept, one asked for more than fifteen digits keeps fifteen,
-/// and one too small to scale still rounds up.
+/// scale by 10^digits, apply a rounding rule, unscale. excel takes the number
+/// at fifteen digits before it scales, so 8.94 - 8 is 0.94. a number already
+/// exact at `digits` is kept, one asked for more than fifteen digits keeps
+/// fifteen, and one too small to scale rounds up.
 fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> CellValue {
     if args.is_empty() || args.len() > 2 {
         return err(ErrorValue::Value);
@@ -1916,6 +1929,11 @@ fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> Ce
     if digits >= 0 && scaled.abs() >= 1e15 {
         return num(fifteen(x));
     }
+    let scaled = if beside_a_whole_number(scaled) {
+        fifteen(x) * factor
+    } else {
+        scaled
+    };
     match rule(at_fifteen_digits(scaled)) {
         0.0 => num(0.0),
         steps => finite(steps / factor),

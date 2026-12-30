@@ -53,8 +53,8 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero), at fifteen digits. |
 | `MROUND(n, m)` | Nearest multiple, half away from zero; opposite signs → `#NUM!`; `m=0` → 0. |
 | `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`, counted at fifteen digits; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
-| `INT` | Floor. |
-| `TRUNC(n, [digits])` | Toward zero. |
+| `INT` | Floor, at fifteen digits below 10^14. |
+| `TRUNC(n, [digits])` | Toward zero, at fifteen digits. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |
 | `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; `SQRT` of a negative → `#NUM!`. |
 | `LN`, `LOG10`, `LOG(n, [base])` | Non-positive input → `#NUM!`; `LN`/`LOG10` use the dedicated libm routine. |
