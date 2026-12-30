@@ -15,6 +15,7 @@ use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
 
 use crate::block::BlockContent;
+use crate::comments::Comment;
 use crate::document::DocumentBody;
 use crate::header_footer::HeaderFooter;
 use crate::image::Image;
@@ -163,6 +164,16 @@ struct BodySourceOrdinals {
     ordinals: Vec<Option<u32>>,
 }
 
+/// What a save is written from; the editor sends the parts behind the request only where it has them.
+#[derive(Deserialize)]
+struct SaveWire(
+    S13SaveRequest,
+    #[serde(default)] Option<BodySourceOrdinals>,
+    /// How the document was opened; see [`crate::xml::read_fields_in_changes`].
+    #[serde(default)]
+    bool,
+);
+
 fn default_true() -> bool {
     true
 }
@@ -271,24 +282,27 @@ pub(crate) fn write_json_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(&original_parts, true);
     crate::nesting::with_nesting_stack(depth, || {
-        let (request, body_source_ordinals) = if request_json.trim_start().starts_with('[') {
+        let SaveWire(request, ordinals, fields) = if request_json.trim_start().starts_with('[') {
             crate::json::reparse_scanned_model(request_json, depth)
         } else {
-            crate::json::reparse_scanned_model(request_json, depth).map(|request| (request, None))
+            crate::json::reparse_scanned_model(request_json, depth)
+                .map(|request| SaveWire(request, None, false))
         }
         .map_err(|error| match error {
             ParseError::Canonical(message) => message,
             error => error.to_string(),
         })?;
-        write_parts(
-            request,
-            &original_parts,
-            Some(original_docx),
-            limits,
-            depth,
-            body_source_ordinals.as_ref(),
-            WriteMode::default(),
-        )
+        crate::xml::with_fields_in_changes(fields, || {
+            write_parts(
+                request,
+                &original_parts,
+                Some(original_docx),
+                limits,
+                depth,
+                ordinals.as_ref(),
+                WriteMode::default(),
+            )
+        })
         .map_err(|error| error.to_string())
     })
 }
@@ -2803,25 +2817,28 @@ fn relate_part(
     }
 }
 
-fn serialize_comment_parts(
-    document: &DocumentBody,
-    package: &mut Package,
+struct WrittenComments {
+    xml: String,
+    infos: Vec<super::parts::CommentParaInfo>,
+    companions: Option<Vec<(String, String)>>,
+    /// Whether the comments nobody changed are the source's bytes.
+    from_source: bool,
+    nested_bookmarks: bool,
+}
+
+fn write_comments(
+    comments: &[Comment],
+    package: &Package,
     context: &mut SerializerContext,
     seed: &str,
     allow_source_splice: bool,
-) -> Result<(), ParseError> {
-    let Some(comments) = document.comments.as_ref() else {
-        return Ok(());
-    };
-    if comments.is_empty() && !package.contains(COMMENTS_PART) {
-        return Ok(());
-    }
+) -> Result<WrittenComments, ParseError> {
     let mut restored;
     let comments = if comments
         .iter()
         .any(|comment| comment.block_content.is_empty())
     {
-        restored = comments.clone();
+        restored = comments.to_vec();
         let original = super::comment_splice::source_comments(package.original, seed)?;
         for comment in &mut restored {
             if comment.block_content.is_empty()
@@ -2834,7 +2851,7 @@ fn serialize_comment_parts(
                 comment.block_content.clone_from(&source.block_content);
             }
         }
-        &restored
+        restored.as_slice()
     } else {
         comments
     };
@@ -2865,12 +2882,52 @@ fn serialize_comment_parts(
             Err(_) => infos = original_infos,
         }
     }
-    if !spliced_source && comments.iter().any(super::parts::has_nested_bookmarks) {
+    Ok(WrittenComments {
+        xml: comments_xml,
+        infos,
+        companions: spliced_companions,
+        from_source: spliced_source,
+        nested_bookmarks: comments.iter().any(super::parts::has_nested_bookmarks),
+    })
+}
+
+fn serialize_comment_parts(
+    document: &DocumentBody,
+    package: &mut Package,
+    context: &mut SerializerContext,
+    seed: &str,
+    allow_source_splice: bool,
+) -> Result<(), ParseError> {
+    let Some(comments) = document.comments.as_ref() else {
+        return Ok(());
+    };
+    if comments.is_empty() && !package.contains(COMMENTS_PART) {
+        return Ok(());
+    }
+    let before =
+        (allow_source_splice && crate::xml::reads_fields_in_changes()).then(|| context.clone());
+    let mut written = write_comments(comments, package, context, seed, allow_source_splice)?;
+    // An application can hand over comments it read itself, without the fields inside changes.
+    if !written.from_source
+        && let Some(mut other) = before
+    {
+        let earlier = crate::xml::with_fields_in_changes(false, || {
+            write_comments(comments, package, &mut other, seed, allow_source_splice)
+        });
+        if let Ok(earlier) = earlier
+            && earlier.from_source
+        {
+            written = earlier;
+            *context = other;
+        }
+    }
+    if !written.from_source && written.nested_bookmarks {
         return Err(super::parts::nested_comment_bookmarks());
     }
-    package.set_text("word/comments.xml", comments_xml);
+    package.set_text("word/comments.xml", written.xml);
 
-    let companions = spliced_companions.unwrap_or_else(|| {
+    let infos = written.infos;
+    let companions = written.companions.unwrap_or_else(|| {
         vec![
             (
                 "word/commentsExtended.xml".to_owned(),
@@ -4420,6 +4477,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
         for item in content {
             match item {
                 _ if self.in_control => self.inline(item)?,
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => self.inline(item)?,
                 InlineNode::Run(run) => self.run(run)?,
                 InlineNode::Hyperlink(link) => self.hyperlink(link)?,
                 InlineNode::InlineSdt(_) => self.inline(item)?,
