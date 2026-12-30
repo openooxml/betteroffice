@@ -111,13 +111,13 @@ function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): Do
 }
 
 /** Why `variant` of a section cannot be shown, or null. */
-export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'even-pages-off' | null {
+export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'inactive-variant' | null {
   if (target.page !== undefined || target.variant !== 'even') return null;
   const document = engine.partDocument();
   // Opening reads the settings under their usual name only, so of others nothing is known.
   if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/^(?:\/word\/|\.\/)?settings\.xml$/i.test(path))) return null;
   const own = properties(document, target.section);
-  return own && !evenPages(engine, own) ? 'even-pages-off' : null;
+  return own && !evenPages(engine, own) ? 'inactive-variant' : null;
 }
 
 export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget): ResidentPartTarget | null {

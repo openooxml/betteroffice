@@ -85,7 +85,7 @@ test('even pages are refused only where the settings are known to keep them toge
   const engineOf = (settings?: string, on = false) => ({ partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
     relationships: new Map(settings ? [['rId1', { id: 'rId1', type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings', target: settings }]] : []) } }) }) as unknown as ResidentEngineSession;
   const refusal = (engine: ResidentEngineSession) => partRefusal(engine, { kind: 'header', section: 'final', variant: 'even', expectVersion: '' });
-  expect([undefined, 'settings.xml', '/word/settings.xml', 'settings1.xml', 'config/settings.xml'].map(name => refusal(engineOf(name)))).toEqual(['even-pages-off', 'even-pages-off', 'even-pages-off', null, null]);
+  expect([undefined, 'settings.xml', '/word/settings.xml', 'settings1.xml', 'config/settings.xml'].map(name => refusal(engineOf(name)))).toEqual(['inactive-variant', 'inactive-variant', 'inactive-variant', null, null]);
   expect(refusal(engineOf('settings.xml', true))).toBeNull();
 });
 

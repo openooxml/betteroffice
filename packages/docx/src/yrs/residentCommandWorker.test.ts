@@ -2498,7 +2498,7 @@ test('an even page header is refused until the file sets even pages apart', asyn
   const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
   try {
     const refused = await client.edit(intent(1, 0, 'ensurePart', { kind: 'header', section: 'final', variant: 'even', expectVersion: engine.proposalEngine.version() }));
-    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'even-pages-off' });
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'inactive-variant' });
   } finally { client.destroy(); }
 }, TIMEOUT);
 
