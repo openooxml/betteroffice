@@ -73,6 +73,8 @@ pub struct PageFlowGeometry {
     pub section_page_float_bands: SharedPageFloatBands,
     pub footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
     pub(crate) has_note_refs: bool,
+    /// Whether placement ran column balancing for this section, even on an earlier page.
+    pub(crate) balanced_section: bool,
     /// Whether this page opened a column region that placement balances.
     pub balanced_region: bool,
     /// Whether the continuous section in force frames its text horizontally,
@@ -374,6 +376,7 @@ pub struct Paginator {
     /// The page whose column region placement balanced; on a resumed
     /// paginator, the checkpoint's page until placement balances it again.
     balanced_page: Option<usize>,
+    balanced_section: bool,
     /// A resumed checkpoint's deferred geometry, which applies from the page
     /// after the checkpoint's own.
     resumed_pending: Option<(Option<Size>, Option<PageMargins>, Option<ColumnLayout>)>,
@@ -443,6 +446,7 @@ impl Paginator {
             displayed_parity_offset: false,
             continued_parity_offset: false,
             balanced_page: None,
+            balanced_section: false,
             resumed_pending: None,
         })
     }
@@ -553,6 +557,7 @@ impl Paginator {
         paginator.displayed_parity_offset = geometry.continued_parity_offset;
         paginator.section_page_float_bands = geometry.section_page_float_bands.clone();
         paginator.balanced_page = geometry.balanced_region.then_some(0);
+        paginator.balanced_section = geometry.balanced_section;
         paginator.continuous_horizontal_frame = geometry.continuous_horizontal_frame;
         paginator.document_has_notes = geometry.document_has_notes;
         Ok(paginator)
@@ -562,6 +567,7 @@ impl Paginator {
     pub fn mark_balanced_region(&mut self) {
         let idx = self.get_current();
         self.balanced_page = Some(self.states[idx].page_index);
+        self.balanced_section = true;
     }
 
     /// Whether the current page opened a column region placement balances.
@@ -584,6 +590,9 @@ impl Paginator {
     /// then opens the section.
     pub fn set_section_index(&mut self, section_index: usize) {
         let physical_changed = section_index != self.section_index;
+        if physical_changed {
+            self.balanced_section = false;
+        }
         let previous_region = self.region_section_index();
         self.section_index = section_index;
         let entering = previous_region != self.region_section_index();
@@ -633,6 +642,7 @@ impl Paginator {
             section_page_float_bands: self.section_page_float_bands.clone(),
             footnote_reserved_heights: self.footnote_reserved_heights.clone(),
             has_note_refs: self.has_note_refs,
+            balanced_section: self.balanced_section,
             balanced_region: self
                 .states
                 .last()

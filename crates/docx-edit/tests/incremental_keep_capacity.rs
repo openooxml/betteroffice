@@ -195,6 +195,35 @@ fn changing_the_following_break_reflows_one_page_of_columns() {
 }
 
 #[test]
+fn changing_the_following_break_reflows_columns_that_spill_onto_a_second_page() {
+    for edit_text in [false, true] {
+        let mut blocks = vec![
+            paragraph(0, 1, json!({})),
+            section("intro", 1),
+            paragraph(1, 3, json!({})),
+            paragraph(2, 1, json!({})),
+            paragraph(3, 1, json!({"pageBreakBefore": true})),
+            paragraph(4, 1, json!({})),
+            section("columns", 2),
+            paragraph(5, 1, json!({})),
+            section("following", 1),
+            paragraph(6, 1, json!({})),
+        ];
+        blocks[6]["block"]["type"] = json!("continuous");
+        blocks[8]["block"]["type"] = json!("continuous");
+        let engine = EngineSession::new(72);
+        engine.layout_document_json(&request(&mut blocks)).unwrap();
+        for (start, text) in [("nextPage", "y"), ("continuous", "x")] {
+            blocks[8]["block"]["type"] = json!(start);
+            if edit_text {
+                blocks[5]["block"]["runs"][0]["text"] = json!(text);
+            }
+            check_incremental(&engine, &mut blocks);
+        }
+    }
+}
+
+#[test]
 fn editing_after_a_hundred_two_column_pages_reuses_their_checkpoints() {
     let mut blocks: Vec<_> = (0..100)
         .map(|id| paragraph(id, 1, json!({"pageBreakBefore": id > 0})))

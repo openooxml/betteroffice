@@ -869,7 +869,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
         .partition_point(|&index| index < dirty_index);
     let restart = if section_balances_columns(&plan, dirty_section, &initial_config)
         || previous_checkpoints.iter().any(|checkpoint| {
-            checkpoint.section_index == dirty_section && checkpoint.flow.balanced_region
+            checkpoint.section_index == dirty_section && checkpoint.flow.balanced_section
         }) {
         restart.min(section_start(&plan, dirty_section))
     } else {
