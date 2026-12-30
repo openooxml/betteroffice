@@ -745,6 +745,7 @@
     "cutRefused": "選取範圍包含無法剪下的物件。未做任何變更。",
     "failedToSave": "無法儲存文件。您的變更還在。",
     "documentInput": "文件輸入",
+    "leaveDocument": "若要將焦點移出文件，請按下並放開 Esc 鍵，然後按 Tab 鍵，或同時按 Shift 鍵和 Tab 鍵向後移動。",
     "documentPreview": "文件預覽",
     "closeNote": "關閉附註",
     "recoverableText": "可復原的文件文字",
