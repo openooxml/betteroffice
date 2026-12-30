@@ -5079,33 +5079,21 @@ impl EditingDoc {
                 let lasts: HashMap<_, _> = scan
                     .pilcrows
                     .iter()
-                    .map(|pilcrow| (pilcrow.story.as_str(), pilcrow))
+                    .map(|pilcrow| (pilcrow.story.as_str(), &pilcrow.map))
                     .collect();
                 opened
                     .iter()
                     .map(|(story, state)| {
                         let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let end = marks.map(|unit| unit.end).max();
-                        // An edit never removes a story's last pilcrow, but may give it another key.
-                        let last = lasts.get(story.as_str()).filter(|last| {
-                            !state
-                                .units
-                                .iter()
-                                .any(|unit| unit.key.as_deref() == Some(last.key.as_str()))
+                        let end = marks.map(|unit| unit.end).max().unwrap_or_default();
+                        let kept = state.units.iter().filter_map(|unit| {
+                            let pilcrow = by_key.get(unit.key.as_deref()?)?;
+                            Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
-                        let kept = state
-                            .units
-                            .iter()
-                            .filter_map(|unit| {
-                                let pilcrow = by_key.get(unit.key.as_deref()?)?;
-                                Some((unit.end, *pilcrow))
-                            })
-                            .chain(end.zip(last.copied()))
-                            .map(|(end, pilcrow)| (end, pilcrow.story.as_str(), &pilcrow.map));
                         let first = crate::provenance::story_fill(
                             &txn,
                             story,
-                            end.unwrap_or_default(),
+                            (end, lasts.get(story.as_str()).copied()),
                             made.at_most(story),
                             kept,
                         )?;

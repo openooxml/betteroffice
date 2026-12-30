@@ -769,51 +769,47 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 }
 
 /// The first unit of the fill that wrote a story, after which each unit stands at its place in the
-/// source. `kept` gives the place of each pilcrow the story still has from its source and of its
-/// last one, with their stories and maps in the shared document; `end` is the place of the last one.
+/// source. An edit never removes a story's last pilcrow, so `last` tells it: that pilcrow and its
+/// place in the source. `kept` gives the place of each pilcrow the story still has from its source,
+/// with its story and map in the shared document.
 ///
-/// A pilcrow added or brought back later comes after the whole fill and tells nothing; anything else
-/// that does not fit the others gives `None`. An added one has a source paragraph's key only where a
-/// paragraph was made, so with more that fit than the `made` ones the fill is known, else not.
+/// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
+/// does not fit for another reason gives `None`. The last one may itself be an added one, and an
+/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
     story_id: &str,
-    end: u32,
+    (end, last): (u32, Option<&MapRef>),
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
 ) -> Option<Option<ID>> {
-    let origin = crate::story_text(txn, story_id).map(|text| AsRef::<Branch>::as_ref(&text).id());
-    let mut marks = Vec::new();
+    let id = |branch: &Branch| match branch.id() {
+        BranchID::Nested(id) => Some(id),
+        BranchID::Root(_) => None,
+    };
+    let origin = crate::story_text(txn, story_id).and_then(|text| id(text.as_ref()));
+    let last = last.and_then(|mark| id(mark.as_ref()));
+    let fill = origin.zip(last).and_then(|(origin, last)| {
+        let first = last.clock.checked_sub(end)?;
+        (last.client == origin.client && first > origin.clock)
+            .then(|| (ID::new(last.client, first), last))
+    });
+    let mut fitting = 1;
     for (at, story, pilcrow) in kept {
-        let (Some(BranchID::Nested(origin)), BranchID::Nested(mark)) =
-            (&origin, AsRef::<Branch>::as_ref(pilcrow).id())
-        else {
-            return None;
-        };
+        let mark = id(pilcrow.as_ref())?;
         if story != story_id {
             return None;
         }
-        if mark.client == origin.client {
-            let first = mark.clock.checked_sub(at)?;
-            if first <= origin.clock {
-                return None;
-            }
-            marks.push((ID::new(mark.client, first), mark.clock));
+        let Some((first, last)) = fill.filter(|(first, _)| first.client == mark.client) else {
+            continue;
+        };
+        if first.clock.checked_add(at) == Some(mark.clock) {
+            fitting += usize::from(mark != last);
+        } else if mark.clock <= last.clock {
+            return None;
         }
     }
-    let Some(first) = marks
-        .iter()
-        .map(|(first, _)| *first)
-        .min_by_key(|id| id.clock)
-    else {
-        return Some(None);
-    };
-    let fitting = marks.iter().filter(|(at, _)| *at == first).count();
-    let later = |clock: u32| clock > first.clock.saturating_add(end);
-    marks
-        .iter()
-        .all(|(at, clock)| *at == first || later(*clock))
-        .then(|| (fitting > made).then_some(first))
+    Some(fill.map(|(first, _)| first).filter(|_| fitting > made))
 }
 
 /// The edits of a seeded paragraph, read from which of its seeded units are left and where. `mark`
@@ -1865,26 +1861,24 @@ mod tests {
         };
         let (first, last) = (line(0, "ab"), line(3, "cde"));
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
-        let fill = |marks: &[(u32, &MapRef)], made| {
-            let kept = marks.iter().map(|(end, mark)| (*end, "body", *mark));
-            story_fill(&txn, "body", 6, made, kept)
+        let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
+            let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
+            story_fill(&txn, "body", (6, Some(end)), made, kept)
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
             unreachable!()
         };
         let start = Some(ID::new(mark.client, mark.clock - 2));
-        assert_eq!(fill(&[(2, &first), (6, &last)], 1), Some(start));
-        assert_eq!(fill(&[(6, &last)], 0), Some(start));
-        assert_eq!(fill(&[(2, &later), (6, &last)], 0), Some(start));
-        // One mark may be the one that was made, and two later ones agree by chance.
-        assert_eq!(fill(&[(6, &last)], 1), Some(None));
-        assert_eq!(fill(&[(2, &later), (6, &latest)], 2), Some(None));
-        assert_eq!(
-            fill(&[(2, &later), (6, &latest), (6, &last)], 0),
-            Some(start)
-        );
-        // The source is not the one the story was filled from.
-        assert_eq!(fill(&[(1, &first), (6, &last)], 0), None);
+        assert_eq!(fill(&last, &[(2, &first), (6, &last)], 1), Some(start));
+        assert_eq!(fill(&last, &[(6, &last)], 0), Some(start));
+        assert_eq!(fill(&last, &[(2, &later), (6, &last)], 0), Some(start));
+        assert_eq!(fill(&last, &[(2, &later), (6, &latest)], 0), Some(start));
+        // The one that fits may be the one that was made, and two later ones fit by chance.
+        assert_eq!(fill(&last, &[(6, &last)], 1), Some(None));
+        assert_eq!(fill(&latest, &[(2, &later), (6, &latest)], 2), Some(None));
+        // A paragraph behind the source's last one, or another source.
+        assert_eq!(fill(&latest, &[(2, &first), (6, &last)], 1), None);
+        assert_eq!(fill(&last, &[(1, &first), (6, &last)], 0), None);
     }
 
     #[test]
