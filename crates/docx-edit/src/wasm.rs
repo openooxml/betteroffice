@@ -3188,6 +3188,14 @@ impl EditSession {
     }
 }
 
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
+}
+
 /// Structured export of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]

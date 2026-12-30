@@ -32,6 +32,7 @@ import {
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
 import { markCreatedListParagraph } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import {
   paragraphAttrsToFormatting,
   tableAttrsToFormatting,
@@ -859,7 +860,10 @@ function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleFi
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
-        if (stored.type === 'complexField' && (item.projectedFieldLengths || payload.spanningFieldProjection !== undefined)) {
+        if (stored.type === 'complexField' && (
+          item.projectedFieldLengths || payload.spanningFieldProjection !== undefined ||
+          (payload.resultProjection === undefined && paragraphContentLength(stored) > 1)
+        )) {
           projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
         }
         return stored;
@@ -1639,9 +1643,9 @@ function restoreProjectedFieldResults(
     const group = children.get(index) ?? [];
     const attributes = { ...item.attributes };
     delete attributes.fieldResult;
-    if (item.kind === 'embed' && item.embedKind === 'noteRef') {
-      delete attributes.ins;
-      delete attributes.del;
+    const noteRef = item.kind === 'embed' && item.embedKind === 'noteRef';
+    for (const mark of ['ins', 'del'] as const) {
+      if (noteRef || (attributes[mark] && sameJson(attributes[mark], owner.attributes[mark]))) delete attributes[mark];
     }
     group.push({ ...item, attributes });
     children.set(index, group);
@@ -2045,6 +2049,10 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   return boundaries;
 }
 
+function isField(content: { type: string }): content is SimpleField | ComplexField {
+  return content.type === 'simpleField' || content.type === 'complexField';
+}
+
 function inlineSpanText(child: ParagraphContent): string | null {
   switch (child.type) {
     case 'simpleField':
@@ -2064,8 +2072,10 @@ function inlineSpanText(child: ParagraphContent): string | null {
     case 'insertion':
     case 'deletion':
     case 'moveFrom':
-    case 'moveTo':
-      return plainRunsText(child.content);
+    case 'moveTo': {
+      const spans = child.content.map(nested => isField(nested) ? '￼' : plainRunsText([nested]));
+      return spans.includes(null) ? null : spans.join('');
+    }
     default:
       return null;
   }
@@ -2140,6 +2150,31 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
   return live.leadingPage && flowTokens(content)[0] !== 'page'
     ? [{ type: 'run', content: [{ type: 'break', breakType: 'page' }] }, ...content]
     : content;
+}
+
+function holdsFieldInChange(content: readonly ParagraphContent[]): boolean {
+  return content.some(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).some(isField)
+    : child.type === 'inlineSdt' && holdsFieldInChange(child.content as ParagraphContent[]));
+}
+
+/**
+ * Whether a line with a field in a change keeps the break it began with. One outside every change
+ * stays whatever becomes of them. One in a change stays in a line that lost all it showed while
+ * that change still stands or where it held nothing but breaks. Word cuts one change into several
+ * at a bookmark, so those of one author and time count as one, and without a time those of one
+ * number. One of them can stand elsewhere when the others are resolved.
+ */
+function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[], stands: (revisionId: string) => boolean): boolean {
+  const opening = source?.content.find(child => flowTokens([child]).length > 0);
+  if (!source || !opening || !holdsFieldInChange(source.content)) return false;
+  const tokens = flowTokens(content);
+  if (opening.type === 'run') return !tokens.includes('page');
+  if (tokens.length > 0) return false;
+  if (!isTrackedWrapper(opening)) return opening.type === 'hyperlink' && seededLength(opening) === 0;
+  const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
+    child.info.author === opening.info.author && child.info.date === opening.info.date &&
+    (!!opening.info.date || child.info.id === opening.info.id);
+  return content.some(ofOne) || stands(String(opening.info.id)) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
 }
 
 function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
@@ -2355,7 +2390,7 @@ function restoreOriginalRuns(
 
 /** The story units a run entry projects from: one per UTF-16 unit of text, one per inline embed. */
 function runContentLength(content: RunContent): number {
-  if (content.type === 'text' || content.type === 'instrText') return content.text.length;
+  if (content.type === 'text') return content.text.length;
   if (content.type === 'symbol') return content.char.length;
   if (
     content.type === 'tab' ||
@@ -2441,6 +2476,13 @@ function paragraphContentLength(content: ParagraphContent): number {
   }
 }
 
+/** The story units content of the source was seeded as: a field inside a change is one embed. */
+function seededLength(content: ParagraphContent): number {
+  return isTrackedWrapper(content)
+    ? content.content.reduce((sum, child) => sum + (isField(child) ? 1 : paragraphContentLength(child)), 0)
+    : paragraphContentLength(content);
+}
+
 type Split<T> = [left: T | null, right: T | null, at: number];
 
 /** Splits `items` `at` story units in and tells where it cut, or null when an item there cannot be split. */
@@ -2476,7 +2518,7 @@ function besideEmoji(text: string, at: number): number {
 }
 
 function splitRunContent(content: RunContent, at: number): Split<RunContent> | null {
-  if (content.type !== 'text' && content.type !== 'instrText') return null;
+  if (content.type !== 'text') return null;
   const place = besideEmoji(content.text, at);
   return [
     place > 0 ? { ...content, text: content.text.slice(0, place) } : null,
@@ -2681,7 +2723,7 @@ function restoreForeignInlines(content: ParagraphContent[], base: Paragraph | un
       const field = match < 0 ? undefined : fields.splice(match, 1)[0];
       offset += (field && projectedFieldLengths.get(field)?.seeded) ?? paragraphContentLength(child);
     } else if (child.type !== 'rawXml') {
-      offset += paragraphContentLength(child);
+      offset += seededLength(child);
     } else if (KEPT_WORD_INLINE.test(child.xml)) {
       offset += baseRawInlineUnits(child);
     } else {
@@ -2725,7 +2767,7 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false, li
     if (child.type === 'run') {
       return [{
         text: child.content.map((entry) => {
-          if (entry.type === 'text' || entry.type === 'instrText') return entry.text;
+          if (entry.type === 'text') return entry.text;
           if (entry.type === 'symbol') return entry.char;
           if (entry.type === 'tab') return '\t';
           if (entry.type === 'softHyphen') return '\u00ad';
@@ -2943,7 +2985,8 @@ function paragraphFromStory(
   recovery: ChartRecovery,
   format: RunFormatter,
   revisionIds?: RevisionIds,
-  inherited?: ParagraphFormatting
+  inherited?: ParagraphFormatting,
+  stands: (revisionId: string) => boolean = () => false
 ): Paragraph {
   const attrs = paragraphAttrs(properties);
   if (baseParagraph && attrs._originalFormatting) {
@@ -2979,6 +3022,7 @@ function paragraphFromStory(
     !item.attributes.hyperlink && !item.attributes.ins && !item.attributes.del && !item.attributes.rPrChange
   ) && sources.map(source => source.text).join('') !== items.map(item => item.kind === 'text' ? item.text : '').join('');
   let content = buildParagraphContent(preserveSourceRunFormatting(items, sources, coalesce), recovery, format, revisionIds);
+  markResolvedFields(content, baseParagraph);
   content = restoreOriginalRuns(
     content,
     items,
@@ -2991,7 +3035,7 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  if (holdsKeptElement) content = withLiveLeadingPage(content, liveBreaks);
+  if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
@@ -4599,6 +4643,27 @@ function blockBreakKind(embedKind: string): BlockBreakKind | null {
 
 type FlowToken = BlockBreakKind | 'visible';
 
+/** Whether the session being written holds the fields inside tracked changes. */
+let fieldsInChanges = false;
+
+/** Fields out of a resolved change, whose breaks were not laid out when the change was read. */
+const resolvedFields = new WeakSet<ParagraphContent>();
+
+function markResolvedFields(content: readonly ParagraphContent[], source: Paragraph | undefined): void {
+  const plain = (source?.content ?? []).filter(isField);
+  const held = (source?.content ?? []).flatMap(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).filter(isField) : [])
+    .concat(plain.filter(field => resolvedFields.has(field)));
+  if (held.length === 0) return;
+  const outside = plain.filter(field => !resolvedFields.has(field));
+  const shown = (field: SimpleField | ComplexField) => field.type === 'simpleField' ? field.content : field.fieldResult;
+  for (const child of content) {
+    if (!isField(child)) continue;
+    const same = (field: SimpleField | ComplexField) => field.type === child.type &&
+      field.instruction === child.instruction && sameJson(shown(field), shown(child));
+    if (held.some(same) && !outside.some(same)) resolvedFields.add(child);
+  }
+}
+
 function runFlowTokens(run: Run, tokens: FlowToken[]): void {
   for (const content of run.content) {
     if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
@@ -4610,6 +4675,7 @@ function runFlowTokens(run: Run, tokens: FlowToken[]): void {
 function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
   for (const item of content) {
     if (item.type === 'run') runFlowTokens(item, tokens);
+    else if (resolvedFields.has(item)) tokens.push('visible');
     else if (item.type === 'hyperlink') {
       for (const child of item.children) if (child.type === 'run') runFlowTokens(child, tokens);
     } else if (item.type === 'simpleField') {
@@ -4618,7 +4684,10 @@ function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = 
       for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens);
     } else if (item.type === 'inlineSdt') flowTokens(item.content as ParagraphContent[], tokens);
     else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
-      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runFlowTokens(child, tokens);
+        else if (fieldsInChanges && isField(child)) tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
   return tokens;
@@ -5497,7 +5566,8 @@ class SaveContext {
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
-            this.inheritedFormatting(storyId, segment.properties, baseParagraph)
+            this.inheritedFormatting(storyId, segment.properties, baseParagraph),
+            revisionId => this.session.listRevisions().some(revision => revision.revisionId === revisionId)
           ), segment.properties);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
@@ -5707,7 +5777,9 @@ function projectDocument(
 ): Document {
   const scanned = refuseUnavailableTables(session, base);
   const previous = projectedMedia;
+  const outer = fieldsInChanges;
   projectedMedia = (token) => session.mediaDataUrl?.(token) ?? null;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   let context: SaveContext | undefined;
   try {
     context = new SaveContext(session, base, options.commentIds, revisionIds, crossingFallback(session));
@@ -5718,6 +5790,7 @@ function projectDocument(
   } finally {
     context?.dispose();
     projectedMedia = previous;
+    fieldsInChanges = outer;
   }
 }
 
