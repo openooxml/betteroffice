@@ -437,6 +437,7 @@ fn lost(
             left.truncate(known);
         }
     }
+    left.sort_by_key(|(place, ..)| lost[*place].0);
     // They stand in the paragraphs beside it, as after Enter or in one it was joined to.
     for (place, code, count) in &mut left {
         let (at, bare) = &mut lost[*place];
@@ -904,6 +905,20 @@ mod tests {
         ]);
         let lost = vec![(1, true)];
         assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
+    }
+
+    #[test]
+    fn a_bare_citation_is_named_before_one_that_is_gone() {
+        // The second paragraph was joined to the first, and the save left two citations out.
+        let source = part(&[
+            (1, cite("[1]", "MTEx")),
+            (1, text("Two ") + &cite("[2]", "MjIy")),
+            (3, text("Three ") + &cite("[3]", "MzMz")),
+        ]);
+        let joined = cite("[1]", "") + &text("Two ");
+        let written = part(&[(1, joined), (3, text("Three "))]);
+        let (_, lost) = saved(&source, &written, None, &[0, 1]);
+        assert!(lost.iter().any(|(at, bare)| *at < 2 && *bare), "{lost:?}");
     }
 
     #[test]
