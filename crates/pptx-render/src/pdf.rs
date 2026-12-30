@@ -56,6 +56,8 @@ pub enum PdfWarningKind {
     OpUnsupported,
     /// Text of a run could not be mapped.
     TextUnmapped,
+    /// The slide's own file is unavailable, so its hidden state is unknown.
+    VisibilityUnknown,
     /// Another recoverable issue was reported.
     Other,
 }
@@ -81,6 +83,7 @@ pub fn pdf_warning_kind_name(kind: &PdfWarningKind) -> &'static str {
         PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
         PdfWarningKind::OpUnsupported => "op_unsupported",
         PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::VisibilityUnknown => "visibility_unknown",
         PdfWarningKind::Other => "other",
     }
 }
@@ -222,7 +225,7 @@ impl PdfBuilder {
                 });
             }
             for primitive in &list.primitives {
-                paint.primitive(primitive)?;
+                paint.primitive(primitive, None)?;
             }
             paint.ops
         };
@@ -286,6 +289,15 @@ impl SlidePaint<'_> {
             return entry;
         }
         let entry = self.fonts.font_bytes(id).ok().map(|bytes| {
+            if let Some(index) = self
+                .builder
+                .document
+                .fonts
+                .iter()
+                .position(|font| font.data.len() == bytes.len() && font.data.as_ref() == bytes)
+            {
+                return PdfFontId(index as u32);
+            }
             let index = self.builder.document.fonts.len() as u32;
             self.builder.document.fonts.push(PdfFont {
                 data: Arc::from(bytes),
@@ -350,7 +362,11 @@ impl SlidePaint<'_> {
             .iter()
             .filter_map(|stop| Some((stop.position.clamp(0.0, 1.0), parse_color(&stop.color)?)))
             .collect();
-        parsed.sort_by(|left, right| left.0.total_cmp(&right.0));
+        parsed.sort_by(|left, right| {
+            left.0
+                .partial_cmp(&right.0)
+                .unwrap_or_else(|| left.0.total_cmp(&right.0))
+        });
         let first = parsed.first().copied()?;
         if parsed.len() == 1 {
             return Some(PdfPaint::Solid(first.1));
@@ -436,11 +452,16 @@ impl SlidePaint<'_> {
         ))
     }
 
-    fn primitive(&mut self, primitive: &Primitive) -> Result<(), RenderError> {
+    fn primitive(
+        &mut self,
+        primitive: &Primitive,
+        mut clip: Option<LinkBounds>,
+    ) -> Result<(), RenderError> {
         let affine = local_affine(primitive);
         self.ops.push(Op::PushState);
         if let Some(affine) = affine {
             self.ops.push(Op::Transform(affine));
+            clip = clip.map(|bounds| bounds.local(affine));
         }
         match primitive {
             Primitive::Shape {
@@ -570,6 +591,11 @@ impl SlidePaint<'_> {
                     } else {
                         self.warn(PdfWarningKind::ImageUndecodable);
                     }
+                } else if outline.is_some()
+                    && LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible()
+                    && LinkBounds::frame(dest.x, dest.y, dest.w, dest.h).visible()
+                {
+                    self.warn(PdfWarningKind::ImageUndecodable);
                 }
                 if let Some(stroke) = stroke
                     && let Some((style, paint)) = self.stroke_of(stroke, frame)
@@ -601,6 +627,7 @@ impl SlidePaint<'_> {
                     return Ok(());
                 }
                 if !*overflow {
+                    clip = Some(LinkBounds::frame(*x, *y, *w, *h).clipped(clip));
                     self.ops.push(Op::PushState);
                     self.ops.push(Op::Clip {
                         path: rect_path([*x, *y, *w, *h]),
@@ -612,7 +639,7 @@ impl SlidePaint<'_> {
                         self.text_run(run, line);
                     }
                 }
-                self.links(paragraphs, lines);
+                self.links(paragraphs, lines, clip);
                 if !*overflow {
                     self.ops.push(Op::PopState);
                 }
@@ -638,12 +665,17 @@ impl SlidePaint<'_> {
                     path: rect_path([*x, *y, *w, *h]),
                     rule: FillRule::NonZero,
                 });
+                let frame = LinkBounds::frame(*x, *y, *w, *h).clipped(clip);
                 for child in primitives {
-                    self.primitive(child)?;
+                    self.primitive(child, Some(frame))?;
                 }
                 self.ops.push(Op::PopState);
             }
-            Primitive::Placeholder { .. } => {}
+            Primitive::Placeholder { x, y, w, h, .. } => {
+                if LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible() {
+                    self.warn(PdfWarningKind::OpUnsupported);
+                }
+            }
         }
         self.ops.push(Op::PopState);
         Ok(())
@@ -751,77 +783,89 @@ impl SlidePaint<'_> {
         });
     }
 
-    fn links(&mut self, paragraphs: &[TextParagraph], lines: &[PositionedTextLine]) {
+    fn links(
+        &mut self,
+        paragraphs: &[TextParagraph],
+        lines: &[PositionedTextLine],
+        clip: Option<LinkBounds>,
+    ) {
         if paragraphs
             .iter()
             .all(|paragraph| paragraph.links.is_empty())
         {
             return;
         }
-        // A link range counts UTF-16 units from its paragraph's start, while a positioned run
-        // counts from the story's start, where the paragraph break is one more unit.
-        let mut bases = Vec::with_capacity(paragraphs.len());
+        let mut glyphs = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(i, line)| {
+                line.runs
+                    .iter()
+                    .filter(|run| run.start < run.end)
+                    .flat_map(move |run| run.glyphs.iter().map(move |g| (i, run, g)))
+            })
+            .peekable();
+        let mut areas: Vec<(usize, LinkBounds)> = Vec::new();
         let mut base = 0u32;
         for paragraph in paragraphs {
-            bases.push(base);
             let length: usize = paragraph
                 .runs
                 .iter()
                 .map(|run| run.text.encode_utf16().count())
                 .sum();
-            base = base
-                .saturating_add(u32::try_from(length).unwrap_or(u32::MAX))
-                .saturating_add(1);
-        }
-        let texts: Vec<String> = paragraphs
-            .iter()
-            .map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect())
-            .collect();
-        let destination = self.destination;
-        for line in lines {
-            for run in &line.runs {
-                let Some(paragraph) = paragraphs.iter().zip(&texts).zip(&bases).find_map(
-                    |((paragraph, text), &base)| {
-                        let start = run.start.checked_sub(base)? as usize;
-                        let end = run.end.checked_sub(base)? as usize;
-                        (end <= text.encode_utf16().count()
-                            && utf16_slice(text, start, end).as_deref() == Some(run.text.as_str()))
-                        .then_some((paragraph, base))
-                    },
-                ) else {
-                    continue;
-                };
-                let (paragraph, base) = paragraph;
-                for link in &paragraph.links {
-                    let start = base.saturating_add(link.start).max(run.start);
-                    let end = base.saturating_add(link.end).min(run.end);
-                    if start >= end {
+            let limit = base.saturating_add(u32::try_from(length).unwrap_or(u32::MAX));
+            for link in &paragraph.links {
+                let start = base.saturating_add(link.start);
+                let end = base.saturating_add(link.end).min(limit);
+                while let Some((index, run, glyph)) = glyphs.next_if(|(_, _, g)| g.cluster < end) {
+                    if glyph.cluster < start || run.start < base || run.end > limit {
                         continue;
                     }
-                    let Some(rects) = glyph_rects(run, line, start, end) else {
-                        continue;
+                    let baseline = lines[index].baseline - run.baseline_offset_px;
+                    let left = glyph.x + glyph.x_offset;
+                    let bounds = LinkBounds {
+                        left,
+                        right: left + glyph.advance,
+                        top: baseline - run.font_size_px * 0.85,
+                        bottom: baseline + run.font_size_px * 0.2,
                     };
-                    let target = match &link.target {
-                        TextLinkTarget::Url { href } => match url_target(href) {
-                            Some(target) => target,
-                            None => {
-                                self.warn(PdfWarningKind::LinkSchemeRejected);
-                                continue;
-                            }
-                        },
-                        other => match destination(other) {
-                            Some(name) => LinkTarget::Dest(name),
-                            None => {
-                                self.warn(PdfWarningKind::DestinationMissing {
-                                    name: destination_name(other),
-                                });
-                                continue;
-                            }
-                        },
-                    };
-                    self.ops.push(Op::Link { rects, target });
+                    if let Some((previous, area)) = areas.last_mut()
+                        && *previous == index
+                        && area.touches(bounds, run.font_size_px)
+                    {
+                        area.include(bounds);
+                    } else {
+                        areas.push((index, bounds));
+                    }
                 }
+                let rects: Vec<_> = areas
+                    .drain(..)
+                    .filter_map(|(_, bounds)| bounds.clipped(clip).rect())
+                    .collect();
+                if rects.is_empty() {
+                    continue;
+                }
+                let target = match &link.target {
+                    TextLinkTarget::Url { href } => match url_target(href) {
+                        Some(target) => target,
+                        None => {
+                            self.warn(PdfWarningKind::LinkSchemeRejected);
+                            continue;
+                        }
+                    },
+                    other => match (self.destination)(other) {
+                        Some(name) => LinkTarget::Dest(name),
+                        None => {
+                            self.warn(PdfWarningKind::DestinationMissing {
+                                name: destination_name(other),
+                            });
+                            continue;
+                        }
+                    },
+                };
+                self.ops.push(Op::Link { rects, target });
             }
+            base = limit.saturating_add(1);
         }
     }
 }
@@ -845,46 +889,82 @@ fn destination_name(target: &TextLinkTarget) -> String {
     }
 }
 
-fn utf16_slice(text: &str, start: usize, end: usize) -> Option<String> {
-    let mut out = String::new();
-    let mut offset = 0usize;
-    for character in text.chars() {
-        let length = character.len_utf16();
-        if offset >= start && offset + length <= end {
-            out.push(character);
-        }
-        offset += length;
-    }
-    Some(out)
+#[derive(Clone, Copy)]
+struct LinkBounds {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
 }
 
-fn glyph_rects(
-    run: &PositionedTextRun,
-    line: &PositionedTextLine,
-    start: u32,
-    end: u32,
-) -> Option<Vec<PdfRect>> {
-    let mut left = f32::INFINITY;
-    let mut right = f32::NEG_INFINITY;
-    for glyph in &run.glyphs {
-        if glyph.cluster < start || glyph.cluster >= end {
-            continue;
+impl LinkBounds {
+    fn frame(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
         }
-        let x = glyph.x + glyph.x_offset;
-        left = left.min(x);
-        right = right.max(x + glyph.advance);
     }
-    if !left.is_finite() || right <= left {
-        return None;
+
+    fn include(&mut self, other: Self) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
     }
-    let top = line.baseline - run.font_size_px * 0.85;
-    let bottom = line.baseline + run.font_size_px * 0.2;
-    Some(vec![PdfRect {
-        x: left * PT,
-        y: top * PT,
-        width: (right - left) * PT,
-        height: (bottom - top) * PT,
-    }])
+
+    /// Whether `other` lies beside or over this area, with at most `gap` between them.
+    fn touches(self, other: Self, gap: f32) -> bool {
+        other.left <= self.right + gap && other.right >= self.left - gap
+    }
+
+    fn clipped(self, clip: Option<Self>) -> Self {
+        let Some(clip) = clip else {
+            return self;
+        };
+        Self {
+            left: self.left.max(clip.left),
+            top: self.top.max(clip.top),
+            right: self.right.min(clip.right),
+            bottom: self.bottom.min(clip.bottom),
+        }
+    }
+
+    fn local(self, affine: PdfAffine) -> Self {
+        if !self.visible() {
+            return self;
+        }
+        let [a, b, c, d, e, f] = affine.0;
+        let x = (self.left + self.right) * 0.5 - e / PT;
+        let y = (self.top + self.bottom) * 0.5 - f / PT;
+        let w = (self.right - self.left) * 0.5;
+        let h = (self.bottom - self.top) * 0.5;
+        let dx = a.abs() * w + b.abs() * h;
+        let dy = c.abs() * w + d.abs() * h;
+        Self {
+            left: a * x + b * y - dx,
+            top: c * x + d * y - dy,
+            right: a * x + b * y + dx,
+            bottom: c * x + d * y + dy,
+        }
+    }
+
+    fn visible(self) -> bool {
+        self.left < self.right
+            && self.top < self.bottom
+            && (self.right - self.left).is_finite()
+            && (self.bottom - self.top).is_finite()
+    }
+
+    fn rect(self) -> Option<PdfRect> {
+        self.visible().then_some(PdfRect {
+            x: self.left * PT,
+            y: self.top * PT,
+            width: (self.right - self.left) * PT,
+            height: (self.bottom - self.top) * PT,
+        })
+    }
 }
 
 fn utf16_to_byte(text: &str) -> Vec<usize> {
@@ -1193,7 +1273,21 @@ fn local_affine(primitive: &Primitive) -> Option<PdfAffine> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display_list::PositionedGlyph;
+    use crate::display_list::{PositionedGlyph, TextAnchor, TextLink, TextRun};
+
+    const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+
+    fn paint<'a>(builder: &'a mut PdfBuilder, fonts: &'a FontStore) -> SlidePaint<'a> {
+        SlidePaint {
+            builder,
+            fonts,
+            media: &|_| None,
+            page: 0,
+            destination: &|_| None,
+            ops: Vec::new(),
+            reading_index: 0,
+        }
+    }
 
     fn run(text: &str, start: u32) -> PositionedTextRun {
         let mut glyphs = Vec::new();
@@ -1238,6 +1332,270 @@ mod tests {
             kerning: true,
             glyphs,
         }
+    }
+
+    fn line(text: &str, start: u32, baseline: f32) -> PositionedTextLine {
+        let run = run(text, start);
+        PositionedTextLine {
+            column_offset: 0.0,
+            x: 0.0,
+            y: baseline - 16.0,
+            width: run.width,
+            height: 20.0,
+            baseline,
+            start,
+            end: run.end,
+            runs: vec![run],
+            caret_stops: Vec::new(),
+        }
+    }
+
+    fn paragraph(text: &str, links: &[(u32, u32, &str)]) -> TextParagraph {
+        TextParagraph {
+            align: None,
+            level: 0,
+            languages: Vec::new(),
+            runs: vec![TextRun {
+                text: text.into(),
+                font_family: "Arial".into(),
+                font_size_pt: 12.0,
+                bold: false,
+                italic: false,
+                underline: false,
+                color: "#000000".into(),
+            }],
+            links: links
+                .iter()
+                .map(|&(start, end, href)| TextLink {
+                    start,
+                    end,
+                    target: TextLinkTarget::Url { href: href.into() },
+                })
+                .collect(),
+        }
+    }
+
+    fn links(paragraphs: &[TextParagraph], lines: &[PositionedTextLine]) -> Vec<Op> {
+        let mut builder = PdfBuilder::new();
+        let fonts = FontStore::new();
+        let mut paint = paint(&mut builder, &fonts);
+        paint.links(paragraphs, lines, None);
+        paint.ops
+    }
+
+    #[test]
+    fn identical_labels_use_story_offsets_and_skip_bullets() {
+        let paragraphs = [
+            paragraph("go", &[(0, 2, "https://a")]),
+            paragraph("go", &[(0, 2, "https://b")]),
+        ];
+        let mut first = line("go", 0, 20.0);
+        let mut bullet = run("*", 0);
+        bullet.end = 0;
+        bullet.glyphs[0].x = -10.0;
+        first.runs.insert(0, bullet);
+        let ops = links(&paragraphs, &[first, line("go", 3, 40.0)]);
+        assert_eq!(ops.len(), 2);
+        let expected = [("https://a", 20.0), ("https://b", 40.0)];
+        for (op, (href, baseline)) in ops.iter().zip(expected) {
+            let Op::Link { target, rects } = op else {
+                panic!("expected a link")
+            };
+            assert_eq!(target, &LinkTarget::Uri(href.into()));
+            assert_eq!(rects[0].x, 0.0);
+            assert_eq!(rects[0].y, (baseline - 16.0 * 0.85) * PT);
+            assert_eq!(rects[0].width, 20.0 * PT);
+        }
+    }
+
+    #[test]
+    fn links_follow_breaks_tabs_and_displayed_slide_numbers() {
+        let spans = [(3, 4, "http://a"), (5, 6, "http://b"), (8, 9, "http://c")];
+        let paragraphs = [
+            paragraph("😀\na\tb10c", &spans),
+            paragraph("d", &[(0, 1, "https://d")]),
+        ];
+        let mut second = line("a\tb10c", 3, 40.0);
+        second.runs[0].glyphs.remove(1);
+        let lines = [line("😀", 0, 20.0), second, line("d", 10, 60.0)];
+        let ops = links(&paragraphs, &lines);
+        assert_eq!(ops.len(), 4);
+        for (op, x) in ops.iter().zip([0.0, 20.0, 50.0, 0.0]) {
+            let Op::Link { rects, .. } = op else {
+                panic!("expected a link")
+            };
+            assert_eq!(rects[0].x, x * PT);
+            assert_eq!(rects[0].width, 10.0 * PT);
+        }
+    }
+
+    #[test]
+    fn wrapped_link_has_one_target_and_two_rectangles() {
+        let ops = links(
+            &[paragraph("abcd", &[(0, 4, "https://a")])],
+            &[line("ab", 0, 20.0), line("cd", 2, 40.0)],
+        );
+        let [Op::Link { rects, .. }] = ops.as_slice() else {
+            panic!()
+        };
+        assert_eq!(rects.len(), 2);
+        assert!(rects[0].y < rects[1].y);
+    }
+
+    #[test]
+    fn a_link_split_by_the_line_direction_keeps_two_rectangles() {
+        let mut mixed = line("abcd", 0, 20.0);
+        for (glyph, x) in mixed.runs[0].glyphs.iter_mut().zip([0.0, 10.0, 90.0, 80.0]) {
+            glyph.x = x;
+        }
+        let ops = links(&[paragraph("abcd", &[(0, 4, "https://a")])], &[mixed]);
+        let [Op::Link { rects, .. }] = ops.as_slice() else {
+            panic!()
+        };
+        let spans: Vec<_> = rects
+            .iter()
+            .map(|rect| (rect.x / PT, rect.width / PT))
+            .collect();
+        assert_eq!(spans, [(0.0, 20.0), (80.0, 20.0)]);
+    }
+
+    #[test]
+    fn colour_stops_at_the_same_place_keep_the_file_order() {
+        let mut builder = PdfBuilder::new();
+        let fonts = FontStore::new();
+        let stops = [(0.0, "#FF0000"), (-0.0, "#00FF00"), (1.0, "#0000FF")].map(
+            |(position, color)| crate::display_list::GradientStop {
+                position,
+                color: color.into(),
+            },
+        );
+        let Some(PdfPaint::Linear(gradient)) = paint(&mut builder, &fonts).gradient(
+            GradientType::Linear,
+            None,
+            &stops,
+            [0.0, 0.0, 10.0, 10.0],
+        ) else {
+            panic!("expected a linear gradient")
+        };
+        let red: Vec<_> = gradient.stops.iter().map(|stop| stop.color.r).collect();
+        assert_eq!(red, [255, 0, 0]);
+    }
+
+    fn linked_box(overflow: bool, rotation_deg: f32) -> Primitive {
+        Primitive::TextBox {
+            object_id: 1,
+            shape_id: None,
+            story_id: None,
+            placeholder_type: None,
+            placeholder_prompt: None,
+            text_shadow: None,
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 30.0,
+            anchor: TextAnchor::Top,
+            paragraphs: vec![paragraph("abc", &[(0, 2, "https://a"), (2, 3, "https://b")])],
+            lines: vec![line("abc", 0, 20.0)],
+            overflow,
+            transform: SlideTransform {
+                rotation_deg,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn links_clip_in_box_and_parent_coordinates() {
+        let mut builder = PdfBuilder::new();
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut paint = paint(&mut builder, &fonts);
+        let mut widths = |primitive| {
+            paint.ops.clear();
+            paint.primitive(&primitive, None).unwrap();
+            paint
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Link { rects, .. } => Some(rects[0].width / PT),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(widths(linked_box(false, 0.0)), [10.0]);
+        assert_eq!(widths(linked_box(false, 45.0)), [10.0]);
+        assert_eq!(widths(linked_box(true, 0.0)), [20.0, 10.0]);
+        let clipped = widths(Primitive::Table {
+            object_id: 2,
+            shape_id: None,
+            name: String::new(),
+            label: String::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 30.0,
+            h: 20.0,
+            primitives: vec![linked_box(true, 90.0)],
+            transform: SlideTransform::default(),
+            grid: None,
+        });
+        assert_eq!(clipped.len(), 1);
+        assert!((clipped[0] - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn sparse_links_across_twenty_thousand_paragraphs() {
+        let mut paragraphs = Vec::new();
+        let mut lines = Vec::new();
+        for i in 0..20_000 {
+            paragraphs.push(if i % 20 == 19 {
+                paragraph("x", &[(0, 1, "https://a")])
+            } else {
+                paragraph("x", &[])
+            });
+            lines.push(line("x", i * 2, i as f32 * 20.0));
+        }
+        assert_eq!(links(&paragraphs, &lines).len(), 1_000);
+    }
+
+    #[test]
+    fn fonts_are_shared_by_program_across_stores() {
+        let bold = include_bytes!("../../../packages/fonts/assets/LiberationSans-Bold.ttf");
+        let mut builder = PdfBuilder::new();
+        for (bytes, index) in [(FONT, 0), (FONT, 0), (bold.as_slice(), 1)] {
+            let mut fonts = FontStore::new();
+            let id = fonts.register_slice(bytes).unwrap();
+            assert_eq!(id.to_u32(), 0);
+            let font = paint(&mut builder, &fonts).pdf_font(id);
+            assert_eq!(font, Some(PdfFontId(index)));
+            assert_eq!(builder.document.fonts.len(), index as usize + 1);
+        }
+    }
+
+    #[test]
+    fn missing_images_and_placeholders_warn_once_for_nonempty_frames() {
+        let mut builder = PdfBuilder::new();
+        let fonts = FontStore::new();
+        let mut paint = paint(&mut builder, &fonts);
+        for w in [0, 10, 10] {
+            for kind in ["image", "placeholder"] {
+                let primitive = serde_json::from_value(serde_json::json!({
+                    "kind": kind, "objectId": 1, "name": kind,
+                    "x": 0, "y": 0, "w": w, "h": 10
+                }))
+                .unwrap();
+                paint.primitive(&primitive, None).unwrap();
+            }
+            if w == 0 {
+                assert!(paint.builder.warnings().is_empty());
+            }
+        }
+        assert_eq!(
+            builder.warnings(),
+            [
+                warning(Some(0), PdfWarningKind::ImageUndecodable),
+                warning(Some(0), PdfWarningKind::OpUnsupported),
+            ]
+        );
     }
 
     #[test]
