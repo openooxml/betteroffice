@@ -4,4 +4,4 @@
 '@betteroffice/xlsx': patch
 ---
 
-Equations written with italic mathematical letters, as Word and Excel store them, no longer show empty boxes where no installed font has those letters.
+Equations written with italic mathematical letters, as Word and Excel store them, now show those letters where no installed font has them.
