@@ -45,7 +45,7 @@ use crate::paragraph_spacing::{
 };
 use crate::prescan::{LayoutPlan, SectionLayoutConfig, default_columns, prescan};
 use crate::resolve_lines::{ResolvedLine, ResolvedSegment, resolve_line_segments_in, utf16_len};
-use crate::section_breaks::resolve_page_margins;
+use crate::section_breaks::{page_size_differs, resolve_page_margins};
 use crate::types::{
     BlockExtent, BlockId, ChartBlock, ChartExtent, ChartFragment, Fragment, ImageBlock,
     ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock, Page,
@@ -101,7 +101,7 @@ struct ConvergenceInput<'a, F: PartialEq> {
     dirty: Option<&'a [usize]>,
     /// Whether placement may skip the clean pages between dirty blocks.
     skippable: bool,
-    keep_with_next: &'a crate::keep_together::KeepWithNextScan,
+    plan: &'a LayoutPlan,
     measured: &'a [MeasuredBlock],
     previous_pages: &'a [crate::types::Page],
     /// The last dirty block looked up, with the latest resumable checkpoint
@@ -369,13 +369,13 @@ impl<F: PartialEq> ConvergenceInput<'_, F> {
         let resume_index = match self.resume_before.get() {
             Some((dirty_index, resume)) if dirty_index == next_dirty => resume,
             _ => {
-                let restart = restart_index(self.keep_with_next, next_dirty);
-                let end = self
-                    .previous_checkpoints
-                    .partition_point(|resume| resume.block_index < restart);
-                let resume = self.previous_checkpoints[..end]
-                    .iter()
-                    .rposition(|resume| resumable(resume, self.measured, self.previous_pages));
+                let resume = resume_before(
+                    self.previous_checkpoints,
+                    restart_index(&self.plan.keep_with_next, next_dirty),
+                    self.plan,
+                    self.measured,
+                    self.previous_pages,
+                );
                 self.resume_before.set(Some((next_dirty, resume)));
                 resume
             }
@@ -420,6 +420,29 @@ fn flow_matches_from_page(
         .filter_map(|key| key.parse::<u32>().ok())
         .filter(|&page| page > 0 && page >= page_number)
         .all(|page| reservation(previous, page) == reservation(next, page))
+}
+
+fn resume_before(
+    checkpoints: &[LayoutCheckpoint],
+    restart: usize,
+    plan: &LayoutPlan,
+    measured: &[MeasuredBlock],
+    pages: &[Page],
+) -> Option<usize> {
+    let end = checkpoints.partition_point(|checkpoint| checkpoint.block_index < restart);
+    checkpoints[..end].iter().rposition(|checkpoint| {
+        let section = checkpoint.section_index;
+        let Some(config) = plan.section_configs.get(section) else {
+            return false;
+        };
+        let flow = &checkpoint.flow;
+        flow.page_size == config.page_size
+            && flow.margins == crate::page_flow::effective_margins(config.margins.clone())
+            && &flow.columns == config.columns.as_ref().unwrap_or(&default_columns())
+            && (section == 0 || flow.section_break_type == plan.section_break_types[section])
+            && flow.balanced_section == section_balances_columns(plan, section)
+            && resumable(checkpoint, measured, pages)
+    })
 }
 
 /// Whether placement restarted at `checkpoint` lays out what follows as the walk
@@ -867,7 +890,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     let dirty_section = plan
         .break_indices
         .partition_point(|&index| index < dirty_index);
-    let restart = if section_balances_columns(&plan, dirty_section, &initial_config)
+    let restart = if section_balances_columns(&plan, dirty_section)
         || previous_checkpoints.iter().any(|checkpoint| {
             checkpoint.section_index == dirty_section && checkpoint.flow.balanced_section
         }) {
@@ -895,10 +918,14 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     };
     // Without a resumable checkpoint ahead of the change, placement starts
     // afresh at the document's origin, still converging with the retained layout.
-    let resume = previous_checkpoints.iter().rev().find(|checkpoint| {
-        checkpoint.block_index < restart
-            && resumable(checkpoint, &input.measured, &previous_layout.pages)
-    });
+    let resume = resume_before(
+        previous_checkpoints,
+        restart,
+        &plan,
+        &input.measured,
+        &previous_layout.pages,
+    )
+    .map(|index| &previous_checkpoints[index]);
     let resume_page = resume.map_or(0, |resume| resume.page_index);
     let changed: Option<Vec<usize>> = (previous_fingerprints.len() == next_fingerprints.len())
         .then(|| {
@@ -1012,7 +1039,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
             dirty_index: segment_dirty,
             dirty: dirty.as_deref(),
             skippable,
-            keep_with_next: &plan.keep_with_next,
+            plan: &plan,
             measured: &input.measured,
             previous_pages: &previous_layout.pages,
             resume_before: std::cell::Cell::new(None),
@@ -1210,19 +1237,16 @@ fn continuous_horizontal_frame(plan: &LayoutPlan, section_index: usize) -> bool 
 }
 
 /// Whether placement balances a section's columns where its column region opens.
-fn section_balances_columns(
-    plan: &LayoutPlan,
-    section_index: usize,
-    initial_config: &SectionLayoutConfig,
-) -> bool {
-    plan.section_configs
-        .get(section_index)
-        .unwrap_or(initial_config)
+fn section_balances_columns(plan: &LayoutPlan, section_index: usize) -> bool {
+    let [section, next, ..] = &plan.section_configs[section_index..] else {
+        return false;
+    };
+    section
         .columns
         .as_ref()
-        .map_or(1.0, |columns| columns.count)
-        > 1.0
+        .is_some_and(|columns| columns.count > 1.0)
         && break_type_after_section(plan, section_index) == Some(SectionBreakType::Continuous)
+        && !page_size_differs(&section.page_size, &next.page_size)
 }
 
 /// The index of a section's first block.
@@ -1243,6 +1267,44 @@ fn keep_page_capacity(paginator: &mut Paginator) -> (f64, bool, bool) {
     let split_first_row = !paginator.has_float_bands();
     let every_cell_starts = split_first_row && !paginator.next_page_may_be_shorter();
     (height, split_first_row, every_cell_starts)
+}
+
+// A keep or spacing carried over the break can push the paragraph past
+// a gap it would use if placement started on this page.
+fn starts_in_first_gap(
+    paginator: &Paginator,
+    page_index: usize,
+    mb: &MeasuredBlock,
+    flow: &PageFlowGeometry,
+) -> bool {
+    let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) = (&mb.block, &mb.measure)
+    else {
+        return true;
+    };
+    let Some(Fragment::Paragraph(fragment)) = paginator.pages[page_index].fragments.first() else {
+        return false;
+    };
+    let top = paginator.state(page_index).content_top;
+    let before = (get_spacing_before(block) - flow.leading_spacing_spent).max(0.0);
+    if fragment.y <= top + before {
+        return true;
+    }
+    let (height, last) = if paragraph_can_split(block, measure) {
+        let line = &measure.lines[0];
+        let height = line.line_height + line.float_skip_before.unwrap_or(0.0);
+        (height, line)
+    } else if let Some(last) = measure.lines.last() {
+        (fragment.height, last)
+    } else {
+        return false;
+    };
+    let (y, fits) = paginator.clear_float_bands_from(
+        page_index,
+        top,
+        before + height,
+        trailing_leading(block, last),
+    );
+    fits && fragment.y <= y + before
 }
 
 /// The block walk itself, per the module's ordering rules. Returns early once
@@ -1266,7 +1328,7 @@ fn place<F: PartialEq>(
     // pass from the document start balances the first section, and a resumed
     // pass rebalances only when its checkpoint's page is that page.
     let balances = if start_index == 0 {
-        section_balances_columns(plan, 0, initial_config)
+        section_balances_columns(plan, 0)
     } else {
         paginator.balances_region()
     };
@@ -1598,6 +1660,7 @@ fn place<F: PartialEq>(
             LayoutBlock::SectionBreak(block) => {
                 // the NEXT section's columns and its own start type
                 let next_type = break_type_after_section(plan, section_idx);
+                paginator.section_break_type = next_type;
                 let restart = plan.section_page_restart(section_idx + 1);
                 let next_section_config = plan
                     .section_configs
@@ -1643,7 +1706,7 @@ fn place<F: PartialEq>(
 
                 let next_break_index = plan.break_indices.get(section_idx + 1).copied();
                 if opened_column_region
-                    && section_balances_columns(plan, section_idx + 1, initial_config)
+                    && section_balances_columns(plan, section_idx + 1)
                     && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
@@ -1696,6 +1759,8 @@ fn place<F: PartialEq>(
                 || pristine_paragraph_start(i, measured, &paginator.pages[page_index]))
             && let Some((current, page_number, flow)) = paginator.current_page_start()
             && current == page_index
+            && (paginator.pages[page_index].float_bands.is_empty()
+                || starts_in_first_gap(paginator, page_index, mb, &flow))
             && keep_page.is_none_or(|(page, capacity)| {
                 page == page_index || keep_page_capacity(paginator) == capacity
             })
@@ -6454,6 +6519,22 @@ mod pagination_rule_tests {
             followed.options.body_break_type = start;
             let result = layout_document(&mut followed).unwrap();
             let expected = if start == Some(SectionBreakType::Continuous) {
+                vec![(0, 0, 3), (0, 3, 6)]
+            } else {
+                vec![(0, 0, 6)]
+            };
+            assert_eq!(paragraph_slices(&result, 1.0), expected);
+        }
+    }
+
+    #[test]
+    fn a_continuous_section_balances_columns_only_when_it_shares_the_page_size() {
+        for (height, pages) in [(120.49, 1), (120.5, 2)] {
+            let mut value = balanced_columns(vec![paragraph(1, 6, 10.0, json!({}))], 2);
+            value.options.final_page_size = Some(Size { w: 200.0, h: height });
+            let result = layout_document(&mut value).unwrap();
+            assert_eq!(result.pages.len(), pages);
+            let expected = if pages == 1 {
                 vec![(0, 0, 3), (0, 3, 6)]
             } else {
                 vec![(0, 0, 6)]

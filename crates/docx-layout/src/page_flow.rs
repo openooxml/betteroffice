@@ -35,7 +35,7 @@ use std::sync::Arc;
 use crate::LayoutError;
 use crate::types::{
     BlockId, ColumnLayout, Fragment, Page, PageFloatBand, PageMargins, ParagraphFragment,
-    SectionPageFloatBands, SectionPageMargins, Size, TypesetRow,
+    SectionBreakType, SectionPageFloatBands, SectionPageMargins, Size, TypesetRow,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -65,6 +65,7 @@ pub struct PageFlowGeometry {
     pub pending_page_size: Option<Size>,
     pub pending_margins: Option<PageMargins>,
     pub pending_columns: Option<ColumnLayout>,
+    pub(crate) section_break_type: Option<SectionBreakType>,
     /// Whether the section in force already opened a page before this one.
     pub section_started: bool,
     /// Whether the displayed number this page would continue from the page
@@ -279,7 +280,7 @@ fn band_free_capacity(mut top: f64, limit: f64, bands: &[PageFloatBand]) -> f64 
     capacity.max(limit - top)
 }
 
-fn effective_margins(margins: PageMargins) -> PageMargins {
+pub(crate) fn effective_margins(margins: PageMargins) -> PageMargins {
     PageMargins {
         top: margins.top.abs(),
         bottom: margins.bottom.abs(),
@@ -358,6 +359,7 @@ pub struct Paginator {
     pub(crate) has_note_refs: bool,
     start_page_number: u32,
     section_index: usize,
+    pub(crate) section_break_type: Option<SectionBreakType>,
     region_section_indices: Vec<usize>,
     section_page_margins: Vec<SectionPageMargins>,
     physical_section_page_margins: Vec<SectionPageMargins>,
@@ -436,6 +438,7 @@ impl Paginator {
             has_note_refs: false,
             start_page_number: 1,
             section_index: 0,
+            section_break_type: None,
             region_section_indices: Vec::new(),
             section_page_margins: Vec::new(),
             physical_section_page_margins: Vec::new(),
@@ -552,6 +555,7 @@ impl Paginator {
         paginator.leading_spacing_spent = geometry.leading_spacing_spent;
         paginator.numbering_parity_offset = geometry.numbering_parity_offset;
         paginator.section_index = section_index;
+        paginator.section_break_type = geometry.section_break_type;
         paginator.section_started = geometry.section_started;
         paginator.has_note_refs = geometry.has_note_refs;
         paginator.displayed_parity_offset = geometry.continued_parity_offset;
@@ -630,6 +634,7 @@ impl Paginator {
             pending_page_size: self.pending_page_size.clone(),
             pending_margins: self.pending_margins.clone(),
             pending_columns: self.pending_columns.clone(),
+            section_break_type: self.section_break_type,
             section_started: self
                 .opens_section
                 .last()
@@ -1093,8 +1098,17 @@ impl Paginator {
     /// Clears float bands below the cursor, in one pass over the bands (sorted
     /// by top), until `height` fits: the new cursor and whether it fits there.
     fn clear_float_bands(&self, idx: usize, height: f64, trailing: f64) -> (f64, bool) {
+        self.clear_float_bands_from(idx, self.states[idx].pen_y, height, trailing)
+    }
+
+    pub(crate) fn clear_float_bands_from(
+        &self,
+        idx: usize,
+        mut pen_y: f64,
+        height: f64,
+        trailing: f64,
+    ) -> (f64, bool) {
         let state = &self.states[idx];
-        let mut pen_y = state.pen_y;
         let bands = self.float_bands(idx);
         let first = bands.partition_point(|band| band.bottom <= pen_y);
         for band in &bands[first..] {

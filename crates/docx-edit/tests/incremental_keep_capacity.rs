@@ -46,7 +46,19 @@ fn section(id: &str, count: usize) -> Value {
     })
 }
 
+fn page_break(id: &str) -> Value {
+    json!({"block": {"kind": "pageBreak", "id": id}, "measure": {"kind": "pageBreak"}})
+}
+
+fn first_page_margins() -> Value {
+    json!({"sectionPageMargins": [{"first": {"top": 50, "bottom": 10, "left": 10, "right": 10}}]})
+}
+
 fn request(measured: &mut [Value]) -> String {
+    request_with(measured, first_page_margins())
+}
+
+fn request_with(measured: &mut [Value], mut options: Value) -> String {
     let mut pos = 0;
     for entry in &mut *measured {
         let block = &mut entry["block"];
@@ -65,15 +77,9 @@ fn request(measured: &mut [Value]) -> String {
             pos += 1;
         }
     }
-    json!({
-        "measured": measured,
-        "options": {
-            "pageSize": {"w": 200, "h": 120},
-            "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
-            "sectionPageMargins": [{"first": {"top": 50, "bottom": 10, "left": 10, "right": 10}}]
-        }
-    })
-    .to_string()
+    options["pageSize"] = json!({"w": 200, "h": 120});
+    options["margins"] = json!({"top": 10, "bottom": 10, "left": 10, "right": 10});
+    json!({"measured": measured, "options": options}).to_string()
 }
 
 fn check_update(mut blocks: Vec<Value>, edit: impl FnOnce(&mut [Value])) -> DisplayList {
@@ -84,9 +90,12 @@ fn check_update(mut blocks: Vec<Value>, edit: impl FnOnce(&mut [Value])) -> Disp
 }
 
 fn check_incremental(engine: &EngineSession, blocks: &mut [Value]) -> DisplayList {
-    let input = request(blocks);
+    check_request(engine, &request(blocks))
+}
+
+fn check_request(engine: &EngineSession, input: &str) -> DisplayList {
     let before = engine.stats();
-    let updated = engine.layout_document_json(&input).unwrap();
+    let updated = engine.layout_document_json(input).unwrap();
     let after = engine.stats();
     assert_eq!(after.pagination_calls, before.pagination_calls + 1);
     assert_eq!(
@@ -95,7 +104,7 @@ fn check_incremental(engine: &EngineSession, blocks: &mut [Value]) -> DisplayLis
     );
 
     let fresh = EngineSession::new(73);
-    let full = fresh.layout_document_json(&input).unwrap();
+    let full = fresh.layout_document_json(input).unwrap();
     let display = |session: &EngineSession| {
         session
             .retained_pages_display_list(&Default::default(), &|_| true)
@@ -224,19 +233,117 @@ fn changing_the_following_break_reflows_columns_that_spill_onto_a_second_page() 
 }
 
 #[test]
+fn a_keep_or_space_before_can_push_a_page_opener_past_a_header_band() {
+    let options = json!({"sectionPageFloatBands": [{"default": [{"top": 40, "bottom": 60}]}]});
+    for (columns, count) in [(1, 7), (2, 15)] {
+        for attrs in [json!({"keepNext": true}), json!({"spacing": {"before": 15}})] {
+            let mut blocks: Vec<_> = (0..count).map(|id| paragraph(id, 1, json!({}))).collect();
+            blocks.push(paragraph(15, 2, attrs));
+            blocks.push(paragraph(16, 2, json!({})));
+            let edit = blocks.len();
+            blocks.extend([
+                paragraph(17, 1, json!({})),
+                section("columns", columns),
+                paragraph(18, 1, json!({})),
+            ]);
+            let engine = EngineSession::new(72);
+            engine
+                .layout_document_json(&request_with(&mut blocks, options.clone()))
+                .unwrap();
+            blocks[edit]["block"]["runs"][0]["text"] = json!("y");
+            check_request(&engine, &request_with(&mut blocks, options.clone()));
+        }
+    }
+}
+
+#[test]
+fn replacing_a_section_break_with_a_page_break_reflows_the_merged_section() {
+    for (columns, height, top) in [(2, 120, 10), (1, 160, 10), (1, 120, 30)] {
+        let mut end = section("e", columns);
+        end["block"]["pageSize"]["h"] = json!(height);
+        end["block"]["margins"]["top"] = json!(top);
+        let mut blocks = vec![
+            paragraph(0, 10, json!({})),
+            paragraph(1, 10, json!({})),
+            paragraph(2, 1, json!({})),
+            section("r", 1),
+            paragraph(3, 1, json!({})),
+            end,
+            paragraph(4, 1, json!({})),
+        ];
+        let engine = EngineSession::new(72);
+        engine
+            .layout_document_json(&request_with(&mut blocks, json!({})))
+            .unwrap();
+        blocks[3] = page_break("r");
+        check_request(&engine, &request_with(&mut blocks, json!({})));
+        blocks[3] = section("r", 1);
+        check_request(&engine, &request_with(&mut blocks, json!({})));
+    }
+}
+
+#[test]
+fn merging_sections_can_change_where_the_merged_section_starts() {
+    for columns in [1, 2] {
+        let mut blocks = vec![
+            paragraph(0, 1, json!({})),
+            section("first", 1),
+            paragraph(1, 6, json!({})),
+            section("intro", columns),
+            paragraph(2, 1, json!({})),
+            section("r", 1),
+            paragraph(3, 1, json!({})),
+            section("e", 1),
+            paragraph(4, 1, json!({})),
+        ];
+        blocks[7]["block"]["type"] = json!("continuous");
+        check_update(blocks, |blocks| blocks[5] = page_break("r"));
+    }
+}
+
+#[test]
+fn a_text_edit_and_a_break_swap_cannot_skip_to_the_old_page_size() {
+    let mut blocks: Vec<_> = (0..3).map(|id| paragraph(id, 10, json!({}))).collect();
+    blocks.push(section("intro", 1));
+    blocks.extend((3..6).map(|id| paragraph(id, 10, json!({}))));
+    blocks.push(section("r", 1));
+    blocks.push(paragraph(6, 1, json!({})));
+    let mut end = section("e", 1);
+    end["block"]["pageSize"]["h"] = json!(160);
+    blocks.push(end);
+    blocks.push(paragraph(7, 1, json!({})));
+    let engine = EngineSession::new(72);
+    engine
+        .layout_document_json(&request_with(&mut blocks, json!({})))
+        .unwrap();
+    blocks[0]["block"]["runs"][0]["text"] = json!("yxxxxxxxxx");
+    blocks[7] = page_break("r");
+    check_request(&engine, &request_with(&mut blocks, json!({})));
+}
+
+#[test]
 fn editing_after_a_hundred_two_column_pages_reuses_their_checkpoints() {
     let mut blocks: Vec<_> = (0..100)
         .map(|id| paragraph(id, 1, json!({"pageBreakBefore": id > 0})))
         .collect();
     blocks.push(section("columns", 2));
     blocks.push(paragraph(100, 1, json!({})));
-    let engine = EngineSession::new(72);
-    engine.layout_document_json(&request(&mut blocks)).unwrap();
-    let before = engine.stats().pagination_blocks_placed;
-    blocks.last_mut().unwrap()["block"]["runs"][0]["text"] = json!("y");
-    check_incremental(&engine, &mut blocks);
-    let placed = engine.stats().pagination_blocks_placed - before;
-    assert!(placed <= 5, "placed {placed} blocks");
+    for options in [
+        first_page_margins(),
+        json!({"sectionPageFloatBands": [{"default": [{"top": 10, "bottom": 30}]}]}),
+        json!({"sectionPageFloatBands": [{"default": [{"top": 15, "bottom": 30}]}]}),
+    ] {
+        let mut blocks = blocks.clone();
+        let engine = EngineSession::new(72);
+        engine
+            .layout_document_json(&request_with(&mut blocks, options.clone()))
+            .unwrap();
+        let before = engine.stats().pagination_blocks_placed;
+        blocks.last_mut().unwrap()["block"]["runs"][0]["text"] = json!("y");
+        check_request(&engine, &request_with(&mut blocks, options));
+        let placed = engine.stats().pagination_blocks_placed - before;
+        assert!(placed <= 5, "placed {placed} blocks");
+    }
 }
 
 #[test]
