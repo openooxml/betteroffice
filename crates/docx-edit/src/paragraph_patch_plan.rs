@@ -31,15 +31,19 @@ pub(crate) struct PatchContext<'a> {
     pub page_numbers: &'a [Range<u32>],
     /// Whether the part holds a mark that a line written on its own may leave twice or nowhere.
     pub loose_marks: Option<&'a dyn Fn() -> bool>,
+    /// Whether the save also writes the next paragraph, or adds or removes one.
+    pub next_changes: bool,
 }
 
 impl PatchContext<'_> {
-    /// Whether the paragraph's source holds a page or column break. The model keeps it with the
-    /// next paragraph, and a line saved on its own would leave it a second time.
-    fn holds_break(&self) -> bool {
-        self.source_paragraph
-            .and_then(|source| source())
-            .is_some_and(crate::identity::holds_break)
+    /// Whether a page or column break of the paragraph may stand in the file twice: the model
+    /// keeps it with the next paragraph, and a line saved on its own keeps it too.
+    pub(crate) fn may_double_break(&self) -> bool {
+        self.next_changes
+            && self
+                .source_paragraph
+                .and_then(|source| source())
+                .is_some_and(crate::identity::holds_break)
     }
 
     fn legacy(&self, code: PatchErrorCode, detail: impl Into<String>) -> LegacyParagraphV1 {
@@ -2058,7 +2062,7 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
-                if context.holds_break() {
+                if context.may_double_break() {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedStructure,
                         "field: insertion at field edge",
@@ -2482,6 +2486,7 @@ mod tests {
             live_markers: &[],
             page_numbers: &[],
             loose_marks: None,
+            next_changes: false,
         }
     }
 

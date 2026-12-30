@@ -5081,6 +5081,8 @@ impl EditingDoc {
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             loose_marks: Some(&loose_marks),
+                            next_changes: !steady
+                                || spliced.changed.binary_search(&(ordinal + 1)).is_ok(),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5133,7 +5135,7 @@ impl EditingDoc {
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
                                     || joined
-                                    || paragraph().is_some_and(holds_break)
+                                    || context.may_double_break()
                                 {
                                     return Err(legacy);
                                 }
