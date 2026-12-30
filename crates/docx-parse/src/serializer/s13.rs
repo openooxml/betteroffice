@@ -566,6 +566,12 @@ fn write_package(
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
+        let none = HashMap::new();
+        for (path, lost) in restore_field_data(&mut package, &none, |_| None, |_| HashSet::new()) {
+            for paragraph in lost {
+                context.add_dropped_paragraph(&path, paragraph);
+            }
+        }
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
         return Ok((bytes, context.take_report()));
@@ -798,16 +804,8 @@ fn write_package(
                 .original_bytes(&path)
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
             {
-                let ordinals = body_source_ordinals
-                    .filter(|ordinals| {
-                        ordinals.part == path
-                            && xml.contains("fldChar")
-                            && source.is_some_and(|bytes| {
-                                format!("{:x}", crate::sha256::digest(bytes))
-                                    == ordinals.package_sha256
-                            })
-                    })
-                    .map(|ordinals| ordinals.ordinals.as_slice());
+                let ordinals = source_ordinals(body_source_ordinals, source);
+                let ordinals = xml.contains("fldChar").then(|| ordinals(&path)).flatten();
                 context.field_spans.replay = super::code_spans::plan(
                     xml,
                     &request.document.content,
@@ -1048,9 +1046,79 @@ fn write_package(
             package.set_text(path, xml);
         }
     }
+    // The paragraphs the edits touched, by part, where the plan of the save names them.
+    let touched = |path: &str| -> HashSet<u32> {
+        let planned = stories.touched.get(path).map(|part| &part.touched);
+        let changed = stories.spliced.get(path);
+        let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
+        changed.into_iter().flatten().chain(planned.into_iter().flatten()).copied().collect()
+    };
+    let ordinals = source_ordinals(body_source_ordinals, source);
+    for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
+        if stories.reports_dropped {
+            for paragraph in lost {
+                context.add_dropped_paragraph(&path, paragraph);
+            }
+        }
+    }
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report()))
+}
+
+/// The part a save of the whole body names its paragraphs' source ordinals for, with them, when
+/// they are those of `source`.
+fn source_ordinals<'a>(
+    ordinals: Option<&'a BodySourceOrdinals>,
+    source: Option<&[u8]>,
+) -> impl Fn(&str) -> Option<&'a [Option<u32>]> {
+    move |path| {
+        let ordinals = ordinals.filter(|ordinals| ordinals.part == path)?;
+        let digest = format!("{:x}", crate::sha256::digest(source?));
+        (digest == ordinals.package_sha256).then_some(ordinals.ordinals.as_slice())
+    }
+}
+
+/// Puts the field data the written parts lost back into the paragraphs nobody `touched`, and
+/// names by part the source paragraphs whose data is lost.
+fn restore_field_data<'a>(
+    package: &mut Package,
+    assignments: &HashMap<String, BTreeMap<u32, String>>,
+    ordinals: impl Fn(&str) -> Option<&'a [Option<u32>]>,
+    touched: impl Fn(&str) -> HashSet<u32>,
+) -> Vec<(String, Vec<super::context::DroppedParagraph>)> {
+    let mut lost = Vec::new();
+    let none = BTreeMap::new();
+    for (index, (path, _)) in package.original.iter().enumerate() {
+        let Some((source, written)) = package
+            .overrides
+            .get(&index)
+            .filter(|_| path.ends_with(".xml"))
+            .and_then(|written| {
+                let source = std::str::from_utf8(package.source(index)?).ok()?;
+                Some((source, std::str::from_utf8(written).ok()?))
+            })
+            .filter(|(source, _)| source.contains("fldData"))
+        else {
+            continue;
+        };
+        let assigned = assignments.get(path).unwrap_or(&none);
+        let touched = touched(path);
+        let edited = |ordinal| touched.contains(&ordinal);
+        let Some(restored) =
+            super::field_data::restore(source, written, assigned, || ordinals(path), edited)
+        else {
+            continue;
+        };
+        // What an edit took away with its field is no loss.
+        let named = restored.lost.into_iter();
+        let named = named.filter(|lost| lost.bare || !edited(lost.paragraph.ordinal));
+        lost.push((path.clone(), named.map(|lost| lost.paragraph).collect()));
+        if let Some(xml) = restored.xml {
+            package.overrides.insert(index, xml.into_bytes());
+        }
+    }
+    lost
 }
 
 fn set_story_drawings(context: &mut SerializerContext, xml: &str) {

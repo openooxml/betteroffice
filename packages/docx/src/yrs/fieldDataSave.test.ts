@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { SAVE_PATHS, W, W14, documentXml, setupStructuralPackageSaves, structuralFixture } from './structuralSaveTestSupport';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { unzipContainer } from '../wasm/opc';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+
+const save = setupStructuralPackageSaves();
+const owned: YrsSession[] = [];
+afterEach(() => {
+  for (const session of owned.splice(0)) session.destroy();
+});
+
+const run = (xml: string) => `<w:r>${xml}</w:r>`;
+const text = (value: string) => run(`<w:t xml:space="preserve">${value}</w:t>`);
+const mark = (kind: string, data = '') =>
+  run(data ? `<w:fldChar w:fldCharType="${kind}">${data}</w:fldChar>` : `<w:fldChar w:fldCharType="${kind}"/>`);
+const code = (value: string) => run(`<w:instrText xml:space="preserve"> ${value} </w:instrText>`);
+const data = (first: string, end = '\r\n') =>
+  `<w:fldData xml:space="preserve">${btoa(first)}${end}QkJCQkJC${end}</w:fldData>`;
+const citation = (shown: string, held: string) =>
+  mark('begin', held) + code('ADDIN EN.CITE') + mark('begin', held) + code('ADDIN EN.CITE.DATA') + mark('end') +
+  mark('separate') + text(shown) + mark('end');
+
+function documentOf(ids: boolean, ...paragraphs: string[]): Uint8Array {
+  const root = `<w:document xmlns:w="${W}" xmlns:w14="${W14}">`;
+  const parts = unzipContainer(structuralFixture(root));
+  const id = (index: number) => ids ? ` w14:paraId="0000000${index + 1}"` : '';
+  parts['word/document.xml'] = toBytes(
+    `${root}<w:body>${paragraphs.map((content, index) => `<w:p${id(index)}>${content}</w:p>`).join('')}</w:body></w:document>`
+  );
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))));
+}
+
+const held = (xml: string) => [...xml.matchAll(/<w:fldData[^>]*>([^<]*)</g)].map((match) => match[1]);
+const read = (field: string) => held(field).map((value) => value!.replaceAll('\r\n', '\n'));
+const [DOE, ROE, POE] = [data('doe'), data('roe'), data('poe')];
+
+async function open(source: Uint8Array): Promise<YrsSession> {
+  const session = await createYrsSession();
+  owned.push(session);
+  session.openDocx(source, true);
+  return session;
+}
+
+const typeIn = (start: string, letter = 'X') => (engine: unknown) => {
+  const session = engine as YrsSession;
+  const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith(start))!;
+  session.insertText({ story: 'body', paraId, offset: 1 }, letter);
+};
+
+for (const ids of [true, false]) {
+  describe(`field data of citations in a document ${ids ? 'with' : 'without'} paragraph IDs`, () => {
+    const source = documentOf(
+      ids,
+      text('Plain paragraph.'),
+      text('Another one.'),
+      text('One ') + citation('(Doe, 2020)', DOE) + text(' and ') + citation('(Roe, 2021)', ROE) + text('.'),
+      text('Two ') + citation('(Poe, 2022)', POE),
+      text('Last paragraph.')
+    );
+    const all = [DOE, DOE, ROE, ROE, POE, POE].flatMap(read);
+
+    for (const path of SAVE_PATHS) {
+      test(`stays when a letter is typed in another paragraph, ${path}`, async () => {
+        const saved = documentXml(await save(path, source, typeIn('Plain')));
+        expect(saved).toContain('PXlain');
+        expect(held(saved)).toEqual(all);
+      });
+    }
+
+    test('is named when it is lost with an edit of its own paragraph', async () => {
+      const session = await open(source);
+      typeIn('One')(session);
+      const { bytes, structureDropped } = await saveYrsDocx(session);
+      expect(held(documentXml(bytes))).toEqual([POE, POE].flatMap(read));
+      const named = structureDropped?.filter(({ dropped }) => dropped.includes('w:fldData'));
+      expect(named?.map(({ part, paragraphs }) => [part, paragraphs.map(({ ordinal }) => ordinal)])).toEqual([
+        ['word/document.xml', [2]],
+      ]);
+    });
+
+    test('stays through further saves of the same session, and after an undo', async () => {
+      const session = await open(source);
+      typeIn('Plain')(session);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      typeIn('Another')(session);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(session.undo()).toBe(true);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+    });
+
+    test('no longer makes the next save write every paragraph', async () => {
+      const session = await open(source);
+      typeIn('Plain')(session);
+      const once = await saveYrsDocx(session);
+      const again = await open(once.bytes);
+      typeIn('Last', 'Y')(again);
+      const twice = documentXml((await saveYrsDocx(again)).bytes);
+      expect(twice.replace('LYast', 'Last')).toBe(documentXml(once.bytes));
+    });
+
+    test('is not named when somebody deletes the citation', async () => {
+      const session = await open(source);
+      const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Two'))!;
+      session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 5 } });
+      const { bytes, structureDropped } = await saveYrsDocx(session);
+      expect(held(documentXml(bytes))).toEqual([DOE, DOE, ROE, ROE].flatMap(read));
+      expect(structureDropped?.some(({ dropped }) => dropped.includes('w:fldData')) ?? false).toBe(false);
+    });
+  });
+}
