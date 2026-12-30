@@ -1213,7 +1213,8 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 
       { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     const read = await savedParts(server);
-    expect(read('word/document.xml').split('w:headerReference')).toHaveLength(twice ? 3 : 1);
+    // The last section always follows the page; the first keeps naming the header, and the last takes it over.
+    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual([twice, false]);
     expect(read('word/header1.xml') !== '').toBe(twice);
     expect(read('word/_rels/document.xml.rels').includes('rIdH1')).toBe(twice);
     expect(read('[Content_Types].xml').includes('header1.xml')).toBe(twice);
