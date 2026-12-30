@@ -366,7 +366,7 @@ const DOCX_COMMAND_POLICIES = {
 
 /**
  * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
- * writes at the same time one is lost, so a section whose margins changed takes none.
+ * writes at the same time one counts, so a section whose margins changed takes none.
  */
 function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxPartTarget): boolean {
   if (kind !== 'header' && kind !== 'footer') return true;

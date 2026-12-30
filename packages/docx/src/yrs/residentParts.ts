@@ -155,7 +155,7 @@ export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget
 
 /**
  * Whether adding a new first page header or footer to `section` also sets that page apart. Beside other people it does so in the last section only:
- * the settings of an earlier one are a single value, and a change a colleague makes to them at the same time would be lost.
+ * the settings of an earlier one are a single value, and there a change a colleague makes at the same time goes first.
  */
 const setsFirstPageApart = (section: string, shared: boolean) => !shared || section === 'final';
 

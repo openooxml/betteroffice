@@ -40,7 +40,7 @@ export declare function validPartTarget(value: unknown): value is DocxPartTarget
 /** Why `variant` of a section cannot be shown, or null. */
 export declare function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'even-pages-off' | null;
 export declare function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget): ResidentPartTarget | null;
-/** The document with the first page of the target's section set apart, or null when it is, may not be, or `first` is not asked for. */
+/** The document with the first page of the target's section set apart, or null when it is, or `first` is not asked for, or beside other people. */
 export declare function firstPageDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared?: boolean): Document | null;
 export declare function ensurePartDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared?: boolean): Document | null;
 export declare function removePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null;
