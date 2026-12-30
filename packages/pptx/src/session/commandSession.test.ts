@@ -889,6 +889,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
         const damaged = await client.dispatch(picture(story.slideId));
         expect(damaged.outcomes[0]?.committed).toBe(true);
         expect(damaged.change).toBeUndefined();
+        expect(client.state.change).toBeUndefined();
         expect(await client.access!('snapshot')).toEqual(host.handle().snapshot());
         for (const letter of 'bc') {
           const typed = await client.dispatch(insert(selection(story), letter));
@@ -924,7 +925,11 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       const observed: PresentationCommandAck[] = [];
       client.subscribe((ack) => observed.push(ack));
       await type(1);
-      for (const ack of await Promise.all([type(2), type(3)])) expect(ack.outcomes[0]?.committed).toBe(true);
+      for (const ack of await Promise.all([type(2), type(3)])) {
+        expect(ack.outcomes[0]?.committed).toBe(true);
+        if (order === 'swapped') expect(ack.change?.version).toBe(ack.throughSeq === 2 ? ack.version : undefined);
+      }
+      expect(client.state.change?.version).toBe(order === 'swapped' ? undefined : client.state.version);
       await type(4);
       const last = await type(5);
       expect(last.change?.snapshot).toEqual(host.handle().snapshot());

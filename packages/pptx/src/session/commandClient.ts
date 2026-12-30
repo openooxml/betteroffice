@@ -148,11 +148,10 @@ async function createCommandClient(
             const wire = payload.change as WireChange;
             const expected = awaited && wire.session === wireOptions.session && wire.incarnation === wireOptions.incarnation;
             const change = expected ? changes.read(wire) : undefined;
-            if (change) payload.change = change;
-            else {
-              delete payload.change;
-              wholeChanges ||= expected;
-            }
+            // An own `undefined` clears the state's change, which would be an older one.
+            if (expected) payload.change = change;
+            else delete payload.change;
+            wholeChanges ||= expected && !change;
           }
         }
         listener(message);

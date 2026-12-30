@@ -52,10 +52,14 @@ export function createChangeReader() {
   return {
     /** Undefined when the parts do not continue the held deck; nothing is put together from them then. */
     read({ parts, snapshot, ...identity }: WireChange): Change | undefined {
-      if (!parts) return snapshot && { ...identity, snapshot };
-      held = hold(parts);
-      if (!held) return undefined;
-      const { slides, pictures } = held;
+      if (!parts) {
+        held = undefined;
+        return snapshot && { ...identity, snapshot };
+      }
+      const next = hold(parts);
+      if (!next) return undefined;
+      held = next;
+      const { slides, pictures } = next;
       const [deck] = parts.texts;
       let built: DeckSnapshot | undefined;
       return {
