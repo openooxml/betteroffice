@@ -834,6 +834,27 @@ fn a_deletion_that_an_array_has_grown_into_is_not_undone() {
     }
 }
 
+/// Or it reaches the last row or column of the sheet by the deletion. The undo would push its last
+/// result off the sheet, and the redo would bring that back as a number.
+#[test]
+fn a_deletion_that_brings_an_array_to_the_edge_of_the_sheet_is_not_undone() {
+    let down = r#"<row r="1048574"><c r="A1048574"><f t="array" ref="A1048574:A1048575">SEQUENCE(IF(ROWS(C1:C2)=2,2,4))</f><v>1</v></c></row><row r="1048575"><c r="A1048575"><f ca="1"/><v>2</v></c></row>"#;
+    let across = r#"<row r="3"><c r="XFB3"><f t="array" ref="XFB3:XFC3">SEQUENCE(1,IF(COLUMNS(A5:B5)=2,2,4))</f><v>1</v></c><c r="XFC3"><f ca="1"/><v>2</v></c></row>"#;
+    let (sheet, at, count) = (SheetId(3), 0, 1);
+    for (array, deletion, last) in [
+        (down, Op::DeleteRows { sheet, at, count }, "A1048576"),
+        (across, Op::DeleteCols { sheet, at, count }, "XFD3"),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
+        assert_eq!(value(&workbook, last), CellValue::Empty);
+        edit(&mut workbook, deletion).unwrap();
+        assert_eq!(value(&workbook, last), number(4.0));
+        let mut restored = recovered(&workbook);
+        refuses(&mut workbook, false, "at the sheet boundary");
+        refuses(&mut restored, false, "at the sheet boundary");
+    }
+}
+
 /// An edit outside the history can change what an array formula fills, so it closes the row and
 /// column edits before it that used to be refused, for undo and for redo and also after a crash.
 /// Those after it are open.

@@ -5090,7 +5090,7 @@ impl Workbook {
 
     /// Refuses a history step before it changes anything. A step the workbook has always taken goes
     /// where it always did. One it used to refuse is a row or column edit alone, which must not cut
-    /// an array formula.
+    /// an array formula, nor push anything off the sheet.
     fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
         let Some(last) = ops.iter().rposition(|op| edited_tracks_sheet(op).is_some()) else {
             return Ok(());
@@ -5100,19 +5100,21 @@ impl Workbook {
         }
         let ensure = |model: &WorkbookModel, op: &Op| {
             self.ensure_table_formulas_stay(model, op)?;
+            if refused_before {
+                return validate_insert_capacity(model, op);
+            }
             match edited_tracks_sheet(op).and_then(|_| refused_row_edits(model)) {
-                Some((sheet, cell)) if !refused_before => {
-                    Err(OpError::FormulaNotRewritable { sheet, cell }.into())
-                }
-                _ => Ok(()),
+                Some((sheet, cell)) => Err(OpError::FormulaNotRewritable { sheet, cell }.into()),
+                None => Ok(()),
             }
         };
         if last == 0 {
             return ensure(&self.model, &ops[0]);
         }
         let slot = self.source_package.as_ref();
-        if !slot.is_some_and(PackageSlot::tables_may_name_cells)
-            && (refused_before || refused_row_edits(&self.model).is_none())
+        if !refused_before
+            && !slot.is_some_and(PackageSlot::tables_may_name_cells)
+            && refused_row_edits(&self.model).is_none()
         {
             return Ok(());
         }
