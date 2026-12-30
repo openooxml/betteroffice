@@ -239,15 +239,26 @@ impl Groups {
     }
 }
 
-/// Whether `written` plainly holds all field data of `source`: the same in the same order, in as
-/// many fields, so that a copy cannot stand in for a lost one.
+/// Whether `written` plainly holds all field data of `source`: the same paragraphs by their IDs
+/// and the same fields in a row, each with the same data or with none. A paragraph without an ID
+/// could be another one, so then it does not say.
 pub(super) fn all_there(source: &str, written: &str) -> bool {
-    fn data(xml: &str) -> impl Iterator<Item = Option<&str>> {
-        let behind = xml.split("fldData").skip(1);
-        behind.map(|rest| rest.split('<').next())
+    fn row(xml: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+        xml.split('<').filter_map(|tag| {
+            let name = tag.split([' ', '>', '/', '\n', '\r', '\t']).next()?;
+            match local_name(name) {
+                "p" if name == "w:p" => {
+                    let id = tag.split_once("paraId=").and_then(|(_, id)| id.get(1..9));
+                    Some(("p", id))
+                }
+                "fldData" => Some(("data", tag.split_once('>').map(|(_, data)| data))),
+                "fldChar" | "fldSimple" => Some(("field", None)),
+                _ => None,
+            }
+        })
     }
-    let fields = |xml: &str| xml.matches("fldChar").count() + xml.matches("fldSimple").count();
-    data(source).eq(data(written)) && fields(source) == fields(written)
+    let mut now = row(written);
+    row(source).all(|was| was != ("p", None) && now.next() == Some(was)) && now.next().is_none()
 }
 
 /// `written` with the field data of `source` in each paragraph nobody touched: the one that has
@@ -932,6 +943,26 @@ mod tests {
         assert!(!written(&[(1, one.clone()), (2, cite("[2]", ""))]));
         assert!(!written(&[(1, two.clone()), (2, one.clone())]));
         assert!(!written(&[(1, one), (2, cite("[2]", "")), (4, two)]));
+
+        // A copy with the same data takes the place of a page number, and the first is bare.
+        let simple = |code: &str, data: &str| {
+            format!(r#"<w:fldSimple w:instr="{code}">{data}<w:r><w:t>1</w:t></w:r></w:fldSimple>"#)
+        };
+        let whole = simple(CITE, "<w:fldData>MTEx</w:fldData>");
+        let source = part(&[(1, whole.clone()), (2, whole.clone() + &simple("PAGE", ""))]);
+        let written = part(&[(1, simple(CITE, "")), (2, whole.clone() + &whole)]);
+        assert!(!all_there(&source, &written));
+        // The page number in front of it is deleted, and a copy stands behind the bare one.
+        let source = part(&[
+            (1, simple("PAGE", "")),
+            (2, whole.clone()),
+            (3, text("Three")),
+        ]);
+        let written = part(&[(1, text("One")), (2, simple(CITE, "")), (3, whole)]);
+        assert!(!all_there(&source, &written));
+        // Without IDs a paragraph may be another one.
+        let nameless = source.replace("w14:paraId", "w:rsidR");
+        assert!(all_there(&source, &source) && !all_there(&nameless, &nameless));
     }
 
     #[test]
