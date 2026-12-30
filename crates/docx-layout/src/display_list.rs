@@ -9299,9 +9299,7 @@ fn emit_line<'a>(
                     continue;
                 }
                 if let Some(inline_value) = imr.inline_chart.as_ref()
-                    && let Some(chart_block) = serde_json::to_string(inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ChartBlockIn>(&s).ok())
+                    && let Some(chart_block) = inline_chart_block(inline_value)
                 {
                     let stamp_from = prims.len();
                     let fragment = ChartFragmentIn {
@@ -15281,11 +15279,50 @@ fn visit_table_fragment(
     }
 }
 
-/// The display mirror of a resident layout value.
-pub(crate) fn display_mirror<T: DeserializeOwned>(value: &impl Serialize) -> Option<T> {
-    let mut wire = serde_json::to_value(value).ok()?;
-    normalize_integral_json_numbers(&mut wire);
-    serde_json::from_value(wire).ok()
+/// One value written as a variant of a tagged enum. The display input's enums already read each of
+/// their variants, so a value read through its enum needs no reader of its own.
+#[derive(Serialize)]
+#[serde(tag = "kind")]
+enum Tagged<'a, T: Serialize> {
+    #[serde(rename = "table")]
+    Table(&'a T),
+    #[serde(rename = "chart")]
+    Chart(&'a T),
+}
+
+/// The display mirror of a resident table and its extent.
+pub(crate) fn table_mirror(
+    block: &crate::types::TableBlock,
+    measure: &crate::types::TableExtent,
+) -> Option<(TableBlockIn, TableExtentIn)> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    let BlockIn::Table(block) = transcoder.convert(&Tagged::Table(block)).ok()? else {
+        return None;
+    };
+    let MeasureIn::Table(measure) = transcoder.convert(&Tagged::Table(measure)).ok()? else {
+        return None;
+    };
+    Some((*block, measure))
+}
+
+/// The display mirror of a resident table fragment.
+pub(crate) fn table_fragment_mirror(
+    fragment: &crate::types::TableFragment,
+) -> Option<TableFragmentIn> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    match transcoder.convert(&Tagged::Table(fragment)).ok()? {
+        FragmentIn::Table(fragment) => Some(fragment),
+        _ => None,
+    }
+}
+
+/// The chart an inline image run carries.
+fn inline_chart_block(value: &Value) -> Option<Box<ChartBlockIn>> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    match transcoder.convert(&Tagged::Chart(value)).ok()? {
+        BlockIn::Chart(chart) => Some(chart),
+        _ => None,
+    }
 }
 
 /// narrow view of CellPaint the content pass needs (avoids borrowing GridCell)
@@ -21027,6 +21064,57 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// What a mirror was read through before: the value as a JSON tree.
+    fn through_json<T: DeserializeOwned>(value: &impl Serialize) -> Option<T> {
+        let mut wire = serde_json::to_value(value).ok()?;
+        normalize_integral_json_numbers(&mut wire);
+        serde_json::from_value(wire).ok()
+    }
+
+    #[test]
+    fn an_inline_chart_is_read_as_through_json() {
+        let drawn = |chart: &ChartBlockIn| {
+            let mut prims = Vec::new();
+            let fragment = ChartFragmentIn {
+                block_id: chart.id.clone(),
+                x: 1.5,
+                y: 2.0,
+                width: 192.0,
+                height: 96.0,
+                doc_start: None,
+                doc_end: None,
+                pm_start: Some(1),
+                pm_end: Some(2),
+            };
+            emit_chart_fragment(&mut prims, &fragment, chart);
+            serde_json::to_value(prims).unwrap()
+        };
+        let mut read = 0;
+        for number in [json!(5), json!(5.0), json!(5.5), json!(-0.0), json!(null), json!("5")] {
+            for key in ["id", "width", "pmStart", "wrapType", "unknown"] {
+                for values in [json!([2.0, 1.25]), json!([null, 3]), json!([])] {
+                    let mut value = json!({
+                        "id": "chart:inline", "width": 192, "height": 96,
+                        "chart": {"chartType": "column", "title": "Sales", "series": [{
+                            "name": "North", "categories": ["Q1", "Q2"], "values": values
+                        }]}
+                    });
+                    value[key] = number.clone();
+                    normalize_integral_json_numbers(&mut value);
+                    let expected = through_json::<ChartBlockIn>(&value);
+                    let actual = inline_chart_block(&value);
+                    assert_eq!(actual.is_some(), expected.is_some(), "{key} {number}");
+                    if let (Some(actual), Some(expected)) = (actual, expected) {
+                        assert_eq!(drawn(&actual), drawn(&expected), "{key} {number}");
+                        read += 1;
+                    }
+                }
+            }
+        }
+        assert!(read > 30, "{read} charts read");
+        assert!(inline_chart_block(&json!([1, 2])).is_none());
     }
 
     #[test]
