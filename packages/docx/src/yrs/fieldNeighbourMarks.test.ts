@@ -199,6 +199,7 @@ describe('with a page break in the document', () => {
     ['a second space', 1, [(session, at) => void session.insertText(at(0, 5), ' ')]],
     ['letters in two lines', 1, [twice, type(1, 1)]],
     ['a paragraph joined and brought back', 1, [undone(join), twice]],
+    ['two paragraphs deleted and brought back after a new line in the last one', 0, [(session, at) => void session.splitParagraph(at(2, 1)), undone((session, at) => void session.deleteRange({ story: 'body', start: at(0, 0), end: at(2, 0) })), twice]],
     ['a letter typed twice and a new line in the next paragraph', 1, [twice, (session, at) => void session.splitParagraph(at(1, 2))]],
     ['a letter typed twice and a new line in it', 0, [twice, (session, at) => void session.splitParagraph(at(0, 2))]],
   ])('%s is saved alike by whoever saves', async (_name, data, edits) => {

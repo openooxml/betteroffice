@@ -769,23 +769,22 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 }
 
 /// The first unit of the fill that wrote a story, after which each unit stands at its place in the
-/// source. `kept` gives the place of each pilcrow the story still has from its source, and its story
-/// and map in the shared document; `len` is the length of the story in the source.
+/// source. `kept` gives the place of each pilcrow the story still has from its source and of its
+/// last one, with their stories and maps in the shared document; `end` is the place of the last one.
 ///
-/// A pilcrow added later comes after the whole fill and tells nothing. Anything else that does not
-/// fit the others gives `None`. A later one has a source paragraph's key only through a paragraph
-/// made in the story, so more that fit than the `made` ones are the fill's; with fewer, the unit is
-/// not known.
+/// A pilcrow added or brought back later comes after the whole fill and tells nothing; anything else
+/// that does not fit the others gives `None`. An added one has a source paragraph's key only where a
+/// paragraph was made, so with more that fit than the `made` ones the fill is known, else not.
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
     story_id: &str,
-    len: u32,
+    end: u32,
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
 ) -> Option<Option<ID>> {
     let origin = crate::story_text(txn, story_id).map(|text| AsRef::<Branch>::as_ref(&text).id());
     let mut marks = Vec::new();
-    for (end, story, pilcrow) in kept {
+    for (at, story, pilcrow) in kept {
         let (Some(BranchID::Nested(origin)), BranchID::Nested(mark)) =
             (&origin, AsRef::<Branch>::as_ref(pilcrow).id())
         else {
@@ -795,7 +794,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
             return None;
         }
         if mark.client == origin.client {
-            let first = mark.clock.checked_sub(end)?;
+            let first = mark.clock.checked_sub(at)?;
             if first <= origin.clock {
                 return None;
             }
@@ -810,7 +809,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
         return Some(None);
     };
     let fitting = marks.iter().filter(|(at, _)| *at == first).count();
-    let later = |clock: u32| clock >= first.clock.saturating_add(len);
+    let later = |clock: u32| clock > first.clock.saturating_add(end);
     marks
         .iter()
         .all(|(at, clock)| *at == first || later(*clock))
@@ -1868,7 +1867,7 @@ mod tests {
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
         let fill = |marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(end, mark)| (*end, "body", *mark));
-            story_fill(&txn, "body", 7, made, kept)
+            story_fill(&txn, "body", 6, made, kept)
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
             unreachable!()
@@ -1880,6 +1879,10 @@ mod tests {
         // One mark may be the one that was made, and two later ones agree by chance.
         assert_eq!(fill(&[(6, &last)], 1), Some(None));
         assert_eq!(fill(&[(2, &later), (6, &latest)], 2), Some(None));
+        assert_eq!(
+            fill(&[(2, &later), (6, &latest), (6, &last)], 0),
+            Some(start)
+        );
         // The source is not the one the story was filled from.
         assert_eq!(fill(&[(1, &first), (6, &last)], 0), None);
     }

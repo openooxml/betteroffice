@@ -5076,18 +5076,36 @@ impl EditingDoc {
                     return None;
                 }
                 let made = MadeParagraphs::read(&txn, &by_key);
+                let lasts: HashMap<_, _> = scan
+                    .pilcrows
+                    .iter()
+                    .map(|pilcrow| (pilcrow.story.as_str(), pilcrow))
+                    .collect();
                 opened
                     .iter()
                     .map(|(story, state)| {
-                        let len = state.units.iter().map(|unit| unit.end + 1).max();
-                        let kept = state.units.iter().filter_map(|unit| {
-                            let pilcrow = by_key.get(unit.key.as_deref()?)?;
-                            Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
+                        let marks = state.units.iter().filter(|unit| unit.key.is_some());
+                        let end = marks.map(|unit| unit.end).max();
+                        // An edit never removes a story's last pilcrow, but may give it another key.
+                        let last = lasts.get(story.as_str()).filter(|last| {
+                            !state
+                                .units
+                                .iter()
+                                .any(|unit| unit.key.as_deref() == Some(last.key.as_str()))
                         });
+                        let kept = state
+                            .units
+                            .iter()
+                            .filter_map(|unit| {
+                                let pilcrow = by_key.get(unit.key.as_deref()?)?;
+                                Some((unit.end, *pilcrow))
+                            })
+                            .chain(end.zip(last.copied()))
+                            .map(|(end, pilcrow)| (end, pilcrow.story.as_str(), &pilcrow.map));
                         let first = crate::provenance::story_fill(
                             &txn,
                             story,
-                            len.unwrap_or_default(),
+                            end.unwrap_or_default(),
                             made.at_most(story),
                             kept,
                         )?;
