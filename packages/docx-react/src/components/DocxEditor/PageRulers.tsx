@@ -71,8 +71,8 @@ export function PageRulers({ left, zoom, unit, editable, sectionProps, onTopMarg
   const [pages, setPages] = useState(FIRST_PAGE);
   const [focused, setFocused] = useState<number | null>(null);
   // Focus scrolls a marker into view, which brings in the next page: its ruler must not be the next stop.
-  const movable = pages.filter(({ index }) => editable(index));
-  const tabStop = (movable.find(({ index }) => index === focused) ?? movable.find(({ inView }) => inView))?.index;
+  const movable = pages.filter(({ index, inView }) => inView && editable(index));
+  const tabStop = (movable.find(({ index }) => index === focused) ?? movable[0])?.index;
   const measure = useCallback(() => {
     const content = layer.current?.parentElement;
     if (!content) return;

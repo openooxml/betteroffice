@@ -107,6 +107,15 @@ test('the ruler with the focus keeps its tab stops until it loses the focus or l
   expect(stops()).toEqual(['Top margin: Page 9', 'Bottom margin: Page 9']);
 });
 
+test('a focused ruler just out of view leaves the tab stops to the one in view', async () => {
+  const { view, scrollTo, tops, stops } = mount(50);
+  await scrollTo(10 * PAGE);
+  act(() => view.getByRole('slider', { name: 'Bottom margin: Page 11' }).focus());
+  await scrollTo(11.02 * PAGE);
+  expect(tops()).toEqual([10 * PAGE, 11 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 12', 'Bottom margin: Page 12']);
+});
+
 test('a ruler whose margins cannot be moved never holds the tab stops', async () => {
   const { view, scrollTo, stops } = mount(50, (page) => page === 11);
   await scrollTo(10.5 * PAGE);

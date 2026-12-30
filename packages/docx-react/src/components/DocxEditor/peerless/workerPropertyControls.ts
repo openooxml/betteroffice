@@ -94,7 +94,7 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
   const editable = !!query && !env.readOnly && env.mode === 'editing';
   const paragraphEditable = editable && !!query?.selection && !!paragraph;
   type Build = (read: RulerQuery) => PeerlessInputIntent | null;
-  const drag = useRef<{ query: RulerQuery | null; documentKey: string | null; shown: typeof paragraph; sectionIndexOf: typeof sectionIndexOf; build?: Build } | null>(null);
+  const drag = useRef<{ query: RulerQuery | null; documentKey: string | null; shown: typeof paragraph; sectionIndex?: number; build?: Build } | null>(null);
   const shownParagraph = () => drag.current ? drag.current.shown : paragraph;
   const commit = async (origin: RulerQuery | null, authoredIn: string | null, build: Build) => {
     let read: RulerQuery;
@@ -111,13 +111,12 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
     await commit(live, documentKey, build);
   };
   const margin = (property: 'marginLeft' | 'marginRight' | 'marginTop' | 'marginBottom') => (twips: number, page = pageIndex) => {
-    const index = (drag.current?.sectionIndexOf ?? sectionIndexOf)(page);
+    const index = drag.current?.sectionIndex ?? sectionIndexOf(page);
     return apply(read => {
       const target = sectionAt(read, index);
       return target ? { kind: 'setSectionMargins', payload: { section: target.section, margins: { [property]: twips }, expectVersion: read.version } } : null;
     });
   };
-  const startDrag = () => { if (editable) drag.current = { query: live, documentKey, shown: paragraph, sectionIndexOf }; };
   type Paragraph = NonNullable<ReturnType<typeof paragraphOf>>;
   const paragraphWrite = (write: (read: RulerQuery, selection: NonNullable<RulerQuery['selection']>, target: Paragraph) => PeerlessInputIntent | null, shownOnly = false) => {
     const shown = shownParagraph();
@@ -129,11 +128,12 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
   const indent = (attrs: YrsParagraphAttrs) => paragraphWrite((_read, selection) => ({ kind: 'setParagraphAttrs', payload: { attrs, selection } }));
   return { sectionProps: section?.properties, pageSectionProps: (page: number) => query ? sectionAt(query, sectionIndexOf(page))?.properties : undefined, editable, paragraphEditable, indentLeft: Number(attrs?.indentLeft ?? 0), indentRight: Number(attrs?.indentRight ?? 0),
     firstLineIndent: Number(attrs?.indentFirstLine ?? 0), hangingIndent: attrs?.hangingIndent === true, tabStops: paragraph ? [...paragraph.tabs] : null,
-    startDrag,
+    startDrag: () => { if (editable) drag.current = { query: live, documentKey, shown: paragraph }; },
     /** Refuses while the sections read and the pages shown are not of one version, as the page's section is not known then. */
     startPageDrag: (page: number) => {
-      if (!live || !state.view || !geometryMatchesDocument(state.view) || sectionIndexOf(page) === undefined) return false;
-      startDrag();
+      const sectionIndex = sectionIndexOf(page);
+      if (!editable || !live || !state.view || !geometryMatchesDocument(state.view) || sectionIndex === undefined) return false;
+      drag.current = { query: live, documentKey, shown: paragraph, sectionIndex };
       return true;
     },
     endDrag: async () => { const pending = drag.current; drag.current = null;
