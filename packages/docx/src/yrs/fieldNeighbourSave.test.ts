@@ -190,8 +190,9 @@ test('a table cell keeps its paragraph', async () => {
     const story = probe.storyIds().find((id) => id !== 'body' && probe.paragraphs(id).some(({ paraId }) => paraId === PARAGRAPH))!;
     expect((await save(source, [type(3, ' ')], story)).body).toBe(cell(text('ab  ', FIT) + field + text('.')));
     expect((await save(source, [type(4, 'X')], story)).body).toBe(cell(text('ab ', FIT) + field + typed('X') + text('.')));
-    const enter: Edit = (session) => void session.splitParagraph({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 });
-    expect((await save(source, [type(3, ' '), enter], story)).body).toContain(paragraph(text('ab  ', FIT) + field + text('.')));
+    const enter: Edit = (session) => void session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 2 });
+    const behind = docx(`<w:p>${text('Intro')}</w:p>${cell(text('ab ', FIT) + field + text('.'))}`);
+    expect((await save(behind, [type(3, ' '), enter], story)).body).toContain(cell(text('ab  ', FIT) + field + text('.')));
   }
 });
 
