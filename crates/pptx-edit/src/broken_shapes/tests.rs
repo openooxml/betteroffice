@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use yrs::{Map, Transact};
+
 use crate::{
     DeckSession, EditCtx, ShapeRect, ShapeSnapshot, TableInsertPosition, TextStyle,
     UndoCaptureMode, UpdateOrigin,
@@ -59,6 +61,17 @@ impl Room {
         }
     }
 
+    /// Goes on with the first shape in the deck that is `wanted`.
+    fn choose(&mut self, wanted: impl Fn(&ShapeSnapshot) -> bool) {
+        for slide in self.people[0].snapshot().unwrap().slides {
+            if let Some(shape) = slide.shapes.into_iter().find(&wanted) {
+                (self.slide, self.shape) = (slide.id, shape.id);
+                return;
+            }
+        }
+        panic!("no such shape");
+    }
+
     /// Everybody gets what the others sent, one update at a time.
     fn meet(&mut self) {
         for person in [0, 1] {
@@ -78,10 +91,16 @@ impl Room {
     }
 
     fn shape_of(&self, person: &DeckSession) -> ShapeSnapshot {
-        let slide = person.snapshot().unwrap().slides.remove(0);
-        (slide.shapes.into_iter())
+        let slides = person.snapshot().unwrap().slides;
+        (slides.into_iter().flat_map(|slide| slide.shapes))
             .find(|shape| shape.id == self.shape)
             .unwrap()
+    }
+
+    fn turn(&self, person: usize, degrees: f64) {
+        self.people[person]
+            .set_shape_rotation(&ctx(), &self.slide, &self.shape, degrees)
+            .unwrap();
     }
 
     fn write(&self, person: usize, text: &str) {
@@ -419,6 +438,28 @@ fn one_person_alone_undoes_the_first_move_of_a_placeholder_without_a_place_of_it
 }
 
 #[test]
+fn values_written_again_unchanged_are_no_step_of_their_own() {
+    let mut room = Room::new();
+    let before = room.shape_of(&room.people[1]);
+    CHANGES[1].1(&room, 0, 700_000);
+    let rect = ShapeRect {
+        x: before.x,
+        y: before.y,
+        width: 900_000,
+        height: 900_000,
+    };
+    room.people[1]
+        .set_shape_rect(&ctx(), &room.slide, &room.shape, rect)
+        .unwrap();
+    room.meet();
+    let met = room.shape_of(&room.people[1]);
+    assert!(!room.people[1].undo());
+    assert!(!room.people[1].can_redo());
+    room.meet();
+    room.all_hold(&met, "the size stays, the place was never another");
+}
+
+#[test]
 fn one_person_alone_undoes_the_move_and_then_the_insertion_of_a_shape() {
     let room = Room::new();
     let person = &room.people[1];
@@ -464,5 +505,350 @@ fn one_person_alone_undoes_and_redoes_as_before() {
         assert!(room.people[1].redo());
         room.meet();
         room.all_hold(&after, label);
+    }
+}
+
+/// The deck as an editor of an earlier version reads it: every update taken in as it is.
+fn earlier_reads(seed: &[u8], updates: &[Vec<u8>]) -> crate::EditResult<crate::DeckSnapshot> {
+    let doc = crate::doc_with_client_id(90);
+    crate::hydrate_doc(&doc, seed)?;
+    for update in updates {
+        let update = crate::decode_update_v1(update).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+    }
+    crate::deck::validate_doc(&doc).map(|(_, snapshot)| snapshot)
+}
+
+impl Room {
+    /// Both move the shape, the second person's move wins, and that person undoes it in an
+    /// earlier version, which sends the deletion of the place and nothing for it.
+    fn broken() -> (Self, ShapeSnapshot, Vec<u8>) {
+        let mut room = Self::new();
+        CHANGES[0].1(&room, 0, 700_000);
+        CHANGES[0].1(&room, 1, 900_000);
+        room.meet();
+        let met = room.shape_of(&room.people[1]);
+        let undo = room.earlier_undo(&["x", "y"]);
+        assert!(
+            earlier_reads(
+                &room.seed,
+                &[room.relay.clone(), vec![undo.clone()]].concat()
+            )
+            .is_err()
+        );
+        (room, met, undo)
+    }
+
+    /// What the second person's undo in an earlier version takes from the shape.
+    fn earlier_undo(&self, keys: &[&str]) -> Vec<u8> {
+        let doc = crate::doc_with_client_id(12);
+        crate::hydrate_doc(&doc, &self.people[1].encode_state_as_update_v1()).unwrap();
+        let mut txn = doc.transact_mut();
+        let shape = crate::deck::shape_ref(&txn, &self.shape).unwrap();
+        for key in keys {
+            shape.remove(&mut txn, key).unwrap();
+        }
+        txn.encode_update_v1()
+    }
+
+    /// Somebody who was there before `updates` and gets them in every order, one by one and as one.
+    fn in_every_order(&self, updates: [Vec<u8>; 2], check: impl Fn(&DeckSession, &str)) {
+        let state = self.people[1].encode_state_as_update_v1();
+        let [one, two] = updates;
+        for (order, updates) in [("as named", [&one, &two]), ("the other way", [&two, &one])] {
+            let apart = opened(self.source, &state, 14);
+            for update in updates {
+                apart.apply_update_v1(update).unwrap();
+            }
+            check(&apart, &format!("{order}, one by one"));
+            let whole = opened(self.source, &state, 15);
+            let merged = yrs::merge_updates_v1(updates).unwrap();
+            whole.apply_update_v1(&merged).unwrap();
+            check(&whole, &format!("{order}, as one"));
+            let stored = yrs::merge_updates_v1([&state, &merged]).unwrap();
+            check(
+                &opened(self.source, &stored, 16),
+                &format!("{order}, stored"),
+            );
+        }
+    }
+
+    fn earlier_editors_read(&self) -> bool {
+        earlier_reads(&self.seed, &self.relay).is_ok()
+    }
+}
+
+#[test]
+fn a_change_that_breaks_a_shape_is_taken_in_without_it_and_nothing_is_sent() {
+    let (mut room, met, undo) = Room::broken();
+    for person in &room.people {
+        person.apply_update_v1(&undo).unwrap();
+        assert_eq!(room.shape_of(person), met);
+        person.save().unwrap();
+    }
+    room.relay.push(undo);
+    let viewer = room.joined(13);
+    assert_eq!(room.shape_of(&viewer), met);
+    let merged = yrs::merge_updates_v1(&room.relay).unwrap();
+    let late = opened(room.source, &room.seed, 14);
+    late.apply_update_v1(&merged).unwrap();
+    assert_eq!(room.shape_of(&late), met);
+    assert!(room.sent.iter().all(|sent| sent.borrow().is_empty()));
+    assert!(!room.earlier_editors_read());
+}
+
+#[test]
+fn an_update_that_waits_for_another_one_is_refused_as_before() {
+    let mut room = Room::new();
+    CHANGES[0].1(&room, 0, 700_000);
+    let first = room.sent[0].borrow()[0].clone();
+    room.meet();
+    CHANGES[2].1(&room, 1, 900_000);
+    let second = room.sent[1].take().remove(0);
+    let third = opened(room.source, &room.seed, 13);
+    let before = third.snapshot().unwrap();
+    assert!(third.apply_update_v1(&second).is_err());
+    assert_eq!(third.snapshot().unwrap(), before);
+    third.apply_update_v1(&first).unwrap();
+    third.apply_update_v1(&second).unwrap();
+    assert_eq!(room.shape_of(&third), room.shape_of(&room.people[1]));
+}
+
+#[test]
+fn an_update_that_is_broken_otherwise_is_refused_as_before() {
+    let (room, met, _) = Room::broken();
+    let doc = crate::doc_with_client_id(12);
+    crate::hydrate_doc(&doc, &room.people[0].encode_state_as_update_v1()).unwrap();
+    let mut txn = doc.transact_mut();
+    let shape = crate::deck::shape_ref(&txn, &room.shape).unwrap();
+    shape.remove(&mut txn, "x").unwrap();
+    shape.insert(&mut txn, "width", "wide");
+    let update = txn.encode_update_v1();
+    assert!(room.people[0].apply_update_v1(&update).is_err());
+    assert_eq!(room.shape_of(&room.people[0]), met);
+}
+
+#[test]
+fn work_goes_on_and_nobody_writes_the_place_again() {
+    let (mut room, met, undo) = Room::broken();
+    for person in &room.people {
+        person.apply_update_v1(&undo).unwrap();
+    }
+    room.relay.push(undo);
+    room.write(0, "Later ");
+    assert_eq!(room.sent[0].borrow().len(), 1);
+    room.meet();
+    let shape = room.shape_of(&room.people[1]);
+    assert_eq!((shape.x, shape.y), (met.x, met.y));
+    assert_ne!(shape.text_stories, met.text_stories);
+    room.all_hold(&shape, "the text arrives, the place stays");
+    assert!(!room.earlier_editors_read());
+}
+
+#[test]
+fn a_move_beside_another_editors_next_change_stays() {
+    for mover in [0, 1] {
+        let (mut room, _, undo) = Room::broken();
+        for person in &room.people {
+            person.apply_update_v1(&undo).unwrap();
+        }
+        room.relay.push(undo);
+        CHANGES[0].1(&room, mover, 300_000);
+        room.write(1 - mover, "Later ");
+        room.meet();
+        let shape = room.shape_of(&room.people[0]);
+        assert_eq!((shape.x, shape.y), (300_000, 300_000), "person {mover}");
+        room.all_hold(&shape, "the move stays");
+        assert!(room.earlier_editors_read());
+    }
+}
+
+#[test]
+fn a_refused_edit_and_an_empty_undo_send_nothing() {
+    let (room, met, undo) = Room::broken();
+    let viewer = opened(room.source, &room.people[0].encode_state_as_update_v1(), 14);
+    viewer.apply_update_v1(&undo).unwrap();
+    let before = viewer.encode_state_vector_v1();
+    assert!(!viewer.undo());
+    assert!(!viewer.redo());
+    let missing = viewer.move_shape(&ctx(), &room.slide, "no such shape", 1, 1);
+    assert!(missing.is_err());
+    assert_eq!(viewer.encode_state_vector_v1(), before);
+    assert_eq!(room.shape_of(&viewer), met);
+}
+
+#[test]
+fn a_stored_deck_with_a_broken_shape_opens() {
+    let (mut room, met, undo) = Room::broken();
+    room.relay.push(undo);
+    let updates = [&[room.seed.clone()][..], &room.relay].concat();
+    let stored = yrs::merge_updates_v1(&updates).unwrap();
+    assert!(earlier_reads(&stored, &[]).is_err());
+    let person = opened(room.source, &stored, 14);
+    assert_eq!(room.shape_of(&person), met);
+    person.save().unwrap();
+    let before = person.encode_state_vector_v1();
+    person
+        .insert_text(&ctx(), &room.story, 0, "Later ", &TextStyle::default())
+        .unwrap();
+    let after = person.encode_diff_v1(&before).unwrap();
+    let stored = yrs::merge_updates_v1(&[stored, after]).unwrap();
+    let next = opened(room.source, &stored, 15);
+    assert_eq!(room.shape_of(&next), room.shape_of(&person));
+}
+
+/// Yrs has thrown the value away in a document that somebody keeps and tidies up.
+#[test]
+fn a_deck_whose_place_is_tidied_away_is_refused_as_before() {
+    let (room, _, undo) = Room::broken();
+    let server = crate::doc_with_client_id(99);
+    for update in [&[room.seed.clone()][..], &room.relay, &[undo]].concat() {
+        let update = crate::decode_update_v1(&update).unwrap();
+        server.transact_mut().apply_update(update).unwrap();
+    }
+    let kept = {
+        let txn = server.transact();
+        yrs::ReadTxn::encode_state_as_update_v1(&txn, &yrs::StateVector::default())
+    };
+    let source = room.source.unwrap();
+    assert!(DeckSession::open_from_update_with_source(&kept, source, 14).is_err());
+}
+
+#[test]
+fn a_turn_of_ones_own_is_undone_with_the_move_beside_it() {
+    let mut room = Room::new();
+    room.turn(0, 10.0);
+    room.turn(1, 20.0);
+    room.meet();
+    room.people[1].undo();
+    room.meet();
+    let before = room.shape_of(&room.people[1]).rotation_deg;
+    room.people[1].set_undo_capture_mode(UndoCaptureMode::Manual);
+    CHANGES[0].1(&room, 0, 700_000);
+    CHANGES[0].1(&room, 1, 900_000);
+    room.turn(1, 45.0);
+    room.meet();
+    assert!(room.people[1].undo());
+    assert!(room.people[1].can_redo());
+    room.meet();
+    let shape = room.shape_of(&room.people[1]);
+    assert_eq!((shape.x, shape.rotation_deg), (900_000, before));
+    room.all_hold(&shape, "the turn goes, the place stays");
+}
+
+#[test]
+fn a_turn_taken_back_before_is_not_brought_back_with_the_place() {
+    let mut room = Room::new();
+    room.turn(1, 45.0);
+    CHANGES[0].1(&room, 0, 700_000);
+    CHANGES[0].1(&room, 1, 900_000);
+    room.meet();
+    let undos = [&["rotationDeg"][..], &["x", "y"]].map(|keys| room.earlier_undo(keys));
+    for undo in undos {
+        room.people[0].apply_update_v1(&undo).unwrap();
+        room.relay.push(undo);
+    }
+    let late = opened(room.source, &room.seed, 14);
+    let merged = yrs::merge_updates_v1(&room.relay).unwrap();
+    late.apply_update_v1(&merged).unwrap();
+    let shape = room.shape_of(&room.people[0]);
+    assert_eq!((shape.x, shape.rotation_deg), (900_000, 0.0));
+    assert_eq!(room.shape_of(&late), shape);
+}
+
+#[test]
+fn a_removed_shape_comes_back_at_its_place_whatever_came_first() {
+    for whole_slide in [false, true] {
+        let (room, met, undo) = Room::broken();
+        let person = &room.people[0];
+        person.add_undo_barrier();
+        if whole_slide {
+            person.delete_slide(&ctx(), &room.slide).unwrap();
+        } else {
+            person
+                .remove_shape(&ctx(), &room.slide, &room.shape)
+                .unwrap();
+        }
+        let removal = room.sent[0].take().remove(0);
+        person.apply_update_v1(&undo).unwrap();
+        let gone = |deck: &DeckSession| {
+            let slides = deck.snapshot().unwrap().slides;
+            let mut shapes = slides.iter().flat_map(|slide| &slide.shapes);
+            shapes.all(|shape| shape.id != room.shape)
+        };
+        assert!(gone(person));
+        assert!(room.sent[0].borrow().is_empty());
+        assert!(person.undo());
+        assert_eq!(room.shape_of(person), met);
+        let back = room.sent[0].take().remove(0);
+        room.in_every_order([removal, undo], |deck, order| {
+            assert!(gone(deck), "{order}");
+            deck.apply_update_v1(&back).unwrap();
+            assert_eq!(room.shape_of(deck), met, "{order}");
+            deck.save().unwrap();
+        });
+    }
+}
+
+#[test]
+fn three_changes_of_one_person_complete_each_other_in_another_order() {
+    let room = Room::new();
+    CHANGES[0].1(&room, 1, 700_000);
+    room.write(1, "Between ");
+    CHANGES[0].1(&room, 1, 900_000);
+    let sent = room.sent[1].take();
+    assert_eq!(sent.len(), 3);
+    let deck = opened(room.source, &room.seed, 14);
+    for change in [2, 0, 1] {
+        deck.apply_update_v1(&sent[change]).unwrap();
+    }
+    assert_eq!(room.shape_of(&deck), room.shape_of(&room.people[1]));
+}
+
+#[test]
+fn a_newer_place_counts_whatever_came_first() {
+    let (room, _, undo) = Room::broken();
+    CHANGES[0].1(&room, 0, 300_000);
+    let newer = room.sent[0].take().remove(0);
+    room.in_every_order([newer, undo], |deck, order| {
+        let shape = room.shape_of(deck);
+        assert_eq!((shape.x, shape.y), (300_000, 300_000), "{order}");
+    });
+}
+
+#[test]
+fn a_move_of_another_shape_arrives_beside_it() {
+    let (room, met, undo) = Room::broken();
+    let slide = room.people[0].snapshot().unwrap().slides.remove(0);
+    let other = slide.shapes.iter().find(|shape| shape.id != room.shape);
+    let other = other.unwrap().id.clone();
+    room.people[0]
+        .move_shape(&ctx(), &room.slide, &other, 400_000, 400_000)
+        .unwrap();
+    let moved = room.sent[0].take().remove(0);
+    room.in_every_order([moved, undo], |deck, order| {
+        let slide = deck.snapshot().unwrap().slides.remove(0);
+        let shape = slide.shapes.iter().find(|shape| shape.id == other).unwrap();
+        assert_eq!((shape.x, shape.y), (400_000, 400_000), "{order}");
+        assert_eq!(room.shape_of(deck), met, "{order}");
+    });
+}
+
+/// The first move of a placeholder writes the turn of its layout too.
+#[test]
+fn a_turn_beside_an_undo_stays() {
+    let deck = include_bytes!("../../../pptx-parse/tests/fixtures/style-matrix-deck.pptx");
+    for turned in [0, 1] {
+        let mut room = Room::of(&DeckSession::open(deck, 1).unwrap(), Some(deck));
+        room.choose(|shape| shape.placeholder.is_some() && shape.inherited.is_some());
+        CHANGES[0].1(&room, 1 - turned, 700_000);
+        CHANGES[0].1(&room, turned, 900_000);
+        room.meet();
+        room.turn(turned, 30.0);
+        room.people[1 - turned].undo();
+        room.meet();
+        let shape = room.shape_of(&room.people[0]);
+        assert_eq!(shape.rotation_deg, 30.0, "person {turned} turned it");
+        room.all_hold(&shape, "the turn stays");
     }
 }

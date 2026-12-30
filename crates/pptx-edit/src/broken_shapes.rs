@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use yrs::types::{EntryChange, Event, PathSegment};
-use yrs::{Any, DeepObservable, Doc, IdSet, Map, MapRef, Out, Subscription, Transact};
+use yrs::updates::encoder::Encode;
+use yrs::{Any, DeepObservable, Doc, IdSet, Map, MapRef, Out, Subscription, Transact, Update};
 
 use crate::{EditResult, SHAPES};
 
@@ -21,7 +22,7 @@ type Shape = (MapRef, Vec<(&'static str, Any)>);
 #[derive(Default)]
 struct Step {
     broken: Vec<Shape>,
-    /// Whether the step did more than that, or did it to a shape that is removed.
+    /// Whether the step changed more than that, or did it to a shape that is removed.
     more: bool,
 }
 
@@ -34,7 +35,7 @@ impl BrokenShapes {
         let shapes = crate::deck::required_map(&doc.transact(), SHAPES)?;
         let (step, live) = (Arc::clone(&self.0), shapes.clone());
         Ok(shapes.observe_deep(move |txn, events| {
-            let mut lost_items = 0;
+            let mut idle_items = 0;
             let mut more = false;
             let broken = events.iter().filter_map(|event| {
                 let Event::Map(event) = event else {
@@ -48,19 +49,19 @@ impl BrokenShapes {
                     return None;
                 }
                 let changes = event.keys(txn);
-                let lost = REQUIRED
-                    .into_iter()
-                    .filter_map(|key| match changes.get(key) {
-                        Some(EntryChange::Removed(Out::Any(held))) => Some((key, held.clone())),
-                        _ => None,
-                    });
-                let lost: Vec<_> = lost.collect();
-                lost_items += lost.len() as u32;
+                let same = |change: &&EntryChange| matches!(change, EntryChange::Updated(old, new) if old == new);
+                idle_items += 2 * changes.values().filter(same).count() as u32;
+                let taken = |key| match changes.get(key) {
+                    Some(EntryChange::Removed(Out::Any(held))) => Some((key, held.clone())),
+                    _ => None,
+                };
+                let lost: Vec<_> = REQUIRED.into_iter().filter_map(taken).collect();
+                idle_items += lost.len() as u32;
                 more |= !lost.is_empty() && !shape.contains_key(txn, "id");
                 (!lost.is_empty()).then(|| (shape.clone(), lost))
             });
             let broken = broken.collect();
-            more |= items_of(txn.insert_set()) + items_of(txn.delete_set()) != lost_items;
+            more |= items_of(txn.insert_set()) + items_of(txn.delete_set()) != idle_items;
             *step.lock().unwrap() = Step { broken, more };
         }))
     }
@@ -93,6 +94,69 @@ impl BrokenShapes {
         }
         Some(yrs::merge_updates_v1([&step[..], update]).expect("both are updates of this deck"))
     }
+}
+
+/// A shape and the required entries it lacks.
+type Lacking = (String, Vec<&'static str>);
+
+/// The shapes that lost their position or size on the way from `deck` to `staged`, removed ones
+/// among them: an undo can show those again. An undo in an earlier version sends such deletions.
+/// None while `staged` waits for another update, which may bring what is missing.
+pub(crate) fn lacking(deck: Option<&Doc>, staged: &Doc) -> Vec<Lacking> {
+    let staged = staged.transact();
+    if crate::staging::pending(&staged) {
+        return Vec::new();
+    }
+    let Ok(shapes) = crate::deck::required_map(&staged, SHAPES) else {
+        return Vec::new();
+    };
+    let deck = deck.map(|deck| deck.transact());
+    let lost = shapes.iter(&staged).filter_map(|(id, shape)| {
+        let Out::YMap(shape) = shape else { return None };
+        let gone = |key: &&str| !shape.contains_key(&staged, key);
+        let mut keys: Vec<_> = REQUIRED.into_iter().filter(gone).collect();
+        if !keys.is_empty()
+            && let Some(deck) = &deck
+            && let Ok(shapes) = crate::deck::required_map(deck, SHAPES)
+            && let Some(Out::YMap(shape)) = shapes.get(deck, id)
+        {
+            keys.retain(|key| shape.contains_key(deck, key));
+        }
+        (!keys.is_empty()).then(|| (id.to_owned(), keys))
+    });
+    lost.collect()
+}
+
+/// `incoming`, for the deck `state`, without the deletions of what `lacking` found.
+pub(crate) fn without(state: &[u8], incoming: &Update, lost: Vec<Lacking>) -> Option<Update> {
+    if incoming.delete_set().is_empty() {
+        return None;
+    }
+    let bytes = incoming.encode_v1();
+    let deletions = incoming.delete_set().encode_v1();
+    let added = bytes.strip_suffix(&deletions[..])?;
+    let with =
+        |deletions: &IdSet| crate::decode_update_v1(&[added, &deletions.encode_v1()].concat()).ok();
+    let before = crate::session_doc(1);
+    crate::hydrate_doc(&before, state).ok()?;
+    before
+        .transact_mut()
+        .apply_update(with(&IdSet::new())?)
+        .ok()?;
+    let mut txn = before.transact_mut();
+    let shapes = crate::deck::required_map(&txn, SHAPES).ok()?;
+    for (id, keys) in lost {
+        if let Some(Out::YMap(shape)) = shapes.get(&txn, &id) {
+            for key in keys {
+                shape.remove(&mut txn, key);
+            }
+        }
+    }
+    let spared = txn.delete_set().clone();
+    if spared.is_empty() {
+        return None;
+    }
+    with(&incoming.delete_set().diff(&spared))
 }
 
 fn items_of(set: &IdSet) -> u32 {
