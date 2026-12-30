@@ -1048,9 +1048,104 @@ fn write_package(
             package.set_text(path, xml);
         }
     }
+    number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report()))
+}
+
+/// Gives a copied group or canvas, as an added item of a repeating section brings along, a
+/// `wp:docPr` id no drawing of the document has. A group is put back from its source by that id,
+/// so two that share one are lost at the next save. An id the source part held twice stays.
+fn number_copied_groups(package: &mut Package) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
+    let mut taken: Option<HashSet<u32>> = None;
+    let mut written: Vec<usize> = package.overrides.keys().copied().collect();
+    written.sort_unstable();
+    for index in written {
+        let (Some(xml), Some(source)) = (
+            package.overrides.get(&index).and_then(|bytes| text(bytes)),
+            package.source(index).and_then(text),
+        ) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut copies = group_ids(xml);
+        copies.retain(|(id, _)| !seen.insert(id.clone()));
+        if copies.is_empty() {
+            continue;
+        }
+        let held = group_ids(source);
+        copies.retain(|(id, _)| held.iter().filter(|(held, _)| held == id).count() == 1);
+        if copies.is_empty() {
+            continue;
+        }
+        let taken = taken.get_or_insert_with(|| {
+            package
+                .refs()
+                .into_iter()
+                .filter_map(|(_, bytes)| text(bytes))
+                .flat_map(|xml| drawing_ids(xml, |_| true))
+                .filter_map(|(id, _)| id.parse().ok())
+                .collect()
+        });
+        let mut xml = xml.to_owned();
+        let free: Vec<_> = copies
+            .into_iter()
+            .map(|(id, range)| {
+                let mut number = id.parse::<u32>().unwrap_or_default();
+                loop {
+                    number = number % 0x7fff_ffff + 1;
+                    if taken.insert(number) {
+                        return (range, number.to_string());
+                    }
+                }
+            })
+            .collect();
+        for (range, number) in free.into_iter().rev() {
+            xml.replace_range(range, &number);
+        }
+        package.overrides.insert(index, xml.into_bytes());
+    }
+}
+
+fn group_ids(xml: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let kinds = ["/wordprocessingGroup", "/wordprocessingCanvas"];
+    if !kinds.iter().any(|kind| xml.contains(kind)) {
+        return Vec::new();
+    }
+    drawing_ids(xml, |uri| kinds.iter().any(|kind| uri.ends_with(kind)))
+}
+
+/// The `wp:docPr` ids of the drawings in `xml` whose graphic `kind` accepts, and where they stand.
+fn drawing_ids(xml: &str, kind: impl Fn(&str) -> bool) -> Vec<(String, std::ops::Range<usize>)> {
+    use crate::paragraph_identity::{attribute, tags, unescaped};
+
+    let mut found = Vec::new();
+    if !xml.contains("docPr") {
+        return found;
+    }
+    let mut properties = None;
+    for tag in tags(xml).unwrap_or_default().iter().filter(|tag| !tag.end) {
+        match tag.name.rsplit(':').next() {
+            Some("drawing") => properties = None,
+            Some("docPr") if properties.is_none() => {
+                properties = Some(
+                    attribute(tag, "id")
+                        .and_then(|range| Some((unescaped(xml, range.clone())?, range))),
+                );
+            }
+            Some("graphicData") => {
+                let uri = attribute(tag, "uri").map_or("", |range| &xml[range]);
+                found.extend(properties.take().flatten().filter(|_| kind(uri)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
@@ -1900,6 +1995,9 @@ struct StoryWrite {
     spliced: bool,
     /// Whether the part was written from the model, every paragraph re-serialized.
     whole: bool,
+    /// Whether it was written short only after every other way had failed: what its unchanged
+    /// paragraphs lost is reported as for a whole write.
+    modeled: bool,
 }
 
 impl StoryParts<'_> {
@@ -1976,10 +2074,14 @@ impl StoryParts<'_> {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
-            if !written.whole {
+            if !written.whole && !written.modeled {
                 return Ok(written.xml);
             }
-            let xml = keep(written.xml);
+            let xml = if written.whole {
+                keep(written.xml)
+            } else {
+                written.xml
+            };
             let touched = self.edited(path, part);
             self.report_dropped(package, path, &xml, &touched, context);
             return Ok(xml);
@@ -2174,6 +2276,11 @@ impl StoryParts<'_> {
         });
     }
 
+    /// Whether a part that is written whole is written once more, by each paragraph's own marks.
+    fn is_written_again(&self, source: &str) -> bool {
+        self.comments.complete_changes() && source.contains("<w:comment")
+    }
+
     /// Fails when a form field whose `w:ffData` cannot be replayed was not kept as source bytes.
     #[allow(clippy::too_many_arguments)]
     fn splice(
@@ -2186,8 +2293,7 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
-        let needs_retry =
-            || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
+        let needs_retry = || source.filter(|xml| self.is_written_again(xml));
         let carried = &context.field_spans.carried;
         if !carried.is_empty()
             && needs_retry().is_some()
@@ -2294,6 +2400,7 @@ impl StoryParts<'_> {
                 xml: serialized,
                 spliced: false,
                 whole: true,
+                modeled: false,
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
@@ -2377,6 +2484,7 @@ impl StoryParts<'_> {
                 xml: spliced,
                 spliced: true,
                 whole: false,
+                modeled: false,
             });
         }
         if strict && !formatting_alone {
@@ -2387,6 +2495,7 @@ impl StoryParts<'_> {
                 xml: serialized,
                 spliced: false,
                 whole: true,
+                modeled: false,
             });
         }
         reasons.clear();
@@ -2430,6 +2539,7 @@ impl StoryParts<'_> {
                 xml: replaced,
                 spliced: false,
                 whole: false,
+                modeled: false,
             });
         }
         let dropped = dropped_names(
@@ -2453,10 +2563,48 @@ impl StoryParts<'_> {
                 xml: source.to_owned(),
                 spliced: false,
                 whole: false,
+                modeled: false,
             });
         }
         if strict {
             return Err(save_error("unsafe section paragraph splice"));
+        }
+        // Everything is written from the model below. A paragraph whose changes were decided holds
+        // whole fields, which are no reason to write the paragraphs around it too. Not where a
+        // break may have moved, and not where this would leave an edit out.
+        let refused = |kind: &str| {
+            let mut refused = part.legacy_paragraphs.iter();
+            refused.any(|legacy| legacy.detail.starts_with(kind))
+        };
+        if !written.conflict
+            && !self.is_written_again(source)
+            && !refused("key:pageBreak")
+            && !refused("key:columnBreak")
+            && refused("tc:")
+        {
+            let mut modeled = part.clone();
+            modeled.paragraph_patches.clear();
+            modeled
+                .legacy_paragraphs
+                .retain(|legacy| legacy.detail.starts_with("tc:"));
+            reasons.clear();
+            let short = super::splice::splice_modeled_story_part(
+                source,
+                &serialized,
+                &written,
+                &modeled,
+                assignments,
+                &mut reasons,
+                self.comments,
+            );
+            if let Some(xml) = short.filter(|_| reasons.is_empty()) {
+                return Ok(StoryWrite {
+                    xml,
+                    spliced: true,
+                    whole: false,
+                    modeled: true,
+                });
+            }
         }
         if let Some(before) = before {
             *context = before;
@@ -2480,6 +2628,7 @@ impl StoryParts<'_> {
             xml: serialized,
             spliced: false,
             whole: true,
+            modeled: false,
         })
     }
 }
