@@ -279,10 +279,16 @@ pub fn shape_in_context(
     // them.
     buffer.guess_segment_properties();
 
-    let features: Vec<harfrust::Feature> = features
+    let mut features: Vec<harfrust::Feature> = features
         .iter()
         .map(|f| harfrust::Feature::new(harfrust::Tag::new(&f.tag), f.value, ..))
         .collect();
+    if buffer.script() == Some(harfrust::Script::HANGUL) {
+        // Windows and rustybuzz leave `calt` off for the whole Hangul run.
+        let calt = harfrust::Tag::new(b"calt");
+        features.retain(|feature| feature.tag != calt);
+        features.push(harfrust::Feature::new(calt, 0, ..));
+    }
 
     let plan = store.shape_plan(
         font,
@@ -420,6 +426,54 @@ mod tests {
     use crate::family_metrics::family_advance;
 
     const LIBERATION_SANS: &[u8] = include_bytes!("../tests/fonts/LiberationSans-Regular.ttf");
+    const KOREAN: &[u8] = include_bytes!("../tests/fonts/NotoSansKR-Subset.otf");
+    const CALT_ON: ShapeFeature = ShapeFeature {
+        tag: *b"calt",
+        value: 1,
+    };
+
+    #[test]
+    fn hangul_word_spaces_keep_the_isolated_glyph_and_advance() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let space = shape(&store, font, " ", 16.0, &[]).unwrap()[0];
+        let kern = |value| ShapeFeature {
+            tag: *b"kern",
+            value,
+        };
+        for features in [&[][..], &[kern(0)], &[kern(1)], &[CALT_ON]] {
+            let glyphs = shape(&store, font, "한글 입력", 16.0, features).unwrap();
+            let gap = glyphs[2];
+            assert_eq!(gap.cluster, "한글".len() as u32);
+            assert_eq!(gap.glyph_id, space.glyph_id, "{features:?}");
+            assert_eq!(gap.x_advance, space.x_advance, "{features:?}");
+        }
+    }
+
+    #[test]
+    fn hangul_jamo_compose_to_the_same_glyph_as_the_syllable() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let jamo = "\u{1100}\u{1161}\u{11a8}";
+        assert_eq!(
+            shape(&store, font, jamo, 16.0, &[]).unwrap(),
+            shape(&store, font, "각", 16.0, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn latin_and_hangul_runs_use_distinct_plans_for_the_same_features() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let latin = shape(&store, font, "A한글 입력", 1000.0, &[CALT_ON]).unwrap();
+        assert_eq!(store.shape_plan_len(), 1);
+        assert_eq!(latin[3].x_advance, 280.0);
+        let hangul = shape(&store, font, "한글 입력", 1000.0, &[CALT_ON]).unwrap();
+        assert_eq!(store.shape_plan_len(), 2);
+        assert_ne!(latin[3].glyph_id, hangul[2].glyph_id);
+        shape(&store, font, "입력 한글", 1000.0, &[]).unwrap();
+        assert_eq!(store.shape_plan_len(), 2);
+    }
 
     #[test]
     fn mixed_clusters_skip_default_ignorables_but_keep_visible_hyphens() {
@@ -599,7 +653,6 @@ mod tests {
 
     #[test]
     fn new_outlines_drop_shaped_runs_and_plans() {
-        const KOREAN: &[u8] = include_bytes!("../tests/fonts/NotoSansKR-Subset.otf");
         let mut store = FontStore::new();
         let font = store.register(KOREAN.to_vec()).unwrap();
         shape(&store, font, "\u{ac00}", 16.0, &[]).unwrap();
