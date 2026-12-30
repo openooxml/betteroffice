@@ -147,6 +147,13 @@ describe('a new link inside a tracked change or a field', () => {
     expect(addresses).toEqual([OLD]);
   });
 
+  it('does not take the id of a link whose own entry is missing', async () => {
+    const content = change('ins', `<w:hyperlink r:id="rId1">${run('gone')}</w:hyperlink>${run('one two')}`);
+    const { saved, addresses } = await savedLinks('body', content, (session, story) => link(session, story, 4, 7));
+    expect(saved).toBe(`{ins [rId1 is missing gone][${FIRST} one] two}`);
+    expect(addresses).toEqual([OLD, FIRST]);
+  });
+
   it('is left to the full save, as a new link on ordinary text is', async () => {
     const source = file('body', change('ins', run('one two'))).slice().buffer;
     const document = await parseDocx(source);

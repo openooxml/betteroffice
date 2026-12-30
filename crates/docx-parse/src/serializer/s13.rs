@@ -3153,6 +3153,24 @@ fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     (maximum, multibyte)
 }
 
+/// The number above every quoted `rId<number>` in `xml`, also one that names no entry.
+fn number_above_ids(xml: &[u8]) -> u64 {
+    let mut above = 1;
+    for (start, bytes) in xml.windows(4).enumerate() {
+        if let [b'"' | b'\'', b'r', b'I', b'd'] = bytes
+            && let Some(number) = xml[start + 4..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .try_fold(0u64, |number, digit| {
+                    number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+                })
+        {
+            above = above.max(number.saturating_add(1));
+        }
+    }
+    above
+}
+
 /// Attribute location: source XML span or staged `appended` element span.
 #[derive(Clone, Copy, Debug)]
 enum Attr {
@@ -3226,10 +3244,7 @@ impl RelationshipsIndex {
         } else {
             xml.into_owned()
         };
-        let (mut maximum, multibyte) = find_max_relationship_id(&xml);
-        if xml.contains("Id='rId") {
-            maximum = maximum.max(find_max_relationship_id(&xml.replace('\'', "\"")).0);
-        }
+        let (maximum, multibyte) = find_max_relationship_id(&xml);
         if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
             return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
         }
@@ -4027,6 +4042,8 @@ fn process_hyperlink_part<'a>(
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
 ) -> Result<(), ParseError> {
     let mut relationships = read_rels_or_stub(package, relationships_path)?;
+    let owner = relationships_path.replacen("_rels/", "", 1);
+    let mut owner = package.bytes(owner.trim_end_matches(".rels"));
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -4062,6 +4079,12 @@ fn process_hyperlink_part<'a>(
                 return;
             }
 
+            if let Some(xml) = owner.take() {
+                relationships.next_number = relationships
+                    .next_number
+                    .max(number_above_ids(relationships.xml.as_bytes()))
+                    .max(number_above_ids(xml));
+            }
             let new_relationship_id = relationships.next_id();
             relationships.push_new(
                 new_relationship_id.clone(),
@@ -7499,15 +7522,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_relationship_id_is_free_beside_single_quoted_ones() {
-        let entry = |id: &str| format!("<Relationship Id={id} Type='x' Target='y'/>");
-        for (ids, next) in [
-            (["'rId7'", "\"rId3\""], "rId8"),
-            (["'rId3'", "\"rId7\""], "rId8"),
-            (["'rId7'", "'other'"], "rId8"),
+    fn a_new_id_stands_above_every_quoted_one() {
+        for (xml, above) in [
+            ("", 1),
+            (r#"<a r:id="rId7"/><a r:id="rId3"/>"#, 8),
+            ("<a r:id='rId7'/>", 8),
+            (r#"<a r:id="rId"/><a r:id="rIdOld9"/><t>rId12</t>"#, 1),
+            (r#"<a r:id="rId99999999999999999999"/><a r:id="rId2"/>"#, 3),
         ] {
-            let xml = format!("<Relationships>{}</Relationships>", ids.map(entry).concat());
-            assert_eq!(relationship_index(&xml).next_id(), next, "{xml}");
+            assert_eq!(number_above_ids(xml.as_bytes()), above, "{xml}");
         }
     }
 
