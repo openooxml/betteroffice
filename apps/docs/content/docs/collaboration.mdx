@@ -84,6 +84,16 @@ const collaboration = { clientId, initialUpdate, onReplica };
 <VsdxEditor file={vsdxBytes} fonts={fonts} collaboration={collaboration} />;
 ```
 
+Decide this before the document is opened. In the Word, Excel and PowerPoint
+editors, switching `collaboration` on or off, or changing `clientId`,
+`initialUpdate` or a presentation's `roomId`, opens the file you passed again,
+without the edits made since. To keep them, see
+[sharing a document with unsaved edits](./collaboration-hosting#who-writes-the-file).
+The Visio editor keeps unsaved changes and reports an error instead of switching.
+
+Pass the same `initialUpdate` object on every render. A new copy of it opens a Word
+or Excel file again.
+
 `clientId` must be unique per open peer. `initialUpdate` must represent the
 shared starting state for that document. The demo generates these states with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).

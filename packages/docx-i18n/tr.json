@@ -745,6 +745,7 @@
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
     "failedToSave": "Belge kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "documentInput": "Belge girişi",
+    "leaveDocument": "Odağı belgenin dışına taşımak için Esc tuşuna basıp bırak, ardından Tab tuşuna, geri gitmek için Shift ve Tab tuşlarına aynı anda bas.",
     "documentPreview": "Belge önizlemesi",
     "closeNote": "Notu kapat",
     "recoverableText": "Kurtarılabilir belge metni",

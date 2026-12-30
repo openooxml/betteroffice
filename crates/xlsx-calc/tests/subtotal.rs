@@ -335,7 +335,7 @@ fn aggregate_ranked_codes_need_exactly_an_array_and_a_k() {
     check_in(
         &wb,
         &[
-            // codes 14-17 take exactly (array, k) after the options, as the
+            // codes 14-19 take exactly (array, k) after the options, as the
             // standalone LARGE/SMALL/PERCENTILE/QUARTILE do
             ("AGGREGATE(14,0,A1:A2)", e(ErrorValue::Value)),
             ("AGGREGATE(14,0,A1:A2,B1:B2,1)", e(ErrorValue::Value)),
@@ -345,14 +345,15 @@ fn aggregate_ranked_codes_need_exactly_an_array_and_a_k() {
             ("AGGREGATE(15,0,A1:A2)", e(ErrorValue::Value)),
             ("AGGREGATE(16,0,A1:A2)", e(ErrorValue::Value)),
             ("AGGREGATE(17,0,A1:A2)", e(ErrorValue::Value)),
-            // with options 6 the wrong arity still reaches the error-ignoring
-            // retry, exactly as on main: no data argument is left for the
-            // first shape, so it is #DIV/0!, and the second shape ranks the
-            // two ranges it was given, largest first
-            ("AGGREGATE(14,6,A1:A2)", e(ErrorValue::Div0)),
-            ("AGGREGATE(14,6,A1:A2,B1:B2,1)", n(35.0)),
         ],
     );
+    // an option that ignores errors does not make up for the arguments
+    for code in 14..=19 {
+        for rest in ["A1:A2", "A1:A2,B1:B2,1"] {
+            let formula = format!("AGGREGATE({code},6,{rest})");
+            check_in(&wb, &[(&formula, e(ErrorValue::Value))]);
+        }
+    }
 }
 
 /// 1 to 6 in B2:B7 and an error in B8; rows 3, 7 and 8 are hidden.
@@ -505,7 +506,7 @@ fn aggregate_over_no_number_answers_as_the_function_itself() {
     ] {
         check_in(&wb, &[(&format!("AGGREGATE({code},7,A1:A2)"), want)]);
     }
-    for code in 14..=17 {
+    for code in 14..=19 {
         let formula = format!("AGGREGATE({code},7,A1:A2,1)");
         check_in(&wb, &[(&formula, e(ErrorValue::Num))]);
     }
@@ -519,4 +520,120 @@ fn aggregate_over_no_number_answers_as_the_function_itself() {
             ("AGGREGATE(15,6,A1:A2/(A1:A2=\"x\"),1)", e(ErrorValue::Num)),
         ],
     );
+}
+
+/// codes 18 and 19 are PERCENTILE.EXC and QUARTILE.EXC over what the options
+/// leave: 2, 4, 9 and 15 without the hidden 6 and the error.
+#[test]
+fn aggregate_calculates_the_exclusive_percentile_and_quartile() {
+    let mut wb = workbook(
+        "Data",
+        &[
+            ("A1", plain(n(9.0))),
+            ("A2", plain(n(2.0))),
+            ("A3", plain(n(6.0))),
+            ("A4", plain(e(ErrorValue::Div0))),
+            ("A5", plain(n(15.0))),
+            ("A6", plain(n(4.0))),
+        ],
+    );
+    wb.sheets[0].row_heights.insert(2, 0.0);
+    check_in(
+        &wb,
+        &[
+            ("AGGREGATE(18,6,A1:A6,0.5)", n(6.0)),
+            ("AGGREGATE(18,7,A1:A6,0.5)", n(6.5)),
+            ("AGGREGATE(18,4,A1:A6,0.5)", e(ErrorValue::Div0)),
+            ("AGGREGATE(18,4,A1:A3,0.5)", n(6.0)),
+            ("AGGREGATE(18,6,{2,4,9,15},0.5)", n(6.5)),
+            ("AGGREGATE(15,6,\"5\",1)", n(5.0)),
+            ("AGGREGATE(15,6,1=1,1)", n(1.0)),
+            ("AGGREGATE(19,6,A1:A6,1)", n(3.0)),
+            ("AGGREGATE(19,7,A1:A6,1)", n(2.5)),
+            ("AGGREGATE(19,6,A1:A6,3.9)", n(12.0)),
+            ("AGGREGATE(19,5,A1:A3,2)", n(5.5)),
+        ],
+    );
+    for (code, k) in [(18, 0.0), (18, 0.1), (18, 1.0), (19, 0.0), (19, 4.0)] {
+        let formula = format!("AGGREGATE({code},6,A1:A6,{k})");
+        check_in(&wb, &[(&formula, e(ErrorValue::Num))]);
+    }
+    for code in 18..=19 {
+        let formula = format!("AGGREGATE({code},0,A1:A3,A5:A6,1)");
+        check_in(&wb, &[(&formula, e(ErrorValue::Value))]);
+    }
+    for code in 16..=19 {
+        for options in [4, 6] {
+            let formula = format!("AGGREGATE({code},{options},A1:A3,NA())");
+            check_in(&wb, &[(&formula, e(ErrorValue::Value))]);
+        }
+        let formula = format!("AGGREGATE({code},6,A4:A4,NA())");
+        check_in(&wb, &[(&formula, e(ErrorValue::Num))]);
+    }
+}
+
+/// the rank here reads more cells than one formula may. an error among the
+/// values is the answer without it.
+#[test]
+fn aggregate_does_not_read_a_rank_behind_an_error() {
+    let rank = "COUNTIF(D1:D600000,1)+COUNTIF(E1:E600000,1)";
+    let mut wb = workbook(
+        "Data",
+        &[
+            ("A1", plain(e(ErrorValue::NA))),
+            ("A2", plain(n(5.0))),
+            ("D600000", plain(n(1.0))),
+            ("E600000", plain(n(1.0))),
+            (
+                "C1",
+                formula(n(7.0), &format!("AGGREGATE(14,4,A1:A2,{rank})")),
+            ),
+        ],
+    );
+    let (_, result) = rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(result.limited_cells, []);
+    let shown = &wb.sheets[0].cell(a1("C1")).unwrap().value;
+    assert_eq!(*shown, e(ErrorValue::NA));
+}
+
+/// one formula may read 1,100,000 cells. with errors to skip the range is read
+/// once, and the rank only when a number is left.
+#[test]
+fn aggregate_that_skips_errors_reads_its_range_once() {
+    let last_of_none = "AGGREGATE(15,6,A1:A400000,SUM(D1:D800000))";
+    let mut wb = workbook(
+        "Data",
+        &[
+            ("A1", plain(e(ErrorValue::NA))),
+            ("D1", plain(n(1.0))),
+            ("D800000", plain(n(1.0))),
+            ("F1", plain(e(ErrorValue::NA))),
+            ("F2", plain(n(2.0))),
+            ("F3", plain(n(4.0))),
+            ("F600000", plain(n(6.0))),
+            ("C1", formula(n(7.0), &format!("IFERROR({last_of_none},0)"))),
+        ],
+    );
+    for (formula, want, most) in [
+        (last_of_none, e(ErrorValue::Num), 400_000),
+        ("AGGREGATE(14,6,F1:F600000,1)", n(6.0), 600_000),
+        ("AGGREGATE(16,6,F1:F600000,0.5)", n(4.0), 600_000),
+        ("AGGREGATE(18,6,F1:F600000,0.5)", n(4.0), 600_000),
+        ("AGGREGATE(19,6,F1:F600000,2)", n(4.0), 600_000),
+        (
+            "AGGREGATE(15,6,F1:F200000,SUM(D1:D800000))",
+            n(4.0),
+            1_000_000,
+        ),
+    ] {
+        let context = EvalContext::new(&wb, SheetId(0));
+        let before = context.remaining_cells();
+        let value = evaluate(&parse_formula(formula).expect("parse"), &context);
+        assert_eq!(value, want, "{formula}");
+        let read = before - context.remaining_cells();
+        assert!(read <= most, "{formula} read {read} cells");
+    }
+    let (_, result) = rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(result.limited_cells, []);
+    assert_eq!(wb.sheets[0].cell(a1("C1")).unwrap().value, n(0.0));
 }
