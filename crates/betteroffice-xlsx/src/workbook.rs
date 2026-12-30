@@ -8564,10 +8564,10 @@ fn edit_cell_state_with_separators(
     let visible = names.visible_from(Some(sheet));
     let parsed = match (parsed, formula_locale(conventions)) {
         (xlsx_ops::ParsedInput::Formula(text), Some(locale)) => {
-            let shown =
-                shown_input_with_separators(workbook, sheet, cell, visible, Some(conventions));
             let text = match stored_formula(workbook, sheet, cell) {
-                Some(stored) if shown.0 == input => stored.to_owned(),
+                Some(stored) if localized_input(stored, locale, visible) == input => {
+                    stored.to_owned()
+                }
                 _ => formula_from_locale(&text, locale, visible).into_owned(),
             };
             xlsx_ops::ParsedInput::Formula(text)
@@ -8950,6 +8950,12 @@ fn formula_locale(conventions: &FormatConventions) -> Option<&'static FormulaLoc
     FormulaLocale::find(conventions.formula_locale.as_deref()?)
 }
 
+/// The input a cell with the formula `stored` shows for editing in `locale`.
+fn localized_input(stored: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> String {
+    let shown = display_formula(stored, names);
+    format!("={}", formula_to_locale(&shown, locale, names))
+}
+
 /// The input a cell shows for editing, and whether it is a formula.
 fn shown_input(
     model: &WorkbookModel,
@@ -8970,12 +8976,11 @@ fn shown_input_with_separators(
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => {
-                let shown = display_formula(formula, names);
                 let shown = match conventions.and_then(formula_locale) {
-                    Some(locale) => formula_to_locale(&shown, locale, names),
-                    None => Cow::Borrowed(&*shown),
+                    Some(locale) => localized_input(formula, locale, names),
+                    None => format!("={}", display_formula(formula, names)),
                 };
-                (format!("={shown}"), true)
+                (shown, true)
             }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
