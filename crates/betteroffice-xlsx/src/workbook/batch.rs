@@ -40,7 +40,7 @@ use super::{
     PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
     cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
     current_cell_state, edit_cell_state, entered_formula, entered_text, reached_sheets,
-    refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
+    refuse_collaborative_structure, refuse_rule_growth, typed_error, typed_formula_fails,
     validate_cell_input_state, validate_model_sheets, validate_op, validate_sheet_name,
     written_cell_style,
 };
@@ -2532,6 +2532,9 @@ impl Workbook {
                         refuse_cell(&mut stats, cell, reason);
                         continue;
                     }
+                    // a text `#N/A` keeps only another such word a text
+                    let freed = typed_error(&entered).is_some() && typed_error(&next).is_none();
+                    let prefix = if freed { "" } else { prefix };
                     let input = format!("{prefix}{next}");
                     let header =
                         table_header_at(&self.model.tables, resolved.sheet, cell).is_some();

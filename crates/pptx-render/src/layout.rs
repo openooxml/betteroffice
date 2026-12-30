@@ -24,9 +24,9 @@ use ooxml_text::{
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ListMarker, ParagraphCascade, SlideParents, field_spans, find_placeholder,
-    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
-    table_style_text_body, table_text_levels,
+    ListCounters, ListMarker, OwnParagraph, OwnParagraphs, ParagraphCascade, SlideParents,
+    field_spans, find_placeholder, normalize_placeholder_type, slide_number_insertions,
+    slide_number_run_texts, source_paragraph, table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -657,14 +657,15 @@ impl SlideRenderer {
             .slides
             .get(slide_index)
             .ok_or(RenderError::SlideNotFound(slide_index))?;
+        let slides: Vec<_> = deck
+            .slides
+            .iter()
+            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
+            .collect();
         self.layout_resolved(
             package,
             deck_slide,
-            &deck
-                .slides
-                .iter()
-                .map(|slide| slide.source_part_path.clone())
-                .collect::<Vec<_>>(),
+            &SlideScope::link_part_paths(package, &slides),
             deck.width_emu,
             deck.height_emu,
             slide_index,
@@ -4591,6 +4592,10 @@ impl<'a> BodyCascade<'a> {
         level: u32,
         authored: Option<&Bullet>,
     ) -> ParagraphProperties {
+        self.paragraphs().properties(index, level, authored)
+    }
+
+    fn paragraphs(&self) -> ParagraphCascade<'a> {
         ParagraphCascade {
             primary: self.primary,
             layout: self.layout,
@@ -4601,7 +4606,6 @@ impl<'a> BodyCascade<'a> {
             placeholder: self.placeholder,
             style_color: self.style_color,
         }
-        .properties(index, level, authored)
     }
 }
 
@@ -4626,6 +4630,8 @@ struct TextContent {
 
 #[derive(Clone)]
 struct ContentParagraph {
+    /// Set for a paragraph of a story, whose line may have moved since the file was read.
+    own: Option<OwnParagraph>,
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
@@ -5163,6 +5169,7 @@ fn content_from_story(
             } else {
                 Vec::new()
             };
+            let mut owns = OwnParagraphs::default();
             story
                 .paragraphs
                 .iter()
@@ -5305,6 +5312,7 @@ fn content_from_story(
                         }
                     };
                     ContentParagraph {
+                        own: Some(owns.of(&story.id, paragraph)),
                         links: ranges,
                         mirror_languages,
                         alignment: paragraph.alignment.clone(),
@@ -5478,6 +5486,7 @@ fn content_from_body(
             .paragraphs
             .iter()
             .map(|paragraph| ContentParagraph {
+                own: None,
                 mirror_languages: source_language_runs(paragraph, slide_number),
                 links: source_links(paragraph, slide_number, links),
                 alignment: paragraph.properties.alignment.clone(),
@@ -5600,17 +5609,21 @@ fn paragraph_sources<'a>(
             "more than {MAX_TEXT_RUNS} text runs"
         )));
     }
+    let paragraphs = cascade.paragraphs();
     Ok(content
         .paragraphs
         .iter()
         .enumerate()
         .map(move |(index, paragraph)| {
-            let properties =
-                cascade.paragraph_properties(index, paragraph.level, paragraph.bullet.as_ref());
-            let end_properties = if paragraph.runs.is_empty() {
-                cascade.end_run_properties(index)
-            } else {
-                None
+            let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
+            let properties = match &paragraph.own {
+                Some(own) => paragraphs.story_properties(index, level, bullet, own),
+                None => cascade.paragraph_properties(index, level, bullet),
+            };
+            let end_properties = match &paragraph.own {
+                _ if !paragraph.runs.is_empty() => None,
+                Some(own) => paragraphs.story_end_properties(index, own),
+                None => cascade.end_run_properties(index),
             };
             ParagraphSource {
                 paragraph,

@@ -214,7 +214,11 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
             ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
                 (matches!(
                     node,
-                    InlineNode::Run(_) | InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_)
+                    InlineNode::Run(_)
+                        | InlineNode::Hyperlink(_)
+                        | InlineNode::SimpleField(_)
+                        | InlineNode::ComplexField(_)
+                        | InlineNode::InlineSdt(_)
                 ) || node.has_tracked_control(false, true))
                     && has_comment_reference(node, marker.id)
             }),
@@ -735,21 +739,38 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
-/// Whether a link holds runs of text alone, so a reopened file reads its deleted text back.
+/// Whether a link holds only what a reopened file reads the deleted text of back: runs of text,
+/// and marks, fields and controls where the fields inside changes are read. A simple field is
+/// left out: whoever opens the file with others, or with an earlier version, reads its text as `w:t`.
 fn holds_only_text(link: &Hyperlink) -> bool {
+    let fields = crate::xml::reads_fields_in_changes();
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
-    children.iter().all(|child| {
-        matches!(child, InlineNode::Run(run) if run.content.iter().all(|content| {
-            matches!(
-                content,
-                RunContent::Text { .. }
-                    | RunContent::Tab
-                    | RunContent::Break { .. }
-                    | RunContent::Symbol { .. }
-                    | RunContent::SoftHyphen
-                    | RunContent::NoBreakHyphen
-            )
-        }))
+    children.iter().all(|child| match child {
+        InlineNode::Run(run) => run.content.iter().all(|content| match content {
+            RunContent::Text { .. }
+            | RunContent::Tab
+            | RunContent::Break { .. }
+            | RunContent::Symbol { .. }
+            | RunContent::SoftHyphen
+            | RunContent::NoBreakHyphen => true,
+            RunContent::CommentReference { .. }
+            | RunContent::FieldChar { .. }
+            | RunContent::InstrText { .. } => fields,
+            _ => false,
+        }),
+        InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_) | InlineNode::ComplexField(_) => {
+            fields
+        }
+        InlineNode::InlineSdt(control) => fields && !holds_simple_field(&control.content),
+        _ => false,
+    })
+}
+
+fn holds_simple_field(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InlineNode::SimpleField(_) => true,
+        InlineNode::InlineSdt(control) => holds_simple_field(&control.content),
+        _ => false,
     })
 }
 
@@ -1470,6 +1491,12 @@ fn serialize_tracked_change(
                 _ if context.in_control => {
                     upcoming.look_ahead(index, context);
                     serialize_inline_node(item, context)?
+                }
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => {
+                    context.deletion = deletion;
+                    let result = serialize_inline_node(item, context);
+                    context.deletion = false;
+                    result?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
                 InlineNode::Hyperlink(link) => {

@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 import { yrsBodyToDocumentWithRevisionIds } from './yrsToDocument';
 import { TIMEOUT, closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 import { storyPlainText } from './storyPlainText';
 
 afterEach(closeCommandEngines);
+afterEach(() => readFieldsInChanges?.(false));
+const alone = readFieldsInChanges ? test : test.skip;
 
 const run = (text: string, bold = false) => `<w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t>${text}</w:t></w:r>`;
 const character = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
@@ -19,7 +22,7 @@ const outline = (xml: string) =>
   xml.match(/ TOC | PAGEREF \w+ |fldCharType="\w+"|<\/?w:fldSimple|<\/?w:hyperlink|<w:tab\/>|<w:b\/>|<w:bookmark(?:Start|End)|w:name="\w+"|<\/w:p>|[^<>]+(?=<\/w:t>)/g);
 
 async function savedXml(bytes: Uint8Array, state: Uint8Array | undefined, change?: (session: YrsSession) => void) {
-  const session = await createYrsSession();
+  const session = openedAsSet(await createYrsSession());
   try {
     session.openDocx(bytes, !state);
     if (state) session.loadState(state);
@@ -217,6 +220,37 @@ test.each([['', ''], ['', 'X'], [' ', ''], ['Z', 'X']] as const)('two page refer
   if (typed) engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 'Intro'.length + 2 }, typed);
   expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 2 });
   expect(plain(await savedXml(bytes, engine.encodeState()))).toEqual(plain(body('2', '3', typed + between && run(typed + between))));
+}, TIMEOUT);
+
+alone.each([['with', complex('First', '1')], ['without', '']])('typing into the first line of a contents inside a tracked insertion, %s a page reference, keeps the contents', async (_name, field) => {
+  readFieldsInChanges!(true);
+  const code = open('TOC \\h').replace('</w:instrText></w:r>', '</w:instrText></w:r><w:r><w:noBreakHyphen/><w:instrText xml:space="preserve">3 </w:instrText></w:r>');
+  const body = (text: string, front = '') =>
+    `<w:p>${front}<w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${code}${run(text)}${field}</w:ins></w:p>` +
+    `<w:p>${run('Last', true)}${character('end')}</w:p><w:p>${run('After')}<w:r><w:lastRenderedPageBreak/></w:r></w:p>`;
+  const bytes = makeDocx(body('First'));
+  const rest = (whole: string) => whole.slice(whole.indexOf('</w:p>'));
+  for (const [offset, written] of [[1, body('FXirst')], [0, body('First', run('X'))]] as const) {
+    const xml = await savedXml(bytes, undefined, session =>
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset }, 'X'));
+    expect(plain(xml)).toBe(plain(written));
+    expect(rest(xml)).toBe(rest(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml'])));
+  }
+}, TIMEOUT);
+
+alone('a contents inside a tracked insertion does not come back, and its page reference stays whole, once the change is resolved', async () => {
+  readFieldsInChanges!(true);
+  const bytes = makeDocx(`<w:p><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${open('TOC \\h')}${run('First')}${complex('First', '1')}</w:ins></w:p>` +
+    `<w:p>${run('Last')}${character('end')}</w:p><w:p>${run('After')}</w:p>`);
+  for (const [step, words, ends] of [['acceptChange', 'First1', 1], ['rejectChange', '', 0]] as const) {
+    const xml = await savedXml(bytes, undefined, session => {
+      for (const revisionId of new Set(session.listRevisions().map(revision => revision.revisionId))) session[step]({ revisionId });
+    });
+    const line = xml.slice(xml.indexOf('<w:p'), xml.indexOf('</w:p>'));
+    expect(line).not.toMatch(/<w:ins[ >]/);
+    expect([...line.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map(([, text]) => text).join('')).toBe(words);
+    expect(line.match(/fldCharType="end"/g)?.length ?? 0).toBe(ends);
+  }
 }, TIMEOUT);
 
 const suggestions = [

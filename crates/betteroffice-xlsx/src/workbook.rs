@@ -78,10 +78,10 @@ use xlsx_render::region::{
 };
 use xlsx_render::scaled;
 use xlsx_render::{
-    ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics, RenderError,
-    Viewport, build_display_list_with_geometry_and_formats, build_print_display_list_with_geometry,
-    chart_at_point, display_text, display_viewport_with_geometry, moved_chart_anchor,
-    resized_chart_anchor, resolve_chart_anchor, visible_merged_ranges_with_geometry,
+    CellFormats, ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics,
+    RenderError, Viewport, build_display_list_with_geometry_and_formats, chart_at_point,
+    display_text, display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor,
+    resolve_chart_anchor, visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -595,6 +595,7 @@ pub struct Workbook {
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
     conditional_cache: Mutex<crate::conditional::Cache>,
+    print_cache: Mutex<Option<Box<PrintCache>>>,
     /// SHA-256 of retained source parts that exports have cited.
     source_part_hashes: Mutex<BTreeMap<String, String>>,
 }
@@ -745,6 +746,12 @@ fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
 
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
+}
+
+#[derive(Default)]
+struct PrintCache {
+    conditional: crate::conditional::Cache,
+    suppress_formats: HashMap<usize, bool>,
 }
 
 #[derive(Default)]
@@ -1237,6 +1244,7 @@ impl Workbook {
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
+            print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]
             font_manager: betteroffice_fonts::FontManager::new(
@@ -4266,16 +4274,19 @@ impl Workbook {
             }
             result => result?,
         };
-        let mut frame = build_print_display_list_with_geometry(
+        let mut frame = xlsx_render::build_frame_with_geometry(
             &self.model,
             sheet,
             &viewport,
-            &geometry,
-            metrics,
-            gridlines,
+            &[],
             &self.sheet_pictures(sheet),
-            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            Some((metrics, gridlines)),
+            Some(&geometry),
+            None,
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            &FormatConventions::default(),
+            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols),
         )
         .map_err(Error::from)?;
         if gridlines {
@@ -4283,6 +4294,60 @@ impl Workbook {
             frame.height += 96.0 / metrics.dpi;
         }
         Ok(frame)
+    }
+
+    fn print_formats(
+        &self,
+        sheet: SheetId,
+        sheet_ref: &Sheet,
+        rows: &[Range<u32>],
+        cols: &[Range<u32>],
+    ) -> CellFormats {
+        if sheet_ref.conditional_formats.is_empty() {
+            return CellFormats::new();
+        }
+        let mut slot = self.print_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = slot.get_or_insert_default();
+        if let Some(package) = &self.source_package
+            && let Some(&Some(origin)) = self.preserved.origins.get(sheet.0 as usize)
+            && *cache.suppress_formats.entry(origin).or_insert_with(|| {
+                let setup = match package.materialized() {
+                    Some(source) => source.source_sheet_page_setup(origin),
+                    None => package
+                        .facts()
+                        .source_sheet_part(origin)
+                        .and_then(|path| package.part_bytes(path))
+                        .and_then(|bytes| xlsx_parse::parse_page_setup(&bytes)),
+                };
+                setup.is_none_or(|setup| setup.black_and_white || setup.draft)
+            })
+        {
+            return CellFormats::new();
+        }
+        let mut effects = |rows: &[Range<u32>], cols: &[Range<u32>]| {
+            self.conditional_effects_in(&mut cache.conditional, sheet, rows, cols, Budget::Complete)
+                .0
+        };
+        let mut formats = effects(rows, cols);
+        let first_visible = |runs: &[Range<u32>], start: u32, end: u32| {
+            let i = runs.partition_point(|run| run.end <= start);
+            runs.get(i)
+                .map(|run| run.start.max(start))
+                .filter(|&first| first <= end)
+        };
+        for merge in &sheet_ref.merges {
+            let at = merge.start;
+            if let Some(row) = first_visible(rows, at.row, merge.end.row)
+                && let Some(col) = first_visible(cols, at.col, merge.end.col)
+                && (row != at.row || col != at.col)
+            {
+                formats.extend(effects(
+                    std::slice::from_ref(&(at.row..at.row + 1)),
+                    std::slice::from_ref(&(at.col..at.col + 1)),
+                ));
+            }
+        }
+        formats
     }
 
     pub fn display_list(&self, viewport: &Viewport) -> Result<DisplayList> {
@@ -8363,6 +8428,22 @@ fn edit_cell_state(
     )
 }
 
+/// The error a cell holds when `input` is all that is typed into it, in any
+/// letter case. The errors only a formula can give stay texts.
+fn typed_error(input: &str) -> Option<ErrorValue> {
+    [
+        ErrorValue::Null,
+        ErrorValue::Div0,
+        ErrorValue::Value,
+        ErrorValue::Ref,
+        ErrorValue::Name,
+        ErrorValue::Num,
+        ErrorValue::NA,
+    ]
+    .into_iter()
+    .find(|error| error.as_str().eq_ignore_ascii_case(input))
+}
+
 fn edit_cell_state_with_separators(
     workbook: &WorkbookModel,
     names: &DefinedFunctionNames,
@@ -8397,6 +8478,10 @@ fn edit_cell_state_with_separators(
         .styles
         .resolved_format(Some(style.unwrap_or(0)))
         .number_format;
+    let holds_text = matches!(
+        number_format,
+        xlsx_model::FormatCode::Builtin(49) | xlsx_model::FormatCode::Custom("@")
+    );
     let (parsed, inferred) = xlsx_ops::parse_input_with_separators(
         input,
         number_format,
@@ -8431,7 +8516,13 @@ fn edit_cell_state_with_separators(
                     }
                 }
             }
-            parsed => xlsx_ops::cell_state_from_parsed(input, parsed),
+            parsed => match typed_error(input).filter(|_| !holds_text) {
+                Some(value) => CellState {
+                    value: CellValue::Error { value },
+                    ..CellState::default()
+                },
+                None => xlsx_ops::cell_state_from_parsed(input, parsed),
+            },
         },
     };
     state.formula = state.formula.map(|typed| {
@@ -8845,7 +8936,7 @@ fn value_to_input(
                         )
                     })
                 });
-            if stays_text {
+            if stays_text && typed_error(value).is_none() {
                 value.clone()
             } else {
                 format!("'{value}")
@@ -8937,6 +9028,17 @@ impl Workbook {
             .conditional_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        self.conditional_effects_in(&mut cache, sheet, rows, cols, budget)
+    }
+
+    fn conditional_effects_in(
+        &self,
+        cache: &mut crate::conditional::Cache,
+        sheet: SheetId,
+        rows: &[Range<u32>],
+        cols: &[Range<u32>],
+        budget: Budget<'_>,
+    ) -> (CellFormats, u32) {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
@@ -9751,6 +9853,7 @@ impl Workbook {
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
+            print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]
             font_manager: betteroffice_fonts::FontManager::new(
