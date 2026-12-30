@@ -8210,9 +8210,22 @@ fn nearest_line(lines: &[PositionedTextLine], x: f32, y: f32) -> Option<&Positio
         .windows(2)
         .any(|pair| pair[1].column_offset != pair[0].column_offset);
     let distance = |line: &PositionedTextLine| {
-        let dx = distance_to_interval(x, line.x, line.x + line.width);
         let dy = distance_to_interval(y, line.y, line.y + line.height);
-        if columns { dx * dx + dy * dy } else { dy }
+        if !columns {
+            return dy;
+        }
+        // A list marker stands apart from its words; the blank between them is not the line's.
+        let dx = line
+            .runs
+            .iter()
+            .take_while(|run| run.start == run.end)
+            .filter(|run| run.color != TRANSPARENT)
+            .map(|run| distance_to_interval(x, run.x, run.x + run.width))
+            .fold(
+                distance_to_interval(x, line.x, line.x + line.width),
+                f32::min,
+            );
+        dx * dx + dy * dy
     };
     lines
         .iter()
@@ -14196,6 +14209,72 @@ mod tests {
         let stop = &lines[2].caret_stops[0];
         assert!((stop.x - lines[2].x).abs() < 0.01);
         assert!((lines[2].runs[0].x - lines[2].x).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_click_on_a_marker_in_columns_finds_its_own_line() {
+        let renderer = renderer();
+        for (rtl, indent, marker) in [
+            (false, 36.0, "•"),
+            (false, 36.0, "10."),
+            (false, 0.0, "•"),
+            (false, 0.0, "10."),
+            (true, 36.0, "•"),
+        ] {
+            let mut marked = paragraph(&renderer, if rtl { "r" } else { "l" }, "abc");
+            marked.rtl = rtl;
+            marked.margin_left_px = indent;
+            marked.indent_px = -indent;
+            marked.marker = Some(marker.to_owned());
+            marked.bullet_style = Some(marked.runs[0].style.clone());
+            let plain = paragraph(&renderer, if rtl { "l" } else { "r" }, "abc");
+            let mut paragraphs = vec![plain, marked];
+            if rtl {
+                paragraphs.reverse();
+            }
+            paragraphs[1].runs[0].start = 4;
+            let content = ResolvedContent {
+                paragraphs,
+                space_first_last_para: false,
+            };
+            let rect = PxRect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 30.0,
+            };
+            let mut text =
+                layout_content(&renderer.fonts, &content, rect, 1.0, false, true).unwrap();
+            flow_text_columns(&mut text, rect, 2, 4.0, false);
+            assert!(text.lines[1].column_offset > 0.0);
+            let line = &text.lines[usize::from(!rtl)];
+            let run = &line.runs[0];
+            assert_eq!(run.text, marker);
+            if !rtl && indent > 0.0 {
+                let mut lines = text.lines.clone();
+                lines[1].runs[0].color = TRANSPARENT.to_owned();
+                lines[0].width = run.x + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, run.x + 1.0, line.y + 1.0).unwrap();
+                assert_eq!(hit.start, 0, "an undrawn marker catches no click");
+            }
+            for step in 0..=20 {
+                let x = run.x + run.width * step as f32 / 20.0;
+                let hit = nearest_line(&text.lines, x, line.y + line.height / 2.0).unwrap();
+                assert_eq!(hit.start, line.start, "{rtl} {indent} {marker} {step}");
+            }
+            if !rtl && indent > 0.0 {
+                let blank = (run.x + run.width + line.x) / 2.0;
+                let mut lines = text.lines.clone();
+                lines[0].width = blank + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, blank, line.y + line.height / 2.0).unwrap();
+                assert_eq!(
+                    hit.start, 0,
+                    "text that reaches into the blank keeps its clicks"
+                );
+            }
+        }
     }
 
     #[test]
