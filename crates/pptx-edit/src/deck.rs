@@ -2041,6 +2041,7 @@ pub(crate) struct SourceImport<'a> {
     /// The doc's package, mutated by each pass and synced back once.
     pub(crate) package: PptxPackage,
     source_snapshot: Option<DeckSnapshot>,
+    source_json: Option<Arc<serde_json::Value>>,
     pub(crate) recovery: crate::source_run_properties::RecoveryCache,
 }
 
@@ -2050,6 +2051,7 @@ impl<'a> SourceImport<'a> {
             source,
             package,
             source_snapshot: None,
+            source_json: None,
             recovery: Default::default(),
         }
     }
@@ -2060,6 +2062,16 @@ impl<'a> SourceImport<'a> {
             self.source_snapshot = Some(baseline_snapshot(self.source)?);
         }
         Ok(self.source_snapshot.as_ref().unwrap())
+    }
+
+    /// `source` as JSON, built once and reused across passes.
+    pub(crate) fn source_json(&mut self) -> EditResult<Arc<serde_json::Value>> {
+        if self.source_json.is_none() {
+            let json = serde_json::to_value(self.source)
+                .map_err(|error| EditError::Json(error.to_string()))?;
+            self.source_json = Some(Arc::new(json));
+        }
+        Ok(self.source_json.clone().unwrap())
     }
 
     /// Writes the accumulated package back iff an import changed it.

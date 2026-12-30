@@ -27,8 +27,7 @@ pub(crate) fn import_source(
     }
     let mut package = serde_json::to_value(&import.package)
         .map_err(|error| EditError::Json(error.to_string()))?;
-    let source =
-        serde_json::to_value(import.source).map_err(|error| EditError::Json(error.to_string()))?;
+    let source = import.source_json()?;
     let merged = merge_gradients(&mut package, &source);
     if !merged && sources.is_empty() {
         return Ok(());
