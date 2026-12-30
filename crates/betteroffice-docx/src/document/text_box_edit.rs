@@ -50,6 +50,20 @@ impl Document {
                 start = end;
             }
         }
+        let before = self.marks_before_box_edit();
+        if let Some(before) = before
+            && before > 0
+        {
+            let mut candidate = self.model.body.clone();
+            candidate.content.clone_from_slice(&body);
+            candidate.sections.clone_from(&sections);
+            let after = self.save_model_report(candidate, Default::default());
+            if let Some(after) = self.saved_mark_count(after)
+                && after < before
+            {
+                return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
+            }
+        }
         let model = self.model_mut();
         model.body.content = body;
         model.body.sections = sections;

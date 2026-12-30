@@ -79,7 +79,10 @@ def test_a_whole_write_without_a_save_plan_says_so(report_bytes: bytes) -> None:
     report = _report(document)
     assert report.kept_unchanged is None
     assert report.whole_model_write is True
-    assert report.structure_dropped is None
+    assert report.structure_dropped is not None
+    [structure] = report.structure_dropped
+    assert (structure.part, structure.dropped) == ("word/document.xml", ["w:smartTag"])
+    assert [(p.para_id, p.dropped) for p in structure.paragraphs] == [("0000000B", ["w:smartTag"])]
     assert ">X<" in _main_part(report.bytes)
 
 

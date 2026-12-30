@@ -196,6 +196,12 @@ export type PptxEditStep = {
     op: 'setShapeAdjust';
     target: PptxShapeTarget;
     adjustments: Record<string, number>;
+}
+/** Clockwise degrees around the shape's center. */
+ | {
+    op: 'setShapeRotation';
+    target: PptxShapeTarget;
+    degrees: number;
 } | {
     op: 'setShapeFill';
     target: PptxShapeTarget;
@@ -432,6 +438,11 @@ export type ProposalEdit = {
     slideId: string;
     shapeId: string;
     adjustments: Record<string, number>;
+} | {
+    type: 'setShapeRotation';
+    slideId: string;
+    shapeId: string;
+    degrees: number;
 } | {
     type: 'setSlideLayout';
     slideId: string;
@@ -833,7 +844,7 @@ export type PresentationCommandAccessMethods = Pick<PresentationHandle, Exclude<
 };
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
-export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText", "setSlideLayout"];
+export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText", "setSlideLayout"];
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
 export type PresentationCommandMutation = {
     [K in keyof PresentationCommandMutationMethods]: {
@@ -1805,6 +1816,7 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     setShapeFill: true;
     setShapeStroke: true;
     setShapeAdjust: true;
+    setShapeRotation: true;
     bringShapeToFront: true;
     sendShapeToBack: true;
     bringShapeForward: true;
@@ -3188,7 +3200,10 @@ export interface PptxExportSlide {
     notes: PptxExportNotes | null;
     comments: PptxExportComment[];
 }
-/** `unknown` is a shape-tree element only the source holds, anchored by its source location. */
+/**
+ * `unknown` is a shape-tree element only the source holds, anchored by its source location.
+ * Text around equations can appear here with read-only `sourcePart` anchors.
+ */
 export type PptxExportShapeKind = 'shape' | 'picture' | 'graphicFrame' | 'group' | 'unknown';
 export interface PptxExportShape {
     id: string;
@@ -3251,7 +3266,11 @@ export type PptxExportMark = {
     kind: 'underline';
     style: string;
 };
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
     anchor: PptxAnchor;
     /** `null` when the export excludes formatting. */
@@ -3264,6 +3283,7 @@ export type PptxExportRun = {
 } & ({
     kind: 'text';
     text: string;
+    displayText?: string;
 } | {
     kind: 'lineBreak';
 }
@@ -3272,6 +3292,15 @@ export type PptxExportRun = {
     kind: 'field';
     fieldType: string | null;
     text: string;
+    displayText?: string;
+} | {
+    kind: 'equation';
+    /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+    latex: string | null;
+    /** Its letters in reading order, without their structure. */
+    text: string;
+    /** On a line of its own. */
+    display: boolean;
 } | {
     kind: 'unsupported';
     element: string;
@@ -3337,7 +3366,8 @@ export type PptxExportDiagnostic = ExportDiagnostic<PptxExportDiagnosticCode, Pp
  * What to export. Hidden slides and shapes, notes and comments are excluded unless requested, and
  * formatting is included unless turned off. `maxBlocks` defaults to 10,000 (at most 1,000,000;
  * every slide, shape, paragraph, notes story and comment counts) and `maxBytes` to 8,388,608
- * (1,024 to 67,108,864, measured on the compact JSON).
+ * (1,024 to 67,108,864). `maxBytes` counts UTF-8 bytes of compact JSON for structured exports
+ * and of the Markdown text, including anchor markers, for Markdown exports.
  */
 export interface PptxExportOptions {
     includeHiddenSlides?: boolean;
@@ -3348,9 +3378,11 @@ export interface PptxExportOptions {
     maxBlocks?: number;
     maxBytes?: number;
 }
-/** `maxBytes` bounds the Markdown text; the default and range are the export's. */
+/** The smaller supplied `maxBytes` limits Markdown UTF-8 bytes. Defaults to 8 MiB. */
 export interface PptxMarkdownOptions {
     maxBytes?: number;
+    /** Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty. */
+    blockMarkers?: boolean;
 }
 /**
  * Markdown rendered from structured content. Each `<!-- pptx-export:N -->` marker precedes the
@@ -3592,6 +3624,7 @@ export interface ShapeSnapshot {
     /** Hides this shape and its descendants; omitted when false. */
     hidden?: boolean;
     textBox?: boolean;
+    textAnchor?: TextVerticalAnchor;
     autofit?: TextAutofitMode;
     textInsets?: TextInsets;
     aspectRatioLocked?: boolean;
@@ -3731,6 +3764,8 @@ export interface TextReceipt {
     end: number;
     text: string;
 }
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
+export type TextVerticalAnchor = 't' | 'ctr' | 'b';
 export type TextAutofitMode = 'normal' | 'none';
 /** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
 export interface TextInsets {
@@ -3744,6 +3779,7 @@ export interface ShapeDraft {
     rect: ShapeRect;
     text: string;
     style: TextStyle;
+    textAnchor?: TextVerticalAnchor;
     autofit?: TextAutofitMode;
     textInsets?: TextInsets;
 }
@@ -3760,18 +3796,30 @@ export interface StrokeLineEnd {
     length?: LineEndSize | null;
 }
 export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
 export interface LineDraft {
     name?: string;
     from: ShapePoint;
     to: ShapePoint;
     geometry?: ConnectorGeometry;
     stroke?: ShapeStroke;
+    /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+    fromSide?: ConnectorSide;
+    toSide?: ConnectorSide;
+    /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+    detour?: number;
+    /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+    adjustValues?: Record<string, number>;
 }
 export interface PresetShapeDraft {
     name: string;
     geometry: string;
     rect: ShapeRect;
     fill?: string | null;
+    text?: string;
+    style?: TextStyle;
+    textAnchor?: TextVerticalAnchor;
 }
 export interface PictureDraft {
     name: string;
@@ -3805,6 +3853,13 @@ export interface ShapeAdjustReceipt {
     shapeId: string;
     before: Record<string, number>;
     after: Record<string, number>;
+}
+export interface ShapeRotationReceipt {
+    slideId: string;
+    shapeId: string;
+    /** Clockwise degrees. */
+    before: number;
+    after: number;
 }
 export interface HistoryResult {
     applied: boolean;
@@ -4254,10 +4309,10 @@ export class PptxDocument {
     encodeStateAsUpdate(): Uint8Array;
     encodeStateVector(): Uint8Array;
     /**
-     * `exportStructuredJson` rendered as Markdown from the same read:
+     * Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
      */
-    exportMarkdownJson(options: string): string;
+    exportMarkdownJson(options: string, markdown_options?: string | null): string;
     /**
      * Structured export of the committed deck: `{"includeHiddenSlides"?,"includeHiddenShapes"?,
      * "includeNotes"?,"includeComments"?,"includeFormatting"?,"maxBlocks"?,"maxBytes"?}` ->
@@ -4335,6 +4390,7 @@ export class PptxDocument {
     setShapeAdjustJson(args: string): string;
     setShapeFillJson(args: string): string;
     setShapeRectJson(args: string): string;
+    setShapeRotationJson(args: string): string;
     setShapeStrokeJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
@@ -4410,9 +4466,9 @@ export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Arr
 export function decodeTiffPng(data: Uint8Array): Uint8Array;
 
 /**
- * `exportPptxStructuredJson` rendered as Markdown.
+ * Exports PPTX bytes as Markdown with snapshot anchors.
  */
-export function exportPptxMarkdownJson(data: Uint8Array, options: string): string;
+export function exportPptxMarkdownJson(data: Uint8Array, options: string, markdown_options?: string | null): string;
 
 /**
  * Structured export of PPTX bytes as a snapshot, with the options of
@@ -4426,7 +4482,7 @@ export function parsePptxJson(data: Uint8Array): string;
 export function parsePptxJsonWithoutMedia(data: Uint8Array): string;
 
 /**
- * Renders schema-version-1 structured content as Markdown; `options` is `{"maxBytes"?}`.
+ * Renders schema-version-1 structured content as Markdown.
  */
 export function renderPptxMarkdownJson(content: string, options: string): string;
 
@@ -4448,7 +4504,7 @@ export interface InitOutput {
     readonly compileSlideJson: (a: number, b: number) => [number, number, number, number];
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];
-    readonly exportPptxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly exportPptxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly exportPptxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;
     readonly parsePptxJson: (a: number, b: number) => [number, number, number, number];
@@ -4469,6 +4525,7 @@ export interface InitOutput {
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
@@ -4484,7 +4541,7 @@ export interface InitOutput {
     readonly pptxdocument_encodeDiff: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_encodeStateAsUpdate: (a: number) => [number, number];
     readonly pptxdocument_encodeStateVector: (a: number) => [number, number];
-    readonly pptxdocument_exportMarkdownJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4534,6 +4591,7 @@ export interface InitOutput {
     readonly pptxdocument_setShapeAdjustJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeFillJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4604,7 +4662,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -4715,8 +4773,8 @@ export interface PresentationHandle extends CollaborationReplica {
      * options throw.
      */
     exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-    /** `exportStructured` rendered as Markdown from the same read. */
-    exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
+    /** Exports the committed deck as Markdown with versioned anchors. */
+    exportMarkdown(options?: PptxExportOptions, markdownOptions?: PptxMarkdownOptions): PptxExportResult<PptxMarkdownContent>;
     /** Runs every check of `applyEdits`, staging included, without changing anything. */
     validateEdits(request: PptxEditRequest): PptxValidationResult;
     /**
@@ -4784,6 +4842,8 @@ export interface PresentationHandle extends CollaborationReplica {
     setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
     setShapeStroke(slideId: string, shapeId: string, stroke: ShapeStroke): ShapeStrokeReceipt;
     setShapeAdjust(slideId: string, shapeId: string, adjustments: Record<string, number>): ShapeAdjustReceipt;
+    /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
+    setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
     removeShape(slideId: string, shapeId: string): ShapeReceipt;
     /** Moves a shape to the top of its slide's paint order (drawn last). */
     bringShapeToFront(slideId: string, shapeId: string): ShapeZOrderReceipt;
@@ -4845,7 +4905,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {
@@ -4920,6 +4980,8 @@ type PptxStoryFormattingTarget = {
 };
 export declare function presentationStoryFormatting(handle: PresentationHandle, target: PptxStoryFormattingTarget): StorySnapshot;
 export declare function presentationDeleteTextJoiningParagraphs(handle: PresentationHandle, storyId: string, start: number, end: number): TextReceipt;
+/** @internal */
+export declare function presentationReplaceText(handle: PresentationHandle, storyId: string, start: number, end: number, text: string, style?: TextStyle, colorChosen?: boolean): TextReceipt;
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @experimental */
 export declare function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string;
@@ -4938,8 +5000,8 @@ export declare function inspectPresentationLayouts(bytes: Uint8Array): ReturnTyp
  * for bytes that are not a readable PPTX.
  */
 export declare function exportPptxStructured(bytes: Uint8Array, options?: PptxExportOptions): Promise<PptxStructuredContent>;
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
-export declare function exportPptxMarkdown(bytes: Uint8Array, options?: PptxExportOptions): Promise<PptxMarkdownContent>;
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
+export declare function exportPptxMarkdown(bytes: Uint8Array, options?: PptxExportOptions, markdownOptions?: PptxMarkdownOptions): Promise<PptxMarkdownContent>;
 /**
  * Renders structured content (schema version 1) as Markdown. Content the renderer cannot trust
  * refuses with `invalid-content`.
@@ -4976,7 +5038,7 @@ export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, selectionFormat
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationReplaceText } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 /** @internal */

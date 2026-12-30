@@ -1,3 +1,4 @@
+import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '../../../../shared/collaboration-errors';
 import { PipedCollaboration } from '../../../../shared/collaboration-pipe/main';
 import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
 import { collaborationPipeFor } from './asyncReplica';
@@ -26,7 +27,6 @@ import {
 } from './presence';
 import {
   CollaborationError,
-  type CollaborationErrorCode,
   type CollaborationErrorListener,
   type CollaborationProviderOptions,
   type AsyncCollaborationReplica,
@@ -58,20 +58,7 @@ function validateLimit(name: string, value: number, allowZero: boolean): number 
   return value;
 }
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === 'string' && cause) return cause;
-  return 'Unknown error';
-}
-
-function normalizeError(
-  code: CollaborationErrorCode,
-  context: string,
-  cause: unknown
-): CollaborationError {
-  if (cause instanceof CollaborationError) return cause;
-  return new CollaborationError(code, `${context}: ${errorMessage(cause)}`, cause);
-}
+const normalizeError = createErrorNormalizer(CollaborationError);
 
 function requireBytes(value: unknown, operation: string): Uint8Array {
   if (!(value instanceof Uint8Array)) {
@@ -555,7 +542,7 @@ export class CollaborationProvider {
   private sendFullUpdate(token: number, attempt: number): void {
     void this.replicaResult(token, attempt, () => this.replica.encodeStateAsUpdate(), (value) => {
       try { this.sendFrame(encodeUpdate(requireBytes(value, 'encodeStateAsUpdate'), this.maxFrameBytes)); }
-      catch (cause) { this.failConnection(token, normalizeError('protocol', 'Failed to encode handshake', cause)); }
+      catch (cause) { this.failConnection(token, normalizeError('protocol', 'Failed to encode handshake', cause, DOCUMENT_TOO_LARGE)); }
     });
   }
 
@@ -635,7 +622,7 @@ export class CollaborationProvider {
       () => this.replica.encodeStateAsUpdate(withoutDocumentFingerprint(request.stateVector).slice()),
       (value) => {
         try { this.sendFrame(encodeSyncStep2(requireBytes(value, 'encodeStateAsUpdate'), this.maxFrameBytes)); }
-        catch (cause) { this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause)); }
+        catch (cause) { this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause, DOCUMENT_TOO_LARGE)); }
       });
     if (!request.open) return answered;
     const reverse = () => {
@@ -732,7 +719,7 @@ export class CollaborationProvider {
     try {
       this.sendFrame(encodeUpdate(ownedUpdate, this.maxFrameBytes));
     } catch (cause) {
-      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause));
+      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause, CHANGE_TOO_LARGE));
     }
   }
 

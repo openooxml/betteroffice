@@ -117,3 +117,24 @@ def test_oversized_requests_are_refused(sample_bytes):
     assert result["ok"] is False
     assert result["failure"]["code"] == "limit-exceeded"
     assert workbook.value(0, "B3") == 100
+
+
+def test_adds_a_table_with_its_data_in_one_batch(sample_bytes):
+    workbook = Workbook.open(sample_bytes)
+    rows = [["Region", "Amount"], ["North", "10"], ["South", "5"], ["Total", "=SUM(L2:L3)"]]
+    steps = [
+        {"op": "addTable", "target": target("K1:L4"), "name": "Sales", "totalsRow": True},
+        {"op": "setCellInputs", "target": target("K1:L4"), "inputs": rows},
+    ]
+    result = workbook.apply_edits({"expectVersion": workbook.version(), "steps": steps})
+    assert result["ok"] is True
+    workbook.set(0, "N1", "=SUM(Sales[Amount])")
+    reopened = Workbook.open(workbook.save())
+    assert reopened.value(0, "N1") == 15
+    tables = reopened.export_structured()["content"]["sheets"][0]["tables"]
+    assert [table["name"] for table in tables] == ["Sales"]
+
+    again = {"op": "addTable", "target": target("P1:Q4"), "name": "sales", "style": None}
+    refused = workbook.apply_edits({"expectVersion": workbook.version(), "steps": [again]})
+    assert refused["ok"] is False
+    assert refused["failure"]["code"] == "invalid-step"

@@ -712,41 +712,49 @@ fn encode_ops(
             checked_u32(data_offset + relative as usize, "data offset")?,
         );
     }
-    out.reserve_exact(prefix.len());
-    out.splice(0..0, prefix);
+    // Assemble once: prepending `prefix` to `out` in place would reallocate and
+    // copy the data section, then memmove it again to make room.
+    let mut frame = Vec::with_capacity(prefix.len().saturating_add(out.len()));
+    frame.extend_from_slice(&prefix);
+    frame.extend_from_slice(&out);
+    drop(out);
 
-    let total_len = u32::try_from(out.len())
+    let total_len = u32::try_from(frame.len())
         .map_err(|_| "FrameDelta exceeds the v1 u32 byte-length limit".to_owned())?;
-    out[0..4].copy_from_slice(&MAGIC);
-    patch_u16(&mut out, 4, FRAME_DELTA_VERSION);
-    patch_u16(&mut out, 6, FRAME_HEADER_LEN as u16);
-    patch_u32(&mut out, 8, total_len);
-    patch_u32(&mut out, 12, if full { FRAME_FLAG_FULL } else { 0 });
-    patch_u64(&mut out, 16, epochs.doc_epoch);
-    patch_u64(&mut out, 24, epochs.layout_epoch);
-    patch_u64(&mut out, 32, epochs.frame_epoch);
-    patch_u64(&mut out, 40, if full { 0 } else { epochs.base_frame_epoch });
-    patch_u32(&mut out, 48, page_count);
-    patch_u32(&mut out, 52, op_count);
-    patch_u32(&mut out, 56, FRAME_HEADER_LEN as u32);
+    frame[0..4].copy_from_slice(&MAGIC);
+    patch_u16(&mut frame, 4, FRAME_DELTA_VERSION);
+    patch_u16(&mut frame, 6, FRAME_HEADER_LEN as u16);
+    patch_u32(&mut frame, 8, total_len);
+    patch_u32(&mut frame, 12, if full { FRAME_FLAG_FULL } else { 0 });
+    patch_u64(&mut frame, 16, epochs.doc_epoch);
+    patch_u64(&mut frame, 24, epochs.layout_epoch);
+    patch_u64(&mut frame, 32, epochs.frame_epoch);
+    patch_u64(
+        &mut frame,
+        40,
+        if full { 0 } else { epochs.base_frame_epoch },
+    );
+    patch_u32(&mut frame, 48, page_count);
+    patch_u32(&mut frame, 52, op_count);
+    patch_u32(&mut frame, 56, FRAME_HEADER_LEN as u32);
     patch_u32(
-        &mut out,
+        &mut frame,
         60,
         checked_u32(strings_offset, "string table offset")?,
     );
     patch_u32(
-        &mut out,
+        &mut frame,
         64,
         checked_u32(strings_len, "string table length")?,
     );
     patch_u32(
-        &mut out,
+        &mut frame,
         68,
         checked_u32(data_offset, "data section offset")?,
     );
-    patch_u32(&mut out, 72, list.contract_version.unwrap_or_default());
+    patch_u32(&mut frame, 72, list.contract_version.unwrap_or_default());
 
-    Ok(out)
+    Ok(frame)
 }
 
 struct PrepareOptions {
@@ -1135,23 +1143,60 @@ fn page_anchors(list: &DisplayList) -> Vec<String> {
 fn primitive_ids(page: &DisplayPage, page_id: u64) -> Vec<u64> {
     let mut occurrences: HashMap<String, usize> = HashMap::new();
     let mut used = HashSet::new();
+    let fallback = format!("page:{page_id}");
+    let mut raw = String::new();
+    let mut digits = String::new();
     visit_primitives(page)
         .map(|(region, primitive)| {
             let kind = primitive_kind(primitive);
-            let owner = primitive_owner(primitive).unwrap_or_else(|| format!("page:{page_id}"));
-            let raw = format!("{region}|{kind}|{owner}");
-            let occurrence = occurrences.entry(raw.clone()).or_default();
-            let key = format!("{raw}|{}", *occurrence);
-            *occurrence += 1;
-            let mut id = hash_bytes(key.as_bytes());
+            raw.clear();
+            raw.push_str(region);
+            raw.push('|');
+            raw.push_str(kind);
+            raw.push('|');
+            if !write_primitive_owner(primitive, &mut raw) {
+                raw.push_str(&fallback);
+            }
+            let occurrence = match occurrences.get_mut(raw.as_str()) {
+                Some(slot) => {
+                    let occurrence = *slot;
+                    *slot += 1;
+                    occurrence
+                }
+                None => {
+                    occurrences.insert(raw.clone(), 1);
+                    0
+                }
+            };
+            let mut id = hash_primitive_id(&raw, occurrence, None, &mut digits);
             let mut salt = 0_u64;
             while id == 0 || !used.insert(id) {
                 salt = salt.wrapping_add(1);
-                id = hash_bytes(format!("{key}|collision:{salt}").as_bytes());
+                id = hash_primitive_id(&raw, occurrence, Some(salt), &mut digits);
             }
             id
         })
         .collect()
+}
+
+/// Hashes `raw|occurrence` (and, on a collision, `|collision:{salt}`) the way
+/// `hash_bytes` does over the equivalent owned key, without building it.
+fn hash_primitive_id(raw: &str, occurrence: usize, salt: Option<u64>, digits: &mut String) -> u64 {
+    let mut hash = FNV_OFFSET;
+    hash_write(&mut hash, raw.as_bytes());
+    hash_write(&mut hash, b"|");
+    hash_write_decimal(&mut hash, occurrence, digits);
+    if let Some(salt) = salt {
+        hash_write(&mut hash, b"|collision:");
+        hash_write_decimal(&mut hash, salt, digits);
+    }
+    hash
+}
+
+fn hash_write_decimal(hash: &mut u64, value: impl std::fmt::Display, digits: &mut String) {
+    digits.clear();
+    let _ = std::fmt::Write::write_fmt(digits, format_args!("{value}"));
+    hash_write(hash, digits.as_bytes());
 }
 
 fn primitive_positions(page: &DisplayPage) -> Vec<PrimitivePositionSnapshot> {
@@ -1386,30 +1431,34 @@ fn primitive_attrs(primitive: &Primitive) -> &DocAttrs {
 }
 
 fn primitive_owner(primitive: &Primitive) -> Option<String> {
+    let mut owner = String::new();
+    write_primitive_owner(primitive, &mut owner).then_some(owner)
+}
+
+/// Appends the primitive's owner tag to `out`; returns false when it has none.
+fn write_primitive_owner(primitive: &Primitive, out: &mut String) -> bool {
     let attrs = primitive_attrs(primitive);
-    attrs
-        .para_id
-        .as_ref()
-        .map(|value| format!("para:{value}"))
-        .or_else(|| {
-            attrs
-                .block_key
-                .as_ref()
-                .map(|value| format!("block:{value}"))
-        })
-        .or_else(|| {
-            attrs
-                .block_id
-                .as_ref()
-                .map(|value| format!("block:{value}"))
-        })
-        .or_else(|| {
-            attrs
-                .cell
-                .as_ref()
-                .and_then(|cell| cell.cell_id.as_ref())
-                .map(|value| format!("cell:{value}"))
-        })
+    if let Some(value) = attrs.para_id.as_ref() {
+        out.push_str("para:");
+        out.push_str(value);
+        return true;
+    }
+    if let Some(value) = attrs.block_key.as_ref() {
+        out.push_str("block:");
+        out.push_str(value);
+        return true;
+    }
+    if let Some(value) = attrs.block_id.as_ref() {
+        out.push_str("block:");
+        let _ = std::fmt::Write::write_fmt(out, format_args!("{value}"));
+        return true;
+    }
+    if let Some(value) = attrs.cell.as_ref().and_then(|cell| cell.cell_id.as_ref()) {
+        out.push_str("cell:");
+        let _ = std::fmt::Write::write_fmt(out, format_args!("{value}"));
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1795,12 +1844,6 @@ fn string_hash(value: &str) -> u64 {
     let mut tail = [0; 8];
     tail[..remainder.len()].copy_from_slice(remainder);
     mix(hash, u64::from_le_bytes(tail))
-}
-
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut hash = FNV_OFFSET;
-    hash_write(&mut hash, bytes);
-    hash
 }
 
 fn hash_write(hash: &mut u64, bytes: &[u8]) {

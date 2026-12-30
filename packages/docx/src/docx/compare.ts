@@ -1,6 +1,6 @@
 /**
- * Compares the text of body paragraphs of unchanged structure in two DOCX packages into tracked
- * changes; any other difference returns diagnostics, never a partial redline.
+ * Tracks text and supported run formatting changes in body paragraphs of unchanged structure.
+ * Unsupported differences return diagnostics without a partial redline.
  */
 
 /** Bounds a comparison enforces. The defaults are the largest values allowed; callers may tighten them. */
@@ -17,7 +17,7 @@ export interface DocxCompareLimits {
   maxAlignmentCells: number;
   /** Text-diff table cells, cumulative, similarity checks included. Default 4,000,000. */
   maxDiffCells: number;
-  /** Changes, which is also the number of batch steps. Default 128. */
+  /** Text edits and formatting stretches combined. Default 128. */
   maxChanges: number;
   /** Diagnostics; one more ends inspection with `diagnostics-truncated`. Default 256. */
   maxDiagnostics: number;
@@ -121,6 +121,7 @@ export type DocxCompareResult =
   | {
       ok: true;
       docx: Uint8Array;
+      /** Text edits only. Can be empty when `formatting-change` diagnostics report run changes. */
       changes: DocxComparedChange[];
       diagnostics: DocxCompareDiagnostic[];
     }
@@ -130,8 +131,8 @@ export type DocxCompareResult =
     };
 
 /**
- * Compares two DOCX packages and returns the original with the revised body text differences
- * as tracked changes by `options.author` at `options.date`.
+ * Returns the original DOCX with body text and run formatting differences tracked under
+ * `options.author` at `options.date`.
  */
 export async function compareDocx(
   original: Uint8Array,

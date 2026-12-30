@@ -248,3 +248,12 @@ its terms require: "Unicode, Inc. hereby grants the right to freely use the
 information supplied in this file in the creation of products supporting the
 Unicode Standard, and to make copies of this file in any form for internal or
 external distribution as long as this notice remains attached."
+
+---
+
+## Wingdings and Webdings to Unicode table
+
+`crates/ooxml-drawingml/src/wingdings-webdings.txt` contains the mappings from
+section 7, "Source reference", of [Status of encoding of Wingdings and Webdings
+Symbols](https://www.unicode.org/wg2/docs/n4384.pdf), ISO/IEC JTC1/SC2/WG2
+N4384 (UTC L2/12-368), 2012-11-06.

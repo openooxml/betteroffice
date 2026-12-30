@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import {
@@ -396,6 +397,41 @@ describe('workbook sessions', () => {
     } finally {
       main.dispose();
       await worker?.dispose();
+    }
+  });
+
+  test('charts paint the same after inserting a row above the data and reopening', async () => {
+    async function chartCommands(worker: WorkbookSession) {
+      const { displayList } = await worker.call.frame(viewport, { sheet: 0 });
+      const charts = displayList.charts?.filter(chart => !chart.placeholder);
+      const commands = displayList.commands.filter(cmd => cmd.op === 'text'
+        ? cmd.chart
+        : charts?.some(chart => isDeepStrictEqual(chart.clip, cmd.clip)));
+      expect(commands.some(cmd => cmd.op === 'text' && cmd.chart)).toBe(true);
+      return commands;
+    }
+
+    const worker = await session(chartFixture.slice());
+    let reopened: WorkbookSession | undefined;
+    try {
+      let seq = 0;
+      const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+      const sheetId = worker.state.sheets[0]!.id;
+      const selection = target('A1', sheetId);
+      const ops = [{ type: 'insertRows', sheet: 0, at: 0, count: 1, target: selection }];
+      expect(await worker.submit({
+        ...identity(), kind: 'editCell',
+        payload: { args: [0, 1, 1, '96'], target: target('B2', sheetId) },
+      })).toMatchObject({ status: 'applied' });
+      expect(await worker.submit({
+        ...identity(), kind: 'applyOps', payload: { args: [ops], selection },
+      })).toMatchObject({ status: 'applied' });
+      const live = await chartCommands(worker);
+      reopened = await session(await worker.save());
+      expect(live).toEqual(await chartCommands(reopened));
+    } finally {
+      await reopened?.dispose();
+      await worker.dispose();
     }
   });
 

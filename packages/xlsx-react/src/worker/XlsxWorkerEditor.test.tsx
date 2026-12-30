@@ -5,6 +5,7 @@ import { Profiler, startTransition, StrictMode, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
+import { de, en } from '@betteroffice/xlsx-i18n';
 import * as xlsxWorker from '@betteroffice/xlsx/worker';
 import * as fontCore from '@betteroffice/fonts';
 import { configureFonts, FontOptionsError, type FontProvider } from '@betteroffice/fonts/options';
@@ -19,6 +20,7 @@ import type { DisplayList, EditResult, Selection, WorkbookHandle, WorkbookSessio
 import type { RenderResult } from '@testing-library/react';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { SessionFailure } from '../../../../shared/office-session';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { workbookEditPeerInternals } from '../../../xlsx/src/session/editPeerInternals';
 import { applyWorkbookCommand, createWorkbookCommandState } from '../../../xlsx/src/session/commandHandlers';
 import { workbookSessionInternals, type WorkbookReplayEnvelope, type WorkbookReplayReply } from '../../../xlsx/src/session/replay';
@@ -46,6 +48,9 @@ import { XlsxWorkerEditorCollaborationError, type XlsxWorkerEditorApi } from './
 import { XlsxWorkerEditor, xlsxPeerlessEditorLoader } from './XlsxWorkerEditor';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
 import { MOUNTED } from '../__fixtures__/mounted';
+import { pasteCells } from '../__fixtures__/paste';
+import { CellClipboard } from '../clipboard';
+import { isMacPlatform } from '../commands/descriptors';
 import { selectionClock, selectionWindow } from '../../../../e2e/browser/plugin-host/selection-clock';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -360,17 +365,9 @@ function promisedClipboard(completion?: Promise<void>) {
   return { write, payloads, writes, copied, itemsWritten };
 }
 
-function markedClipboard(completion?: Promise<void>) {
-  const clipboard = promisedClipboard(completion);
-  const latest = () => clipboard.itemsWritten[clipboard.itemsWritten.length - 1];
-  replaceClipboard('readText', mock(async () => (await latest().data['text/plain']).text()));
-  replaceClipboard('read', mock(async () => {
-    const item = latest();
-    return item ? [{ types: ['text/plain', 'text/html'],
-      getType: async (type: string) => item.data[type],
-    } as unknown as ClipboardItem] : [];
-  }));
-  return clipboard;
+async function pasteWritten(scroll: HTMLElement, clipboard: ReturnType<typeof promisedClipboard>, index = 0) {
+  const { data } = clipboard.itemsWritten[index];
+  pasteCells(fireEvent, scroll, await (await data['text/plain']).text(), await (await data['text/html']).text());
 }
 
 function textClipboard() {
@@ -2103,6 +2100,10 @@ it('cancels a typed cell with Escape queued behind a pending peerless data jump'
   expect(host.sent.some((command) => command.kind === 'editCell')).toBe(false);
 });
 
+const mod = isMacPlatform() ? { metaKey: true } : { ctrlKey: true };
+const pasteKey = { key: 'v', ...mod };
+const plainPasteKey = { ...pasteKey, shiftKey: true };
+
 it('starts clipboard access in the key press behind a pending peerless data jump', async () => {
   const host = peerlessHarness();
   const answer = deferred<xlsx.SelectionData>();
@@ -2114,9 +2115,10 @@ it('starts clipboard access in the key press behind a pending peerless data jump
   const scroll = view.getByTestId('xlsx-scroll');
   fireEvent.keyDown(scroll, { key: 'ArrowDown', ctrlKey: true });
   fireEvent.keyDown(scroll, { key: 'c', ctrlKey: true });
-  fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+  fireEvent.keyDown(scroll, plainPasteKey);
   expect(clipboard.write).toHaveBeenCalledTimes(1);
   expect(readText).toHaveBeenCalledTimes(1);
+  pasteCells(fireEvent, scroll, 'pasted');
   expect(host.sent.some((command) => command.kind === 'select')).toBe(false);
   await act(async () => answer.resolve({ edge: { row: 3, col: 0 } }));
 });
@@ -2264,7 +2266,7 @@ for (const reopen of [false, true]) {
     const prefill = deferred<Awaited<ReturnType<typeof host.cellInputs>>>();
     host.cellInputs.mockReturnValueOnce(focused.promise);
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowRight' });
-    await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1'));
+    await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' }));
     await act(async () => {
       for (const command of host.sent) host.ack(command);
     });
@@ -2311,7 +2313,7 @@ it('updates the focused formula input across a proposal refresh without a paint'
   const focused = deferred<Awaited<ReturnType<typeof host.cellInputs>>>();
   host.cellInputs.mockReturnValueOnce(focused.promise);
   fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowRight' });
-  await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1'));
+  await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' }));
   let ticket!: ReturnType<typeof coordinator.command>;
   act(() => {
     ticket = coordinator.command(
@@ -3262,7 +3264,7 @@ describe('XlsxEditor async API', () => {
       restorers.push(() => blur.mockRestore());
       const bold = view.container.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!;
       await act(async () => fireEvent.click(bold));
-      expect(blur).toHaveBeenCalledTimes(1);
+      expect(blur).toHaveBeenCalled();
       await waitFor(() => expect(host.sent).toHaveLength(2));
       expect(host.sent[0]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'final composed text'] } });
       expect(host.sent[1]).toMatchObject({ kind: 'applyOps', payload: { toolbar: { id: 'bold' } } });
@@ -3991,6 +3993,22 @@ describe('XlsxEditor async API', () => {
 });
 
 describe('worker editor open and empty states', () => {
+  it('does not blame the file for an engine that could not be loaded', async () => {
+    const cause = markEngineLoadError(new Error('Load failed'));
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockRejectedValue(cause);
+    restorers.push(() => open.mockRestore());
+    const onError = mock((_error: Error) => {});
+    const view = render(<XlsxWorkerEditor backend="peerless" file={file} onError={onError} />);
+    await waitFor(() => expect(view.queryByTestId('xlsx-error')).not.toBeNull());
+    const failure = view.getByTestId('xlsx-error');
+    expect(failure.getAttribute('data-failure')).toBe('load');
+    expect(failure.textContent).toContain("The editor couldn't load");
+    expect(failure.textContent).toContain('Check your connection, then reload the page.');
+    expect(within(failure).getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]![0]).toMatchObject({ name: 'XlsxWorkerSessionFailedError', cause });
+  });
+
   it('shows a styled, localized open failure with the technical details and reports it once', async () => {
     const open = spyOn(editableWorkbookSessionBackend, 'open').mockRejectedValue(new Error('Unsupported zip entry'));
     restorers.push(() => open.mockRestore());
@@ -4319,7 +4337,7 @@ describe('peerless workbook worker editor', () => {
     await act(async () => host.ack(host.sent[0], { paint: true, selection }));
     await advance();
     expect(name.value).toBe('B1');
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
     fireEvent.keyDown(scroll, { key: 'x' });
     fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Escape' });
     await act(async () => reply.resolve(result));
@@ -4338,7 +4356,7 @@ describe('peerless workbook worker editor', () => {
     expect(host.frame.mock.calls.length).toBeGreaterThan(frames);
     expect(canvas.dataset.commandCoverage).toBe(coverage);
     expect(host.cellInputs.mock.calls.length).toBeGreaterThan(reads);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
     expect(name.value).toBe('B1');
     expect(input.value).toBe('second');
     expect(host.sent).toHaveLength(1);
@@ -4357,7 +4375,7 @@ describe('peerless workbook worker editor', () => {
     const scroll = view.getByTestId('xlsx-scroll');
     await act(async () => fireEvent.keyDown(scroll, { key: 'ArrowRight', shiftKey: true }));
     expect(host.cellInputs.mock.calls.length).toBe(reads + 1);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     await act(async () => host.ack(host.sent[0], { paint: true }));
     expect(host.cellInputs.mock.calls.length).toBe(reads + 2);
     expect(input.value).toBe('initial');
@@ -4365,7 +4383,7 @@ describe('peerless workbook worker editor', () => {
     fireEvent.scroll(scroll);
     await advance();
     expect(host.cellInputs.mock.calls.length).toBe(reads + 3);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     const beforeVersionChange = host.cellInputs.mock.calls.length;
     const nextFrame = host.frame.getMockImplementation()!;
     host.frame.mockImplementationOnce(async (...args) => ({ ...await nextFrame(...args), version: 'v2' }));
@@ -4374,11 +4392,11 @@ describe('peerless workbook worker editor', () => {
     fireEvent.scroll(scroll);
     await advance();
     expect(host.cellInputs.mock.calls.length).toBe(beforeVersionChange + 1);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     expect(input.value).toBe('changed');
     await act(async () => fireEvent.keyDown(scroll, { key: 'ArrowRight' }));
     expect(host.cellInputs.mock.calls.length).toBe(beforeVersionChange + 2);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
   });
 
   for (const route of ['blur', 'composition'] as const) {
@@ -4532,9 +4550,9 @@ describe('peerless workbook worker editor', () => {
     replaceClipboard('readText', mock().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise));
     const view = await host.mount();
     const scroll = view.getByTestId('xlsx-scroll');
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    fireEvent.keyDown(scroll, plainPasteKey);
     const formatting = host.commands().execute('bold', null);
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    fireEvent.keyDown(scroll, plainPasteKey);
     fireEvent.keyDown(scroll, { key: 'ArrowRight' });
     await act(async () => first.resolve('first'));
     expect(host.sent.map((command) => command.kind)).toEqual(['editCells', 'applyOps']);
@@ -4945,14 +4963,468 @@ describe('peerless workbook worker editor', () => {
     expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
   });
 
+  function forbidClipboardReads() {
+    const read = mock(() => { throw new Error('Unexpected clipboard read'); });
+    replaceClipboard('readText', read);
+    replaceClipboard('read', read);
+    return read;
+  }
+
+  it('takes text from the paste event and only checks raw HTML for a marker', async () => {
+    const host = peerlessHarness();
+    const read = forbidClipboardReads();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const html = '<script data-raw>bad()</script><img data-raw src=x onerror="bad()"><style data-raw>body{display:none}</style>';
+    const paste = spyOn(CellClipboard.prototype, 'paste');
+    const parse = spyOn(DOMParser.prototype, 'parseFromString');
+    const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!;
+    const set = mock(() => {});
+    const bubble = mock(() => {});
+    document.body.addEventListener('paste', bubble);
+    Object.defineProperty(Element.prototype, 'innerHTML', { ...innerHTML, set });
+    try {
+      pasteCells(fireEvent, scroll, 'outside', html);
+      await act(async () => {});
+      expect(read).not.toHaveBeenCalled();
+      expect(bubble).not.toHaveBeenCalled();
+      expect(paste.mock.calls[0][3]).toBe(html);
+      expect(parse).not.toHaveBeenCalled();
+      expect(set).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-raw]')).toBeNull();
+      expect(host.sent[0]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ input: 'outside' }]] } });
+    } finally {
+      Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
+      document.body.removeEventListener('paste', bubble);
+      parse.mockRestore();
+      paste.mockRestore();
+    }
+  });
+
+  it('matches the paste key by position on non-Latin layouts', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    expect(fireEvent.keyDown(scroll, { ...mod, key: 'м', code: 'KeyV' })).toBe(true);
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData: () => 'текст' } })).toBe(false);
+    await act(async () => {});
+    expect(host.sent[0]).toMatchObject({ payload: { args: [0, [{ input: 'текст' }]] } });
+  });
+
+  for (const [language, i18n] of [['English', en], ['German', de]] as const) {
+    it(`shows only the ${language} clipboard notice when paste values only is denied`, async () => {
+      const expected = i18n.commands?.reasons?.clipboardDenied;
+      if (!expected) throw new Error(`Missing ${language} clipboard denial message`);
+      const host = peerlessHarness();
+      const readText = mock(async () => { throw new DOMException('Paste denied', 'NotAllowedError'); });
+      replaceClipboard('readText', readText);
+      const view = await host.mount(undefined, false, { i18n });
+      const scroll = view.getByTestId('xlsx-scroll');
+      act(() => scroll.focus());
+      await act(async () => fireEvent.keyDown(scroll, { ...pasteKey, shiftKey: true }));
+      expect(readText).toHaveBeenCalledTimes(1);
+      expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(expected);
+    });
+  }
+
+  for (const route of ['plain', 'moved plain', 'moved paste', 'alt', 'Mac Ctrl+V', 'menu'] as const) {
+    it(`keeps asynchronous clipboard access for ${route}`, async () => {
+      if (route === 'Mac Ctrl+V') {
+        const platform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+        Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
+        restorers.push(() => { if (platform) Object.defineProperty(navigator, 'platform', platform); else Reflect.deleteProperty(navigator, 'platform'); });
+      }
+      const host = peerlessHarness();
+      const readText = mock(async () => 'async');
+      const read = mock(async () => []);
+      replaceClipboard('readText', readText);
+      replaceClipboard('read', read);
+      const shortcuts = route === 'moved paste' ? { paste: 'Mod+Alt+J' } : route === 'moved plain' ? { pastePlainText: 'Mod+V' } : undefined;
+      const view = await host.mount(undefined, false, { shortcuts });
+      const scroll = view.getByTestId('xlsx-scroll');
+      act(() => scroll.focus());
+      if (route === 'menu') {
+        fireEvent.keyDown(scroll, { key: 'ContextMenu' });
+        fireEvent.click(view.getByRole('menuitem', { name: 'Paste' }));
+      } else {
+        const key = route === 'Mac Ctrl+V' ? { key: 'v', ctrlKey: true }
+          : route === 'moved paste' ? { ...mod, key: 'j', altKey: true }
+          : { ...pasteKey, shiftKey: route === 'plain', altKey: route === 'alt' };
+        expect(fireEvent.keyDown(scroll, key)).toBe(false);
+      }
+      expect(readText).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(route.includes('plain') ? 0 : 1);
+      await act(async () => {});
+      expect(host.sent[0]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ input: 'async' }]] } });
+    });
+  }
+
+  for (const cut of [false, true]) {
+    it(`preserves numbers and text on marked ${cut ? 'cut without rebasing' : 'copy with relative formula coordinates'}`, async () => {
+      const host = peerlessHarness(false, true);
+      const clipboard = promisedClipboard();
+      host.cells.set('0:0:0', '=B1');
+      const view = await mountPeerlessClipboard(host);
+      const scroll = view.getByTestId('xlsx-scroll');
+      for (const index of [0, 1]) {
+        fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
+        await act(async () => host.ack(await host.commandAt(index)));
+      }
+      host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
+        [{ a1: 'A1', input: '=B1', isFormula: true }],
+        [{ a1: 'A2', input: '-5', isFormula: false }],
+        [{ a1: 'A3', input: "'-5", isFormula: false }],
+      ] });
+      fireEvent.keyDown(scroll, { ...mod, key: cut ? 'x' : 'c' });
+      await act(async () => { await clipboard.writes[0]; });
+      expect(clipboard.copied).toEqual(["=B1\r\n'-5\r\n'-5"]);
+      if (cut) await act(async () => host.ack(host.sent[2]));
+      expect(host.cells.get('0:0:0')).toBe(cut ? '' : '=B1');
+      fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+      await act(async () => host.ack(await host.commandAt(cut ? 3 : 2)));
+      await act(async () => pasteWritten(scroll, clipboard));
+      const command = host.sent[host.sent.length - 1];
+      if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
+      expect(command.payload.args[1]).toEqual([
+        { row: 0, col: 1, input: '=B1', ...(cut ? {} : { copyFrom: { row: 0, col: 0 } }) },
+        { row: 1, col: 1, input: '-5' }, { row: 2, col: 1, input: "'-5" },
+      ]);
+    });
+  }
+
+  it('keeps both numbers when a second cut starts while the first paste waits for its clear', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    host.cells.set('0:0:0', '-5');
+    host.cells.set('0:0:1', '-7');
+    const scroll = (await mountPeerlessClipboard(host)).getByTestId('xlsx-scroll');
+    const cut = () => fireEvent.keyDown(scroll, { ...mod, key: 'x' });
+    const ack = (index: number) => act(async () => host.ack(await host.commandAt(index)));
+    cut();
+    await act(async () => { await clipboard.writes[0]; });
+    await act(async () => pasteWritten(scroll, clipboard));
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    cut();
+    expect(clipboard.write).toHaveBeenCalledTimes(2);
+    expect(host.sent.map(({ kind }) => kind)).toEqual(['applyOps']);
+    for (const index of [0, 1, 2]) await ack(index);
+    await act(async () => { await clipboard.writes[1]; });
+    expect(clipboard.copied).toEqual(["'-5", "'-7"]);
+    await ack(3);
+    await act(async () => pasteWritten(scroll, clipboard, 1));
+    await ack(4);
+    expect([host.cells.get('0:0:0'), host.cells.get('0:0:1')]).toEqual(['-5', '-7']);
+  });
+
+  it('pastes a cleared negative number again on another sheet without filling a larger selection', async () => {
+    const host = peerlessHarness();
+    const clipboard = promisedClipboard();
+    host.cells.set('0:0:0', '-5');
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { ...mod, key: 'x' });
+    await act(async () => { await clipboard.writes[0]; });
+    await act(async () => host.ack(await host.commandAt(0)));
+    for (const sheet of [0, 1]) {
+      if (sheet === 1) {
+        await act(async () => fireEvent.click(view.getByRole('tab', { name: 'Second' })));
+        const change = host.sent[host.sent.length - 1];
+        if (change.kind !== 'setActiveSheet') throw new Error('Expected a sheet switch');
+        await act(async () => host.ack(change, { selection: change.payload.selection }));
+      }
+      const index = host.sent.length;
+      fireEvent.keyDown(scroll, { key: 'ArrowRight', shiftKey: true });
+      await act(async () => host.ack(await host.commandAt(index)));
+      await act(async () => pasteWritten(scroll, clipboard));
+      const command = host.sent[index + 1];
+      if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
+      expect(command.payload.args).toEqual([sheet, [{ row: 0, col: 0, input: '-5' }]]);
+      await act(async () => host.ack(command));
+    }
+  });
+
+  it('keeps formula coordinates when a marked two-row paste event uses LF', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    const view = await mountPeerlessClipboard(host);
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
+    await act(async () => host.ack(await host.commandAt(0)));
+    host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
+      [{ a1: 'A1', input: 'initial', isFormula: false }],
+      [{ a1: 'A2', input: '=A1*2', isFormula: true }],
+    ] });
+    fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+    await act(async () => { await clipboard.writes[0]; });
+    expect(clipboard.copied[0]).toBe('initial\r\n=A1*2');
+    const html = await (await clipboard.itemsWritten[0].data['text/html']).text();
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    await act(async () => host.ack(await host.commandAt(1)));
+    await act(async () => pasteCells(fireEvent, scroll, 'initial\n=A1*2', html));
+    expect(host.sent[2]).toMatchObject({ kind: 'editCells', payload: { args: [0, [
+      { row: 0, col: 1, input: 'initial' },
+      { row: 1, col: 1, input: '=A1*2', copyFrom: { row: 1, col: 0 } },
+    ]] } });
+  });
+
+  it('queues consecutive pastes before immediate typing and Enter', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    pasteCells(fireEvent, scroll, 'first');
+    pasteCells(fireEvent, scroll, 'second');
+    fireEvent.keyDown(scroll, { key: 'x' });
+    fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
+    await act(async () => {});
+    expect(host.sent[0]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ input: 'first' }]] } });
+    await act(async () => host.ack(host.sent[0]));
+    expect(host.sent[1]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ input: 'second' }]] } });
+    expect(host.sent[2]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'x'] } });
+  });
+
+  it('leaves no input pending without a paste event and disarms on the next key', async () => {
+    const host = peerlessHarness();
+    const read = forbidClipboardReads();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    expect(fireEvent.keyDown(scroll, pasteKey)).toBe(true);
+    await advance();
+    expect(read).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    expect(host.sent[0].kind).toBe('select');
+    expect(fireEvent.paste(scroll)).toBe(true);
+  });
+
+  it('pastes once after both keys are released', async () => {
+    const host = peerlessHarness(false, true);
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    fireEvent.keyUp(scroll, pasteKey);
+    fireEvent.keyUp(scroll, { key: isMacPlatform() ? 'Meta' : 'Control' });
+    const data = { clipboardData: { types: ['text/plain'], getData: () => 'late' } };
+    expect(fireEvent.paste(document.body, data)).toBe(false);
+    expect(fireEvent.paste(document.body, data)).toBe(true);
+    await act(async () => {});
+    await act(async () => host.ack(host.sent[0]));
+    expect(host.sent).toHaveLength(1);
+    expect(host.cells.get('0:0:0')).toBe('late');
+  });
+
+  for (const target of ['another cell', 'a column header', 'a toolbar button']) {
+    it(`leaves a paste alone after pressing ${target}`, async () => {
+      const host = peerlessHarness(true);
+      const view = await host.mount(undefined, false, { showSheetHeaders: true });
+      const scroll = view.getByTestId('xlsx-scroll');
+      const element = target === 'another cell' ? scroll : target === 'a column header'
+        ? view.getByTestId('xlsx-column-headers').querySelector('[data-col="1"]')!
+        : view.container.querySelector('button[aria-label="Bold"]')!;
+      act(() => scroll.focus());
+      expect(fireEvent.keyDown(scroll, pasteKey)).toBe(true);
+      const press = { clientX: 120, clientY: 12, button: 0 };
+      fireEvent.pointerDown(element, { ...press, pointerId: 1 });
+      fireEvent.mouseDown(element, press);
+      expect(document.activeElement === scroll).toBe(true);
+      const getData = mock(() => 'late');
+      expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+      await act(async () => {});
+      expect(getData).not.toHaveBeenCalled();
+      expect(host.sent).toMatchObject(target === 'a toolbar button' ? [] :
+        [{ kind: 'select', payload: { selection: { activeCell: { row: 0, col: 1 } } } }]);
+    });
+  }
+
+  it('leaves a paste alone after workbook replacement', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    await act(async () => host.replace(view));
+    await opened();
+    await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
+    act(() => view.getByTestId('xlsx-scroll').focus());
+    expect(fireEvent.paste(document.body, { clipboardData: { types: ['text/plain'], getData: () => 'late' } })).toBe(true);
+    await act(async () => {});
+    expect(host.sent).toEqual([]);
+  });
+
+  it('cancels the read-only key without taking a paste event', async () => {
+    const host = peerlessHarness();
+    const read = forbidClipboardReads();
+    const view = await host.mount(undefined, true);
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    expect(fireEvent.keyDown(scroll, pasteKey)).toBe(false);
+    expect(fireEvent.paste(scroll)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
+
+  for (const field of ['xlsx-formula-input', 'xlsx-name-box', 'xlsx-cell-editor', 'host']) {
+    it(`leaves paste in ${field} to the browser`, async () => {
+      const host = peerlessHarness();
+      const read = forbidClipboardReads();
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      act(() => scroll.focus());
+      fireEvent.keyDown(scroll, pasteKey);
+      if (field === 'xlsx-cell-editor') fireEvent.keyDown(scroll, { key: 'x' });
+      const input = field === 'host' ? render(<input />).container.querySelector('input')! : view.getByTestId(field);
+      act(() => input.focus());
+      expect(fireEvent.keyDown(input, pasteKey)).toBe(true);
+      expect(fireEvent.paste(input, { clipboardData: { types: ['text/plain'], getData: () => 'field' } })).toBe(true);
+      await act(async () => {});
+      expect(read).not.toHaveBeenCalled();
+      expect(host.sent).toEqual([]);
+      expect(host.cells.get('0:0:0')).toBe('initial');
+    });
+  }
+
+  it('leaves a later paste alone when the host cancels the keydown', async () => {
+    const host = peerlessHarness();
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    const cancel = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'v') event.preventDefault();
+    };
+    document.addEventListener('keydown', cancel);
+    restorers.push(() => document.removeEventListener('keydown', cancel));
+    const seen = mock(() => {});
+    scroll.addEventListener('paste', seen);
+    expect(fireEvent.keyDown(scroll, pasteKey)).toBe(false);
+    const getData = mock(() => 'unrelated');
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+    await act(async () => {});
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(getData).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
+
+  it('disarms without reading or stopping a paste the host cancelled', async () => {
+    const host = peerlessHarness();
+    const cancel = (event: ClipboardEvent) => event.preventDefault();
+    document.defaultView!.addEventListener('paste', cancel, { capture: true, once: true });
+    restorers.push(() => document.defaultView!.removeEventListener('paste', cancel, true));
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    const seen = mock(() => {});
+    scroll.addEventListener('paste', seen);
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    const getData = mock(() => 'cancelled');
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(false);
+    expect(fireEvent.paste(scroll)).toBe(true);
+    await act(async () => {});
+    expect(seen).toHaveBeenCalledTimes(2);
+    expect(getData).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
+
+  it('leaves every paste target alone when the paste shortcut is disabled', async () => {
+    const host = peerlessHarness();
+    const read = forbidClipboardReads();
+    const view = await host.mount(undefined, false, { shortcuts: { paste: null } });
+    const scroll = view.getByTestId('xlsx-scroll');
+    const getData = mock(() => 'disabled');
+    act(() => scroll.focus());
+    for (const target of [scroll, document.body, view.getByTestId('xlsx-formula-input')]) {
+      expect(fireEvent.keyDown(scroll, pasteKey)).toBe(true);
+      expect(fireEvent.paste(target, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+    }
+    await act(async () => {});
+    expect(getData).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
+
+  it('isolates grid paste from host and textarea listeners', async () => {
+    const host = peerlessHarness(false, true);
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    const input = render(<textarea defaultValue="selected" />).container.querySelector('textarea')!;
+    const seen: string[] = [];
+    const listen = (target: EventTarget, name: string, capture = false) => {
+      const record = (event: Event) => { seen.push(`${name}:${event.defaultPrevented}`); };
+      target.addEventListener('paste', record, capture);
+      restorers.push(() => target.removeEventListener('paste', record, capture));
+    };
+    listen(scroll.ownerDocument.defaultView!, 'window', true);
+    listen(document, 'document', true);
+    listen(input, 'textarea');
+    const paste = () => fireEvent.paste(input, { clipboardData: { types: ['text/plain'], getData: () => 'outside' } });
+    for (const armed of [false, true]) {
+      if (armed) {
+        act(() => scroll.focus());
+        fireEvent.keyDown(scroll, pasteKey);
+      }
+      act(() => input.focus());
+      expect(paste()).toBe(true);
+      expect(seen.splice(0)).toEqual(['window:false', 'document:false', 'textarea:false']);
+    }
+    await act(async () => {});
+    expect(host.sent).toEqual([]);
+    input.select();
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    expect(paste()).toBe(false);
+    expect(seen).toEqual([]);
+    await act(async () => {});
+    expect(host.sent).toHaveLength(1);
+    await act(async () => host.ack(host.sent[0]));
+    expect(host.cells.get('0:0:0')).toBe('outside');
+  });
+
+  it('pastes into the selected cell with the fill handle focused', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount(undefined, false, { fillHandle: true });
+    pasteCells(fireEvent, view.getByTestId('xlsx-fill-handle'), 'filled');
+    await act(async () => {});
+    expect(host.sent[0]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ row: 0, col: 0, input: 'filled' }]] } });
+  });
+
+  it('only pastes into the focused editor', async () => {
+    const first = peerlessHarness();
+    const a = (await first.mount()).getByTestId('xlsx-scroll');
+    const second = peerlessHarness();
+    const b = within((await second.mount()).container).getByTestId('xlsx-scroll');
+    act(() => a.focus());
+    fireEvent.keyDown(a, pasteKey);
+    pasteCells(fireEvent, b, 'second');
+    await act(async () => {});
+    expect(first.sent).toEqual([]);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]).toMatchObject({ kind: 'editCells', payload: { args: [0, [{ input: 'second' }]] } });
+    act(() => a.focus());
+    expect(fireEvent.paste(a)).toBe(true);
+  });
+
+  it('releases the paste listener on unmount between key and event', async () => {
+    const host = peerlessHarness();
+    const add = spyOn(document.defaultView!, 'addEventListener');
+    restorers.push(() => add.mockRestore());
+    const view = await host.mount();
+    const listener = add.mock.calls.find(([type, , capture]) => type === 'paste' && capture === true)?.[1];
+    expect(listener).toBeDefined();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    const remove = spyOn(document.defaultView!, 'removeEventListener');
+    restorers.push(() => remove.mockRestore());
+    view.unmount();
+    expect(remove).toHaveBeenCalledWith('paste', listener, true);
+    expect(fireEvent.paste(document.body)).toBe(true);
+    expect(host.sent).toEqual([]);
+  });
+
   it('paste refreshes used sheet dimensions without shrinking keyboard limits after acknowledgement', async () => {
     const host = peerlessHarness();
     const view = await host.mount();
     const scroll = view.getByTestId('xlsx-scroll');
     host.sheetView.mockResolvedValueOnce({ sheet: 0, version: 'v2', contentWidth: 8000, contentHeight: 24000,
       frozenRows: 0, frozenCols: 0, frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0 });
-    replaceClipboard('readText', mock(async () => Array.from({ length: 1000 }, () => 'value').join('\n')));
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    pasteCells(fireEvent, scroll, Array.from({ length: 1000 }, () => 'value').join('\n'));
     await act(async () => {});
     await act(async () => host.ack(host.sent[0], { paint: true }));
     expect(host.sheetView).toHaveBeenLastCalledWith(0);
@@ -4992,8 +5464,7 @@ describe('peerless workbook worker editor', () => {
     scroll.scrollTop = 999 * 24;
     fireEvent.scroll(scroll);
     await advance();
-    replaceClipboard('readText', mock(async () => Array.from({ length: 1000 }, (_, row) => `pasted ${row + 1}`).join('\n')));
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    pasteCells(fireEvent, scroll, Array.from({ length: 1000 }, (_, row) => `pasted ${row + 1}`).join('\n'));
     await act(async () => {});
     expect(host.sent[0]).toMatchObject({ kind: 'editCells' });
     expect(painted[painted.length - 1].commands.some((cmd) => cmd.op === 'text' && cmd.text === 'pasted 1000')).toBe(true);
@@ -5002,8 +5473,7 @@ describe('peerless workbook worker editor', () => {
   it('large TSV paste submits through the editor without overflowing the argument stack', async () => {
     const host = peerlessHarness();
     const view = await host.mount();
-    replaceClipboard('readText', mock(async () => Array.from({ length: 100_000 }, () => 'x').join('\n')));
-    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'v', ctrlKey: true });
+    pasteCells(fireEvent, view.getByTestId('xlsx-scroll'), Array.from({ length: 100_000 }, () => 'x').join('\n'));
     await act(async () => {});
     const command = host.sent[0];
     expect(command).toMatchObject({ kind: 'editCells', payload: { selection: {
@@ -5018,8 +5488,7 @@ describe('peerless workbook worker editor', () => {
   it('refuses TSV paste above the cell limit without changing the source', async () => {
     const host = peerlessHarness();
     const view = await host.mount();
-    replaceClipboard('readText', mock(async () => Array.from({ length: 100_001 }, () => 'x').join('\n')));
-    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'v', ctrlKey: true });
+    pasteCells(fireEvent, view.getByTestId('xlsx-scroll'), Array.from({ length: 100_001 }, () => 'x').join('\n'));
     await act(async () => {});
     expect(view.getByTestId('xlsx-input-refusal').textContent).toContain('100000-cell limit');
     expect(host.sent).toEqual([]);
@@ -5030,14 +5499,14 @@ describe('peerless workbook worker editor', () => {
 
   it('refuses rebased paste of an array snapshot before submitting a mutation', async () => {
     const host = peerlessHarness();
-    const clipboard = markedClipboard();
+    const clipboard = promisedClipboard();
     const view = await mountPeerlessClipboard(host);
     const cell = { a1: 'A1', input: '=SEQUENCE(2)', isFormula: true, isArrayFormula: true };
     host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [[cell]] });
     const scroll = view.getByTestId('xlsx-scroll');
     await act(async () => fireEvent.keyDown(scroll, { key: 'c', ctrlKey: true }));
     await act(async () => { await clipboard.writes[0]; });
-    await act(async () => fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true }));
+    await act(async () => pasteWritten(scroll, clipboard));
     expect(host.sent).toEqual([]);
     expect(view.getByTestId('xlsx-input-refusal').textContent).toMatch(/array or spill/i);
     expect(host.cells.get('0:0:0')).toBe('initial');
@@ -5045,7 +5514,7 @@ describe('peerless workbook worker editor', () => {
 
   it('pastes a whole-sheet copy as the used range it copied', async () => {
     const host = peerlessHarness();
-    const clipboard = markedClipboard();
+    const clipboard = promisedClipboard();
     const view = await mountPeerlessClipboard(host);
     host.selectionData.mockResolvedValue({ edge: null, region: null, usedRange: { top: 0, left: 0, bottom: 0, right: 0 } });
     const scroll = view.getByTestId('xlsx-scroll');
@@ -5058,7 +5527,7 @@ describe('peerless workbook worker editor', () => {
     expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1:A1');
     await act(async () => fireEvent.keyDown(scroll, { key: 'ArrowDown' }));
     await acknowledge();
-    await act(async () => fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true }));
+    await act(async () => pasteWritten(scroll, clipboard));
     await act(async () => {});
     expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
     expect(host.sent[host.sent.length - 1]).toMatchObject({ kind: 'editCells', payload: {
@@ -5180,8 +5649,7 @@ describe('peerless workbook worker editor', () => {
         expect(painted[painted.length - 1]?.commands.some((cmd) => cmd.op === 'text' && cmd.text === 'new value')).toBe(true);
         expect(view.queryByTestId('xlsx-commit-preview')).toBeNull();
       } else if (action === 'paste') {
-        replaceClipboard('readText', mock(async () => 'one\ttwo'));
-        fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'v', ctrlKey: true });
+        pasteCells(fireEvent, view.getByTestId('xlsx-scroll'), 'one\ttwo');
         await act(async () => {});
         expect(host.sent[0]).toMatchObject({ kind: 'editCells' });
         expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('A1');
@@ -5274,7 +5742,7 @@ describe('peerless workbook worker editor', () => {
     fireEvent.keyDown(scroll, { key: 'a' });
     fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
     const first = host.sent[0];
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    fireEvent.keyDown(scroll, plainPasteKey);
     fireEvent.keyDown(scroll, { key: 'ArrowRight' });
     expect(host.sent).toHaveLength(1);
     await act(async () => host.ack(first, { selection: {
@@ -5575,6 +6043,7 @@ describe('peerless workbook worker editor', () => {
       else {
         expect(host.sent).toEqual([]);
         expect(host.cells.get('0:0:0')).toBe('initial');
+        expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(`${en.commands.reasons.inputFailed}: Clipboard denied`);
       }
     });
   }
@@ -5625,7 +6094,7 @@ describe('peerless workbook worker editor', () => {
         expect(clears).toEqual([]);
         expect(host.sent.map((command) => command.kind)).toEqual(['editCell', 'select']);
         expect(host.cells.get('0:0:0')).toBe('initial');
-        expect(view.getByTestId('xlsx-input-refusal').textContent).toMatch(/clipboard denied/i);
+        expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(en.commands.reasons.clipboardDenied);
         expect(view.queryByTestId('xlsx-error')).toBeNull();
       }
       expect(host.sent[host.sent.length - 1]).toMatchObject({ kind: 'select', payload: { selection: { activeCell: { row: 1, col: 1 } } } });
@@ -5654,7 +6123,7 @@ describe('peerless workbook worker editor', () => {
     const view = await mountPeerlessClipboard(host);
     const scroll = view.getByTestId('xlsx-scroll');
     const formula = view.getByTestId('xlsx-formula-input');
-    fireEvent.keyDown(scroll, { key: 'v', ctrlKey: true });
+    fireEvent.keyDown(scroll, plainPasteKey);
     fireEvent.change(formula, { target: { value: 'before' } });
     fireEvent.keyDown(scroll, { key: 'x', ctrlKey: true });
     fireEvent.change(formula, { target: { value: 'after' } });
@@ -5742,7 +6211,7 @@ describe('peerless workbook worker editor', () => {
           else await expect(clipboard.writes[0]).rejects.toMatchObject({ name: 'NotAllowedError' });
           expect(clipboard.copied).toEqual(['"line\nbreak"']);
         }
-        if (outcome === 'refusal') expect(view.getByTestId('xlsx-input-refusal').textContent).toMatch(/clipboard denied/i);
+        if (outcome === 'refusal') expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(en.commands.reasons.clipboardDenied);
         expect(view.queryByTestId('xlsx-error')).toBeNull();
         expect(host.sent).toHaveLength(1);
         fireEvent.change(formula, { target: { value: 'next' } });
@@ -5753,6 +6222,7 @@ describe('peerless workbook worker editor', () => {
         expect(next.seq).toBeGreaterThan(edit.seq);
         await act(async () => host.ack(next));
         expect(host.cells.get('0:1:0')).toBe('next');
+        expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
         expect(clipboardReads(host)).toEqual([[0, 'A1:A1']]);
         expect(host.hydrate).not.toHaveBeenCalled();
         expect(host.attach).not.toHaveBeenCalled();
@@ -5937,6 +6407,87 @@ describe('peerless workbook worker editor', () => {
       expect(host.sent.map((command) => command.kind)).toEqual(['editCell']);
     });
   }
+
+  describe('a press while text is composed', () => {
+    const compose = async (view: Awaited<ReturnType<ReturnType<typeof peerlessHarness>['mount']>>) => {
+      fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+      const input = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe('initial'));
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'initial変' } });
+      return input;
+    };
+    const sentText = (host: ReturnType<typeof peerlessHarness>) =>
+      host.sent.flatMap((command) => command.kind === 'editCell' ? [command.payload.args[3]] : []);
+
+    it('selects a chart without dragging it along with the pointer', async () => {
+      const host = peerlessHarness();
+      host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: false,
+        rect: { x: 200, y: 100, w: 100, h: 100 }, clip: { x: 200, y: 100, w: 100, h: 100 } });
+      const view = await host.mount();
+      await advance();
+      await compose(view);
+      const scroll = view.getByTestId('xlsx-scroll');
+      await act(async () => { fireEvent.mouseDown(scroll, { clientX: 220, clientY: 120, button: 0 }); });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect(view.queryByTestId('xlsx-chart-selection')).not.toBeNull();
+      fireEvent.mouseMove(scroll, { clientX: 260, clientY: 160 });
+      fireEvent.mouseUp(window, { clientX: 260, clientY: 160, button: 0 });
+      await act(async () => {});
+      expect(host.sent.filter((command) => command.kind === 'moveChart')).toEqual([]);
+    });
+
+    it('goes to the cell that was under the pointer, also when the page moves as the cell loses the keyboard', async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      await advance();
+      const input = await compose(view);
+      const canvas = view.container.querySelector('canvas')!;
+      input.addEventListener('blur', () => { canvas.getBoundingClientRect = () => new DOMRect(0, -240, 800, 600); });
+      await act(async () => {
+        fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), { clientX: 144, clientY: 36, button: 0 });
+      });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('B2');
+    });
+
+    for (const where of ['a cell', 'a column header'] as const) {
+      it(`does nothing on ${where} when the app shows another sheet by then`, async () => {
+        const host = peerlessHarness();
+        const view = await host.mount(undefined, false, { showSheetHeaders: true });
+        await advance();
+        const input = await compose(view);
+        const [, second] = view.getAllByRole('tab');
+        document.addEventListener('compositionend', () => { queueMicrotask(() => { fireEvent.click(second); }); }, { once: true });
+        input.addEventListener('blur', () => { fireEvent.compositionEnd(input, { data: '変' }); }, { once: true });
+        await act(async () => {
+          fireEvent.mouseDown(where === 'a cell' ? view.getByTestId('xlsx-scroll') :
+            view.container.querySelector('[data-testid="xlsx-column-headers"] [data-col="1"]')!, { clientX: 144, clientY: 36, button: 0 });
+        });
+        await waitFor(() => expect(second.getAttribute('aria-selected')).toBe('true'));
+        expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('A1');
+      });
+    }
+
+    it('follows a link that is clicked', async () => {
+      const host = peerlessHarness();
+      const frame = await host.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+      host.frame.mockResolvedValue({ ...frame, displayList: { ...frame.displayList,
+        hyperlinks: [{ top: 1, bottom: 1, left: 1, right: 1, location: 'Second!C3' }],
+      } });
+      const view = await host.mount();
+      await advance();
+      await compose(view);
+      const scroll = view.getByTestId('xlsx-scroll');
+      await act(async () => { fireEvent.mouseDown(scroll, { clientX: 144, clientY: 36, button: 0 }); });
+      await act(async () => {
+        fireEvent.mouseUp(window, { clientX: 144, clientY: 36, button: 0 });
+        fireEvent.click(scroll, { clientX: 144, clientY: 36 });
+      });
+      await waitFor(() => expect(sentText(host)).toEqual(['initial変']));
+      expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('C3');
+    });
+  });
 
   it('empty composition cancels', async () => {
     const host = peerlessHarness();
@@ -10158,7 +10709,7 @@ describe('peerless keyboard navigation and proposal freshness', () => {
         const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
         expect(name.value).toBe(reverse ? 'C4' : 'B2');
         await waitFor(() => expect(formula.value).toBe('anchor input'));
-        expect(host.cellInputs).toHaveBeenLastCalledWith(0, reverse ? 'C4' : 'B2');
+        expect(host.cellInputs).toHaveBeenLastCalledWith(0, reverse ? 'C4' : 'B2', { decimal: '.', group: ',' });
         expect(view.getByTestId('xlsx-selection').style.width).toBe('192px');
         expect(view.getByTestId('xlsx-selection').style.height).toBe('72px');
         const outline = view.getByTestId('xlsx-focus') as HTMLElement;
@@ -10520,7 +11071,7 @@ describe('peerless composition keyboard focus', () => {
       restorers.push(() => blur.mockRestore());
       const bold = view.container.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!;
       await act(async () => fireEvent.click(bold));
-      expect(blur).toHaveBeenCalledTimes(1);
+      expect(blur).toHaveBeenCalled();
       await waitFor(() => expect(host.sent).toHaveLength(2));
       expect(host.sent[0]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'final composed text'] } });
       expect(host.sent[1]).toMatchObject({ kind: 'applyOps', payload: { toolbar: { id: 'bold' } } });

@@ -511,6 +511,35 @@ pub(crate) fn uncomputable(name: &str) -> Option<String> {
         .map(|known| (*known).to_owned())
 }
 
+/// the value of a formula google sheets exports for a call excel does not
+/// have, `IFERROR(__xludf.DUMMYFUNCTION("QUERY(A:B)"),"Oslo")`. nothing defines
+/// the function, so excel shows the value. sheets writes it as the whole
+/// formula of a cell; inside another formula it stays an unknown call.
+pub(crate) fn sheets_value(formula: &Expr) -> Option<&Expr> {
+    let Expr::FuncCall {
+        func: Some(Func::IfError),
+        args,
+        ..
+    } = formula
+    else {
+        return None;
+    };
+    let [
+        Expr::FuncCall {
+            func: None, name, ..
+        },
+        value,
+    ] = args.as_slice()
+    else {
+        return None;
+    };
+    let constant = match value {
+        Expr::Unary { expr, .. } => matches!(**expr, Expr::Number(_)),
+        _ => matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_)),
+    };
+    (constant && name.eq_ignore_ascii_case("__xludf.DUMMYFUNCTION")).then_some(value)
+}
+
 /// the name to report for a call to `name`, which resolved to no builtin,
 /// when the engine has no answer for it: what [`uncomputable`] names, or any
 /// other name as written without its `_xlfn.` prefix. the engine cannot tell a

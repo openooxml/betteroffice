@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import type { DisplayList } from '../layout/render/displayList';
 import type { Document } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
 import { saveEditorDocument, type EditorSaveRecord } from './editorSave';
-import { createYrsSession, type YrsSession } from './index';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { createEditSession, preloadProjectionWasm } from './projectionParity.support';
+import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -522,6 +525,151 @@ const centre: Edit = (session, paraId) => {
   const position = { paraId, offset: 0 };
   session.setParagraphAttrs({ story: 'body', start: position, end: position }, { alignment: 'center' });
 };
+
+const alternate = (choice: string, fallback: string) =>
+  '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+  `<mc:Choice Requires="w14">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
+
+const ruby = '<w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby>';
+const symbol = alternate('<w:sym w:font="Wingdings" w:char="F0FC"/>', '<w:t>Tick</w:t>');
+const KEPT_TEXT = [
+  ['ruby', run(ruby)],
+  ['alternate symbol', run(symbol)],
+  ['paragraph-level AlternateContent', alternate(run('<w:t>Preferred</w:t>'), run('<w:t>Fallback</w:t>'))],
+] as const;
+
+const textEdits: Case[] = [
+  { name: 'typing at the start', edit: typeAt(0), saved: ['XAAAA#BBBB', 'Other'] },
+  { name: 'typing at the end', edit: typeAt(9), saved: ['AAAA#BBBBX', 'Other'] },
+  { name: 'splitting before it', edit: splitAt(4), saved: ['AAAA', '#BBBB', 'Other'] },
+  { name: 'splitting after it', edit: splitAt(5), saved: ['AAAA#', 'BBBB', 'Other'] },
+  { name: 'joining the next paragraph', edit: (s, id) => s.mergeParagraphs('body', id), saved: ['AAAA#BBBBOther'] },
+  { name: 'centring the paragraph', edit: centre, saved: ['AAAA#BBBB', 'Other'] },
+  {
+    name: 'undoing and redoing typing',
+    edit: (session, id) => {
+      session.beginUndoCapture();
+      typeAt(0)(session, id);
+      expect(session.undo()).toBe(true);
+      expect(session.redo()).toBe(true);
+    },
+    saved: ['XAAAA#BBBB', 'Other'],
+  },
+  { name: 'deleting across it', edit: deleteBetween(3, 6), saved: ['AAABBB', 'Other'] },
+  {
+    name: 'typing over it',
+    edit: (session, paraId) => session.replaceRange({
+      story: 'body', start: { paraId, offset: 3 }, end: { paraId, offset: 6 },
+    }, 'X'),
+    saved: ['AAAXBBB', 'Other'],
+  },
+];
+
+const [, openDocx] = LOADERS[0]!;
+const [, loadProjected] = LOADERS[1]!;
+for (const [name, kept] of KEPT_TEXT) {
+  describe(name, () => {
+    const inner = `${SOURCE.t('AAAA')}${kept}${SOURCE.t('BBBB')}`;
+    const checkSave = async (session: YrsSession, expected: string[]) => {
+      const xml = part((await saveYrsDocx(session)).bytes);
+      const count = expected.some(text => text.includes('#')) ? 1 : 0;
+      expect(xml.split(kept)).toHaveLength(count + 1);
+      for (const [, value] of kept.matchAll(/<w:t>([^<]+)<\/w:t>/g)) {
+        expect(xml.split(`>${value}<`)).toHaveLength(count + 1);
+      }
+      expect(paragraphsOf(xml.replaceAll(kept, '<w:t>#</w:t>')).map(texts)).toEqual(expected);
+      return xml;
+    };
+
+    for (const { name: editName, edit, saved } of textEdits) {
+      it(`saves the expected paragraphs after ${editName}`, async () => {
+        const { session } = await openDocx(docx(inner));
+        expect(spanLength(session)).toBe(9);
+        edit(session, session.paragraphs('body')[0]!.paraId);
+        const xml = await checkSave(session, saved);
+        if (edit === centre) expect(xml).toContain('<w:jc w:val="center"/>');
+      });
+    }
+
+    it('saves in the receiving session after a remote edit', async () => {
+      const bytes = docx(inner);
+      const { session } = await openDocx(bytes);
+      const peer = await createYrsSession({ clientId: ++clientId });
+      sessions.push(peer);
+      peer.openDocx(bytes, false);
+      peer.loadState(session.encodeState());
+      typeAt(0)(session, session.paragraphs('body')[0]!.paraId);
+      peer.applyUpdate(session.encodeStateAsUpdate(peer.encodeStateVector()));
+      await checkSave(peer, ['XAAAA#BBBB', 'Other']);
+    });
+
+    it('seeds one movable unit through the TypeScript loader', async () => {
+      const { session, base } = await loadProjected(docx(inner));
+      expect(spanLength(session)).toBe(9);
+      splitAt(4)(session, session.paragraphs('body')[0]!.paraId);
+      const xml = await savedAsTheEditorSaves(session, base);
+      expect(paragraphsOf(xml.replaceAll(kept, '<w:t>#</w:t>')).map(texts)).toEqual(['AAAA', '#BBBB', 'Other']);
+    });
+
+    it('leaves the source and edited session intact when the native writer refuses the paragraph', async () => {
+      await preloadProjectionWasm();
+      const bytes = docx(inner);
+      const original = bytes.slice();
+      const raw = createEditSession(++clientId);
+      const session = wrapSession(raw, clientId);
+      sessions.push(session);
+      session.openDocx(bytes, true);
+      typeAt(0)(session, session.paragraphs('body')[0]!.paraId);
+      const state = session.encodeState();
+      const document = session.materializeDocx()!;
+      let refusal: unknown;
+      try {
+        raw.save_docx_native();
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal).toBe(
+        'the native session save does not write body paragraph 0 holding unprojected Markers/rawInline'
+      );
+      expect(bytes).toEqual(original);
+      expect(session.encodeState()).toEqual(state);
+      expect(session.materializeDocx()).toEqual(document);
+      expect(new Uint8Array(session.materializeDocx()!.originalBuffer!)).toEqual(original);
+    });
+  });
+}
+
+it('edits and lays out text in mixed ruby and AlternateContent runs', async () => {
+  const inner = run(`<w:t>AB</w:t>${ruby}`) + run(`<w:t>CD</w:t>${symbol}<w:tab/>`);
+  const { session } = await openDocx(docx(inner));
+  expect(spanLength(session)).toBe(5);
+  for (const offset of [3, 1]) typeAt(offset)(session, session.paragraphs('body')[0]!.paraId);
+  const layout = session.layoutDocumentWithRegionsJson(JSON.stringify({
+    bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] },
+    measurement: { fontChains: {}, defaults: { fontSize: 11, fontFamily: 'Calibri' }, authoritativeShaping: false },
+    renderEnv: {},
+  }));
+  const list = JSON.parse(session.buildDisplayListJson(layout)) as DisplayList;
+  const painted = list.pages[0]!.primitives.flatMap(p => p.kind === 'text' || p.kind === 'glyphRun' ? [p.text] : []);
+  expect(painted.join('')).toContain('AXBCXD');
+  const [first] = paragraphsOf(part((await saveYrsDocx(session)).bytes));
+  expect(texts(first!)).toBe('AXBCXD');
+  expect(first).toContain('<w:tab/>');
+  expect(first).not.toMatch(/<w:ruby|<mc:AlternateContent/);
+});
+
+it('keeps the ordinary document XML when typing inside a plain run', async () => {
+  const { session } = await openDocx(docx(run('<w:t>AAAA</w:t>')));
+  typeAt(2)(session, session.paragraphs('body')[0]!.paraId);
+  expect(part((await saveYrsDocx(session)).bytes)).toBe(
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>' +
+    '<w:p w14:paraId="1A2B3C01" w14:textId="1A2B3C01"><w:r><w:t>AAXAA</w:t></w:r></w:p>' +
+    '<w:p w14:paraId="1A2B3C02" w14:textId="1A2B3C02"><w:r><w:t xml:space="preserve">Other</w:t></w:r></w:p>' +
+    '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>'
+  );
+});
 
 /** A paragraph, the loaders that seed its breaks, an edit, and the breaks, text and markup its save holds. */
 const LIVE_BREAKS: Array<{

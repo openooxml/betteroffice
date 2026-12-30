@@ -8,14 +8,15 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::{DEFINED_NAME_ENTRY_BYTES, MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ColId, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Workbook,
+    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Table, Workbook,
 };
 
+use crate::add_table::{NewTable, add_table, validate_restore};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
 use crate::remap::{
-    remap_auto_filter, remap_charts, remap_defined_names, remap_formulas,
-    remap_hyperlink_locations, remap_hyperlink_range, rename_chart_refs, rename_defined_names,
+    refused_row_edits, remap_auto_filter, remap_charts, remap_clipped_range, remap_defined_names,
+    remap_formulas, remap_hyperlink_locations, rename_chart_refs, rename_defined_names,
     rename_hyperlink_location, rename_sheet_references, strand_chart_refs,
 };
 use crate::table_header::{normalize_table_header, rename_table_column, restore_table_column};
@@ -71,6 +72,7 @@ pub enum OpError {
     InvalidStyle(String),
     InvalidConditionalFormat(String),
     InvalidAutoFilter(String),
+    InvalidTable(String),
     ConditionalFormatNotFound(String),
     InvalidDefinedName(String),
     TooManyDefinedNames,
@@ -128,9 +130,9 @@ impl fmt::Display for OpError {
             OpError::InvalidStyle(message) | OpError::InvalidDefinedName(message) => {
                 f.write_str(message)
             }
-            OpError::InvalidAutoFilter(message) | OpError::InvalidConditionalFormat(message) => {
-                f.write_str(message)
-            }
+            OpError::InvalidAutoFilter(message)
+            | OpError::InvalidTable(message)
+            | OpError::InvalidConditionalFormat(message) => f.write_str(message),
             OpError::ConditionalFormatNotFound(id) => {
                 write!(f, "conditional format {id} not found")
             }
@@ -900,11 +902,85 @@ fn apply_in_place_with_cell_restoration(
                 tables: std::mem::replace(&mut wb.tables, tables.clone()),
             }]))
         }
+        Op::AddTable {
+            sheet,
+            range,
+            name,
+            header_row,
+            totals_row,
+            style,
+        } => add_table(
+            wb,
+            &NewTable {
+                sheet: *sheet,
+                range: CellRange::new(
+                    CellRef::new(range.start.row, range.start.col),
+                    CellRef::new(range.end.row, range.end.col),
+                ),
+                name,
+                header_row: *header_row,
+                totals_row: *totals_row,
+                style: style.as_deref(),
+            },
+        ),
+        Op::RestoreTable { name, index, table } => {
+            let undone = match table {
+                Some(table) => {
+                    validate_restore(wb, table)?;
+                    let index = (*index).min(wb.tables.len());
+                    wb.tables.insert(index, table.clone());
+                    Op::RestoreTable {
+                        name: name.clone(),
+                        index,
+                        table: None,
+                    }
+                }
+                None => {
+                    let Some(index) = wb.tables.iter().position(|table| table.name == *name) else {
+                        return Ok(InvertedOp(vec![]));
+                    };
+                    Op::RestoreTable {
+                        name: name.clone(),
+                        index,
+                        table: Some(wb.tables.remove(index)),
+                    }
+                }
+            };
+            Ok(InvertedOp(vec![undone]))
+        }
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
-        Op::InsertRows { sheet, at, count } => insert_rows(wb, *sheet, *at, *count, op),
-        Op::DeleteRows { sheet, at, count } => delete_rows(wb, *sheet, *at, *count, op),
-        Op::InsertCols { sheet, at, count } => insert_cols(wb, *sheet, *at, *count, op),
-        Op::DeleteCols { sheet, at, count } => delete_cols(wb, *sheet, *at, *count, op),
+        Op::InsertRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::InsertCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
         Op::MoveRows {
             sheet,
             row,
@@ -1725,6 +1801,114 @@ fn remap_range(range: CellRange, op: &Op) -> Option<CellRange> {
     Some(CellRange::new(start, end))
 }
 
+/// The workbook's tables after a row or column insert or delete, `None` when it is past them all.
+/// A table can keep its range and still be touched, so its undo has to restore that range.
+/// An edit that would add or drop a table column, its header row, its totals row or its last
+/// data row is refused.
+fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError> {
+    let (sheet, at, count, rows, insert) = match *op {
+        Op::InsertRows { sheet, at, count } => (sheet, at, count, true, true),
+        Op::DeleteRows { sheet, at, count } => (sheet, at, count, true, false),
+        Op::InsertCols { sheet, at, count } => (sheet, at, count, false, true),
+        Op::DeleteCols { sheet, at, count } => (sheet, at, count, false, false),
+        _ => return Ok(None),
+    };
+    let mut tables = wb.tables.clone();
+    let mut touched = vec![false; tables.len()];
+    for (table, touched) in tables.iter_mut().zip(&mut touched) {
+        if table.sheet != sheet {
+            continue;
+        }
+        let refuse = |what: &str| {
+            Err(OpError::InvalidTable(format!(
+                "Table {} {what}. Edit it in another application.",
+                table.name
+            )))
+        };
+        let range = table.range;
+        let (start, end) = if rows {
+            (range.start.row, range.end.row)
+        } else {
+            (range.start.col, range.end.col)
+        };
+        if at > end || count == 0 {
+            continue;
+        }
+        let (new_start, new_end) = if insert {
+            if !rows && at > start {
+                return refuse("cannot gain columns here yet");
+            }
+            let limit = if rows { MAX_ROWS } else { MAX_COLS };
+            let new_start = insert_axis(start, at, count, limit);
+            // The empty rows of a table that reaches the last row of the grid leave it.
+            let last = || {
+                let first_data = new_start? + table.header_rows;
+                let used = wb.sheet(sheet)?.used_range();
+                (rows
+                    && end == limit - 1
+                    && table.totals_rows == 0
+                    && first_data < limit
+                    && used.is_none_or(|used| used.end.row.saturating_add(count) < limit))
+                .then_some(limit - 1)
+            };
+            match (new_start, insert_axis(end, at, count, limit).or_else(last)) {
+                (Some(start), Some(end)) => (start, end),
+                _ => return refuse("would leave the sheet grid"),
+            }
+        } else {
+            let past = at.saturating_add(count);
+            let before = start.saturating_sub(at).min(count);
+            let removed = past.min(end + 1).saturating_sub(at.max(start));
+            if removed > 0 {
+                if !rows {
+                    return refuse("cannot lose columns here yet");
+                }
+                let first_data = start + table.header_rows;
+                let past_data = (end + 1).saturating_sub(table.totals_rows);
+                if at.max(start) < first_data || past.min(end + 1) > past_data {
+                    return refuse("cannot lose its header or totals row");
+                }
+                if removed >= past_data - first_data {
+                    return refuse("needs at least one data row");
+                }
+            }
+            (start - before, end - before - removed)
+        };
+        if rows {
+            table.range.start.row = new_start;
+            table.range.end.row = new_end;
+        } else {
+            table.range.start.col = new_start;
+            table.range.end.col = new_end;
+        }
+        *touched = true;
+    }
+    if !touched.contains(&true) {
+        return Ok(None);
+    }
+    let mut names = HashMap::with_capacity(tables.len());
+    for (table, touched) in tables.iter().zip(touched) {
+        if let Some(other) = names.insert(table.name.to_lowercase(), touched)
+            && (touched || other)
+        {
+            return Err(OpError::InvalidTable(format!(
+                "Table {} shares its name with another table. Edit it in another application.",
+                table.name
+            )));
+        }
+    }
+    Ok(Some(tables))
+}
+
+fn with_tables(mut undo: InvertedOp, wb: &mut Workbook, tables: Option<Vec<Table>>) -> InvertedOp {
+    if let Some(tables) = tables {
+        undo.0.push(Op::SetTables {
+            tables: std::mem::replace(&mut wb.tables, tables),
+        });
+    }
+    undo
+}
+
 /// index shift under an insert at `p` of `count`. indices at or after `p` move
 /// up by `count`; anything pushed past `limit` is dropped (`None`).
 fn insert_axis(idx: u32, p: u32, count: u32, limit: u32) -> Option<u32> {
@@ -1863,6 +2047,7 @@ fn delete_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let whole_arrays = whole_arrays(wb, sheet, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let deleted = shift_cells(s, op);
@@ -1875,7 +2060,7 @@ fn delete_rows(
     let dropped_hidden = shift_number_map_down(&mut s.hidden_row_heights, at, count)
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let dropped_merges = remap_merges_drop(s, op);
+    let merges_to_restore = remap_merges_after_delete(s, op);
     remap_hyperlinks(s, op);
     let auto_filter_restore = remap_auto_filter(s, sheet, op);
 
@@ -1902,6 +2087,7 @@ fn delete_rows(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(whole_arrays);
     for (row, h) in dropped_heights {
         inv.push(Op::RestoreRowDimension {
             sheet,
@@ -1910,7 +2096,7 @@ fn delete_rows(
             hidden_height: dropped_hidden.get(&row).copied(),
         });
     }
-    for range in dropped_merges {
+    for range in merges_to_restore {
         inv.push(Op::MergeCells { sheet, range });
     }
     inv.push(Op::SetHyperlinks {
@@ -2011,6 +2197,7 @@ fn delete_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let whole_arrays = whole_arrays(wb, sheet, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
@@ -2020,7 +2207,7 @@ fn delete_cols(
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     shift_col_styles_down(s, at, count);
-    let dropped_merges = remap_merges_drop(s, op);
+    let merges_to_restore = remap_merges_after_delete(s, op);
     remap_hyperlinks(s, op);
     let auto_filter_restore = remap_auto_filter(s, sheet, op);
 
@@ -2038,6 +2225,7 @@ fn delete_cols(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(whole_arrays);
     for (col, w) in dropped_widths {
         inv.push(Op::RestoreColDimension {
             sheet,
@@ -2046,7 +2234,7 @@ fn delete_cols(
             hidden_width: dropped_hidden.get(&col).copied(),
         });
     }
-    for range in dropped_merges {
+    for range in merges_to_restore {
         inv.push(Op::MergeCells { sheet, range });
     }
     inv.push(Op::SetHyperlinks {
@@ -2065,6 +2253,26 @@ fn delete_cols(
 /// address was dropped, for the inverse.
 fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
     s.remap_cells(|at| remap_ref(at, op))
+}
+
+/// The array formulas that the deletion `op` takes with all their results, each to fill its cells
+/// again after an undo. These lie in new rows or columns then, where nothing else can stand. None in
+/// a workbook that has always taken such an edit: an undo there answers as it always has.
+fn whole_arrays(wb: &Workbook, sheet: SheetId, op: &Op) -> Vec<Op> {
+    let gone = |at| remap_ref(at, op).is_none();
+    let arrays = wb.sheet(sheet).into_iter().flat_map(Sheet::array_formulas);
+    let whole = arrays.filter(|(_, filled)| gone(filled.start) && gone(filled.end));
+    let restores: Vec<_> = whole
+        .map(|(anchor, spill)| Op::RestoreArrayFormula {
+            sheet,
+            anchor,
+            spill,
+        })
+        .collect();
+    if restores.is_empty() || refused_row_edits(wb).is_none() {
+        return Vec::new();
+    }
+    restores
 }
 
 /// The size of the run an insert at `at` lands inside: the entries either side of it, when they are
@@ -2690,19 +2898,22 @@ fn remap_merges_keep(s: &mut Sheet, op: &Op) {
     s.merges = remapped;
 }
 
-/// remap merges under a delete; any merge with a deleted corner is dropped and
-/// returned for the inverse to restore.
-fn remap_merges_drop(s: &mut Sheet, op: &Op) -> Vec<CellRange> {
-    let mut kept = Vec::new();
-    let mut dropped = Vec::new();
-    for m in &s.merges {
-        match remap_range(*m, op) {
-            Some(nm) => kept.push(nm),
-            None => dropped.push(*m),
+/// Reinserting deleted tracks cannot restore a clipped edge.
+fn remap_merges_after_delete(s: &mut Sheet, op: &Op) -> Vec<CellRange> {
+    let mut restore = Vec::new();
+    s.merges.retain_mut(|range| {
+        if let Some(mapped) = remap_range(*range, op) {
+            *range = mapped;
+            return true;
         }
-    }
-    s.merges = kept;
-    dropped
+        restore.push(*range);
+        let Some(clipped) = remap_clipped_range(*range, op) else {
+            return false;
+        };
+        *range = clipped;
+        clipped.start.row != clipped.end.row || clipped.start.col != clipped.end.col
+    });
+    restore
 }
 
 fn remap_hyperlinks(sheet: &mut Sheet, op: &Op) {
@@ -2710,7 +2921,7 @@ fn remap_hyperlinks(sheet: &mut Sheet, op: &Op) {
         .hyperlinks
         .drain(..)
         .filter_map(|mut hyperlink| {
-            hyperlink.range = remap_hyperlink_range(hyperlink.range, op)?;
+            hyperlink.range = remap_clipped_range(hyperlink.range, op)?;
             Some(hyperlink)
         })
         .collect();
@@ -3531,6 +3742,83 @@ mod tests {
         assert_eq!(after.merges, orig.merges);
         assert_eq!(after.hyperlinks, orig.hyperlinks);
         assert_eq!(after.row_heights, orig.row_heights);
+    }
+
+    #[test]
+    fn deleting_merge_edges_clips_the_range_and_shifts_cells_normally() {
+        let sheet = SheetId(0);
+        let original = CellRange::parse_a1("C3:F6").unwrap();
+        let owner = Cell {
+            value: CellValue::Number { value: 42.0 },
+            style: Some(1),
+            ..Default::default()
+        };
+        for (at, count, rows, cols, survivor) in [
+            (5, 1, "C3:F5", "C3:E6", Some(&owner)),
+            (2, 1, "C3:F5", "C3:E6", None),
+            (4, 4, "C3:F4", "C3:D6", Some(&owner)),
+            (0, 4, "C1:F2", "A3:B6", None),
+        ] {
+            for (op, expected) in [
+                (Op::DeleteRows { sheet, at, count }, rows),
+                (Op::DeleteCols { sheet, at, count }, cols),
+            ] {
+                let mut wb = wb_one_sheet();
+                wb.sheets[0].merges.push(original);
+                wb.sheets[0].set_cell(original.start, owner.clone());
+                let inverse = apply(&mut wb, &op).unwrap();
+                let clipped = CellRange::parse_a1(expected).unwrap();
+                assert_eq!(wb.sheets[0].merges, [clipped], "{op:?}");
+                assert_eq!(wb.sheets[0].cell(clipped.start), survivor, "{op:?}");
+                apply_ops(&mut wb, &inverse.0).unwrap();
+                assert_eq!(wb.sheets[0].merges, [original], "{op:?}");
+                assert_eq!(wb.sheets[0].cell(original.start), Some(&owner));
+            }
+        }
+    }
+
+    #[test]
+    fn deletes_before_after_inside_or_across_a_merge() {
+        let sheet = SheetId(0);
+        let original = CellRange::parse_a1("C3:F6").unwrap();
+        for (at, count, rows, cols) in [
+            (0, 2, Some("C1:F4"), Some("A3:D6")),
+            (6, 2, Some("C3:F6"), Some("C3:F6")),
+            (3, 2, Some("C3:F4"), Some("C3:D6")),
+            (1, 6, None, None),
+        ] {
+            for (op, expected) in [
+                (Op::DeleteRows { sheet, at, count }, rows),
+                (Op::DeleteCols { sheet, at, count }, cols),
+            ] {
+                let mut wb = wb_one_sheet();
+                wb.sheets[0].merges.push(original);
+                apply(&mut wb, &op).unwrap();
+                let expected = expected.map(|a1| CellRange::parse_a1(a1).unwrap());
+                assert_eq!(wb.sheets[0].merges, expected.as_slice(), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_down_to_one_cell_keeps_the_value_without_a_merge() {
+        let sheet = SheetId(0);
+        let at = 1;
+        let count = 1;
+        for (op, range) in [
+            (Op::DeleteRows { sheet, at, count }, "A1:A2"),
+            (Op::DeleteCols { sheet, at, count }, "A1:B1"),
+        ] {
+            let mut wb = wb_one_sheet();
+            let original = CellRange::parse_a1(range).unwrap();
+            wb.sheets[0].merges.push(original);
+            wb.sheets[0].set_cell(r("A1"), num(7.0).into());
+            let inverse = apply(&mut wb, &op).unwrap();
+            assert!(wb.sheets[0].merges.is_empty());
+            assert_eq!(wb.value(sheet, r("A1")), CellValue::Number { value: 7.0 });
+            apply_ops(&mut wb, &inverse.0).unwrap();
+            assert_eq!(wb.sheets[0].merges, [original]);
+        }
     }
 
     #[test]
@@ -6200,6 +6488,7 @@ mod track_move_tests {
             totals_rows: 0,
             columns: Vec::new(),
             style: Vec::new(),
+            created: None,
         });
         let base = wb.clone();
 

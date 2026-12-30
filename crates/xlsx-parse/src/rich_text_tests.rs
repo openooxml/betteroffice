@@ -96,7 +96,8 @@ fn inline_runs_follow_implicit_cell_addresses() {
         concat!(
             r#"<sheetData><row><c t="inlineStr"><is><r><rPr><b/></rPr><t>x</t></r></is></c>"#,
             r#"<c t="inlineStr"><is><r><rPr><i/></rPr><t>y</t></r></is></c></row>"#,
-            r#"<row r="3"><c/><c t="inlineStr"><is><r><rPr><u/></rPr><t>z</t></r></is></c></row></sheetData>"#,
+            r#"<row r="3"><c/><c t="inlineStr"><is><r><rPr><u/></rPr><t>z</t></r></is></c></row>"#,
+            r#"<row><c t="inlineStr"><is><r><rPr><strike/></rPr><t>w</t></r></is></c></row></sheetData>"#,
         ),
         &[],
         false,
@@ -113,6 +114,7 @@ fn inline_runs_follow_implicit_cell_addresses() {
     assert_eq!(runs(0, 0).bold, Some(true));
     assert_eq!(runs(0, 1).italic, Some(true));
     assert_eq!(runs(2, 1).underline, Some(RunUnderline::Single));
+    assert_eq!(runs(3, 0).strike, Some(true));
     assert!(
         parsed
             .package
@@ -122,12 +124,12 @@ fn inline_runs_follow_implicit_cell_addresses() {
 }
 
 #[test]
-fn phonetic_text_stays_in_the_value_outside_the_base_runs() {
+fn phonetic_text_stays_out_of_the_value_and_the_runs() {
     let parsed = rich_package(
         r#"<si><r><rPr><b/></rPr><t>漢</t></r><rPh sb="0" eb="1"><t>kan</t></rPh><phoneticPr fontId="1" type="noConversion"/></si>"#,
         r#"<r><rPr><i/></rPr><t>字</t></r><rPh sb="0" eb="1"><t>ji</t></rPh><phoneticPr fontId="1"/>"#,
     );
-    assert_eq!(parsed.workbook.shared_strings[0], "漢kan");
+    assert_eq!(parsed.workbook.shared_strings[0], "漢");
     let runs = parsed.package.shared_string_text_runs(0).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!((runs[0].start, runs[0].end), (0, 3));
@@ -138,7 +140,7 @@ fn phonetic_text_stays_in_the_value_outside_the_base_runs() {
             .unwrap()
             .value,
         CellValue::Text {
-            value: "字ji".into()
+            value: "字".into()
         }
     );
     let runs = parsed
@@ -225,7 +227,7 @@ fn malformed_or_repeated_known_properties_discard_the_whole_item() {
 #[test]
 fn phonetic_markup_inside_run_properties_keeps_the_item_plain() {
     for (properties, value) in [
-        ("<b/><rPh><t>guide</t></rPh>", "guidebase"),
+        ("<b/><rPh><t>guide</t></rPh>", "base"),
         (r#"<b/><rPh sb="0" eb="1"/>"#, "base"),
         (r#"<b/><phoneticPr fontId="1"/>"#, "base"),
     ] {

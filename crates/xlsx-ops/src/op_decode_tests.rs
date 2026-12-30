@@ -690,6 +690,7 @@ fn goldens() -> Vec<Golden> {
                     totals_rows: 0,
                     columns: vec!["Year".into(), "Price".into()],
                     style: Vec::new(),
+                    created: None,
                 }],
             },
             json: concat!(
@@ -699,6 +700,59 @@ fn goldens() -> Vec<Golden> {
             ),
             minimal: r##"{"type":"setTables","tables":[]}"##,
             canonical_minimal: r##"{"type":"setTables","tables":[]}"##,
+        },
+        Golden {
+            op: Op::RestoreTable {
+                name: "Sales".into(),
+                index: 1,
+                table: Some(xlsx_model::Table {
+                    name: "Sales".into(),
+                    sheet,
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: vec!["Year".into()],
+                    style: Vec::new(),
+                    created: Some(xlsx_model::CreatedTable { style: None }),
+                }),
+            },
+            json: concat!(
+                r##"{"type":"restoreTable","name":"Sales","index":1,"##,
+                r##""table":{"name":"Sales","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""header_rows":1,"totals_rows":0,"columns":["Year"],"created":{}}}"##,
+            ),
+            minimal: r##"{"type":"restoreTable","name":"Sales","index":1}"##,
+            canonical_minimal: concat!(
+                r##"{"type":"restoreTable","name":"Sales","index":1,"##,
+                r##""table":null}"##,
+            ),
+        },
+        Golden {
+            op: Op::AddTable {
+                sheet,
+                range,
+                name: "Sales".into(),
+                header_row: true,
+                totals_row: false,
+                style: Some("TableStyleLight1".into()),
+            },
+            json: concat!(
+                r##"{"type":"addTable","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""name":"Sales","style":"TableStyleLight1","##,
+                r##""header_row":true,"totals_row":false}"##,
+            ),
+            minimal: concat!(
+                r##"{"type":"addTable","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""name":"Sales","header_row":true,"totals_row":false}"##,
+            ),
+            canonical_minimal: concat!(
+                r##"{"type":"addTable","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""name":"Sales","header_row":true,"totals_row":false}"##,
+            ),
         },
     ]
 }
@@ -1009,7 +1063,7 @@ mod well_formed {
     #[test]
     fn every_variant_has_full_and_minimal_serialization_goldens() {
         let cases = goldens();
-        assert_eq!(cases.len(), 42);
+        assert_eq!(cases.len(), 44);
         for Golden {
             op,
             json,

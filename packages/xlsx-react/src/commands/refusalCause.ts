@@ -27,7 +27,9 @@ export function refusalCause(status: CommandStatus): XlsxRefusalCause {
 function structuralCause(message: string): XlsxRefusalCause {
   if (/^(?:chart |anchor \d+ of )/.test(message) || message === 'range move cannot safely preserve charts') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
-    /^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
+    /^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message) ||
+    /^table .+ covers cells this edit would move, and tables cannot be moved yet$/.test(message) ||
+    /^Table .+\. Edit it in another application\.$/.test(message)) return 'table';
   const part = /^(.+?) references cells this (?:edit would move|move would relocate), and it cannot be rewritten$/
     .exec(message)?.[1].toLowerCase().replace(/^\//, '');
   if (!part) return 'other';
@@ -47,6 +49,11 @@ const APPLY_OPS_REFUSALS: readonly RegExp[] = [
   /^chart .+ cannot be resized: a one-cell extent is not written back$/,
   /^chart .+ cannot change its anchor kind$/,
   /^cannot move sheet \d+ tracks: .+$/,
+  /^table .+ covers cells this edit would move, and tables cannot be moved yet$/,
+  /^Table .+\. Edit it in another application\.$/,
+  /^The workbook was changed outside the undo history since this step, .+\.$/,
+  /^In this workbook, insert or delete rows and columns in a step of their own\.$/,
+  /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
 ];
 
 /** The engine refusals `moveRange` reports for a range move it will not perform. */

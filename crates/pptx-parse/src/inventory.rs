@@ -2,9 +2,18 @@
 //! out, found while parsing by walking the part's XML the way the parser does and retained on
 //! the package.
 
-use crate::model::ShapeElements;
+use std::collections::BTreeMap;
+
+use ooxml_drawingml::SymbolFont;
+
+use crate::drawing::parse_bool;
+use crate::model::{PptxPackage, ShapeElements, TextBody};
 use crate::relationships::Relationship;
-use crate::xml::{XmlElement, alternate_content_branch};
+use crate::xml::{
+    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, STRICT_DRAWINGML_NS,
+    STRICT_PRESENTATIONML_NS, XmlElement, alternate_content_branch, parse_xml,
+    serialize_xml_fragment,
+};
 
 /// A slide part's shapes, in the order and nesting of [`crate::Slide::shapes`], and the
 /// shape-tree children the model does not represent.
@@ -13,6 +22,8 @@ pub struct SlideSource {
     pub shapes: Vec<SourceShape>,
     pub omitted: Vec<OmittedElement>,
 }
+
+type SymbolRuns = BTreeMap<Option<(usize, usize)>, BTreeMap<(usize, usize), SymbolFont>>;
 
 /// Where one modeled shape sits in its part, and the source metadata the model does not keep.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +46,9 @@ pub struct SourceShape {
     pub relationship_ids: Vec<String>,
     /// Paragraph children the model does not represent.
     pub omitted_inlines: Vec<OmittedInline>,
+    /// Run-local symbol faces by cell and (paragraph, run).
+    #[doc(hidden)]
+    pub symbol_runs: SymbolRuns,
     pub children: Vec<SourceShape>,
     /// Children of a group the model does not represent.
     pub omitted: Vec<OmittedElement>,
@@ -248,12 +262,7 @@ impl Walk<'_> {
         match element.local_name() {
             "sp" | "cxnSp" => {
                 if let Some((index, body)) = child_named(element, "txBody") {
-                    text_body_inlines(
-                        body,
-                        &extend(&path, index as usize),
-                        None,
-                        &mut shape.omitted_inlines,
-                    );
+                    text_body_inlines(body, &extend(&path, index as usize), None, &mut shape);
                 }
             }
             "graphicFrame" => {
@@ -267,7 +276,7 @@ impl Walk<'_> {
                 {
                     let table_path =
                         [path.as_slice(), &[graphic_index, data_index, table_index]].concat();
-                    table_inlines(table, &table_path, &mut shape.omitted_inlines);
+                    table_inlines(table, &table_path, &mut shape);
                 }
             }
             "grpSp" => self.children(element, &path, &mut shape.children, &mut shape.omitted),
@@ -313,6 +322,263 @@ fn branch_with_index(alternate: &XmlElement) -> Option<(usize, &XmlElement)> {
         .find(|(_, child)| std::ptr::eq(*child, branch))
 }
 
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+const MATH_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const STRICT_MATH_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/math";
+
+/// A child's ordinal, and its run with a symbol font, or its equation as OMML and whether it is on
+/// its own line.
+type ChoiceInline = (
+    u32,
+    Option<usize>,
+    Option<SymbolFont>,
+    Option<(String, bool)>,
+);
+type ChoiceParagraph = (usize, u32, Vec<ChoiceInline>);
+type ChoiceStory = (
+    Option<(usize, usize)>,
+    Vec<u32>,
+    TextBody,
+    Vec<ChoiceParagraph>,
+);
+type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceStory>)>;
+
+impl PptxPackage {
+    #[doc(hidden)]
+    pub fn equation_choices(&self, part: &str) -> EquationChoices {
+        let mut choices = BTreeMap::new();
+        let Some(bytes) = self.part_bytes(part) else {
+            return choices;
+        };
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let Ok(root) = parse_xml(bytes, part, &mut budget) else {
+            return choices;
+        };
+        let slide = Scoped {
+            xml: &root,
+            parent: None,
+            ordinal: 0,
+        };
+        if let Some(common) = slide.child(PRESENTATIONML_NS, "cSld")
+            && let Some(tree) = common.child(PRESENTATIONML_NS, "spTree")
+        {
+            tree.choices(&mut choices, &mut budget, limits.max_xml_depth);
+        }
+        choices
+    }
+}
+
+struct Scoped<'a> {
+    xml: &'a XmlElement,
+    parent: Option<&'a Scoped<'a>>,
+    ordinal: u32,
+}
+
+impl Scoped<'_> {
+    fn children(&self) -> impl Iterator<Item = Scoped<'_>> {
+        self.xml
+            .child_elements()
+            .enumerate()
+            .map(move |(index, xml)| Scoped {
+                xml,
+                parent: Some(self),
+                ordinal: index as u32,
+            })
+    }
+
+    fn path(&self) -> Vec<u32> {
+        let mut path = Vec::new();
+        let mut current = self;
+        while let Some(parent) = current.parent {
+            path.push(current.ordinal);
+            current = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn namespace(&self, prefix: &str) -> Option<&str> {
+        let declaration = if prefix.is_empty() {
+            "xmlns".to_owned()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        std::iter::successors(Some(self), |node| node.parent)
+            .find_map(|node| node.xml.attribute(&declaration))
+    }
+
+    fn is(&self, uri: &str, local: &str) -> bool {
+        let name = self.xml.name.as_str();
+        let (prefix, name) = name.split_once(':').unwrap_or(("", name));
+        name == local
+            && self.namespace(prefix).is_some_and(|resolved| {
+                resolved == uri
+                    || matches!(
+                        (uri, resolved),
+                        (PRESENTATIONML_NS, STRICT_PRESENTATIONML_NS)
+                            | (DRAWINGML_NS, STRICT_DRAWINGML_NS)
+                            | (MATH_NS, STRICT_MATH_NS)
+                    )
+            })
+    }
+
+    fn child(&self, uri: &str, local: &str) -> Option<Scoped<'_>> {
+        self.children().find(|e| e.is(uri, local))
+    }
+
+    fn choices(&self, out: &mut EquationChoices, budget: &mut ParseBudget<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        for child in self.children() {
+            if child.is(PRESENTATIONML_NS, "grpSp") {
+                child.choices(out, budget, depth - 1);
+                continue;
+            }
+            if !child.is(MC, "AlternateContent") {
+                continue;
+            }
+            let Some((index, xml)) = branch_with_index(child.xml) else {
+                continue;
+            };
+            let branch = Scoped {
+                xml,
+                parent: Some(&child),
+                ordinal: index as u32,
+            };
+            branch.choices(out, budget, depth - 1);
+            if !branch.is(MC, "Fallback") {
+                continue;
+            }
+            let choice = child.children().find(|e| {
+                e.is(MC, "Choice")
+                    && e.xml.attribute("Requires").is_some_and(|prefix| {
+                        let prefix = prefix.trim();
+                        !prefix.is_empty() && e.namespace(prefix) == Some(A14)
+                    })
+            });
+            let Some(choice) = choice else {
+                continue;
+            };
+            let shape = |e: &Scoped<'_>| ShapeElements::WithConnectors.contains(e.xml.local_name());
+            if choice.children().filter(shape).count() != branch.children().filter(shape).count() {
+                continue;
+            }
+            let candidates = choice.children().filter(shape);
+            for (fallback, candidate) in branch.children().filter(shape).zip(candidates) {
+                if !matches!(fallback.xml.local_name(), "sp" | "pic" | "graphicFrame")
+                    || !fallback.is(PRESENTATIONML_NS, fallback.xml.local_name())
+                {
+                    continue;
+                }
+                let stories = candidate.stories(budget);
+                if !stories.is_empty() {
+                    let name = candidate
+                        .children()
+                        .find(|nv| {
+                            nv.is(PRESENTATIONML_NS, "nvSpPr")
+                                || nv.is(PRESENTATIONML_NS, "nvGraphicFramePr")
+                        })
+                        .and_then(|nv| {
+                            nv.child(PRESENTATIONML_NS, "cNvPr")
+                                .and_then(|e| e.xml.attribute("name").map(str::to_owned))
+                        })
+                        .unwrap_or_default();
+                    out.insert(fallback.path(), (candidate.path(), name, stories));
+                }
+            }
+        }
+    }
+
+    fn stories(&self, budget: &mut ParseBudget<'_>) -> Vec<ChoiceStory> {
+        let mut stories = Vec::new();
+        if self.is(PRESENTATIONML_NS, "sp") {
+            if let Some(body) = self.child(PRESENTATIONML_NS, "txBody")
+                && let Some(story) = body.story(None, budget)
+            {
+                stories.push(story);
+            }
+        } else if self.is(PRESENTATIONML_NS, "graphicFrame")
+            && let Some(graphic) = self.child(DRAWINGML_NS, "graphic")
+            && let Some(data) = graphic.child(DRAWINGML_NS, "graphicData")
+            && let Some(table) = data.child(DRAWINGML_NS, "tbl")
+        {
+            let rows = table.children().filter(|e| e.is(DRAWINGML_NS, "tr"));
+            for (row, tr) in rows.enumerate() {
+                let cells = tr.children().filter(|e| e.is(DRAWINGML_NS, "tc"));
+                for (column, cell) in cells.enumerate() {
+                    let merged = ["hMerge", "vMerge"]
+                        .iter()
+                        .any(|name| cell.xml.attribute(name).is_some_and(parse_bool));
+                    if !merged
+                        && let Some(body) = cell.child(DRAWINGML_NS, "txBody")
+                        && let Some(story) = body.story(Some((row, column)), budget)
+                    {
+                        stories.push(story);
+                    }
+                }
+            }
+        }
+        stories
+    }
+
+    fn story(
+        &self,
+        cell: Option<(usize, usize)>,
+        budget: &mut ParseBudget<'_>,
+    ) -> Option<ChoiceStory> {
+        let body = crate::drawing::parse_text_body(self.xml, "mc:Choice", budget).ok()?;
+        let mut paragraphs = Vec::new();
+        let mut has_equation = false;
+        let elements = self.children().filter(|e| e.xml.local_name() == "p");
+        for (index, (paragraph, parsed)) in elements.zip(&body.paragraphs).enumerate() {
+            if !paragraph.is(DRAWINGML_NS, "p") {
+                continue;
+            }
+            let mut runs = Vec::new();
+            let mut modeled = 0..parsed.runs.len();
+            let mut namespaces = BTreeMap::new();
+            for child in paragraph.children() {
+                let name = child.xml.name.as_str();
+                let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+                let uri = if child.xml.attributes.keys().any(|k| k.starts_with("xmlns")) {
+                    child.namespace(prefix)
+                } else {
+                    *namespaces
+                        .entry(prefix)
+                        .or_insert_with(|| paragraph.namespace(prefix))
+                };
+                if local == "m" && uri == Some(A14) {
+                    budget.charge_run("mc:Choice").ok()?;
+                    has_equation = true;
+                    runs.push((child.ordinal, None, None, child.equation()));
+                } else if matches!(local, "r" | "br" | "fld")
+                    && let Some(run) = modeled.next()
+                    && matches!(uri, Some(DRAWINGML_NS | STRICT_DRAWINGML_NS))
+                {
+                    runs.push((child.ordinal, Some(run), symbol_font(child.xml), None));
+                }
+            }
+            paragraphs.push((index, paragraph.ordinal, runs));
+        }
+        has_equation.then(|| (cell, self.path(), body, paragraphs))
+    }
+
+    /// The one equation an `a14:m` holds, as OMML, and whether it is on a line of its own.
+    fn equation(&self) -> Option<(String, bool)> {
+        let mut children = self.children();
+        let math = children.next().filter(|_| children.next().is_none())?;
+        let display = math.is(MATH_NS, "oMathPara");
+        if !display && !math.is(MATH_NS, "oMath") {
+            return None;
+        }
+        let omml = String::from_utf8(serialize_xml_fragment(math.xml)).ok()?;
+        Some((omml, display))
+    }
+}
+
 /// An element's name, or for `mc:AlternateContent` the name of its first choice's content.
 fn content_name(element: &XmlElement) -> &str {
     let content = if element.local_name() == "AlternateContent" {
@@ -342,7 +608,15 @@ fn media_kind(properties: &XmlElement) -> Option<MediaKind> {
     media
 }
 
-fn table_inlines(table: &XmlElement, path: &[u32], output: &mut Vec<OmittedInline>) {
+fn symbol_font(run: &XmlElement) -> Option<SymbolFont> {
+    let font = SymbolFont::named(run.child("rPr")?.child("sym")?.attribute("typeface")?)?;
+    run.child("t")?
+        .text_content()
+        .contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}'))
+        .then_some(font)
+}
+
+fn table_inlines(table: &XmlElement, path: &[u32], output: &mut SourceShape) {
     let rows = table
         .child_elements()
         .enumerate()
@@ -366,7 +640,7 @@ fn text_body_inlines(
     body: &XmlElement,
     path: &[u32],
     cell: Option<(usize, usize)>,
-    output: &mut Vec<OmittedInline>,
+    output: &mut SourceShape,
 ) {
     let paragraphs = body
         .child_elements()
@@ -376,10 +650,20 @@ fn text_body_inlines(
         let mut runs = 0;
         for (index, child) in element.child_elements().enumerate() {
             match child.local_name() {
-                "r" | "fld" | "br" => runs += 1,
+                "r" | "fld" => {
+                    if let Some(font) = symbol_font(child) {
+                        output
+                            .symbol_runs
+                            .entry(cell)
+                            .or_default()
+                            .insert((paragraph, runs), font);
+                    }
+                    runs += 1;
+                }
+                "br" => runs += 1,
                 "pPr" | "endParaRPr" => {}
                 _ => {
-                    output.push(OmittedInline {
+                    output.omitted_inlines.push(OmittedInline {
                         path: [path, &[paragraph_ordinal as u32, index as u32]].concat(),
                         element: content_name(child).to_owned(),
                         cell,

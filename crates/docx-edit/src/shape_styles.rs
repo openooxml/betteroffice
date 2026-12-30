@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use yrs::{Any, Doc, Map, Out, ReadTxn, Transact};
+use yrs::{Any, Map, Out, ReadTxn, Transact};
 
 use crate::{EditingDoc, StyleResolver};
 
@@ -76,22 +76,16 @@ pub(crate) fn for_package(package: &Value, styles: &StyleResolver) -> Option<Sty
     has_text_box_content(package, false).then(|| styles.for_shape_styles())
 }
 
-pub(crate) fn seed(document: &EditingDoc, styles: &StyleResolver) {
-    let json = serde_json::to_string(styles).expect("shape style resolver JSON");
-    if json.len() > MAX_RESOLVER_BYTES {
-        return;
-    }
-    let digest = Sha256::digest(json.as_bytes());
-    let client = u64::from_le_bytes(digest[..8].try_into().unwrap()) & ((1 << 53) - 1);
-    let seed = Doc::with_client_id(client);
-    let root = seed.get_or_insert_map(SHAPE_STYLES);
-    let mut txn = seed.transact_mut();
-    root.insert(&mut txn, RESOLVER, json.as_str());
-    let update = txn.encode_update_v1();
-    drop(txn);
-    document
-        .apply_verbatim_v1(&update)
-        .expect("shape style seed applies");
+pub(crate) fn seed(document: &EditingDoc, styles: Option<&StyleResolver>) {
+    let entry = styles
+        .map(|styles| serde_json::to_string(styles).expect("shape style resolver JSON"))
+        .filter(|json| json.len() <= MAX_RESOLVER_BYTES)
+        .map(|json| {
+            let digest = Sha256::digest(json.as_bytes());
+            let client = u64::from_le_bytes(digest[..8].try_into().unwrap()) & ((1 << 53) - 1);
+            (client, Any::String(json.into()))
+        });
+    crate::seed::seed_entry(document, SHAPE_STYLES, RESOLVER, entry);
 }
 
 #[cfg(test)]
@@ -125,7 +119,7 @@ mod tests {
         let doc = EditingDoc::new(75367);
         let undo = doc.undo_manager();
         let stories = doc.stories_changed_since(0);
-        seed(&doc, &for_package(&package(), &styles).unwrap());
+        seed(&doc, for_package(&package(), &styles).as_ref());
         doc.mark_seeded();
         assert!(doc.unchanged_since_seeded());
         assert_eq!(doc.stories_changed_since(0), stories);
@@ -160,7 +154,7 @@ mod tests {
         let first = doc.shape_style_resolver().unwrap();
         assert!(Arc::ptr_eq(&first, &doc.shape_style_resolver().unwrap()));
         let repeat = EditingDoc::new(75368);
-        seed(&repeat, &for_package(&package(), &styles).unwrap());
+        seed(&repeat, for_package(&package(), &styles).as_ref());
         assert_eq!(
             doc.encode_state_as_update_v1(),
             repeat.encode_state_as_update_v1()
@@ -209,9 +203,7 @@ mod tests {
         let package = json!({"type": "shape", "textBody": {"content": []}});
         let styles = for_package(&package, &StyleResolver::default());
         assert!(styles.is_none());
-        if let Some(styles) = styles {
-            seed(&doc, &styles);
-        }
+        seed(&doc, styles.as_ref());
         assert_eq!(doc.encode_state_as_update_v1(), before);
         assert!(doc.shape_style_resolver().is_none());
     }
@@ -219,7 +211,7 @@ mod tests {
     #[test]
     fn equal_entries_reuse_the_resolver_and_cache_the_crdt_string_without_copying() {
         let doc = EditingDoc::new(75378);
-        seed(&doc, &StyleResolver::default());
+        seed(&doc, Some(&StyleResolver::default()));
         let first = doc.shape_style_resolver().unwrap();
         let current = || {
             let txn = doc.yrs_doc().transact();
@@ -255,13 +247,34 @@ mod tests {
     }
 
     #[test]
+    fn another_seed_replaces_the_table_and_none_removes_it() {
+        let doc = EditingDoc::new(75387);
+        let sized = |size: u32| {
+            let styles = json!({"docDefaults": {"rPr": {"fontSize": size}}});
+            StyleResolver::new(Some(&styles))
+        };
+        for remove in [false, true] {
+            for size in [20, 22, 24, 26, 28, 30, 20, 30, 22, 28] {
+                if remove {
+                    seed(&doc, None);
+                    assert!(doc.shape_style_resolver().is_none());
+                }
+                let styles = sized(size);
+                seed(&doc, Some(&styles));
+                let seeded = serde_json::to_string(&*doc.shape_style_resolver().unwrap()).unwrap();
+                assert_eq!(seeded, serde_json::to_string(&styles).unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn tables_over_the_read_budget_are_never_written() {
         let doc = EditingDoc::new(75386);
         let before = doc.encode_state_as_update_v1();
         let big = StyleResolver::new(Some(&serde_json::json!({"styles": [
             {"type": "paragraph", "styleId": "x".repeat(MAX_RESOLVER_BYTES)}
         ]})));
-        seed(&doc, &big);
+        seed(&doc, Some(&big));
         assert_eq!(doc.encode_state_as_update_v1(), before);
         assert!(doc.shape_style_resolver().is_none());
     }

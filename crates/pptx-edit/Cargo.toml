@@ -42,3 +42,7 @@ ooxml-opc.workspace = true
 [[test]]
 name = "attach_scaling"
 required-features = ["test-counters"]
+
+[[test]]
+name = "edit_wire_golden"
+required-features = ["engine"]

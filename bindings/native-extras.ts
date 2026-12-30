@@ -101,6 +101,7 @@ const PANIC_HOOK: Internal = { reason: 'panic-hook installer; runs once when the
 
 const DOCX_WASM_ONLY = {
   'EditSession.prototype.section_save_plan_json': { reason: 'test-only section save plan parity export', runtimeOnly: true },
+  read_fields_in_changes: { reason: 'the editor worker, which runs on the wasm engine, sets it for documents opened alone', runtimeOnly: true },
 } as const satisfies Record<string, Extra>;
 
 /** Formats whose wasm glue and native binding export install_panic_hook. */
@@ -132,12 +133,14 @@ export function rawAllowances(format: Format): Allowances {
     ...(format === 'docx' ? { ...docxWasmOnly, ...DOCX_WASM_ONLY } : {}),
   };
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
+  const sharedInternals: Record<string, Internal> = {};
+  if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
   return {
     nativeOnly: flatten(extras),
     wasmOnly,
     internals: {
-      wasm: { ...wasmInternals(format, 'raw'), ...(PANIC_HOOK_FORMATS[format].wasm ? { install_panic_hook: PANIC_HOOK } : {}) },
-      native: { ...NAPI_INTERNALS, ...(PANIC_HOOK_FORMATS[format].native ? { install_panic_hook: PANIC_HOOK } : {}) },
+      wasm: { ...wasmInternals(format, 'raw'), ...sharedInternals, ...(PANIC_HOOK_FORMATS[format].wasm ? { install_panic_hook: PANIC_HOOK } : {}) },
+      native: { ...NAPI_INTERNALS, ...sharedInternals, ...(PANIC_HOOK_FORMATS[format].native ? { install_panic_hook: PANIC_HOOK } : {}) },
     },
   };
 }

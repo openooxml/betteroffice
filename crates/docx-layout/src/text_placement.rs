@@ -114,6 +114,10 @@ fn synthetic_bold(fonts: &FontStore, font: FontId, bold: bool) -> bool {
     bold && !fonts.face_is_bold(font).unwrap_or(false)
 }
 
+fn synthetic_italic(fonts: &FontStore, font: FontId, italic: bool) -> bool {
+    italic && !fonts.face_is_italic(font).unwrap_or(false)
+}
+
 fn font_segments(
     fonts: &FontStore,
     chain: &[FontId],
@@ -199,6 +203,10 @@ impl ParsedFont {
     pub fn size(&self) -> f32 {
         self.spec.size
     }
+
+    pub fn italic(&self) -> bool {
+        self.spec.italic
+    }
 }
 
 pub enum PlacementEvent<'a> {
@@ -232,6 +240,7 @@ pub struct PreparedText<'a> {
     run: &'a TextRunPrimitive,
     font: &'a ParsedFont,
     kind: TextKind<'a>,
+    pub(crate) field_levels: Vec<u8>,
 }
 
 enum TextKind<'a> {
@@ -258,13 +267,18 @@ impl<'a> PreparedText<'a> {
         font: &'a ParsedFont,
         mut emit: impl FnMut(PlacementEvent<'_>) -> Result<(), String>,
     ) -> Result<Self, String> {
+        let mut field_levels = Vec::new();
         let kind = if run.text.is_empty() {
             TextKind::Empty
         } else if let Some(leader) = active_leader(run.attrs.leader_glyphs.as_deref()) {
             TextKind::Leader(leader)
         } else {
             emit(PlacementEvent::Charge(painted_chars(run)))?;
-            let upper = run.all_caps.then(|| {
+            // Native placement and PDF source ranges both index the original UTF-8 bytes.
+            for (level, ch) in run.field_levels().into_iter().zip(run.text.chars()) {
+                field_levels.extend(std::iter::repeat_n(level, ch.len_utf8()));
+            }
+            let upper = (run.all_caps && field_levels.is_empty()).then(|| {
                 let mut segment = CaseSegment::default();
                 for (start, ch) in run.text.char_indices() {
                     segment.push(start..start + ch.len_utf8(), ch.to_uppercase());
@@ -298,7 +312,12 @@ impl<'a> PreparedText<'a> {
                 features,
             })
         };
-        Ok(Self { run, font, kind })
+        Ok(Self {
+            run,
+            font,
+            kind,
+            field_levels,
+        })
     }
 
     pub fn is_leader(&self) -> bool {
@@ -355,7 +374,7 @@ pub fn place_glyph_run(
         font: FontId::from_u32(run.font_id),
         size: run.size as f32,
         synthetic_bold: run.synthetic_bold,
-        skew: false,
+        skew: run.synthetic_italic,
         fill: &run.color,
     }))?;
     for glyph in &run.glyphs {
@@ -384,6 +403,7 @@ fn number_f32(number: &Number) -> Result<f32, String> {
 struct CaseSegment {
     text: String,
     source: Vec<(usize, Range<usize>)>,
+    level: u8,
     small: bool,
     expanded: bool,
 }
@@ -447,7 +467,7 @@ where
         let font = prepared.font;
         let spec = &font.spec;
         let small_caps = (run.small_caps || spec.small_caps) && !run.all_caps;
-        if !small_caps {
+        if !small_caps && prepared.field_levels.is_empty() {
             let (text, source) = match &shape.upper {
                 Some(upper) => (upper.text.as_str(), Some(upper.source.as_slice())),
                 None => (run.text.as_str(), None),
@@ -459,6 +479,7 @@ where
                 spec,
                 &font.chain_key,
                 shape,
+                shape.rtl,
                 shape.letter_spacing,
                 &run.color,
             );
@@ -467,21 +488,38 @@ where
         let mut segments: Vec<CaseSegment> = Vec::new();
         for (start, ch) in run.text.char_indices() {
             let source = start..start + ch.len_utf8();
-            if !ch.is_lowercase() {
-                if segments.last().is_none_or(|segment| segment.small) {
-                    segments.push(CaseSegment::default());
+            let level = prepared
+                .field_levels
+                .get(start)
+                .copied()
+                .unwrap_or(u8::from(shape.rtl));
+            if !small_caps || !ch.is_lowercase() {
+                if segments
+                    .last()
+                    .is_none_or(|segment| segment.small || segment.level != level)
+                {
+                    segments.push(CaseSegment {
+                        level,
+                        ..CaseSegment::default()
+                    });
                 }
-                segments.last_mut().unwrap().push(source, [ch]);
+                let segment = segments.last_mut().unwrap();
+                if run.all_caps {
+                    segment.push(source, ch.to_uppercase());
+                } else {
+                    segment.push(source, [ch]);
+                }
                 continue;
             }
             let upper = ooxml_text::uppercase_for_language(ch, shape.language);
             let expanded = upper.len() > 1;
             if expanded
-                || segments
-                    .last()
-                    .is_none_or(|segment| !segment.small || segment.expanded)
+                || segments.last().is_none_or(|segment| {
+                    !segment.small || segment.expanded || segment.level != level
+                })
             {
                 segments.push(CaseSegment {
+                    level,
                     small: true,
                     expanded,
                     ..CaseSegment::default()
@@ -489,7 +527,13 @@ where
             }
             segments.last_mut().unwrap().push(source, upper);
         }
-        if shape.rtl {
+        if !prepared.field_levels.is_empty() {
+            let levels: Vec<_> = segments.iter().map(|segment| segment.level).collect();
+            segments = ooxml_text::visual_order_for_levels(&levels)
+                .into_iter()
+                .map(|index| std::mem::take(&mut segments[index]))
+                .collect();
+        } else if shape.rtl {
             segments.reverse();
         }
         let small_spec = FontSpec {
@@ -511,6 +555,7 @@ where
                 if segment.small { &small_spec } else { spec },
                 &font.chain_key,
                 shape,
+                ooxml_text::level_is_rtl(segment.level),
                 spacing,
                 &run.color,
             )?;
@@ -530,14 +575,15 @@ where
         spec: &FontSpec,
         key: &str,
         shape: &TextShape<'_>,
+        rtl: bool,
         letter_spacing: f32,
         fill: &str,
     ) -> Result<f32, String> {
         let segments = self.resolve_segments(text, spec, key)?;
         let mut pen = x;
-        let direction = direction(shape.rtl);
+        let direction = direction(rtl);
         for index in 0..segments.len() {
-            let segment_index = if shape.rtl {
+            let segment_index = if rtl {
                 segments.len() - 1 - index
             } else {
                 index
@@ -545,6 +591,7 @@ where
             let segment = &segments[segment_index];
             let segment_text = &text[segment.start..segment.end];
             let synthetic_bold = synthetic_bold(self.fonts, segment.font, spec.bold);
+            let skew = synthetic_italic(self.fonts, segment.font, spec.italic);
             let glyphs = shape_with_word_features(
                 self.fonts,
                 segment.font,
@@ -563,7 +610,7 @@ where
                 font: segment.font,
                 size: spec.size,
                 synthetic_bold,
-                skew: false,
+                skew,
                 fill,
             }))?;
             let bounds = cluster_bounds(segment_text, glyphs.iter().map(|glyph| glyph.cluster));
@@ -588,7 +635,7 @@ where
                         pen += shape.word_spacing;
                     }
                     let has_more = glyph_index + 1 < glyphs.len()
-                        || if shape.rtl {
+                        || if rtl {
                             segment_index > 0
                         } else {
                             segment_index + 1 < segments.len()
@@ -731,11 +778,12 @@ where
             for shaped in &stamp {
                 let segment = &shaped.segment;
                 let synthetic_bold = synthetic_bold(self.fonts, segment.font, spec.bold);
+                let skew = synthetic_italic(self.fonts, segment.font, spec.italic);
                 (self.emit)(PlacementEvent::Segment(PlacementSegment {
                     font: segment.font,
                     size: spec.size,
                     synthetic_bold,
-                    skew: false,
+                    skew,
                     fill,
                 }))?;
                 for glyph in &shaped.glyphs {
@@ -1319,5 +1367,59 @@ mod tests {
         }
         assert!(oversized.entries.is_empty());
         assert_eq!(oversized.key_bytes, 0);
+    }
+
+    #[test]
+    fn supplied_glyph_run_propagates_synthetic_italic_to_segment_skew() {
+        let run = serde_json::from_value(json!({
+            "fontId": 7, "size": 16, "color": "#000000", "text": "楷",
+            "syntheticItalic": true,
+            "glyphs": [{"id": 1, "x": 10, "y": 20, "cluster": 0, "advance": 16}]
+        }))
+        .unwrap();
+        let prepared = PreparedGlyphRun::new(&run, |_| Ok(())).unwrap().unwrap();
+        let mut skew = None;
+        place_glyph_run(&prepared, |event| {
+            if let PlacementEvent::Segment(segment) = event {
+                skew = Some(segment.skew);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(skew, Some(true));
+    }
+
+    #[test]
+    fn text_placement_skews_only_upright_faces_when_italic_is_requested() {
+        let mut fonts = FontStore::new();
+        let regular = fonts
+            .register(
+                include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf").to_vec(),
+            )
+            .unwrap();
+        let italic = fonts
+            .register(
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Italic.ttf").to_vec(),
+            )
+            .unwrap();
+        let chains = FontChains::from([
+            ("upright|0|1".to_string(), vec![regular]),
+            ("slanted|0|1".to_string(), vec![italic]),
+        ]);
+        for (family, expected) in [("Upright", true), ("Slanted", false)] {
+            let mut run = text_run("Ab");
+            run.font = format!("italic 400 16px {family}, sans-serif");
+            let font = FontSpecCache::default().font(&run.font).unwrap();
+            let prepared = PreparedText::new(&run, &font, |_| Ok(())).unwrap();
+            let mut skew = None;
+            place_text(&prepared, &fonts, &chains, |event| {
+                if let PlacementEvent::Segment(segment) = event {
+                    skew = Some(segment.skew);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(skew, Some(expected), "{family}");
+        }
     }
 }

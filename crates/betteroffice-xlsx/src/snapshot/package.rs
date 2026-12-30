@@ -25,6 +25,7 @@ pub(crate) enum PackageSlot {
         unchecked_calculation_origins: HashSet<usize>,
         implicit_default_style: bool,
         annotations: OnceLock<bool>,
+        table_formulas: OnceLock<bool>,
     },
 }
 
@@ -45,6 +46,7 @@ impl PackageSlot {
             unchecked_calculation_origins: HashSet::new(),
             implicit_default_style: styles.cell_xfs.first() == Some(&Xf::default()),
             annotations: OnceLock::new(),
+            table_formulas: OnceLock::new(),
         }
     }
 
@@ -109,11 +111,10 @@ impl PackageSlot {
             return true;
         };
         let rels = xlsx_parse::relationship_part_of(path);
-        let rels = rels.trim_start_matches('/');
         let inflate = |keep: &dyn Fn(&str) -> bool| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, keep)
         };
-        let Ok(mut parts) = inflate(&|name| name.trim_start_matches('/') == rels) else {
+        let Ok(mut parts) = inflate(&|name| same_part(name, &rels)) else {
             return true;
         };
         let Some((_, rels_bytes)) = parts.first() else {
@@ -125,12 +126,7 @@ impl PackageSlot {
         if targets.is_empty() {
             return false;
         }
-        match inflate(&|name| {
-            let name = name.trim_start_matches('/');
-            targets
-                .iter()
-                .any(|target| target.trim_start_matches('/') == name)
-        }) {
+        match inflate(&|name| targets.iter().any(|target| same_part(name, target))) {
             Ok(drawings) => parts.extend(drawings),
             Err(_) => return true,
         }
@@ -160,10 +156,10 @@ impl PackageSlot {
             let wanted = (0..facts.source_sheet_count())
                 .filter_map(|sheet| facts.source_sheet_part(sheet))
                 .flat_map(|path| [path.to_owned(), xlsx_parse::relationship_part_of(path)])
-                .map(|path| path.trim_start_matches('/').to_owned())
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .collect::<HashSet<_>>();
             let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                wanted.contains(name.trim_start_matches('/'))
+                wanted.contains(&name.trim_start_matches('/').to_ascii_lowercase())
             }) else {
                 return true;
             };
@@ -176,6 +172,57 @@ impl PackageSlot {
                     || holds(bytes, b"threadedComment")
                     || holds(bytes, b"vmlDrawing")
             })
+        })
+    }
+
+    /// Whether a source table may keep a formula with cell addresses, answered once. A deferred
+    /// package is not rebuilt for it: it reads the relationship parts of its sheets and the tables
+    /// they name. Anything it cannot read answers yes, which lets the rebuilt package decide.
+    pub(crate) fn tables_may_name_cells(&self) -> bool {
+        let (source, facts, table_formulas) = match self {
+            Self::Present(package) => return package.table_with_cell_formula().is_some(),
+            Self::Deferred {
+                source,
+                facts,
+                rebuilt,
+                table_formulas,
+                ..
+            } => match rebuilt.get() {
+                Some(Ok(package)) => return package.table_with_cell_formula().is_some(),
+                _ => (source, facts, table_formulas),
+            },
+        };
+        *table_formulas.get_or_init(|| {
+            let facts = PackageFactsView::from_facts(facts);
+            let inflate = |names: &[String]| {
+                ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                    names.iter().any(|wanted| same_part(name, wanted))
+                })
+                .ok()
+            };
+            let sheets = (0..facts.source_sheet_count())
+                .filter_map(|sheet| facts.source_sheet_part(sheet))
+                .map(|path| (path, xlsx_parse::relationship_part_of(path)))
+                .collect::<Vec<_>>();
+            let wanted = sheets.iter().map(|(_, rels)| rels.clone());
+            let Some(rels) = inflate(&wanted.collect::<Vec<_>>()) else {
+                return true;
+            };
+            let mut tables = Vec::new();
+            for (name, bytes) in &rels {
+                for (path, _) in sheets.iter().filter(|(_, rels)| same_part(name, rels)) {
+                    let Some(targets) = xlsx_parse::sheet_table_targets(bytes, path) else {
+                        return true;
+                    };
+                    tables.extend(targets);
+                }
+            }
+            !tables.is_empty()
+                && inflate(&tables).is_none_or(|parts| {
+                    parts
+                        .iter()
+                        .any(|(_, part)| xlsx_parse::table_names_cells(part))
+                })
         })
     }
 
@@ -199,10 +246,7 @@ impl PackageSlot {
         };
         let inflate = |names: &[String]| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                let name = name.trim_start_matches('/');
-                names
-                    .iter()
-                    .any(|wanted| wanted.trim_start_matches('/') == name)
+                names.iter().any(|wanted| same_part(name, wanted))
             })
             .unwrap_or_default()
         };
@@ -235,15 +279,12 @@ impl PackageSlot {
                 source, rebuilt, ..
             } => match rebuilt.get() {
                 Some(Ok(package)) => package.part_bytes(path).map(<[u8]>::to_vec),
-                _ => {
-                    let path = path.trim_start_matches('/');
-                    ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                        name.trim_start_matches('/') == path
-                    })
-                    .ok()?
-                    .pop()
-                    .map(|(_, bytes)| bytes)
-                }
+                _ => ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                    same_part(name, path)
+                })
+                .ok()?
+                .pop()
+                .map(|(_, bytes)| bytes),
             },
         }
     }
@@ -403,6 +444,12 @@ impl PackageSlot {
     }
 }
 
+/// Whether two names are one package part: ASCII case does not tell parts apart.
+pub(crate) fn same_part(left: &str, right: &str) -> bool {
+    left.trim_start_matches('/')
+        .eq_ignore_ascii_case(right.trim_start_matches('/'))
+}
+
 fn load_sheet_alternates(
     source: &SourceContainer,
     sheet: usize,
@@ -410,31 +457,30 @@ fn load_sheet_alternates(
     implicit_default_style: bool,
 ) -> std::result::Result<Option<Box<AlternateContentSources>>, xlsx_parse::ParseError> {
     let path = path.trim_start_matches('/');
-    let mut worksheet = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-        name.trim_start_matches('/') == path
-    })
-    .map_err(xlsx_parse::ParseError::Malformed)?
-    .pop();
+    let mut worksheet =
+        ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| same_part(name, path))
+            .map_err(xlsx_parse::ParseError::Malformed)?
+            .pop();
     let (_, bytes) = worksheet
         .as_ref()
         .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.to_owned()))?;
     if !xlsx_parse::worksheet_has_alternate_content(bytes)? {
         return Ok(None);
     }
-    let mut loaded = HashSet::from([path.to_owned()]);
+    let mut loaded = HashSet::from([path.to_ascii_lowercase()]);
     let mut remaining = ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES - bytes.len() as u64;
     let sources =
         AlternateContentSources::from_source(&[(sheet, path)], implicit_default_style, |paths| {
             let paths = paths
                 .into_iter()
-                .map(|path| path.trim_start_matches('/').to_owned())
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .filter(|path| loaded.insert(path.clone()))
                 .collect::<HashSet<_>>();
             let mut parts = if paths.is_empty() {
                 Vec::new()
             } else {
                 ooxml_opc::unzip_parts_where(source.as_bytes(), remaining, |name| {
-                    paths.contains(name.trim_start_matches('/'))
+                    paths.contains(&name.trim_start_matches('/').to_ascii_lowercase())
                 })
                 .map_err(xlsx_parse::ParseError::Malformed)?
             };
@@ -1025,5 +1071,90 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
             .unwrap();
         assert!(drawing.contains("<xdr:row>6</xdr:row>"), "{drawing}");
         assert!(drawing.contains("<xdr:row>8</xdr:row>"), "{drawing}");
+    }
+
+    /// `Data` with the table `Amounts`, whose part `xl/{part}` keeps the formula `kept`, and
+    /// `Other` with the formula `read`.
+    fn table_source(part: &str, kept: &str, read: &str) -> Vec<u8> {
+        let mut data = Sheet::new("Data");
+        let cells = [
+            CellValue::Text {
+                value: "Amt".to_owned(),
+            },
+            CellValue::Number { value: 1.0 },
+            CellValue::Number { value: 2.0 },
+        ];
+        for (row, value) in cells.into_iter().enumerate() {
+            data.set_cell(
+                CellRef::new(row as u32, 0),
+                Cell {
+                    value,
+                    formula: None,
+                    style: None,
+                },
+            );
+        }
+        let mut other = Sheet::new("Other");
+        other.set_cell(
+            CellRef::new(0, 0),
+            Cell {
+                value: CellValue::Number { value: 3.0 },
+                formula: Some(read.to_owned()),
+                style: None,
+            },
+        );
+        let model = WorkbookModel {
+            sheets: vec![data, other],
+            ..Default::default()
+        };
+        let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        parts.push((
+            "xl/worksheets/_rels/sheet1.xml.rels".to_owned(),
+            format!(
+                r#"<Relationships
+                xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="table" Target="../{part}"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"/>
+                </Relationships>"#
+            )
+            .into_bytes(),
+        ));
+        parts.push((
+            format!("xl/{part}"),
+            format!(
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1"
+                name="Amounts" displayName="Amounts" ref="A1:A3"><tableColumns count="1">
+                <tableColumn id="1" name="Amt"><calculatedColumnFormula>{kept}</calculatedColumnFormula>
+                </tableColumn></tableColumns></table>"#
+            )
+            .into_bytes(),
+        ));
+        ooxml_opc::rezip_parts(&parts).unwrap()
+    }
+
+    #[test]
+    fn a_deferred_package_is_rebuilt_only_to_refuse_a_table_formula_that_names_cells() {
+        for part in ["tables/table1.xml", "amounts.xml"] {
+            for (kept, read, refused) in [
+                ("Amounts[[#This Row],[Amt]]*2", "SUM(Amounts[Amt])", false),
+                ("A2*$D$20", "SUM(Data!A2:A3)", false),
+                ("A2*$D$20", "SUM(Amounts[Amt])", true),
+            ] {
+                let mut workbook = Workbook::open(&table_source(part, kept, read)).unwrap();
+                workbook.defer_source_package_for_test().unwrap();
+                let insert = Op::InsertRows {
+                    sheet: SheetId(0),
+                    at: 0,
+                    count: 1,
+                };
+                let edit = workbook.apply_ops(vec![insert], CalculationOptions::default());
+                assert_eq!(edit.is_err(), refused, "{part} {kept} {read}");
+                assert_eq!(
+                    workbook.source_package_is_unmaterialized_for_test(),
+                    !refused,
+                    "{part} {kept} {read}"
+                );
+            }
+        }
     }
 }

@@ -27,7 +27,7 @@ async function open(page: Page, source: Buffer | string) {
   await page.locator('input[type=file]').last().setInputFiles(typeof source === 'string'
     ? source
     : { name: 'tracked.docx', mimeType, buffer: source });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await expect(input(page)).toBeEditable();
   await expect(page.locator('.notice')).toHaveCount(0);
 }
@@ -48,7 +48,7 @@ async function begin(page: Page) {
   await open(page, await fixture());
   await expect(mirror(page)).toContainText(original);
   await mode(page, 'Suggesting');
-  await page.locator('.paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
   await select(page, 0);
 }
 

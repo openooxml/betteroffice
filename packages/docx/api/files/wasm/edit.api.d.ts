@@ -39,7 +39,7 @@ export declare function createEditSession(clientId: number): EditSession;
 /** Structured export of DOCX bytes: `{ok: true, content}` or `{ok: false, failure}` JSON. */
 export declare function exportDocxStructuredJson(bytes: Uint8Array, options: string): string;
 /** {@link exportDocxStructuredJson} rendered as Markdown. */
-export declare function exportDocxMarkdownJson(bytes: Uint8Array, options: string): string;
+export declare function exportDocxMarkdownJson(bytes: Uint8Array, options: string, markdownOptions?: string): string;
 /** Markdown rendering of structured content JSON. */
 export declare function renderDocxMarkdownJson(content: string, options: string): string;
 /** Content controls of DOCX bytes: `{ok: true, content}` or `{ok: false, failure}` JSON. */

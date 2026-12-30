@@ -338,8 +338,18 @@ impl Workbook {
 
     /// Serializes row-major editable cell inputs as a JSON array.
     pub fn range_cells_json(&self, sheet: SheetId, range: CellRange) -> Result<String> {
+        self.range_cells_json_with_separators(sheet, range, None)
+    }
+
+    #[doc(hidden)]
+    pub fn range_cells_json_with_separators(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        conventions: Option<&crate::FormatConventions>,
+    ) -> Result<String> {
         let cells = self
-            .range_cells(sheet, range)?
+            .range_cells_with_separators(sheet, range, conventions)?
             .into_iter()
             .map(|row| {
                 row.into_iter()

@@ -25,7 +25,11 @@ type Final =
   | { ok: true; changes: DocxComparedChange[]; diagnostics: DocxCompareDiagnostic[] }
   | { ok: false; diagnostics: DocxCompareDiagnostic[] };
 
-type Prepared = Final & { noop?: boolean; save?: CompareSave };
+type Prepared = Final & {
+  noop?: boolean;
+  save?: CompareSave;
+  standalone?: { result: string; docx: string | null };
+};
 
 function exactBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength);
@@ -46,6 +50,16 @@ export async function compareDocxInSession(
     const prepared = JSON.parse(
       internals.compareDocx(original, revised, JSON.stringify(options))
     ) as Prepared;
+    if (prepared.standalone) {
+      const { result, docx } = prepared.standalone;
+      const finished = JSON.parse(result) as Final;
+      if (!finished.ok) return finished;
+      if (!docx) throw new Error('the composed comparison has no document');
+      const binary = atob(docx);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+      return { ...finished, docx: bytes };
+    }
     if (!prepared.ok) return { ok: false, diagnostics: prepared.diagnostics };
     if (!prepared.save) {
       return {

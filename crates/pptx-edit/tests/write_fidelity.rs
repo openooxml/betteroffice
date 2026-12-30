@@ -836,6 +836,7 @@ fn splitting_a_text_box_on_a_duplicated_source_slide_succeeds() {
             },
             text: "Note".into(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         },
@@ -1687,6 +1688,7 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
                     rect,
                     text: text.to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -1701,6 +1703,9 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
                     geometry: "rect".to_owned(),
                     rect,
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -1749,6 +1754,7 @@ fn text_box_insets_validate_coordinate32_bounds() {
         },
         text: "Boundary".to_owned(),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: Some(TextInsets {
             left: Some(max),
@@ -1814,6 +1820,7 @@ fn added_text_box_autofit_and_insets_survive_reopen() {
                     },
                     text: "Saved text".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: Some(autofit),
                     text_insets: Some(insets),
                 },
@@ -1855,6 +1862,7 @@ fn a_remote_labelled_shape_without_a_text_box_marker_saves_as_a_shape() {
                 },
                 text: "Ellipse label".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -1910,6 +1918,7 @@ fn a_shape_added_to_an_emptied_slide_lands_after_the_group_properties() {
                 },
                 text: "on an empty slide".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -2748,6 +2757,9 @@ fn an_exhausted_shape_id_space_errors_instead_of_panicking() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -2799,6 +2811,9 @@ fn an_exhausted_shape_id_space_still_saves_edits_that_allocate_nothing() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -2913,6 +2928,7 @@ fn a_shape_added_after_a_trailing_connector_lands_on_top() {
                 },
                 text: "above the connector".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -3702,6 +3718,82 @@ fn inserted_picture_preserves_conflicting_content_type_defaults() {
         part_text(&parts(&saved), "[Content_Types].xml")
             .contains(r#"ContentType="application/octet-stream""#)
     );
+}
+
+const SVG_PAIR_BLIP: &str = r#"<a:blip r:embed="rId8"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip r:embed="rId9" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main"/></a:ext></a:extLst></a:blip>"#;
+const SVG_ONLY_BLIP: &str = r#"<a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip r:embed="rId9" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main"/></a:ext></a:extLst></a:blip>"#;
+
+#[test]
+fn an_edited_picture_with_an_svg_keeps_both_images_on_save_and_slide_duplication() {
+    for blip in [SVG_PAIR_BLIP, SVG_ONLY_BLIP] {
+        let mut source = fixture_parts(256);
+        for (path, body) in &mut source {
+            let (before, added) = match path.as_str() {
+                "[Content_Types].xml" => (
+                    "</Types>",
+                    r#"<Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/></Types>"#.to_owned(),
+                ),
+                "ppt/slides/slide1.xml" => (
+                    "</p:spTree>",
+                    format!(
+                        r#"<p:pic><p:nvPicPr><p:cNvPr id="9" name="Vector"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="10" y="20"/><a:ext cx="3000" cy="4000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree>"#
+                    ),
+                ),
+                "ppt/slides/_rels/slide1.xml.rels" => (
+                    "</Relationships>",
+                    r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.svg"/></Relationships>"#.to_owned(),
+                ),
+                _ => continue,
+            };
+            *body = body.replace(before, &added);
+        }
+        source.push(("ppt/media/image1.png".to_owned(), "raster".to_owned()));
+        source.push((
+            "ppt/media/image2.svg".to_owned(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_owned(),
+        ));
+        let session = DeckSession::open(&zip(source), 11).unwrap();
+        let (slide, picture) = {
+            let slide = session.snapshot().unwrap().slides.remove(0);
+            let picture = slide.shapes.iter().find(|s| s.name == "Vector").unwrap();
+            (slide.id.clone(), picture.id.clone())
+        };
+        session
+            .move_shape(&context(), &slide, &picture, 500, 600)
+            .unwrap();
+        session
+            .resize_shape(&context(), &slide, &picture, 7000, 8000)
+            .unwrap();
+        session.duplicate_slide(&context(), &slide, 2).unwrap();
+        let saved = session.save().unwrap();
+        let parts = parts(&saved);
+        assert_relationships_resolve(&parts);
+        let slides: Vec<(&str, String)> = parts
+            .keys()
+            .filter(|path| path.starts_with("ppt/slides/slide"))
+            .map(|path| (path.as_str(), part_text(&parts, path)))
+            .filter(|(_, xml)| xml.contains(r#"name="Vector""#))
+            .collect();
+        assert_eq!(slides.len(), 2);
+        for (path, xml) in slides {
+            assert!(xml.contains(blip), "{path}: {xml}");
+            assert!(xml.contains(r#"<a:off x="500" y="600"/><a:ext cx="7000" cy="8000"/>"#));
+            let name = path.rsplit('/').next().unwrap();
+            let relationships = part_text(&parts, &format!("ppt/slides/_rels/{name}.rels"));
+            for (id, target) in [("rId8", "image1.png"), ("rId9", "image2.svg")] {
+                let relationship = relationships
+                    .split('<')
+                    .find(|tag| tag.contains(&format!(r#"Id="{id}""#)))
+                    .unwrap();
+                assert!(relationship.contains(target), "{relationship}");
+            }
+        }
+        assert_eq!(part_text(&parts, "ppt/media/image1.png"), "raster");
+        assert_eq!(
+            part_text(&parts, "ppt/media/image2.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#
+        );
+    }
 }
 
 #[test]

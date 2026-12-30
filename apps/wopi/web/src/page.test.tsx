@@ -3,6 +3,7 @@ import type { GlobalWindow } from "happy-dom";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
+import { CollaborationError } from "../../../../packages/docx/src/collaboration/types";
 import type { EditorApi, EditorProps, PreparedFile } from "../../../../shared/editor-host/Editor";
 import { SessionApi } from "./api";
 import { parseWopiConfig } from "./config";
@@ -22,6 +23,7 @@ let flush: EditorApi["flushPendingInput"] = async () => {};
 let hasPendingUpdates = () => false;
 let serialize: EditorApi["serialize"] = async () => Uint8Array.of(1);
 let publish = (_update: Uint8Array) => false;
+let stopConnection = () => {};
 let serverDoc: Doc;
 let attachGeneration: number | null = null;
 let acknowledge = true;
@@ -35,6 +37,7 @@ mock.module("../../../../shared/editor-host/Editor", () => ({
       lifecycle.push("mount");
       const transport = props.createTransport!("wopi");
       publish = (update) => transport.send(encodeUpdateFrame(update));
+      stopConnection = () => transport.disconnect();
       const unsubscribe = transport.onEvent((event) => {
         if (event.type === "open") transport.send(Uint8Array.of(8));
         if (event.type === "message" && classifyFrame(event.data).messages.some((message) => message.type === "sync-step-1")) {
@@ -210,10 +213,13 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     failSource() { failSource = true; },
     closedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: closed\ndata: {}\n\n")); },
     savedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saved\ndata: {"itemVersion":"2"}\n\n')); },
-    viewOnlyEvent() {
+    saveFailedEvent(kind = "network") { streams.at(-1)!.enqueue(new TextEncoder().encode(`event: saveFailed\ndata: ${JSON.stringify({ kind })}\n\n`)); },
+    conflictEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: conflict\ndata: {"copyName":"copy.docx"}\n\n')); },
+    tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
+    viewOnlyEvent(reason = "lockLost") {
       canWrite = false;
       readOnlyRelay = true;
-      streams.at(-1)!.enqueue(new TextEncoder().encode('event: viewOnly\ndata: {"reason":"lockLost"}\n\n'));
+      streams.at(-1)!.enqueue(new TextEncoder().encode(`event: viewOnly\ndata: ${JSON.stringify({ reason })}\n\n`));
     },
     writableEvent(writable = true) {
       canWrite = writable;
@@ -921,7 +927,7 @@ test("a failed refetch reports failure and leaves the old editor destroyed", asy
   expect(mounts).toHaveLength(1);
 });
 
-test("deleting while disconnected then Close reports notSynced and keeps the editor open", async () => {
+test("deleting while disconnected then Close says that the changes are not saved yet and keeps the editor open", async () => {
   const h = await mount();
   const doc = new Doc();
   doc.getText("body").insert(0, "before");
@@ -936,10 +942,92 @@ test("deleting while disconnected then Close reports notSynced and keeps the edi
     expect(encodeStateVector(doc)).toEqual(vector);
     expect(doc.getText("body").toString()).toBe("");
     expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
-    expect(h.view.getByRole("alert").textContent).toBe("notSynced");
+    expect(h.view.getByRole("alert").textContent).toBe("Your latest changes could not be saved yet. Keep this page open and try again.");
     expect(h.view.getByTestId("editor")).toBeDefined();
     expect(h.view.container.querySelector("main")!.inert).toBe(false);
   } finally { doc.destroy(); warning.mockRestore(); }
+});
+
+test("the message about changes that are not saved yet goes away with the next save", async () => {
+  const h = await mount();
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => {
+      sockets[0]!.drop(1006);
+      await h.loaded.actions.close!();
+    });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+    for (let i = 0; i < 40 && sockets.length < 2; i += 1) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    }
+    await act(async () => { sockets.at(-1)!.open(); await h.loaded.actions.save!(); });
+    expect(h.calls.filter((path) => path.endsWith("/save"))).toHaveLength(1);
+    expect(h.view.queryByRole("alert")).toBeNull();
+  } finally { warning.mockRestore(); }
+});
+
+test("a late save does not take the message away while newer text is not saved", async () => {
+  const h = await mount();
+  let stored!: () => void;
+  const save = spyOn(h.loaded.api, "save").mockImplementation(() => new Promise((resolve) => { stored = () => resolve({ itemVersion: "2" }); }));
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    let saving!: Promise<void>;
+    await act(async () => { saving = h.loaded.actions.save!(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      sockets[0]!.drop(1006);
+      mounts[0]!.onLocalUpdate!();
+      await h.loaded.actions.close!();
+    });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+    await act(async () => { stored(); await saving; });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+  } finally { save.mockRestore(); warning.mockRestore(); }
+});
+
+test.each(["socket", "event"])("a session that ends during Close (%s) keeps its message with the download", async (signal) => {
+  const h = await mount();
+  const local = new Doc();
+  local.getText("body").insert(0, "unsaved edit");
+  serialize = async () => encodeStateAsUpdate(local);
+  mounts[0]!.onLocalUpdate!();
+  let ended = false;
+  flush = async () => {
+    if (ended) return;
+    ended = true;
+    if (signal === "socket") sockets[0]!.drop(4401);
+    else h.closedEvent();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
+    expect(h.view.getByRole("button", { name: "Download recovered document" })).toBeDefined();
+    expect(h.view.getByRole("alert").textContent).toMatch(/^This session has ended\. Download your recovered document/);
+  } finally { local.destroy(); warning.mockRestore(); }
+});
+
+test("a page that was sent more than it can take asks for a reload, also after Close failed", async () => {
+  const h = await mount();
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  const reload = /lost its connection.*not saved or shared.*reload the page/i;
+  try {
+    await act(async () => {
+      stopConnection();
+      mounts[0]!.onError(new CollaborationError("backpressure", "Pending replica data exceeds the byte limit"));
+    });
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+    expect(h.view.getByTestId("editor")).toBeDefined();
+    await act(async () => mounts[0]!.onError(new CollaborationError("protocol", "This document is too large to be edited together.")));
+    expect(h.view.getByRole("alert").textContent).toBe("This document is too large to be edited together.");
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+  } finally { warning.mockRestore(); }
 });
 
 test("a stalled Close completes after timeout and a second Close is a no-op", async () => {
@@ -1050,8 +1138,120 @@ test("source and join from different generations retry before preparing an edito
   expect(baseline.join.baselineGeneration).toBe(2);
 });
 
-test.each(["unauthorized", "rejected upgrade", "closed event"])("an ended session blocks input and stops retries after %s", async (reason) => {
+test("a failed server autosave shows Save failed", async () => {
   const h = await mount();
+  await act(async () => h.saveFailedEvent());
+  expect(h.view.getByRole("status").textContent).toBe("Save failed");
+});
+
+test("saves that keep failing offer no Save now to somebody who may only read any more, and are named only while they have unsaved edits", async () => {
+  const h = await mount();
+  await act(async () => { h.saveFailedEvent("server"); h.saveFailedEvent("server"); });
+  expect(h.view.queryByRole("button", { name: "Save now" })).not.toBeNull();
+  await act(async () => h.writableEvent(false));
+  expect(h.view.queryByRole("alert")).toBeNull();
+  await act(async () => h.writableEvent());
+  await act(async () => mounts[0]!.onLocalUpdate!());
+  await act(async () => h.saveFailedEvent("server"));
+  expect(h.view.queryByRole("button", { name: "Save now" })).not.toBeNull();
+  await act(async () => h.writableEvent(false));
+  expect(h.view.getByRole("alert").textContent).toMatch(/saving is tried again\. You can also download a copy\./);
+  expect(h.view.queryByRole("button", { name: "Save now" })).toBeNull();
+  expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
+});
+
+test("saves that keep failing say so and offer a copy until one works", async () => {
+  const h = await mount();
+  let blob: Blob | undefined;
+  const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  serialize = async () => Uint8Array.of(7, 8);
+  try {
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.getByRole("alert").textContent).toMatch(/cannot be saved at the moment\. Your text is still here\. Keep this page open/);
+    await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
+    expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
+    await act(async () => h.savedEvent());
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    await act(async () => h.view.getByRole("button", { name: "Save now" }).click());
+    expect(h.calls.filter((path) => path.endsWith("/save"))).toHaveLength(1);
+    expect(h.view.queryByRole("alert")).toBeNull();
+  } finally { createUrl.mockRestore(); click.mockRestore(); }
+});
+
+test.each(["saveFailed", "saveTimeout"])("Close that cannot save (%s) says so in words and keeps the editor open", async (reason) => {
+  const h = await mount();
+  const save = spyOn(h.loaded.api, "save").mockImplementation(async () => { throw new Error(reason); });
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.view.getByRole("alert").textContent).toMatch(/cannot be saved at the moment\. Your text is still here/);
+    expect(h.view.getByTestId("editor")).toBeDefined();
+    expect(h.view.container.querySelector("main")!.inert).toBe(false);
+    await act(async () => h.closedEvent());
+    expect(h.view.getByRole("alert").textContent).toMatch(/^This session has ended/);
+  } finally { save.mockRestore(); warning.mockRestore(); }
+});
+
+test.each(["saved", "conflict", "snapshot"] as const)("a save the host refuses offers a copy until the edits are stored (%s)", async (stored) => {
+  const h = await mount();
+  let blob: Blob | undefined;
+  const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  serialize = async () => Uint8Array.of(7, 8);
+  try {
+    await act(async () => h.saveFailedEvent());
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
+    await act(async () => h.saveFailedEvent("refused"));
+    expect(h.view.getByRole("alert").textContent).toMatch(/host refused to save/i);
+    await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
+    expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
+    await act(async () => { h.saveFailedEvent(); h.conflictEvent(); });
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
+    if (stored === "conflict") await act(async () => h.viewOnlyEvent("externalChange"));
+    await act(async () => stored === "snapshot" ? h.snapshotEvent(true, null) : h[`${stored}Event`]());
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
+  } finally {
+    createUrl.mockRestore();
+    click.mockRestore();
+  }
+});
+
+test.each([false, true])("token expiry directs the user back to the host with pending edits=%s", async (pending) => {
+  const expiresAt = Date.now() + 60000;
+  const h = await mount(false, "docx", { tokenExpiresAt: expiresAt });
+  hasPendingUpdates = () => pending;
+  const clock = spyOn(Date, "now").mockReturnValue(expiresAt);
+  try {
+    await act(async () => h.closedEvent());
+    const message = h.view.getByRole("alert").textContent;
+    expect(message).toMatch(/session.*ended.*open the document.*from the host/i);
+    expect(message).not.toMatch(/reload/i);
+    if (pending) {
+      expect(message).toMatch(/download.*first.*reopen/i);
+      expect(h.view.getByRole("button", { name: "Download recovered document" })).toBeDefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("token expiring then a session end before the page clock reaches expiry directs the user back to the host", async () => {
+  const h = await mount(false, "docx", { tokenExpiresAt: Date.now() + 60000 });
+  await act(async () => h.tokenExpiringEvent());
+  await act(async () => h.closedEvent());
+  const message = h.view.getByRole("alert").textContent;
+  expect(message).toMatch(/session.*ended.*open the document.*from the host/i);
+  expect(message).not.toMatch(/reload/i);
+});
+
+test.each(["unauthorized", "rejected upgrade", "closed event"])("an ended session blocks input and stops retries after %s", async (reason) => {
+  const h = await mount(false, "docx", { tokenExpiresAt: Date.now() + 60000 });
   await act(async () => {
     if (reason === "closed event") {
       h.endSession();

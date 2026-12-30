@@ -55,12 +55,23 @@ fn a_whole_model_write_drops_text_fill_and_collapses_alternate_content() {
     assert!(main.contains("Shape text"), "the Choice content is kept");
 }
 
-/// Flips with L (honest save reports).
 #[test]
-fn structure_dropped_is_none_after_a_whole_model_write() {
+fn a_whole_model_write_names_the_structure_and_text_effects_it_drops() {
     let (_, report) = whole_model_write();
     assert!(report.whole_model_write);
-    assert!(report.structure_dropped.is_none());
+    let [dropped] = &report.structure_dropped.unwrap()[..] else {
+        panic!("only the main part drops structure");
+    };
+    assert_eq!(dropped.part, "word/document.xml");
+    assert_eq!(
+        dropped.dropped,
+        [
+            "mc:AlternateContent",
+            "mc:Fallback",
+            "w14:textFill",
+            "w:pict"
+        ]
+    );
     assert!(report.kept_unchanged.is_none());
 }
 

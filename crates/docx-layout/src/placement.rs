@@ -5,7 +5,7 @@
 //! display list's own paint plan, and band selection from its band resolver, so a placement
 //! never disagrees with the page it describes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::display_list::{
@@ -90,6 +90,9 @@ pub struct PlacedParagraph<'a> {
 #[derive(Clone, Debug)]
 pub struct PlacedTable<'a> {
     pub block: &'a TableBlock,
+    /// For an outer table, one row/cell/block path per following cell item.
+    #[doc(hidden)]
+    pub cell_paths: Vec<Vec<(usize, usize, usize)>>,
     pub rows: Vec<PlacedRow>,
     pub continued_from_previous: bool,
     pub continued_on_next: bool,
@@ -148,7 +151,59 @@ pub struct PlacementInput<'a> {
 
 /// Reads every page of a region layout. Linear in the placed content.
 pub fn place_layout<'a>(input: &PlacementInput<'a>) -> Placements<'a> {
+    place_layout_range(input, None)
+}
+
+/// Painted regions, including overflowing notes and earlier clips of continued tables.
+#[doc(hidden)]
+pub fn place_layout_window<'a>(input: &PlacementInput<'a>, pages: Range<usize>) -> Placements<'a> {
+    place_layout_range(input, Some(pages))
+}
+
+fn place_layout_range<'a>(
+    input: &PlacementInput<'a>,
+    window: Option<Range<usize>>,
+) -> Placements<'a> {
     let arena = Arena::new(input.measured);
+    let range = window.clone().unwrap_or(0..input.layout.pages.len());
+    let mut prior = HashSet::new();
+    let mut first = range.start;
+    if range.start > 0 {
+        let mut continued = HashSet::new();
+        let mut started = HashSet::new();
+        for page in input.layout.pages.get(range.clone()).into_iter().flatten() {
+            for fragment in &page.fragments {
+                if let Fragment::Table(table) = fragment
+                    && let Some(index) = arena.find(fragment)
+                    && started.insert(index)
+                    && table.carried_from_prev == Some(true)
+                {
+                    continued.insert(index);
+                }
+            }
+        }
+        // Only the preceding fragment of a continued table can share its leading clip.
+        for (index, page) in input
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .take(range.start)
+            .rev()
+        {
+            if continued.is_empty() {
+                break;
+            }
+            for fragment in page.fragments.iter().rev() {
+                if matches!(fragment, Fragment::Table(_))
+                    && arena.find(fragment).is_some_and(|i| continued.remove(&i))
+                {
+                    prior.insert(std::ptr::from_ref(fragment));
+                    first = index;
+                }
+            }
+        }
+    }
     let notes: HashMap<i64, &NoteContent> = input
         .notes
         .iter()
@@ -160,10 +215,20 @@ pub fn place_layout<'a>(input: &PlacementInput<'a>) -> Placements<'a> {
     // The first page showing each footnote reference inside a table, and each footnote's page.
     let mut cell_references: HashMap<i64, usize> = HashMap::new();
     let mut footnote_pages: HashMap<i64, usize> = HashMap::new();
-    for (page_index, page) in input.layout.pages.iter().enumerate() {
+    for (page_index, page) in input
+        .layout
+        .pages
+        .iter()
+        .enumerate()
+        .take(range.end)
+        .skip(first)
+    {
         let mut body: Vec<(usize, Vec<PlacedItem<'a>>)> = Vec::new();
         for fragment in &page.fragments {
             if matches!(fragment, Fragment::Reserved(_)) {
+                continue;
+            }
+            if page_index < range.start && !prior.contains(&std::ptr::from_ref(fragment)) {
                 continue;
             }
             let Some(index) = arena.find(fragment) else {
@@ -213,6 +278,9 @@ pub fn place_layout<'a>(input: &PlacementInput<'a>) -> Placements<'a> {
                             kind: PlacementIssueKind::UnresolvedFragment,
                         });
                     }
+                    if window.is_some() {
+                        continue;
+                    }
                     for item in &items[start..] {
                         if let PlacedItem::Paragraph(paragraph) = item
                             && !paragraph.repeated_header
@@ -225,6 +293,22 @@ pub fn place_layout<'a>(input: &PlacementInput<'a>) -> Placements<'a> {
                 }
                 (_, block, _) => items.push(PlacedItem::Block(block)),
             }
+        }
+        if page_index < range.start {
+            if !body.is_empty() {
+                output.pages.push(PlacedPage {
+                    page_index,
+                    page,
+                    regions: body
+                        .into_iter()
+                        .map(|(section_index, items)| PlacedRegionContent {
+                            region: PlacedRegion::Body { section_index },
+                            items,
+                        })
+                        .collect(),
+                });
+            }
+            continue;
         }
         let body_bottom = page
             .fragments
@@ -345,11 +429,14 @@ pub fn place_layout<'a>(input: &PlacementInput<'a>) -> Placements<'a> {
                         page_index,
                         kind: PlacementIssueKind::NoteOverflow { kind, id },
                     });
-                } else if !whole_items(
-                    content.blocks.iter().zip(&content.measures),
-                    NoteWindow::of(note).as_ref(),
-                    &mut items,
-                ) {
+                }
+                if (!overflows || window.is_some())
+                    && !whole_items(
+                        content.blocks.iter().zip(&content.measures),
+                        NoteWindow::of(note).as_ref(),
+                        &mut items,
+                    )
+                {
                     output.issues.push(PlacementIssue {
                         page_index,
                         kind: PlacementIssueKind::UnresolvedFragment,
@@ -638,8 +725,10 @@ fn place_table_fragment<'a>(
             repeated_header: false,
         });
     }
+    let outer = items.len();
     items.push(PlacedItem::Table(PlacedTable {
         block: geometry.block,
+        cell_paths: Vec::new(),
         rows: placed_rows,
         continued_from_previous: carried,
         continued_on_next: fragment.carried_to_next == Some(true),
@@ -679,6 +768,7 @@ fn place_table_fragment<'a>(
                 let count = table.rows.len().min(extent.rows.len());
                 items.push(PlacedItem::Table(PlacedTable {
                     block: table,
+                    cell_paths: Vec::new(),
                     continued_from_previous: visible.continuation
                         || rows.first().is_some_and(|row| *row > 0),
                     continued_on_next: rows.last().is_some_and(|row| row + 1 < count),
@@ -697,7 +787,10 @@ fn place_table_fragment<'a>(
                 }));
             }
             (ShownPart::Whole, block, _) => items.push(PlacedItem::Block(block)),
-            _ => {}
+            _ => continue,
+        }
+        if let PlacedItem::Table(table) = &mut items[outer] {
+            table.cell_paths.push(visible.path);
         }
     }
     true

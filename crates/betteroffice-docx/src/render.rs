@@ -55,6 +55,13 @@ pub(crate) struct ImageRegistry {
 }
 
 impl ImageRegistry {
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            ..Self::default()
+        }
+    }
+
     fn register(&mut self, scope: ImageScope<'_>, rel_id: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(Error::ResourceLimit(format!(
@@ -103,7 +110,7 @@ fn page_pixels(number: &Number, scale: f32) -> Option<u32> {
     Some(value.ceil().min(f64::from(u32::MAX)) as u32)
 }
 
-fn validate_scale(options: &RenderOptions) -> Result<()> {
+pub(crate) fn validate_scale(options: &RenderOptions) -> Result<()> {
     if !options.scale.is_finite() || options.scale <= 0.0 {
         return Err(Error::Render("scale must be finite and positive".into()));
     }
@@ -223,7 +230,7 @@ impl Document {
         })
     }
 
-    fn render_display_list_scaled(
+    pub(crate) fn render_display_list_scaled(
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,

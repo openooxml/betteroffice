@@ -17,7 +17,7 @@ mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
 mod paragraph;
-mod runs;
+pub(crate) mod runs;
 mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;
@@ -463,12 +463,15 @@ impl ProjectionCache {
     ) -> Result<(SourceCache, Option<docx_parse::media::MediaTable>), String> {
         match source {
             SourcePackage::Ready(index) => {
-                let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
-                    index.bytes(),
-                    index.package_digest().to_owned(),
-                    &index.parse_limits,
-                )
-                .map_err(|error| error.to_string())?;
+                let (envelope, _, media, _) = index
+                    .as_opened(|| {
+                        crate::seed::parse_docx_package_with_depth(
+                            index.bytes(),
+                            index.package_digest().to_owned(),
+                            &index.parse_limits,
+                        )
+                    })
+                    .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))
             }
             SourcePackage::Pending(bytes, digest) => {

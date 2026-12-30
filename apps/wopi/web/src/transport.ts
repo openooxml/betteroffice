@@ -28,6 +28,8 @@ export interface WopiTransport extends CollaborationTransport {
   hasPendingResync(): boolean;
   captureSaveBarrier(): SocketSaveBarrier | null;
   hasUnacknowledgedUpdates(): boolean;
+  /** Whether the connection has ended and nothing opens it again: the page must be reloaded. */
+  hasStopped(): boolean;
   noteLocalUpdate(): void;
 }
 
@@ -238,6 +240,7 @@ export function createWopiTransport(options: WopiTransportOptions): WopiTranspor
     },
     noteLocalUpdate() { localVersion += 1; unacknowledged = true; },
     hasUnacknowledgedUpdates() { return unacknowledged; },
+    hasStopped() { return !wantsConnection && !rejoinRequired; },
     hasPendingResync() {
       return socket !== null && !resynced;
     },

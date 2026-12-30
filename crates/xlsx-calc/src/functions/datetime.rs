@@ -3,6 +3,7 @@
 //! workbook's serials are moved onto 1900 serials on the way in and back on
 //! the way out; the injected clock is always a 1900 serial.
 
+use xlsx_model::numfmt::DateConventions;
 use xlsx_model::{CellValue, DateSystem, ErrorValue};
 
 use crate::eval::{EvalContext, err, evaluate, num, to_text};
@@ -568,20 +569,22 @@ pub(crate) fn days(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
-/// one date argument as a serial: a number truncated, or text read the way
-/// DATEVALUE reads it.
+/// Truncate numeric serials, including grouped decimals, or parse a date.
 fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result<i64, ErrorValue> {
-    match evaluate(&args[index], ctx) {
-        CellValue::Error { value } => Err(value),
-        CellValue::Text { value } => parse_date_text(&value, ctx).ok_or(ErrorValue::Value),
-        other => {
-            let serial = crate::eval::to_number(&other)?.trunc();
-            if !(0.0..=max_serial(ctx.date_system) as f64).contains(&serial) {
-                return Err(ErrorValue::Num);
-            }
-            Ok(serial as i64)
+    let serial = match evaluate(&args[index], ctx) {
+        CellValue::Text { value } => {
+            let Some(n) = crate::coercion::CurrencyCoercion::grouped_number(value.trim()) else {
+                return parse_date_text(&value, ctx).ok_or(ErrorValue::Value);
+            };
+            n
         }
+        other => crate::eval::to_number(&other)?,
     }
+    .trunc();
+    if !(0.0..=max_serial(ctx.date_system) as f64).contains(&serial) {
+        return Err(ErrorValue::Num);
+    }
+    Ok(serial as i64)
 }
 
 /// parse the date part of a textual timestamp to a workbook serial, `None`
@@ -617,20 +620,25 @@ pub fn parse_entry_date(
     day_first: bool,
     date_system: xlsx_model::DateSystem,
     now_serial: Option<f64>,
+    dates: Option<&DateConventions>,
 ) -> Option<f64> {
-    let mut fields = date_fields(raw)?;
-    if day_first
-        && fields
-            .iter()
-            .all(|field| field.bytes().all(|b| b.is_ascii_digit()))
-        && fields[0].len() != 4
-    {
-        fields.swap(0, 1);
-    }
-    let (year, month, day) = match fields.as_slice() {
-        [a, b, c] => three_fields(a, b, c)?,
-        [a, b] => (None, a.parse().ok()?, b.parse().ok()?),
-        _ => return None,
+    let (year, month, day) = if let Some(dates) = dates {
+        regional_date(raw, dates)?
+    } else {
+        let mut fields = date_fields(raw)?;
+        if day_first
+            && fields
+                .iter()
+                .all(|field| field.bytes().all(|b| b.is_ascii_digit()))
+            && fields[0].len() != 4
+        {
+            fields.swap(0, 1);
+        }
+        match fields.as_slice() {
+            [a, b, c] => three_fields(a, b, c)?,
+            [a, b] => (None, a.parse().ok()?, b.parse().ok()?),
+            _ => return None,
+        }
     };
     let year = match year {
         Some(year) => year,
@@ -649,6 +657,104 @@ pub fn parse_entry_date(
     }
     let serial = date_to_serial(year, month, day)?;
     from_1900(serial, date_system).map(|serial| serial as f64)
+}
+
+fn regional_date(raw: &str, dates: &DateConventions) -> Option<(Option<i64>, i64, i64)> {
+    if !raw.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dot = raw.contains('.') && dates.separator().trim() == ".";
+    let named = raw.chars().any(char::is_alphabetic);
+    let fields = raw
+        .strip_suffix('.')
+        .filter(|_| dot || named)
+        .unwrap_or(raw);
+    let doubled = |gap: &str| {
+        let marks: String = gap.chars().filter(|c| "/-,.".contains(*c)).collect();
+        marks == ".." || marks.strip_prefix('.').unwrap_or(&marks).len() > 1
+    };
+    if !(fields.starts_with(char::is_alphanumeric) && fields.ends_with(char::is_alphanumeric))
+        || fields.split(char::is_alphanumeric).any(doubled)
+    {
+        return None;
+    }
+    if !named {
+        // `5. - 3` and `10-12.5` are ranges: a date has one kind of separator
+        let mut marks = raw
+            .split(|c: char| c.is_ascii_digit())
+            .filter(|mark| !mark.is_empty())
+            .map(str::trim);
+        let first = marks.next()?;
+        if !(matches!(first, "/" | "-") || dot && first == ".") || marks.any(|mark| mark != first) {
+            return None;
+        }
+    }
+    let separator = |c: char| matches!(c, '/' | '-' | ',' | ' ') || dot && c == '.';
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let (head, last) = fields.rsplit_once(separator)?;
+    let head = head.trim_end_matches(separator);
+    let order = dates.order();
+    let (year, month, day) = if let Some((a, rest)) = head.split_once(separator) {
+        let b = rest.trim_start_matches(separator);
+        if a.len() == 4 && digits(a) {
+            (Some(a), b, last)
+        } else if named && !digits(a) {
+            let (name, day) = head.rsplit_once(separator)?;
+            (Some(last), name.trim_end_matches(separator), day)
+        } else if named {
+            (Some(last), b, a)
+        } else {
+            match order {
+                ['d', 'm', 'y'] => (Some(last), b, a),
+                ['m', 'd', 'y'] => (Some(last), a, b),
+                ['y', 'm', 'd'] => (Some(a), b, last),
+                ['y', 'd', 'm'] => (Some(a), last, b),
+                ['m', 'y', 'd'] => (Some(b), a, last),
+                ['d', 'y', 'm'] => (Some(b), last, a),
+                _ => return None,
+            }
+        }
+    } else if raw.contains('/')
+        || dot && !named
+        || named && digits(head) && (dot || raw.contains('-'))
+    {
+        let day_first = if named {
+            digits(head)
+        } else {
+            order.into_iter().find(|&c| c != 'y') == Some('d')
+        };
+        if day_first {
+            (None, last, head)
+        } else {
+            (None, head, last)
+        }
+    } else {
+        return None;
+    };
+    if !digits(day) || year.is_some_and(|s| !digits(s)) || !named && !digits(month) {
+        return None;
+    }
+    let year = match year {
+        Some(s) => Some(year_field(s)?),
+        None => None,
+    };
+    let month = if named {
+        let name = month.strip_suffix('.').unwrap_or(month);
+        let lower = name.to_lowercase();
+        [&dates.months, &dates.months_genitive, &dates.months_short]
+            .into_iter()
+            .flatten()
+            .find_map(|names| {
+                names
+                    .iter()
+                    .position(|s| s.trim_end_matches('.').to_lowercase() == lower)
+            })
+            .map(|index| index as i64 + 1)
+            .or_else(|| month_name(name))?
+    } else {
+        month.parse().ok()?
+    };
+    Some((year, month, day.parse().ok()?))
 }
 
 /// a date written year first (`2017-04-27`, `2017/4/27`), optionally followed
@@ -675,7 +781,7 @@ pub(crate) fn year_first_date_text(raw: &str, date_system: xlsx_model::DateSyste
     if !(digits(year, 4..=4) && digits(month, 1..=2) && digits(day, 1..=2)) {
         return None;
     }
-    let serial = parse_entry_date(date, false, date_system, None)?;
+    let serial = parse_entry_date(date, false, date_system, None, None)?;
     let clock_byte = |b: u8| b.is_ascii_digit() || b" :.AMP".contains(&b.to_ascii_uppercase());
     if clock.is_some_and(|clock| !clock.bytes().all(clock_byte)) {
         return None;

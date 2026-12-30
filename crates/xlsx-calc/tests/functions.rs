@@ -1,7 +1,7 @@
 //! table-driven coverage for the function library: each case parses a formula,
 //! evaluates it against a shared in-memory workbook, and asserts the value.
 
-use xlsx_calc::{EvalContext, evaluate, evaluate_array, parse_formula};
+use xlsx_calc::{EvalContext, evaluate, evaluate_array, parse_formula, rebuild_and_recalc_all};
 use xlsx_model::{Cell, CellRef, CellValue, ErrorValue, Sheet, SheetId, Workbook};
 
 fn n(v: f64) -> CellValue {
@@ -335,7 +335,7 @@ fn math_functions() {
         ("AGGREGATE(14, 6, A1:A5, 2)", n(40.0)),
         ("AGGREGATE(12, 6, A1:A5)", n(30.0)),
         ("AGGREGATE(7, 6, A1:A5)", n(15.811388300841896)),
-        ("XMATCH(30, A1:A5, 2)", e(ErrorValue::Value)),
+        ("XMATCH(30, A1:A5, 2)", n(3.0)),
         ("XMATCH(30, A1:A5, 0, 3)", e(ErrorValue::Value)),
         ("INDIRECT(\"A1\", 1/0)", e(ErrorValue::Div0)),
         ("SERIESSUM(2, 0, 1, B1:B5)", e(ErrorValue::Value)),
@@ -367,6 +367,10 @@ fn math_functions() {
         ("SERIESSUM(2, 0, 1, C1:C5)", n(129.0)),
         ("SERIESSUM(2, 1, 2, C1:C3)", n(114.0)),
         ("SERIESSUM(2, 0, 1)", e(ErrorValue::Value)),
+        ("SERIESSUM(TRUE, 0, 1, C1:C5)", e(ErrorValue::Value)),
+        ("SERIESSUM(0, 0, 1, C1:C5)", e(ErrorValue::Num)),
+        ("SERIESSUM(0, 1, 1, C1:C5)", n(0.0)),
+        ("SERIESSUM(\"1900-01-02\", 1, 1, 3)", n(6.0)),
         ("ISEVEN(4)", b(true)),
         ("ISEVEN(3.9)", b(false)),
         ("ISEVEN(-4)", b(true)),
@@ -389,6 +393,13 @@ fn math_functions() {
         ("SIGN(-5)", n(-1.0)),
         ("CEILING(2.1, 1)", n(3.0)),
         ("FLOOR(2.9, 1)", n(2.0)),
+        // a step of 0, as Excel stores it
+        ("FLOOR(23.5, 0)", e(ErrorValue::Div0)),
+        ("FLOOR(-23.5, 0)", e(ErrorValue::Div0)),
+        ("FLOOR(1, FALSE)", e(ErrorValue::Div0)),
+        ("FLOOR(0, 0)", n(0.0)),
+        ("CEILING(23.5, 0)", n(0.0)),
+        ("CEILING(-23.5, 0)", n(0.0)),
         ("CEILING(-2.5, -1)", n(-3.0)),
         ("ABS(-7)", n(7.0)),
         ("TANH(0)", n(0.0)),
@@ -743,6 +754,12 @@ fn lookup_functions() {
         ("HLOOKUP(3, H1:K2, 2, FALSE)", t("c")),
         ("INDEX(A1:A5, 3)", n(30.0)),
         ("INDEX(E1:F4, 2, 2)", t("two")),
+        ("INDEX(E2:F2, , 2)", t("two")),
+        ("INDEX(E2:F2, 0, 2)", t("two")),
+        ("INDEX(A1:A5, 3, )", n(30.0)),
+        ("INDEX(A1:A5, 3, 0)", n(30.0)),
+        ("INDEX(E2:F2, , 3)", e(ErrorValue::Ref)),
+        ("INDEX(A1:A5, -2)", e(ErrorValue::Value)),
         ("MATCH(30, A1:A5, 0)", n(3.0)),
         ("MATCH(35, A1:A5, 1)", n(3.0)),
         ("XLOOKUP(2, E1:E4, F1:F4)", t("two")),
@@ -990,6 +1007,49 @@ fn mmult_rejects_mismatched_and_non_numeric_operands() {
     ] {
         assert_eq!(eval_matrix(src), e(ErrorValue::Value), "{src}");
     }
+}
+
+/// excel stores #VALUE! for a blank, a text and a logical cell, in an array
+/// formula as well.
+#[test]
+fn array_mmult_takes_only_numbers_from_cells() {
+    let wb = matrix_fixture();
+    let ctx = EvalContext::new(&wb, SheetId(0));
+    let array = |src: &str| evaluate_array(&parse_formula(src).unwrap(), &ctx);
+    for (src, expected) in [
+        ("MMULT(M11:N11,M8:M9)", e(ErrorValue::Value)),
+        ("MMULT(M13:N13,M8:M9)", e(ErrorValue::Value)),
+        ("MMULT(M15:N15,M8:M9)", e(ErrorValue::Value)),
+        ("SUM(MMULT(M1:O2,M4:N6))", n(415.0)),
+        ("MMULT(--(M1:O1>1),M4:M6)", eval_matrix("M5+M6")),
+        ("MMULT(M13:N13+0,M8:M9)", eval_matrix("M8")),
+    ] {
+        assert_eq!(array(src).into_scalar(), expected, "{src}");
+    }
+}
+
+/// a range that a call computes is read once: twice would exceed what one
+/// formula may read.
+#[test]
+fn mmult_reads_a_computed_range_once() {
+    let mut sheet = Sheet::new("Sheet1");
+    let far = Cell {
+        value: n(3.0),
+        ..Cell::default()
+    };
+    sheet.set_cell(CellRef::parse_a1("A600000").unwrap(), far);
+    let at = CellRef::parse_a1("C1").unwrap();
+    let product = Cell {
+        formula: Some("MMULT(TRIMRANGE(A1:A600000),{2})".into()),
+        ..Cell::default()
+    };
+    sheet.set_cell(at, product);
+    let mut wb = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(wb.sheets[0].cell(at).unwrap().value, n(6.0));
 }
 
 /// an argument that is not a reference is a 1x1 matrix, and an argument that

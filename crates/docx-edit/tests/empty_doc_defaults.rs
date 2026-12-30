@@ -48,7 +48,7 @@ fn spacing(bytes: &[u8]) -> [Value; 2] {
 }
 
 #[test]
-fn an_empty_doc_defaults_element_leaves_unstyled_paragraphs_without_spacing() {
+fn an_empty_paragraph_default_leaves_unstyled_paragraphs_without_spacing() {
     let styles = format!(
         r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/></w:style></w:styles>"#
     );
@@ -65,7 +65,7 @@ fn an_empty_doc_defaults_element_leaves_unstyled_paragraphs_without_spacing() {
 }
 
 #[test]
-fn a_styles_part_without_doc_defaults_or_normal_keeps_words_normal_fallback() {
+fn a_styles_part_without_doc_defaults_or_normal_uses_word_spacing() {
     let styles = format!(
         r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style></w:styles>"#
     );
@@ -73,6 +73,6 @@ fn a_styles_part_without_doc_defaults_or_normal_keeps_words_normal_fallback() {
         let after = spacing["after"].as_f64().unwrap();
         assert!((after - 160.0 / 15.0).abs() < 1e-6, "{spacing}");
         let line = spacing["line"].as_f64().unwrap();
-        assert!((line - 259.0 / 240.0).abs() < 1e-9, "{spacing}");
+        assert!((line - 278.0 / 240.0).abs() < 1e-9, "{spacing}");
     }
 }

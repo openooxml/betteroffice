@@ -433,9 +433,12 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
           this.emitPeers();
           break;
         }
-        case 'error':
-          this.report(this.options.makeError(output.error.code, output.error.message));
+        case 'error': {
+          const { error } = output;
+          const cause = 'cause' in error && typeof error.cause === 'string' ? new Error(error.cause) : undefined;
+          this.report(this.options.makeError(error.code, error.message, cause));
           break;
+        }
       }
     }
   }

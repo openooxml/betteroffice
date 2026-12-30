@@ -227,7 +227,7 @@ pub(crate) fn list_info(
             None
         }
         _ => match rendered {
-            Some(Err(Unrenderable { value, format })) => {
+            Some(Err(Unrenderable { value, format, .. })) => {
                 note(format!(
                     "Number {value} cannot be written in format {format}, so the marker is unresolved."
                 ));

@@ -1,5 +1,10 @@
 import { useCallback, useRef } from 'react';
+import { toast } from 'sonner';
+import { SessionFailure } from '@betteroffice/docx/worker';
 import type { DocxInput } from '@betteroffice/docx/utils';
+import { oversizedPicture } from '../internals/pictureSize';
+import { useFailedSaveNotice } from '../internals/useFailedSaveNotice';
+import { DocxEditorNotReadyError } from './contracts';
 import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
 import type { DocxCommandId, DocxCommandResult } from '../../../commands/types';
 import { useTranslation } from '../../../i18n';
@@ -15,6 +20,14 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
   const { t } = useTranslation();
   const latest = useRef({ props, ref, load, identity, t });
   latest.current = { props, ref, load, identity, t };
+  const interrupted = useRef<object | null>(null);
+  const { show, clear: clearFailedSave } = useFailedSaveNotice();
+  const notifyFailedSave = useCallback(() => show(latest.current.t('editor.failedToSave')), [show]);
+  /** Tells of a save that a crash cut off, now that the document is back. */
+  const recovered = useCallback(() => {
+    if (interrupted.current && interrupted.current === latest.current.identity()) notifyFailedSave();
+    interrupted.current = null;
+  }, [notifyFailedSave]);
   const perform = useCallback(async (id: DocxCommandId): Promise<DocxCommandResult> => {
     if (id === 'open') { input.current?.click(); return { ok: true, status: 'opened' }; }
     if (id !== 'save') return { ok: false, failure: { code: 'unsupported-command', message: latest.current.t('commands.reasons.unsupportedCommand') } };
@@ -35,15 +48,21 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
           anchor.click();
         } finally { setTimeout(() => URL.revokeObjectURL(url), 0); }
       }
+      interrupted.current = null;
+      clearFailedSave();
       return { ok: true, status: 'executed' };
     }).catch((cause): DocxCommandResult => {
       const error = cause instanceof Error ? cause : new Error(String(cause));
       latest.current.props.onError?.(error);
+      if (document === latest.current.identity()) {
+        if (error instanceof SessionFailure || error instanceof DocxEditorNotReadyError) interrupted.current = document;
+        else notifyFailedSave();
+      }
       return { ok: false, failure: { code: 'command-failed', message: latest.current.t('commands.reasons.commandFailed') } };
     }).finally(() => { if (pending.current === job) pending.current = null; });
     pending.current = job;
     return job;
-  }, []);
+  }, [notifyFailedSave, clearFailedSave]);
   const change = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
@@ -74,6 +93,10 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result !== 'string') return;
+      if (latest.current.props.collaboration && oversizedPicture(reader.result)) {
+        toast(latest.current.t('commands.reasons.commandFailed'));
+        return;
+      }
       const image = new Image();
       image.onload = () => {
         let width = image.naturalWidth;
@@ -93,5 +116,5 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     reader.onerror = () => report(reader.error ?? new Error('Failed to read image'));
     reader.readAsDataURL(file);
   }, []);
-  return { input, change, perform, imageInput, pickImage, imageChange };
+  return { input, change, perform, recovered, clearFailedSave, imageInput, pickImage, imageChange };
 }

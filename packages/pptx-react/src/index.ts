@@ -16,6 +16,7 @@ export type {
   PptxLegacyEditorProps,
   PptxWorkerViewerApi,
   PptxWorkerViewerProps,
+  PptxLink,
   PptxPointPosition,
   PptxTextSelection,
   PptxTextSelectionTarget,
@@ -58,8 +59,7 @@ export {
 export { LocaleProvider, useTranslation, type LocaleProviderProps } from './i18n';
 
 export { PptxCommandProvider, type PptxCommandProviderProps } from './commands/PptxCommandProvider';
-export { PptxCommandAdmissionError, type PptxCommandAdmissionCode } from './commands/createPptxCommandStore';
-export { PptxCommandRefusedError } from './commands/PptxCommandRefusedError';
+export { PptxCommandAdmissionError, PptxCommandRefusedError, type PptxCommandAdmissionCode } from './commands/createPptxCommandStore';
 // Keyboard shortcuts a host can remap or disable
 export type {
   PptxShortcutId,

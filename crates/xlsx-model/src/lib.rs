@@ -15,6 +15,8 @@ pub mod sheet_qualifier;
 #[doc(hidden)]
 pub mod sort;
 pub mod styles;
+pub mod table_style;
+mod table_style_presets;
 pub mod value;
 pub mod workbook;
 
@@ -48,6 +50,6 @@ pub use styles::{
 pub use value::{CellValue, ErrorValue};
 pub use workbook::{
     AutoFilter, Cell, CellProvider, ColStyle, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat, SparseCells, Table,
-    TableStyleElement, TableStyleElementType, Workbook,
+    CreatedTable, DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat,
+    SparseCells, Table, TableStyleElement, TableStyleElementType, Workbook,
 };

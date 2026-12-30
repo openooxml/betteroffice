@@ -1,6 +1,7 @@
 //! invertible op log: undo/redo, provenance-tagged proposals, and address
 //! remapping. applying an op returns its inverse, so history is replay.
 
+mod add_table;
 mod apply;
 mod conditional_formats;
 mod formatting;
@@ -28,14 +29,18 @@ pub use formatting::{
     NumberFormatMutation, PreservedCellFormat, StylePatch, StyleProperty, TextWrapping,
     VerticalAlignment,
 };
+#[doc(hidden)]
+pub use input::date_input;
 pub use input::{
     ParsedInput, cell_state_for_input, cell_state_for_input_no_eval, cell_state_from_parsed,
-    is_formula_source, parse_input, parse_input_with_context,
+    is_formula_source, parse_input, parse_input_with_context, parse_input_with_separators,
 };
 #[cfg(any(test, feature = "fuzzing"))]
 pub use op::OracleOp;
 pub use op::{CellState, Op, Provenance, Transaction};
 pub use proposals::{Proposal, ProposalGhost, ProposalSet, ProposedEdit};
+#[doc(hidden)]
+pub use remap::refused_row_edits;
 pub use remap::{ProposalSheets, insertion_keeps_chart_anchor_on_grid, remap_proposal_formula};
 #[doc(hidden)]
 pub use table_header::{

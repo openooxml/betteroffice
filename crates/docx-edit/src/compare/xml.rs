@@ -43,7 +43,7 @@ const REVISION_ELEMENTS: [&str; 24] = [
 ];
 
 /// The in-scope namespace bindings of a walk.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Namespaces {
     bindings: Vec<(String, String)>,
 }
@@ -65,7 +65,7 @@ impl Namespaces {
         self.bindings.truncate(mark);
     }
 
-    fn uri(&self, prefix: &str) -> Option<&str> {
+    pub(super) fn uri(&self, prefix: &str) -> Option<&str> {
         if prefix == "xml" {
             return Some(XML);
         }
@@ -105,7 +105,7 @@ fn is_bookkeeping_attribute(uri: Option<&str>, local: &str, element_w: Option<&s
     }
 }
 
-fn is_bookkeeping_element(local: Option<&str>) -> bool {
+pub(super) fn is_bookkeeping_element(local: Option<&str>) -> bool {
     matches!(local, Some("proofErr" | "lastRenderedPageBreak"))
 }
 

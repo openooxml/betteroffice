@@ -14,6 +14,12 @@ pub(super) struct GeometryDelta {
     full: bool,
 }
 
+impl GeometryDelta {
+    pub(super) fn sheets(&self) -> impl Iterator<Item = SheetId> + '_ {
+        self.sheets.keys().copied()
+    }
+}
+
 pub(super) struct GeometryState {
     geometry: Arc<GridGeometry>,
     pending: SheetDelta,
@@ -105,7 +111,16 @@ impl Workbook {
                 | Op::SetDefinedName { .. }
                 | Op::DeleteDefinedName { .. }
                 | Op::SetDefinedNames { .. }
-                | Op::SetTables { .. } => {}
+                | Op::SetTables { .. }
+                | Op::RestoreTable { .. } => {}
+                Op::AddTable { sheet, range, .. } => {
+                    delta
+                        .sheets
+                        .entry(*sheet)
+                        .or_default()
+                        .rows
+                        .insert(range.start.row);
+                }
                 // a move reorders tracks rather than shifting them, so every
                 // cached row height, column width and extent on the sheet is
                 // suspect; only a full rebuild of its geometry is exact
@@ -197,7 +212,15 @@ impl Workbook {
         ops: &[Op],
         keeps_results: bool,
     ) -> Result<()> {
-        let mut delta = self.geometry_delta(ops);
+        self.install_model_with_delta(model, self.geometry_delta(ops), keeps_results)
+    }
+
+    pub(super) fn install_model_with_delta(
+        &mut self,
+        model: WorkbookModel,
+        mut delta: GeometryDelta,
+        keeps_results: bool,
+    ) -> Result<()> {
         if self.is_collaborative() {
             delta.full = true;
         }

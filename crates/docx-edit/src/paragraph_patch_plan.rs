@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use docx_parse::StructuredFieldContent;
+use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox};
 use docx_parse::paragraph_patch::{
     AttrDeltaV1, Attrs, DonorV1, InheritanceStateV1, InheritanceV1, InsertedTextV1,
     LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode, RunEditV1, SeedV1, SlotV1, TextEditV1,
@@ -27,6 +29,9 @@ pub(crate) struct PatchContext<'a> {
     pub stale_inheritance: bool,
     pub seeded_markers: &'a [(u32, String, bool)],
     pub live_markers: &'a [(u32, String, bool)],
+    pub page_numbers: &'a [Range<u32>],
+    /// Whether ticked checkboxes are planned in place; otherwise their paragraph is written anew.
+    pub checkboxes: bool,
 }
 
 impl PatchContext<'_> {
@@ -432,6 +437,7 @@ fn verify_changes(before: &Attrs, changes: &[AttrDeltaV1], after: &Attrs) -> boo
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
     Text(char),
+    PageNumber(char),
     Atom(String, Attrs),
 }
 
@@ -454,13 +460,13 @@ impl PartialEq for Token {
 impl Token {
     fn width(&self) -> u32 {
         match self.content {
-            Content::Text(value) => value.len_utf16() as u32,
+            Content::Text(value) | Content::PageNumber(value) => value.len_utf16() as u32,
             Content::Atom(..) => 1,
         }
     }
 
     fn is_text(&self) -> bool {
-        matches!(self.content, Content::Text(_))
+        matches!(self.content, Content::Text(_) | Content::PageNumber(_))
     }
 }
 
@@ -488,12 +494,33 @@ fn tokens(units: &[UnitV1]) -> Vec<Token> {
     result
 }
 
+fn mark_page_numbers(old: &[Token], new: &mut [Token], ranges: &[Range<u32>]) {
+    let before = old.iter().map(|token| &token.content);
+    if ranges.is_empty() || before.eq(new.iter().map(|token| &token.content)) {
+        return;
+    }
+    // A refreshed number must replace its source run even when some digits match.
+    let mut at = 0;
+    let mut tokens = new.iter_mut();
+    for range in ranges {
+        while at < range.end {
+            let Some(token) = tokens.next() else { return };
+            if at >= range.start
+                && let Content::Text(value) = token.content
+            {
+                token.content = Content::PageNumber(value);
+            }
+            at += token.width();
+        }
+    }
+}
+
 fn units(tokens: &[Token]) -> Vec<UnitV1> {
     let mut result = Vec::new();
     let mut previous: Option<&Token> = None;
     for token in tokens {
         match &token.content {
-            Content::Text(value) => {
+            Content::Text(value) | Content::PageNumber(value) => {
                 if previous.is_some_and(|old| same_attrs(&old.attrs, &token.attrs))
                     && let Some(UnitV1::Text { text, .. }) = result.last_mut()
                 {
@@ -553,6 +580,7 @@ impl Alignment {
 fn single_run_insertion_alignment(
     before: &Snapshot,
     after: &Snapshot,
+    new: &[Token],
 ) -> Option<Vec<(usize, usize)>> {
     let ([UnitV1::Text { text, .. }], [UnitV1::Text { text: target, .. }]) =
         (before.units.as_slice(), after.units.as_slice())
@@ -574,12 +602,12 @@ fn single_run_insertion_alignment(
         .strip_suffix(text.as_str())
         .map(|prefix| prefix.chars().count())
         .or_else(|| target.strip_prefix(text.as_str()).map(|_| 0))?;
-    Some(
-        text.chars()
-            .enumerate()
-            .map(|(at, _)| (at, at + offset))
-            .collect(),
-    )
+    text.chars()
+        .enumerate()
+        .map(|(at, value)| {
+            (new[at + offset].content == Content::Text(value)).then_some((at, at + offset))
+        })
+        .collect()
 }
 
 fn alignment(
@@ -958,7 +986,12 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
+fn unsupported(
+    snapshot: &Snapshot,
+    depth: usize,
+    control_fill: bool,
+    checkboxes: bool,
+) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -969,8 +1002,28 @@ fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let exempt =
-                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
+                let control = atom_kind == "sdt"
+                    && ((checkboxes && is_checkbox(payload))
+                        || (payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
+                            && payload.get("lock").is_none_or(Value::is_null)))
+                    && payload.get("dataBinding").is_none_or(Value::is_null)
+                    && payload
+                        .get("rawPropertiesXml")
+                        .is_some_and(Value::is_string)
+                    && payload
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|runs| {
+                            runs.iter().all(|run| {
+                                run["kind"] == "text"
+                                    && ["ins", "del", "hyperlink", "fieldResult", "fieldCode"]
+                                        .iter()
+                                        .all(|key| run["attrs"].get(*key).is_none())
+                            })
+                        });
+                let exempt = comment
+                    || (control && control_fill)
+                    || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1530,7 +1583,180 @@ fn widens(changes: &[AttrDeltaV1]) -> bool {
     })
 }
 
+fn pure_control_fill(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    if before.properties != after.properties
+        || before.carriers != after.carriers
+        || mark_attrs(before) != mark_attrs(after)
+    {
+        return None;
+    }
+    single_control_fill(&before.units, &after.units)
+}
+
+fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut fill = None;
+    for (old, new) in before.iter().zip(after) {
+        if let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = old
+            && atom_kind == "sdt"
+        {
+            if fill.is_some() || payload.get("content")?.as_array()?.len() != 1 {
+                return None;
+            }
+            let UnitV1::Atom {
+                payload: updated, ..
+            } = new
+            else {
+                return None;
+            };
+            let text = updated.get("content")?[0]["text"].as_str()?;
+            if text.is_empty()
+                || text.chars().any(|value| {
+                    value.is_control()
+                        || matches!(value, '\u{ad}' | '\u{2011}' | '\u{f000}'..='\u{f8ff}')
+                        || !matches!(value, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+                })
+            {
+                return None;
+            }
+            let mut expected = old.clone();
+            let UnitV1::Atom { payload, .. } = &mut expected else {
+                unreachable!()
+            };
+            payload.get_mut("content")?[0]["text"] = json!(text);
+            if &expected != new || old == new {
+                return None;
+            }
+            fill = Some(text.to_owned());
+        } else if old != new {
+            return None;
+        }
+    }
+    fill
+}
+
+/// Writes the value a person gave a checkbox into its payload, as a `setCheckbox` step does, and
+/// gives one that is back in the state it was opened with its own payload. Whether a box changed.
+fn settle_checkboxes(before: &[UnitV1], after: &mut [UnitV1]) -> bool {
+    let mut settled = false;
+    if before.len() != after.len() {
+        return settled;
+    }
+    for (old, new) in before.iter().zip(after) {
+        let (
+            UnitV1::Atom {
+                atom_kind,
+                payload: old,
+                ..
+            },
+            UnitV1::Atom { payload, .. },
+        ) = (old, new)
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" || !is_checkbox(old) || payload == old {
+            continue;
+        }
+        let value = payload.remove("value").filter(|value| !value.is_null());
+        let states = [true, false].map(|checked| set_checkbox(old, checked));
+        let known = payload == old || states.iter().flatten().any(|state| state == payload);
+        let next = match &value {
+            _ if !known => None,
+            None => Some(payload.clone()),
+            Some(value) if value["kind"] == "checkbox" => match value["checked"].as_bool() {
+                Some(true) => states[0].clone(),
+                Some(false) => states[1].clone(),
+                None => None,
+            },
+            Some(_) => None,
+        };
+        match next {
+            Some(next) => {
+                let back = next.get("checked") == old.get("checked")
+                    && checkbox_glyph(&next) == checkbox_glyph(old);
+                *payload = if back { old.clone() } else { next };
+                settled = true;
+            }
+            None => {
+                if let Some(value) = value {
+                    payload.insert("value".to_owned(), value);
+                }
+            }
+        }
+    }
+    settled
+}
+
+/// The characters the paragraph's checkboxes show where their state is all that changed.
+fn ticked_checkboxes(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    if before.properties != after.properties
+        || before.carriers != after.carriers
+        || before.run_carriers != after.run_carriers
+        || mark_attrs(before) != mark_attrs(after)
+        || before.units.len() != after.units.len()
+    {
+        return None;
+    }
+    let mut shown = String::new();
+    for (old, new) in before.units.iter().zip(&after.units) {
+        let (
+            UnitV1::Atom {
+                atom_kind,
+                payload: was,
+                ..
+            },
+            UnitV1::Atom { payload: now, .. },
+        ) = (old, new)
+        else {
+            if old != new {
+                return None;
+            }
+            continue;
+        };
+        if atom_kind != "sdt" || !is_checkbox(was) {
+            if old != new {
+                return None;
+            }
+            continue;
+        }
+        let glyph = checkbox_glyph(now)?;
+        let mut expected = old.clone();
+        if let UnitV1::Atom { payload, .. } = &mut expected {
+            *payload = checkbox_showing(was, glyph)?;
+        }
+        if expected != *new {
+            return None;
+        }
+        shown.push(glyph);
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 fn plan_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    rules: RunRules,
+    widened: &Cell<bool>,
+    proof: Option<&Proof>,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof);
+    if planned.is_err()
+        && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
+        && pure_control_fill(&before, &after).is_some()
+        && let Some(detail) = unsupported(&before, context.package_depth, false, false)
+            .or_else(|| unsupported(&after, context.package_depth, false, false))
+    {
+        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
+    }
+    planned
+}
+
+fn plan_paragraph_inner(
     seeded: &[StorySegment],
     live: &[StorySegment],
     context: PatchContext<'_>,
@@ -1550,6 +1776,9 @@ fn plan_paragraph(
             after.properties.remove(key);
         }
     }
+    let settled = !cfg!(target_family = "wasm")
+        && context.checkboxes
+        && settle_checkboxes(&before.units, &mut after.units);
     fn original_numpr(snapshot: &Snapshot) -> Option<&Value> {
         snapshot
             .carriers
@@ -1673,8 +1902,14 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before, context.package_depth)
-        .or_else(|| unsupported(&after, context.package_depth))
+    let control_fill = pure_control_fill(&before, &after).or_else(|| {
+        settled
+            .then(|| ticked_checkboxes(&before, &after))
+            .flatten()
+    });
+    let (depth, fills) = (context.package_depth, control_fill.is_some());
+    if let Some(detail) = unsupported(&before, depth, fills, context.checkboxes)
+        .or_else(|| unsupported(&after, depth, fills, context.checkboxes))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1706,7 +1941,15 @@ fn plan_paragraph(
         ));
     }
     let old = tokens(&before.units);
-    let new = tokens(&after.units);
+    let control_text = control_fill;
+    let mut new = if control_text.is_some() {
+        tokens(&before.units)
+    } else {
+        tokens(&after.units)
+    };
+    if proof.is_none() {
+        mark_page_numbers(&old, &mut new, context.page_numbers);
+    }
     let old_inherit = inherited_runs(&context, &before.properties, &old);
     let new_inherit = inherited_runs(&context, &after.properties, &new);
     let align = || match alignment(&old, &new, &context) {
@@ -1715,7 +1958,7 @@ fn plan_paragraph(
             drawing_text_alignment(&old, &new, context.package_depth)
                 .or_else(|| {
                     patchable_restyle
-                        .then(|| single_run_insertion_alignment(&before, &after))
+                        .then(|| single_run_insertion_alignment(&before, &after, &new))
                         .flatten()
                 })
                 .ok_or_else(|| context.legacy(PatchErrorCode::AmbiguousAlignment, detail))
@@ -1839,7 +2082,7 @@ fn plan_paragraph(
                         return Err(context.legacy(code, "hyperlink: mutation"));
                     }
                 }
-                let Content::Text(value) = token.content else {
+                let (Content::Text(value) | Content::PageNumber(value)) = token.content else {
                     unreachable!()
                 };
                 if let Some(last) = insert.last_mut()
@@ -1948,7 +2191,8 @@ fn plan_paragraph(
             "ambiguous: content replay differs",
         ));
     }
-    let language_only = text_edits.is_empty()
+    let language_only = !settled
+        && text_edits.is_empty()
         && run_edits
             .iter()
             .flat_map(|edit| &edit.deltas)
@@ -2013,12 +2257,17 @@ fn plan_paragraph(
         ordinal: context.ordinal,
         session_key: context.session_key.to_owned(),
         seed,
+        control_text: control_text.clone(),
         text_edits,
         run_edits,
         para_deltas,
         para_inherit,
         mark_inherit,
-        result_sha256: result_sha256(&units(&replay), &result_properties),
+        result_sha256: if control_text.is_some() {
+            result_sha256(&after.units, &result_properties)
+        } else {
+            result_sha256(&units(&replay), &result_properties)
+        },
         inheritance: if context.metadata.is_some() && !context.stale_inheritance {
             InheritanceStateV1::Current
         } else {
@@ -2174,6 +2423,8 @@ mod tests {
             stale_inheritance: false,
             seeded_markers: &[],
             live_markers: &[],
+            page_numbers: &[],
+            checkboxes: false,
         }
     }
 
@@ -2727,6 +2978,38 @@ mod tests {
         let first: &Attrs = inherited[0].borrow();
         let last: &Attrs = inherited[inherited.len() - 1].borrow();
         assert!(std::ptr::eq(first, last));
+    }
+
+    #[test]
+    fn a_marked_page_number_replaces_the_whole_result() {
+        for (old, new) in [
+            ("1", "21"),
+            ("1", "12"),
+            ("4", "1004"),
+            ("21", "1"),
+            ("11", "1"),
+            ("12", "12"),
+        ] {
+            let before = paragraph(&format!("😀a\t{old}"), json!({}));
+            let edited = old == new;
+            let title = if edited { "😀Xa" } else { "😀a" };
+            let after = paragraph(&format!("{title}\t{new}"), json!({}));
+            let start = 4 + u32::from(edited);
+            let range = start..start + new.len() as u32;
+            let marked = PatchContext {
+                page_numbers: std::slice::from_ref(&range),
+                ..context()
+            };
+            let patch = diff_paragraph_v1(&before, &after, marked).unwrap();
+            assert_eq!(patch.text_edits.len(), 1 + usize::from(edited));
+            let edit = patch.text_edits.last().unwrap();
+            assert_eq!((edit.from, edit.to), (4, 4 + old.len() as u32));
+            assert_eq!(edit.donor, DonorV1::At { at: 4 });
+            assert_eq!(edit.insert.len(), 1);
+            assert_eq!(edit.insert[0].text, new);
+            let unchanged = diff_paragraph_v1(&after, &after, marked).unwrap();
+            assert!(unchanged.text_edits.is_empty());
+        }
     }
 
     #[test]

@@ -446,6 +446,7 @@ export function App() {
       setSession(next);
       setRoom(nextRoom);
       setStatus("");
+      setError(null);
       setRoomPanel(false);
     } catch (cause) {
       report(cause);

@@ -9,8 +9,10 @@ import {
   encodeSyncStep2,
   encodeUpdate,
   encodeVarUint,
+  OPEN_SYNC_CLIENT,
 } from './protocol';
 import { MAX_TRACKED_AWARENESS_PEERS } from './awareness';
+import { createAsyncCollaborationReplica } from './asyncReplica';
 import { CollaborationProvider } from './provider';
 import type {
   CollaborationError,
@@ -1022,18 +1024,62 @@ describe('CollaborationProvider errors and ownership', () => {
     expect(replica.applied).toEqual([Uint8Array.of(4, 5)]);
   });
 
-  it('enforces outbound frame limits', () => {
+  it.each([false, true])('reports an oversized full document on open, async=%s', async (asynchronous) => {
+    const replica = new FakeReplica();
+    replica.stateVector = Uint8Array.of(1, ...encodeVarUint(OPEN_SYNC_CLIENT), 1);
+    replica.stateUpdate = new Uint8Array(256);
+    const transport = new FakeTransport();
+    const options = { maxFrameBytes: 256 };
+    const provider = asynchronous
+      ? new CollaborationProvider(createAsyncCollaborationReplica({
+          clientId: replica.clientId,
+          encodeStateVector: async () => replica.stateVector,
+          encodeStateAsUpdate: async () => replica.stateUpdate,
+          applyUpdate: async () => {},
+          onUpdate: () => () => {},
+        }), transport, options)
+      : new CollaborationProvider(replica, transport, options);
+    const errors: CollaborationError[] = [];
+    provider.onError(error => errors.push(error));
+    try {
+      provider.connect();
+      transport.emit({ type: 'open' });
+      if (asynchronous) await Bun.sleep(0);
+      expect(transport.sent[0]).toEqual(encodeSyncStep1(replica.stateVector));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ code: 'protocol', message: 'This document is too large to be edited together.' });
+      expect((errors[0].cause as Error).message).toBe('Failed to encode collaboration handshake: Frame exceeds 256 bytes');
+      expect(provider.status).toBe('disconnected');
+    } finally { provider.destroy(); }
+  });
+
+  it.each([
+    ['SyncStep2', 'This document is too large to be edited together.'],
+    ['update', 'This change is too large to be shared. Your changes are no longer shared.'],
+  ])('enforces outbound frame limits for %s', (frame, message) => {
     const replica = new FakeReplica();
     const transport = new FakeTransport();
-    const provider = new CollaborationProvider(replica, transport, { maxFrameBytes: 200 });
+    const provider = new CollaborationProvider(replica, transport, { maxFrameBytes: 256 });
     const errors: CollaborationError[] = [];
     provider.onError((error) => errors.push(error));
     provider.connect();
     transport.emit({ type: 'open' });
-    replica.emit(new Uint8Array(300), 'local');
-    expect(errors.map((error) => error.code)).toEqual(['protocol']);
-    expect(errors[0].message).toContain('Failed to encode update');
+    const update = new Uint8Array(253);
+    if (frame === 'SyncStep2') {
+      replica.stateUpdate = update;
+      transport.emit({ type: 'message', data: encodeSyncStep1(Uint8Array.of(0)) });
+    } else {
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(0, 0)) });
+      expect(provider.synced).toBe(true);
+      replica.emit(update, 'local');
+    }
+    replica.emit(update, 'local');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: 'protocol', message });
+    expect((errors[0].cause as Error).message).toBe(`Failed to encode ${frame}: Frame exceeds 256 bytes`);
     expect(provider.status).toBe('disconnected');
+    expect(transport.disconnectCount).toBe(1);
+    provider.destroy();
   });
 });
 

@@ -112,6 +112,17 @@ pub struct Table {
     /// The style elements its `tableStyleInfo` turns on, lowest precedence first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub style: Vec<TableStyleElement>,
+    /// Set for a table no source part defines, which a save writes in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<CreatedTable>,
+}
+
+/// What a created table's part holds beyond its [`Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CreatedTable {
+    /// The built-in style it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// A `tableStyleElement` type a table draws, declared in precedence order.
@@ -1038,12 +1049,16 @@ impl Workbook {
             .find(|table| table.name.eq_ignore_ascii_case(name))
     }
 
+    /// the name `sheet` sees under `name`, its own first. `[0]!name` is the
+    /// workbook's.
     pub fn defined_name(&self, sheet: SheetId, name: &str) -> Option<&DefinedName> {
+        let (local, name) = match name.strip_prefix("[0]!") {
+            Some(name) => (None, name),
+            None => (Some(sheet), name),
+        };
         self.defined_names
             .iter()
-            .find(|defined| {
-                defined.local_sheet == Some(sheet) && defined.name.eq_ignore_ascii_case(name)
-            })
+            .find(|defined| defined.local_sheet == local && defined.name.eq_ignore_ascii_case(name))
             .or_else(|| {
                 self.defined_names.iter().find(|defined| {
                     defined.local_sheet.is_none() && defined.name.eq_ignore_ascii_case(name)
@@ -1488,6 +1503,11 @@ mod tests {
                 .map(|defined| defined.formula.as_str()),
             Some("1")
         );
+        assert_eq!(
+            wb.defined_name(SheetId(0), "[0]!RATE")
+                .map(|defined| defined.formula.as_str()),
+            Some("1")
+        );
     }
 
     #[test]
@@ -1690,6 +1710,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["a".into(), "b".into(), "c".into()],
                 style: Vec::new(),
+                created: None,
             });
         }
         if has(9) {

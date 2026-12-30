@@ -1,10 +1,11 @@
-//! Comparison of two DOCX packages into tracked changes. Only text in body paragraphs of
-//! unchanged structure is compared; every other difference is a blocking diagnostic.
+//! Tracked text and run formatting differences in body paragraphs of unchanged structure.
 
 mod align;
+mod compose;
 mod format;
 mod options;
 mod package;
+mod resolve;
 mod text;
 mod verify;
 mod xml;
@@ -14,6 +15,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use yrs::{ReadTxn, Transact};
+
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub use self::options::normalize_date;
 
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
@@ -168,6 +173,7 @@ pub(crate) enum CompareOutcome {
     Refused(Diagnostics),
     Unchanged(Diagnostics),
     Applied(Box<CompareApplied>),
+    Composed(Settled, Option<Vec<u8>>),
 }
 
 /// A comparison's final result and its bridge JSON, `noop` marking a successful one that changed
@@ -262,6 +268,7 @@ impl CompareOutcome {
                 "noop": false,
                 "save": applied.manifest,
             })),
+            Self::Composed(result, _) => Ok(result.json.clone()),
         }
     }
 }
@@ -274,6 +281,7 @@ pub(crate) struct Diagnostics {
     max: usize,
     policy: UnsupportedPolicy,
     blocked: bool,
+    pub(crate) needs_composer: bool,
 }
 
 impl Diagnostics {
@@ -283,6 +291,7 @@ impl Diagnostics {
             max: max.max(1),
             policy,
             blocked: false,
+            needs_composer: false,
         }
     }
 
@@ -662,13 +671,14 @@ struct Inputs<'a> {
     original_body: &'a Body,
     revised_body: &'a Body,
     options: &'a ResolvedOptions,
+    compose: bool,
 }
 
-/// An aligned paragraph pair whose text differs, with its differing stretches.
 struct PairDiff {
     original: usize,
     revised: usize,
     hunks: Vec<text::Hunk>,
+    formatting: Vec<text::Hunk>,
 }
 
 /// Everything inspection established: the inputs and the supported text differences.
@@ -680,18 +690,50 @@ pub(crate) struct ComparisonInspection {
     pairs: Vec<PairDiff>,
 }
 
-/// Checks an aligned paragraph pair, returning its text differences when they are supported.
 fn inspect_pair(
     inputs: &Inputs<'_>,
-    (o, r): (&BodyParagraph, &BodyParagraph),
+    (left, right): (usize, usize),
     budget: &mut Budget,
     diagnostics: &mut Diagnostics,
-) -> Result<Option<Vec<text::Hunk>>, Stop> {
+) -> Result<Option<PairDiff>, Stop> {
+    let o = &inputs.original_body.paragraphs[left];
+    let r = &inputs.revised_body.paragraphs[right];
+    let mut pair = PairDiff {
+        original: left,
+        revised: right,
+        hunks: Vec::new(),
+        formatting: Vec::new(),
+    };
     let (original, revised) = (inputs.original, inputs.revised);
     let both = || vec![original.at(&o.path), revised.at(&r.path)];
     if o.text == r.text {
         if !o.source.same_content(&r.source) {
             let (code, message) = o.source.difference(&r.source);
+            if code == CompareDiagnosticCode::FormattingChange
+                && o.source.ppr == r.source.ppr
+                && [o, r].iter().all(|p| {
+                    p.source.blocker.is_none() && p.source.text == p.text && p.formats.is_some()
+                })
+                && o.source.units.len() == r.source.units.len()
+                && o.source
+                    .units
+                    .iter()
+                    .zip(&r.source.units)
+                    .all(|(a, b)| a.atom == b.atom)
+            {
+                let all = 0..o.source.units.len() as u32;
+                let span = text::Hunk {
+                    original: all.clone(),
+                    revised: all,
+                };
+                pair.formatting = text::formatting(&o.source, &r.source, &[span]);
+                if !pair.formatting.is_empty() {
+                    if inputs.compose {
+                        return Ok(Some(pair));
+                    }
+                    diagnostics.needs_composer = true;
+                }
+            }
             diagnostics.block(code, message, both())?;
         }
         return Ok(None);
@@ -762,25 +804,25 @@ fn inspect_pair(
             }));
         }
     }
-    for span in &retained {
-        let changed = span
-            .original
-            .clone()
-            .zip(span.revised.clone())
-            .find(|(i, j)| o.source.units[*i as usize].rpr != r.source.units[*j as usize].rpr);
-        if let Some((i, j)) = changed {
-            diagnostics.block(
-                CompareDiagnosticCode::FormattingChange,
-                "formatting changed on text both documents share",
-                vec![
-                    original.span(&o.path, i..i + 1),
-                    revised.span(&r.path, j..j + 1),
-                ],
-            )?;
-            return Ok(None);
-        }
+    pair.hunks = diff.hunks;
+    pair.formatting = text::formatting(&o.source, &r.source, &retained);
+    if !inputs.compose
+        && let Some(span) = pair.formatting.first()
+    {
+        diagnostics.needs_composer = true;
+        let (i, j) = (span.original.start, span.revised.start);
+        diagnostics.block(
+            CompareDiagnosticCode::FormattingChange,
+            "formatting changed on text both documents share",
+            vec![
+                original.span(&o.path, i..i + 1),
+                revised.span(&r.path, j..j + 1),
+            ],
+        )?;
+        return Ok(None);
     }
-    Ok(Some(diff.hunks))
+    pair.formatting.sort_by_key(|span| span.original.start);
+    Ok(Some(pair))
 }
 
 fn check_structure(inputs: &Inputs<'_>, diagnostics: &mut Diagnostics) -> Result<bool, Stop> {
@@ -951,17 +993,9 @@ fn inspect_bodies(
         )?;
         for (i, j) in alignment.pairs {
             let (original, revised) = (segment_a[i], segment_b[j]);
-            if let Some(hunks) = inspect_pair(
-                inputs,
-                (&a.paragraphs[original], &b.paragraphs[revised]),
-                &mut budget,
-                diagnostics,
-            )? {
-                pairs.push(PairDiff {
-                    original,
-                    revised,
-                    hunks,
-                });
+            if let Some(pair) = inspect_pair(inputs, (original, revised), &mut budget, diagnostics)?
+            {
+                pairs.push(pair);
             }
         }
     }
@@ -985,10 +1019,10 @@ fn inspect_comparison(
         max_paragraphs: limits.max_paragraphs,
         text_units: limits.max_text_units,
     };
-    package::scan(&original, &mut budget, diagnostics)?;
-    package::scan(&revised, &mut budget, diagnostics)?;
+    let mut shows_properties = package::scan(&original, &mut budget, diagnostics)?;
+    shows_properties |= package::scan(&revised, &mut budget, diagnostics)?;
     let existing_revisions = diagnostics.blocked;
-    package::compare_parts(&original, &revised, diagnostics)?;
+    package::compare_parts(&original, &revised, shows_properties, diagnostics)?;
     if existing_revisions {
         return Err(Stop);
     }
@@ -1014,6 +1048,7 @@ fn inspect_comparison(
             original_body: &original_body,
             revised_body: &revised_body,
             options,
+            compose: native_save,
         },
         diagnostics,
     )?;
@@ -1105,6 +1140,7 @@ fn plan_comparison(
             revised_formats: r.formats.clone().unwrap_or_default(),
             changes: first..plan.changes.len(),
             hunks: pair.hunks.clone(),
+            format_ids: Vec::new(),
         });
     }
     plan
@@ -1390,6 +1426,35 @@ fn compare_into_with_save_seed(
         Ok(inspection) if !diagnostics.blocked => inspection,
         _ => return Ok(CompareOutcome::Refused(diagnostics)),
     };
+    let formatting: usize = inspection.pairs.iter().map(|p| p.formatting.len()).sum();
+    if formatting > 0 {
+        let count = formatting
+            + inspection
+                .pairs
+                .iter()
+                .map(|p| p.hunks.len())
+                .sum::<usize>();
+        if count > limits.max_changes {
+            let _ = diagnostics.exhausted(format!(
+                "the comparison has {count} changes, more than maxChanges ({})",
+                limits.max_changes
+            ));
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        if doc.encode_state_as_update_v1().len() > limits.max_staged_bytes {
+            let _ = diagnostics.block(
+                CompareDiagnosticCode::BatchRefused,
+                format!(
+                    "the planned changes could not be applied (limit-exceeded): batches stage documents of at most {} bytes",
+                    limits.max_staged_bytes
+                ),
+                Vec::new(),
+            );
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        let plan = plan_comparison(&inspection, &revised_doc, options);
+        return compose::compare(inspection, original_bytes, options, plan, diagnostics);
+    }
     for pair in &inspection.pairs {
         for (doc, body, index, original) in [
             (doc, &inspection.original_body, pair.original, true),
@@ -1550,6 +1615,7 @@ pub enum CompareResult {
     /// The original with the differences as tracked changes; with none, the original bytes.
     Compared {
         docx: Vec<u8>,
+        /// Text edits only. May be empty when `formatting-change` diagnostics report run changes.
         changes: Vec<ComparedChange>,
         diagnostics: Vec<CompareDiagnostic>,
     },
@@ -1557,10 +1623,8 @@ pub enum CompareResult {
     Refused { diagnostics: Vec<CompareDiagnostic> },
 }
 
-/// Compares two DOCX packages and returns the original with the revised body text differences
-/// as tracked changes by `options.author` at `options.date`. Only text in body paragraphs of
-/// unchanged structure is compared; any other difference, unusable options, or a save the
-/// native writer refuses returns diagnostics. `Err` is an internal failure.
+/// Tracks body text and run formatting changes by `options.author` at `options.date`.
+/// Unsupported differences and unusable options return diagnostics. `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],
     revised: &[u8],
@@ -1667,6 +1731,7 @@ fn settle_valid_comparison(
     let outcome =
         compare_into_with_save_seed(&doc, &UndoSession::new(), original, revised, options, true)?;
     let settled = match outcome {
+        CompareOutcome::Composed(result, bytes) => return Ok((result, bytes)),
         CompareOutcome::Refused(diagnostics) => Settled::new(
             false,
             false,

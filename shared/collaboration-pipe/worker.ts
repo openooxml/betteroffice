@@ -1,3 +1,4 @@
+import { OutgoingFrameError } from '../collaboration-errors';
 import {
   clockOrigin,
   ownedBuffer,
@@ -192,7 +193,12 @@ export function createCollaborationPipeHost<Prov extends PipeProvider<C, P>, C =
       provider.onStatus(({ status, synced }) => emit(id, { do: 'status', status, synced, through: endpoint.through })),
       provider.onError((error) => {
         if (!endpoint.echo) {
-          emit(id, { do: 'error', error: { code: error.code as PipeError['code'], message: error.message }, through: endpoint.through });
+          const reported = {
+            code: error.code as PipeError['code'],
+            message: error.message,
+            ...('cause' in error && error.cause instanceof OutgoingFrameError && { cause: error.cause.message }),
+          };
+          emit(id, { do: 'error', error: reported, through: endpoint.through });
         }
       }),
       provider.onPeers((peers) => {

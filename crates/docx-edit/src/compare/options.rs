@@ -70,7 +70,7 @@ pub struct CompareLimits {
     pub max_alignment_cells: usize,
     /// Text-diff table cells, cumulative, similarity checks included.
     pub max_diff_cells: usize,
-    /// Changes, which is also the number of batch steps.
+    /// Text edits and formatting stretches combined.
     pub max_changes: usize,
     /// Diagnostics; one more ends inspection with `diagnostics-truncated`.
     pub max_diagnostics: usize,
@@ -204,8 +204,9 @@ pub(crate) struct ResolvedOptions {
 impl ResolvedOptions {
     /// Validates `wire`; the error explains why the options are unusable.
     pub(crate) fn resolve(wire: CompareOptionsWire) -> Result<Self, String> {
-        let author = wire.author;
+        let mut author = wire.author;
         check_author_length(&author)?;
+        author.retain(|ch| ch.is_control() || crate::ops::text::xml_character(ch));
         if author.trim().is_empty() {
             return Err("author must not be blank".to_owned());
         }
@@ -332,7 +333,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
-pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+pub fn normalize_date(value: &str) -> Result<String, String> {
     check_date_length(value)?;
     let invalid = || {
         let preview: String = value.chars().take(24).collect();
@@ -485,6 +486,9 @@ mod tests {
         assert_eq!(resolved.limits, CEILINGS);
         assert_eq!(resolved.granularity, Granularity::Word);
         assert_eq!(resolved.unsupported, UnsupportedPolicy::Fail);
+        let cleaned = ResolvedOptions::resolve(wire("A\u{fffe}B", "2024-01-31T09:30:00Z")).unwrap();
+        assert_eq!(cleaned.author, "AB");
+        assert!(ResolvedOptions::resolve(wire("\u{ffff}", "2024-01-31T09:30:00Z")).is_err());
         assert!(ResolvedOptions::resolve(wire("  ", "2024-01-31T09:30:00Z")).is_err());
         assert!(ResolvedOptions::resolve(wire("A\nB", "2024-01-31T09:30:00Z")).is_err());
         let mut tightened = wire("A", "2024-01-31T09:30:00Z");

@@ -301,6 +301,21 @@ class SetAutoFilterOp(TypedDict):
     range: Optional[str]
 
 
+class _AddTableOp(TypedDict):
+    type: Literal["addTable"]
+    sheet: int
+    range: CellRange
+    name: str
+    header_row: bool
+    totals_row: bool
+
+
+class AddTableOp(_AddTableOp, total=False):
+    """``style`` names a built-in table style; without one the table draws none."""
+
+    style: Optional[str]
+
+
 class _AddConditionalFormatOp(TypedDict):
     type: Literal["addConditionalFormat"]
     sheet: int
@@ -425,6 +440,7 @@ XlsxOp = Union[
     SetHyperlinkOp,
     RemoveHyperlinkOp,
     SetAutoFilterOp,
+    AddTableOp,
     AddConditionalFormatOp,
     RemoveConditionalFormatOp,
     SetChartAnchorOp,

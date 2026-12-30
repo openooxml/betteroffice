@@ -1,6 +1,7 @@
 import { clipboardFragmentHasPictures, clipboardFragmentIsTextOnly } from '@betteroffice/docx/yrs';
 import type { DocxClipboardFragment, DocxClipboardSlice, DocxCommandSelection, YrsSelectionText, YrsTableRange } from '@betteroffice/docx/yrs';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
+import type { CommandReason } from '../../../commands/types';
 import { clipboardFragmentHtml } from '../internals/clipboardHtml';
 import { cutRefusalFrom, DocxCutRefusedError } from '../internals/cutRefused';
 import { flushAdmittedInput, type PeerlessQueuedCut } from './inputAdmission';
@@ -62,10 +63,14 @@ async function settleEarlierInput(binding: PeerlessEditSessionBinding): Promise<
 }
 
 export function isPasteFragmentAllowed(commands: {
-  getState(id: 'insertTable' | 'bold', args?: unknown): { enabled: boolean };
-}, fragment?: DocxClipboardFragment): boolean {
+  getState(id: 'insertTable' | 'bold', args?: unknown): { enabled: boolean; disabledReason?: CommandReason };
+}, fragment?: DocxClipboardFragment, onSuggestionRefused?: (message: string) => void): boolean {
   if (fragment && clipboardFragmentIsTextOnly(fragment)) return commands.getState('bold').enabled === true;
-  return commands.getState('insertTable', { rows: 1, columns: 1 }).enabled === true;
+  const { enabled, disabledReason } = commands.getState('insertTable', { rows: 1, columns: 1 });
+  if (!enabled && disabledReason?.code === 'suggesting-unsupported' && fragment && clipboardFragmentHasPictures(fragment)) {
+    onSuggestionRefused?.(disabledReason.message);
+  }
+  return enabled === true;
 }
 
 /** @internal A clipboard slice read for one selection at one document version. */

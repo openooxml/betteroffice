@@ -367,6 +367,7 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
   }
   if (!('args' in payload)) throw new WorkbookCommandRefusal('invalid-command');
   const op = { method: command.kind, args: [...payload.args], calculation: payload.calculation } as WorkbookReplayOp;
+  if (command.kind === 'editCell' && command.payload.formatConventions) op.formatConventions = command.payload.formatConventions;
   const numericSheet = () => {
     if (state.bases.get(command.basis.version) !== state.sheetRevision) {
       throw new WorkbookCommandRefusal('stale-target');
@@ -383,7 +384,7 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
         else if (operation.type === 'moveSheet') operation.from = resolved.sheet;
         else if ('sheet' in operation) operation.sheet = resolved.sheet;
         else throw new WorkbookCommandRefusal('invalid-command');
-      } else if ('sheet' in operation || 'index' in operation || typeof operation.scope === 'number' || operation.type === 'moveSheet' || operation.type === 'setDefinedNames' || operation.type === 'restoreSheet' || operation.type === 'setTables') {
+      } else if ('sheet' in operation || 'index' in operation || typeof operation.scope === 'number' || operation.type === 'moveSheet' || operation.type === 'setDefinedNames' || operation.type === 'restoreSheet' || operation.type === 'setTables' || operation.type === 'restoreTable') {
         numericSheet();
         if (sheets.length !== state.sheetIds.length || sheets.some((id, index) => id !== state.sheetIds[index])) {
           throw new WorkbookCommandRefusal('stale-target');
@@ -517,6 +518,23 @@ export interface WorkbookStructuralRefusalResult {
   failure: { code: 'unsupported'; cause: WorkbookStructuralRefusalCause; message: string };
 }
 
+const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
+
+/** A row or column edit that a table cannot follow. */
+const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
+
+const INVALID_TABLE = new RegExp(`^(?:${[
+  '.+ is not a built-in table style$',
+  '.+ is not a valid table name: ',
+  '.+ is already a defined name$',
+  'a table named .+ already exists$',
+  'a table needs at least one data row; ',
+  'the table range is outside the sheet$',
+  'the workbook has too many tables$',
+  'the range overlaps ',
+  'header cell [A-Z]+[1-9]\\d* ',
+].join('|')})`);
+
 function isTableHeaderRefusal(message: string): boolean {
   return message.startsWith('table header edit is unsupported: ');
 }
@@ -527,7 +545,7 @@ export function structuralRefusalCause(message: string): WorkbookStructuralRefus
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     message === 'fill cannot safely preserve Excel tables' ||
-    isTableHeaderRefusal(message)) return 'table';
+    CREATED_TABLE_SHIFT.test(message) || TABLE_STAYS.test(message) || isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -556,7 +574,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if (!(error instanceof Error) || isEngineTrap(error)) return undefined;
   if (isTableHeaderRefusal(error.message)) return structuralRefusal(error.message);
-  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected$)/.test(error.message)) {
+  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
   if (method === 'applyOps' && (
@@ -571,6 +589,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {
     return new WorkbookCommandRefusal('unsupported');
   }
+  // the engine will not make the step, whatever it says
+  if (method === 'undo' || method === 'redo') return structuralRefusal(error.message);
   if (['applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'propose', 'acceptProposal'].includes(method ?? '') &&
     error.message === 'number format table is full') return new WorkbookCommandRefusal('limit-exceeded');
   if (method === 'applyOps' && (
@@ -580,6 +600,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('limit-exceeded');
   }
   if (method === 'applyOps' && (
+    TABLE_STAYS.test(error.message) ||
+    error.message === 'In this workbook, insert or delete rows and columns in a step of their own.' ||
     /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
     /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||
@@ -587,8 +609,10 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^chart .+ cannot change how it follows a grid edit$/.test(error.message) ||
     /^chart .+ cannot be resized: a one-cell extent is not written back$/.test(error.message) ||
     /^chart .+ cannot change its anchor kind$/.test(error.message) ||
-    /^cannot move sheet \d+ tracks: .+$/.test(error.message)
+    /^cannot move sheet \d+ tracks: .+$/.test(error.message) ||
+    CREATED_TABLE_SHIFT.test(error.message)
   )) return structuralRefusal(error.message);
+  if (method === 'applyOps' && INVALID_TABLE.test(error.message)) return new WorkbookCommandRefusal('invalid-step');
   if (method === 'resizeChart' &&
     /^(?:chart .+ is pinned to the sheet and cannot be resized|chart .+ cannot be resized: a one-cell extent is not written back|chart .+ cannot be resized to that size)$/.test(error.message)) {
     return structuralRefusal(error.message);

@@ -31,7 +31,7 @@ pub(crate) struct RawChange {
 /// Which projection of the story text a read query uses.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TextView {
-    /// Every story unit, 1:1 with story indices.
+    /// Every story unit, 1:1 with story indices but for page numbers in a link, shown in full.
     Raw,
     /// The agent's view: pending insertions excluded, pending deletions included, atoms and
     /// comment anchors invisible.
@@ -40,11 +40,12 @@ pub enum TextView {
 }
 
 /// One contiguous run of view text mapped back to raw story indices. Within a span, view and
-/// raw offsets advance in lockstep (UTF-16 units).
+/// raw offsets advance in lockstep (UTF-16 units), or it is a page number, one raw unit.
 struct ViewSpan {
     view_start: u32,
     raw_start: u32,
     len: u32,
+    raw_len: u32,
 }
 
 /// One paragraph's view text plus the mapping back to story indices.
@@ -69,22 +70,38 @@ impl ParaView {
                 if offset < span.view_start {
                     return span.raw_start;
                 }
+                if span.raw_len < span.len {
+                    return span.raw_start + u32::from(offset == span_end);
+                }
                 return span.raw_start + (offset - span.view_start);
             }
         }
         self.pilcrow
     }
 
+    /// Whether `offset` falls inside a page number, which is one raw unit.
+    fn splits_number(&self, offset: u32) -> bool {
+        self.spans.iter().any(|span| {
+            span.raw_len < span.len
+                && span.view_start < offset
+                && offset < span.view_start + span.len
+        })
+    }
+
     /// Appends the view text overlapping the raw interval `[from, to)` to `out`.
     pub(crate) fn view_slice_of_raw(&self, from: u32, to: u32, out: &mut String) {
         for span in &self.spans {
             let overlap_start = span.raw_start.max(from);
-            let overlap_end = (span.raw_start + span.len).min(to);
+            let overlap_end = (span.raw_start + span.raw_len).min(to);
             if overlap_end <= overlap_start {
                 continue;
             }
             let view_from = span.view_start + (overlap_start - span.raw_start);
-            let view_to = span.view_start + (overlap_end - span.raw_start);
+            let view_to = if span.raw_len < span.len {
+                span.view_start + span.len
+            } else {
+                span.view_start + (overlap_end - span.raw_start)
+            };
             push_utf16_slice(&self.text, view_from, view_to, out);
         }
     }
@@ -121,14 +138,17 @@ pub(crate) fn para_views<T: ReadTxn>(txn: &T, view: TextView, chunks: &[Chunk]) 
             match spans.last_mut() {
                 Some(span)
                     if span.view_start + span.len == *view_len
+                        && span.raw_len == span.len
                         && span.raw_start + span.len == raw =>
                 {
                     span.len += width;
+                    span.raw_len += width;
                 }
                 _ => spans.push(ViewSpan {
                     view_start: *view_len,
                     raw_start: raw,
                     len: width,
+                    raw_len: width,
                 }),
             }
             text.push(ch);
@@ -163,6 +183,21 @@ pub(crate) fn para_views<T: ReadTxn>(txn: &T, view: TextView, chunks: &[Chunk]) 
                 }
             }
             ChunkKind::Embed(map) => {
+                if view == TextView::Vanilla && chunk.attr_active(INS) {
+                    continue;
+                }
+                if let Some(number) = chunk.linked_number(txn) {
+                    let len = number.encode_utf16().count() as u32;
+                    spans.push(ViewSpan {
+                        view_start: view_len,
+                        raw_start: chunk.start,
+                        len,
+                        raw_len: 1,
+                    });
+                    text.push_str(&number);
+                    view_len += len;
+                    continue;
+                }
                 if view == TextView::Vanilla {
                     continue;
                 }
@@ -557,8 +592,14 @@ impl EditingDoc {
             }
             let mut from = 0usize;
             while let Some(found) = para.text[from..].find(needle) {
-                hits.push((index, from + found));
-                from += found + needle.len().max(1);
+                let (at, end) = (from + found, from + found + needle.len());
+                if ![at, end]
+                    .into_iter()
+                    .any(|byte| para.splits_number(utf16_of_byte(&para.text, byte)))
+                {
+                    hits.push((index, at));
+                }
+                from = end;
             }
         }
         match hits.len() {
@@ -1046,6 +1087,10 @@ impl EditingDoc {
                 .map(|(byte, _)| utf16_of_byte(&para.text, byte))
                 .collect(),
         };
+        boundaries.retain(|&offset| !para.splits_number(offset));
+        for offset in &mut boundaries {
+            *offset = para.raw_of_view(*offset, false) - para.raw_start;
+        }
         boundaries.push(para_len);
         boundaries.dedup();
         match direction {

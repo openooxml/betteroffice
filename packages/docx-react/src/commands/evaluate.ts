@@ -122,6 +122,14 @@ export function commandReason<Code extends DocxCommandFailureCode>(
   };
 }
 
+/** What the person who asked for a refused command is told. */
+export function refusalNotice(
+  { code }: CommandReason<DocxCommandFailureCode>,
+  translate: DocxCommandEnvironment['translate']
+): string {
+  return translate(REASON_KEYS[code]);
+}
+
 type Gate = DocxCommandDisabledCode | null;
 
 interface Evaluation<K extends DocxCommandId> {

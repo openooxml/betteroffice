@@ -606,6 +606,63 @@ describe('overflow coverage', () => {
     return harness;
   }
 
+  test('superscript, subscript and clear formatting leave the default toolbar first, in host order', () => {
+    const previousRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.querySelector(':scope > span > [data-testid="toolbar-more"]') ? rect(28) : previousRect.call(this);
+    };
+    try {
+      mountDefault();
+      yieldInOrder();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = previousRect;
+    }
+  });
+
+  function yieldInOrder() {
+    const row = document.querySelector<HTMLElement>('[data-toolbar-items]')!;
+    const units = Array.from(row.children) as HTMLElement[];
+    const unit = (label: string) => units.find((item) => item.getAttribute('aria-label') === label || item.querySelector(`[aria-label="${label}"]`))!;
+    const total = units.reduce((sum, item) => sum + item.getBoundingClientRect().width, 0);
+    const hidden = () => units.flatMap((item, index) => item.hasAttribute('aria-hidden') ? [index] : []);
+    const script = unit('Script');
+    const clear = unit('Clear formatting');
+    const room = (yielded: HTMLElement[]) => total + 28 - yielded.reduce((sum, item) => sum + item.getBoundingClientRect().width, 0);
+    for (const [width, expected] of [
+      [total, []], [total - 1, [script]], [room([script]), [script]], [room([script]) - 1, [script, clear]],
+      [room([script, clear]), [script, clear]], [room([script, clear]) - 1, [script, clear, units.at(-1)!]],
+    ] as const) {
+      resize(width);
+      expect(hidden()).toEqual(expected.map((item) => units.indexOf(item)));
+    }
+    const labels = menuItems(openWithKeyboard()).map((item) => item.dataset.label);
+    expect(labels).toEqual(['Superscript', 'Subscript', 'Clear formatting', 'Editing mode']);
+  }
+
+  test('a control that still fits beside More keeps the focus when the first resize hides others', () => {
+    const previousRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.querySelector(':scope > span > [data-testid="toolbar-more"]') ? rect(28) : previousRect.call(this);
+    };
+    try {
+      const harness = testBinding();
+      const controller = createDocxCommandController();
+      controller.attach(harness.binding);
+      railWidth = 10_000;
+      render(<DocxCommandProvider commands={controller.store}><EditorToolbar><EditorToolbar.Toolbar /></EditorToolbar></DocxCommandProvider>);
+      const units = Array.from(document.querySelector('[data-toolbar-items]')!.children) as HTMLElement[];
+      const widths = units.map((item) => item.getBoundingClientRect().width);
+      const script = units.findIndex((item) => item.getAttribute('aria-label') === 'Script');
+      const clear = screen().getByRole('button', { name: 'Clear formatting' });
+      act(() => clear.focus());
+      resize(widths.reduce((sum, width) => sum + width, 0) - widths[script] + 28);
+      expect(units[script].getAttribute('aria-hidden')).toBe('true');
+      expect(document.activeElement).toBe(clear);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = previousRect;
+    }
+  });
+
   test('every control of the default toolbar is reachable with all its choices', () => {
     mountDefault();
     const tree = menuTree(openWithKeyboard());
@@ -631,6 +688,7 @@ describe('overflow coverage', () => {
     ]) {
       expect(find(tree, [label]).children).toBeUndefined();
     }
+    expect(labels(find(tree, ['Paste']))).toEqual(['Paste', 'Paste text only']);
     expect(labels(find(tree, ['Paragraph style']))).toEqual(['Normal text', 'Heading 1']);
     expect(labels(find(tree, ['Font']))).toEqual(['Arial', 'Georgia']);
     expect(labels(find(tree, ['Font size'])).at(-1)).toBe('Custom size…');

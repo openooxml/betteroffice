@@ -144,16 +144,18 @@ fn assert_unchanged_after<T>(
 }
 
 fn raw_append(peer: &EditingDoc, text: &str) {
-    let batch = request(
-        peer.version().as_str(),
-        json!([insert_text("1A000005", text)]),
-    );
-    assert!(
-        peer.apply_edits(&batch, &UndoSession::new())
-            .unwrap()
-            .unwrap()
-            .applied
-    );
+    let key = &peer.paragraphs("body").unwrap()[1].para_id;
+    let index = peer.paragraph_mark_position(key).unwrap().index;
+    peer.apply_raw_ops(
+        "body",
+        vec![docx_edit::RawOp::Insert {
+            index,
+            text: text.to_owned(),
+            attrs: Default::default(),
+        }],
+        &EditCtx::local(REVIEWER, DATE),
+    )
+    .unwrap();
 }
 
 /// Sends `from`'s changes that `to` lacks.
@@ -199,12 +201,177 @@ fn source_seed_client(generation: &str) -> u64 {
 /// A bare editing session that joins `source` as a peer would, outside `Document`.
 fn raw_peer(source: &[u8], client_id: u64) -> EditingDoc {
     let generation = format!("{:x}", Sha256::digest(source));
-    let seeded = EditingDoc::new(source_seed_client(&generation));
+    raw_peer_with_generation(source, client_id, &generation)
+}
+
+fn raw_peer_with_generation(source: &[u8], client_id: u64, generation: &str) -> EditingDoc {
+    let seeded = EditingDoc::new(source_seed_client(generation));
     seed_from_docx_with_generation(&seeded, source, &generation[..32]).unwrap();
     let peer = EditingDoc::new(client_id);
     peer.join_seeded(&seeded, source.to_vec().into(), client_id)
         .unwrap();
     peer
+}
+
+fn assert_seed_mismatch<T>(result: Result<T, Error>) {
+    let Err(Error::Edit(EditError::InvalidUpdate(message))) = result else {
+        panic!("expected an incompatible collaboration state");
+    };
+    assert_eq!(
+        message,
+        "this collaboration state was made from a different version of the document or of the \
+         library; save it with the version that made it"
+    );
+}
+
+fn seed_entry(vector: &[u8]) -> (&[u8], &[u8]) {
+    assert_eq!(vector[0], 1);
+    let entry = &vector[1..];
+    let client_len = entry.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+    entry.split_at(client_len)
+}
+
+#[test]
+fn longer_and_shorter_seeds_under_the_same_client_are_refused() {
+    let source = package();
+    let generation = format!("{:x}", Sha256::digest(&source));
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let base = document.encode_state_vector_v1().unwrap();
+    let (client, _) = seed_entry(&base);
+    let zero = [&[1][..], client, &[0]].concat();
+    assert_unchanged_after(&mut document, |document| {
+        document.encode_diff_v1(&[0]).unwrap();
+        assert_seed_mismatch(document.encode_diff_v1(&zero));
+    });
+    let prefix = [&[1][..], client, &[1]].concat();
+    edit(&mut document, json!([insert_text("1A000006", " kept")]));
+    let joined = raw_peer(&source, 8);
+    for text in ["A", "A much longer opening paragraph"] {
+        let other = with_body_xml(|xml| xml.replace("Alpha bold", text));
+        let peer = raw_peer_with_generation(&other, 9, &generation);
+        assert_ne!(base, peer.encode_state_vector_v1());
+        raw_append(&peer, " from peer");
+        let whole = peer.encode_state_as_update_v1();
+        let relay = EditingDoc::new(10);
+        relay.apply_update_v1(&whole).unwrap();
+        let diff = relay.encode_diff_v1(&prefix).unwrap();
+        let vector = peer.encode_state_vector_v1();
+        let parts = peer.encode_diff_chunks_v1(&[0], 1).unwrap();
+        assert_seed_mismatch(joined.apply_update_chunks_v1(&parts).map_err(Error::Edit));
+        assert_unchanged_after(&mut document, |document| {
+            assert_seed_mismatch(document.apply_update_v1(&whole));
+            assert_seed_mismatch(document.apply_update_v1(&diff));
+            assert_seed_mismatch(document.encode_diff_v1(&vector));
+        });
+    }
+}
+
+#[test]
+fn a_state_stored_by_0_7_1_is_refused_and_the_file_stays_usable() {
+    let source = include_bytes!("fixtures/no-paragraph-defaults.docx");
+    let state = include_bytes!("fixtures/no-paragraph-defaults-0.7.1.update.bin");
+    let mut document = Document::open_collaborative(source, 8).unwrap();
+    assert_unchanged_after(&mut document, |document| {
+        assert_seed_mismatch(document.apply_update_v1(state));
+    });
+    assert_eq!(document.save().unwrap(), source);
+    edit(&mut document, json!([insert_text("1A000005", " New")]));
+    let saved = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(texts(&saved)[1..3], ["Line 2", "Line 3 New"]);
+}
+
+#[test]
+fn references_and_deletions_at_the_seed_end_are_refused_without_seed_structs() {
+    let mut document = Document::open_collaborative(&package(), 7).unwrap();
+    let vector = document.encode_state_vector_v1().unwrap();
+    let (client, clock) = seed_entry(&vector);
+    assert_unchanged_after(&mut document, |document| {
+        for header in [&[0x84][..], &[0x44], &[4, 0]] {
+            let update = [&[1, 1, 9, 0][..], header, client, clock, &[1, b'x', 0]].concat();
+            assert_seed_mismatch(document.apply_update_v1(&update));
+        }
+        let deletes = [&[0, 1][..], client, &[1], clock, &[1]].concat();
+        assert_seed_mismatch(document.apply_update_v1(&deletes));
+    });
+}
+
+#[test]
+fn same_seed_survives_random_edits_merges_and_reopens() {
+    fn merged_state(left: &Document, right: &Document) -> Vec<u8> {
+        let relay = EditingDoc::new(100);
+        let (send, receive) = std::sync::mpsc::channel();
+        let _subscription = relay
+            .yrs_doc()
+            .observe_update_v1(move |_, event| send.send(event.update.clone()).unwrap())
+            .unwrap();
+        let states = [left, right].map(|peer| peer.encode_state_as_update_v1().unwrap());
+        relay.apply_update_chunks_v1(&states).unwrap();
+        receive.try_recv().unwrap()
+    }
+
+    let mut seed = 0x7d06_ba31_u32;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let source = package();
+    let mut peers = [7, 8].map(|id| Document::open_collaborative(&source, id).unwrap());
+    let mut pending = [None, None];
+    for step in 0..48 {
+        let writer = random(2);
+        let document = &mut peers[writer];
+        let paragraph = ["1A000005", "1A000006"][writer];
+        let text = format!(" edit {step}");
+        if let Some(target) = pending[writer].take() {
+            if random(2) == 0 {
+                document.accept_change(&target).unwrap();
+            } else {
+                document.reject_change(&target).unwrap();
+            }
+        } else {
+            match random(3) {
+                0 => {
+                    edit(document, json!([insert_text(paragraph, &text)]));
+                }
+                1 => {
+                    document.replace_paragraph_text(paragraph, &text).unwrap();
+                }
+                _ => {
+                    let applied = edit(document, json!([suggested_replace(paragraph, &text)]));
+                    let id = applied.receipts[0].revision_ids[0].clone();
+                    pending[writer] = Some(ChangeTarget::Revision(id));
+                }
+            }
+        }
+
+        let from = random(2);
+        let to = 1 - from;
+        let update = match random(4) {
+            0 => peers[from].encode_state_as_update_v1().unwrap(),
+            1 => peers[from]
+                .encode_diff_v1(&peers[to].encode_state_vector_v1().unwrap())
+                .unwrap(),
+            2 => merged_state(&peers[from], &peers[to]),
+            _ => {
+                let state = peers[from].encode_state_as_update_v1().unwrap();
+                let mut reopened = Document::open_collaborative(&source, 10 + step).unwrap();
+                reopened.apply_update_v1(&state).unwrap();
+                reopened.encode_state_as_update_v1().unwrap()
+            }
+        };
+        peers[to].apply_update_v1(&update).unwrap();
+    }
+    for (peer, target) in peers.iter_mut().zip(pending) {
+        if let Some(target) = target {
+            peer.accept_change(&target).unwrap();
+        }
+    }
+    let [mut left, mut right] = peers;
+    sync(&left, &mut right);
+    sync(&right, &mut left);
+    assert_converged(&left, &right);
 }
 
 #[test]
@@ -619,12 +786,8 @@ fn different_sources_refuse_update_blocks_and_state_vectors() {
     edit(&mut a, json!([insert_text("1A000005", "!")]));
     let diff = a.encode_diff_v1(&base).unwrap();
     let whole = a.encode_state_as_update_v1().unwrap();
-    assert_eq!(base[0], 1);
-    let client = &base[1..];
-    let client_len = client.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
-    let mut deletes = vec![0, 1];
-    deletes.extend_from_slice(&client[..client_len]);
-    deletes.extend_from_slice(&[1, 0, 1]);
+    let (client, _) = seed_entry(&base);
+    let deletes = [&[0, 1][..], client, &[1, 0, 1]].concat();
     assert_unchanged_after(&mut b, |b| {
         for update in [&diff, &whole, &deletes] {
             assert!(matches!(
@@ -750,10 +913,129 @@ fn a_reopened_client_refuses_a_clock_it_has_never_emitted() {
 }
 
 #[test]
+fn local_replacements_and_batches_omit_forbidden_xml_characters() {
+    let bytes = package();
+    for mut document in [
+        Document::open(&bytes).unwrap(),
+        Document::open_collaborative(&bytes, 7).unwrap(),
+    ] {
+        let receipt = document
+            .replace_paragraph_text("1A000005", "A\u{1}😀\u{c}")
+            .unwrap();
+        assert_eq!(receipt.range.unwrap().end.offset, 3);
+        assert_eq!(texts(&document)[1], "A😀");
+        let applied = edit(&mut document, json!([insert_text("1A000005", "\u{ffff}B")]));
+        assert_eq!(applied.receipts[0].range.as_ref().unwrap().end.offset, 4);
+        let saved = document.save().unwrap();
+        assert_eq!(texts(&Document::open(&saved).unwrap())[1], "A😀B");
+    }
+}
+
+#[test]
+fn filtered_replacement_of_an_empty_paragraph_replays_before_a_batch() {
+    let source = with_body_xml(|xml| xml.replace("<w:r><w:t>Epsilon plain</w:t></w:r>", ""));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "");
+    document
+        .replace_paragraph_text("1A000005", "\u{c}")
+        .unwrap();
+    document.replace_paragraph_text("1A000006", "New").unwrap();
+    edit(&mut document, json!([insert_text("1A000006", "!")]));
+    let saved = document.save().unwrap();
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(&texts(&reopened)[1..3], &["", "New!"]);
+}
+
+#[test]
+fn replacing_a_source_symbol_with_its_own_text_is_a_noop() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Epsilon plain</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>abc</w:t>"#,
+        )
+    });
+    for mut step in [
+        json!({"text": "\u{1}abc"}),
+        json!({"runs": [{"text": "\u{1}"}, {"text": "abc"}]}),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        step["op"] = json!("replaceText");
+        step["target"] = json!({"kind": "paragraph", "story": "body", "paraId": "1A000005"});
+        let batch = request(document.version().as_str(), json!([step]));
+        assert!(!document.apply_edits(&batch).unwrap().unwrap().applied);
+        assert_eq!(document.save().unwrap(), source);
+    }
+}
+
+#[test]
+fn paragraph_replacements_keep_source_characters() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b"));
+    for suffix in ["", "X"] {
+        let mut document = Document::open(&source).unwrap();
+        let replacement = format!("{}{suffix}", texts(&document)[1]);
+        document
+            .replace_paragraph_text("1A000005", &replacement)
+            .unwrap();
+        assert_eq!(texts(&document)[1], replacement);
+        document
+            .replace_paragraph_text("1A000006", "x\u{c}y")
+            .unwrap();
+        assert_eq!(texts(&document)[2], "xy");
+    }
+}
+
+#[test]
+fn replacing_a_paragraph_uses_the_full_length_of_the_source_text() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b\u{1}c"));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "a\u{1}b\u{1}c");
+    document
+        .replace_paragraph_text("1A000005", "Replacement")
+        .unwrap();
+    assert_eq!(texts(&document)[1], "Replacement");
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap())[1], "Replacement");
+}
+
+#[test]
+fn collaborative_typing_beside_a_source_symbol_keeps_it() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:r><w:t>Epsilon plain</w:t></w:r>",
+            &format!("{symbol}<w:r><w:t>Epsilon plain</w:t></w:r>"),
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    edit(&mut document, json!([insert_text("1A000005", "!")]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Epsilon plain!"), "{xml}");
+}
+
+#[test]
+fn collaborative_typing_in_a_sibling_cell_keeps_a_source_symbol() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        let table = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="1A000040">{symbol}</w:p></w:tc><w:tc><w:p w14:paraId="1A000041"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        );
+        xml.replace("<w:sectPr>", &format!("{table}<w:sectPr>"))
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let mut step = insert_text("1A000041", "!");
+    step["target"]["story"] = json!("body:t0:r0c1");
+    edit(&mut document, json!([step]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Cell text!"), "{xml}");
+}
+
+#[test]
 fn remote_text_that_cannot_be_written_as_xml_is_refused() {
     let source = package();
     let mut document = Document::open_collaborative(&source, 7).unwrap();
-    for text in ["\0", "\u{1}", "\u{fffe}"] {
+    for text in ["\0", "\u{1}", "\u{8}", "\u{c}", "\u{fffe}", "\u{ffff}"] {
         let peer = raw_peer(&source, 9);
         raw_append(&peer, text);
         let update = peer
@@ -764,6 +1046,57 @@ fn remote_text_that_cannot_be_written_as_xml_is_refused() {
             Err(Error::SessionSave(_))
         ));
     }
+}
+
+#[test]
+fn remote_change_author_and_link_tooltip_must_be_writable_as_xml() {
+    let source = package();
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    for author in [true, false] {
+        let peer = raw_peer(&source, 9);
+        if author {
+            peer.insert_text(
+                &EditCtx::local("A\u{1}B", DATE).suggesting(),
+                docx_edit::Position::new("body", 1),
+                "x",
+                docx_edit::FormatPolicy::Inherit,
+            )
+            .unwrap();
+        } else {
+            let link = json!({"href": "#target", "tooltip": "A\u{fffe}B"});
+            peer.set_hyperlink(
+                &EditCtx::local(REVIEWER, DATE),
+                docx_edit::StoryRange::new("body", 0, 5),
+                Some(serde_json::from_value(link).unwrap()),
+            )
+            .unwrap();
+        }
+        let update = peer
+            .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+            .unwrap();
+        assert!(matches!(
+            assert_unchanged_after(&mut document, |document| document.apply_update_v1(&update)),
+            Err(Error::SessionSave(_))
+        ));
+    }
+}
+
+#[test]
+fn source_symbol_does_not_prevent_a_valid_peer_edit() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Delta untouched</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>Delta untouched</w:t>"#,
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let peer = raw_peer(&source, 9);
+    raw_append(&peer, "!");
+    let update = peer
+        .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+        .unwrap();
+    assert!(document.apply_update_v1(&update).unwrap());
+    assert_eq!(texts(&document)[1], "Epsilon plain!");
 }
 
 #[test]

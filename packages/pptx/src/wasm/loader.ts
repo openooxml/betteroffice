@@ -81,6 +81,7 @@ import type {
   ShapeFillReceipt,
   ShapeReceipt,
   ShapeRect,
+  ShapeRotationReceipt,
   ShapeStroke,
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
@@ -189,8 +190,11 @@ export interface PresentationHandle extends CollaborationReplica {
    * options throw.
    */
   exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-  /** `exportStructured` rendered as Markdown from the same read. */
-  exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
+  /** Exports the committed deck as Markdown with versioned anchors. */
+  exportMarkdown(
+    options?: PptxExportOptions,
+    markdownOptions?: PptxMarkdownOptions
+  ): PptxExportResult<PptxMarkdownContent>;
   /** Runs every check of `applyEdits`, staging included, without changing anything. */
   validateEdits(request: PptxEditRequest): PptxValidationResult;
   /**
@@ -276,6 +280,8 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
+  setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
   /** Moves a shape to the top of its slide's paint order (drawn last). */
   bringShapeToFront(slideId: string, shapeId: string): ShapeZOrderReceipt;
@@ -353,7 +359,7 @@ const replayMethods = [
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
   'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
-  'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
+  'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
   'addUndoBoundary', 'undo', 'redo',
@@ -504,6 +510,18 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+/** @internal */
+export function presentationReplaceText(
+  handle: PresentationHandle, storyId: string, start: number, end: number, text: string,
+  style?: TextStyle, colorChosen = false
+): TextReceipt {
+  const context = presentationContexts.get(handle);
+  if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+    storyId, index: start, replaceEnd: end, text, colorChosen, style,
+  })), true);
+}
+
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
@@ -617,14 +635,16 @@ export async function exportPptxStructured(
   return exported(() => exportPptxStructuredJson(bytes, json));
 }
 
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export async function exportPptxMarkdown(
   bytes: Uint8Array,
-  options: PptxExportOptions = {}
+  options: PptxExportOptions = {},
+  markdownOptions: PptxMarkdownOptions = {}
 ): Promise<PptxMarkdownContent> {
   await initWasm();
   const json = requestJson(options);
-  return exported(() => exportPptxMarkdownJson(bytes, json));
+  const markdownJson = requestJson(markdownOptions);
+  return exported(() => exportPptxMarkdownJson(bytes, json, markdownJson));
 }
 
 /**
@@ -922,9 +942,10 @@ function openPresentationInternal(
       const json = requestJson(options);
       return jsonWasmCall(() => doc.exportStructuredJson(json));
     },
-    exportMarkdown(options = {}) {
+    exportMarkdown(options = {}, markdownOptions = {}) {
       const json = requestJson(options);
-      return jsonWasmCall(() => doc.exportMarkdownJson(json));
+      const markdownJson = requestJson(markdownOptions);
+      return jsonWasmCall(() => doc.exportMarkdownJson(json, markdownJson));
     },
     validateEdits(request) {
       const json = requestJson(request);
@@ -1210,6 +1231,9 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
+      if (draft.detour != null && !Number.isFinite(draft.detour)) {
+        throw new Error('connector detour must be a finite number');
+      }
       return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {
@@ -1230,6 +1254,12 @@ function openPresentationInternal(
     setShapeAdjust(slideId, shapeId, adjustments): ShapeAdjustReceipt {
       return jsonWasmCall(
         () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
+        true
+      );
+    },
+    setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
+      return jsonWasmCall(
+        () => doc.setShapeRotationJson(JSON.stringify({ slideId, shapeId, degrees })),
         true
       );
     },

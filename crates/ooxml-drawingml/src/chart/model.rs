@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// A parsed `c:chartSpace`, free of any host-package metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +35,12 @@ pub struct ChartSpace {
     /// hold: the host reads that part and fills this in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_shapes: Vec<ChartUserShape>,
+    /// Series beyond the parser's limits.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_series: usize,
+    /// Cached points beyond the parser's limits, counted once per series index.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_points: usize,
 }
 
 /// One shape a `c:userShapes` part lays over its chart, in paint order. A
@@ -417,6 +427,9 @@ pub struct ChartPlotGroup {
     pub first_slice_angle: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hole_size: Option<f64>,
+    /// `c:view3D/c:rotX` of a 3-D pie: 90 looks straight down on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pie_tilt: Option<f64>,
     pub show_data_labels: bool,
     /// `c:scatterStyle`: `lineMarker`, `marker`, `smoothMarker`, `line`, `smooth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

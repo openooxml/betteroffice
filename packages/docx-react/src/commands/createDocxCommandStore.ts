@@ -1,6 +1,7 @@
 import { trackPluginGestures } from '../../../../shared/plugin-host/gesture';
 import type { Translations } from '@betteroffice/docx-i18n';
 import type { Theme } from '@betteroffice/docx/types/document';
+import type { PagedEditorRef } from '../components/DocxEditor/PagedEditor';
 import {
   DOCX_COMMAND_DESCRIPTORS,
   isDocxCommandId,
@@ -53,8 +54,8 @@ export class DocxCommandAdmissionError extends Error {
   }
 }
 
-/** What a deferred action applies to: the whole document, or the selection it opened with. */
-export type DocxDeferredTarget = 'document' | 'selection';
+/** A document, a tracked selection, or the exact selection and version for paste. */
+export type DocxDeferredTarget = 'document' | 'selection' | 'paste';
 
 /** A binding's record of the document and target a deferred action opened for. */
 export interface DocxCommandOrigin {
@@ -84,8 +85,8 @@ export interface DocxCommandBinding {
   environment(executing: boolean): DocxCommandEnvironment;
   /** Whether `id` must wait behind accepted input. */
   ordered<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K]): boolean;
-  /** Runs `operation` after input accepted before this call. */
-  admit<T>(operation: () => T | Promise<T>): Promise<T>;
+  /** Runs `operation`, the command `id`, after input accepted before this call. */
+  admit<T>(operation: () => T | Promise<T>, id?: string): Promise<T>;
   /** Starts a clipboard read before input admission. */
   readClipboardText?(): Promise<string>;
   /** Performs a command whose gate passed against `env`. */
@@ -133,6 +134,9 @@ export interface DocxCommandScope {
 /** Private controls of a store: binding, refresh, deferred actions, chrome. */
 export interface DocxCommandController {
   readonly store: DocxCommandStore;
+  pasteEditor?: () => Pick<PagedEditorRef, 'hasPendingInput' | 'flushPendingInput' | 'getYrsSession' | 'pasteContent'> | null;
+  /** Pastes the clipboard with merged formatting; absent where the editor has no such paste. */
+  pasteMerged?: () => Promise<DocxCommandResult>;
   attach(binding: DocxCommandBinding): void;
   detach(binding: DocxCommandBinding): void;
   /** Re-evaluates cached snapshots and chrome, notifying the listeners of what changed. */
@@ -462,7 +466,7 @@ export function createDocxCommandController(): DocxCommandController {
         }
         clipboardText.catch(() => {});
       }
-      return await (admitted ? current.admit(attempt) : attempt());
+      return await (admitted ? current.admit(attempt, id) : attempt());
     } catch (error) {
       if (error instanceof DocxCommandAdmissionError) return failure(error.code, environment(false));
       console.error(`[docx commands] ${id} failed`, error);
@@ -543,6 +547,8 @@ export function createDocxCommandController(): DocxCommandController {
     controllers.set(scopedStore, {
       ...controller,
       store: scopedStore,
+      pasteEditor: undefined,
+      pasteMerged: undefined,
       defer(id, args, target) {
         const origin = capture(target);
         return { complete: (write) => run(id, args, () => write(), origin, scope) };

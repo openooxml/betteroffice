@@ -905,6 +905,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           setShapeFill: [slide.id, shapeId, '#abcd'],
           setShapeStroke: [slide.id, shapeId, { widthPt: -1 }],
           setShapeAdjust: [slide.id, shapeId, { 'invalid-name': 1 }],
+          setShapeRotation: [slide.id, shapeId, Number.NaN],
           removeShape: [slide.id, 'missing-shape'],
           bringShapeToFront: [slide.id, 'missing-shape'],
           sendShapeToBack: [slide.id, 'missing-shape'],
@@ -1295,6 +1296,9 @@ test('worker handleAsync keeps text typed while a refused addTextBox is in fligh
     await act(async () => { await api.flushPendingInput(); });
     expect(commands.slice(start).filter((command) => command.kind === 'insertText')).toMatchObject([{ payload: { text: 'x' } }]);
     expect(await story(api)).toMatchObject({ storyId, text: `x${text}` });
+    direct.applyUpdate(await access.encodeStateAsUpdate(direct.encodeStateVector()));
+    const peer = direct.readContent();
+    expect(peer.ok && peer.stories[0]?.text).toBe(`x${text}`);
   } finally { direct.dispose(); replyControl.release(); view.unmount(); }
 }, 30_000);
 
@@ -1444,9 +1448,9 @@ test('the peer-less async API exports structured content and markdown like the h
     const structured = await value.api.exportStructured();
     expect(structured.ok).toBe(true);
     expect(structured).toEqual(await access.exportStructured());
-    const markdown = await value.api.exportMarkdown({ includeNotes: false });
-    expect(markdown.ok).toBe(true);
-    expect(markdown).toEqual(await access.exportMarkdown({ includeNotes: false }));
+    const markdown = await value.api.exportMarkdown({ includeNotes: false }, { blockMarkers: false });
+    expect(markdown).toMatchObject({ ok: true, content: { anchors: [] } });
+    expect(markdown).toEqual(await access.exportMarkdown({ includeNotes: false }, { blockMarkers: false }));
   } finally { value.view.unmount(); }
 });
 

@@ -1,7 +1,7 @@
 // @betteroffice/agents declaration pptx.d.ts
 // Regenerate: bun scripts/api-surface.ts --write agents
 import { type PptxAgentBatch, type PptxProposalEdit } from './pptx-schema';
-import type { PptxEditStep, PptxExportOptions, PresentationHandle, ShapeSnapshot } from '@betteroffice/pptx';
+import type { PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PresentationHandle, ShapeSnapshot } from '@betteroffice/pptx';
 import { type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { PrototypeDocument, type PrototypeOptions, type AgentProposal } from './prototype';
 export interface SlideTextChange {
@@ -311,7 +311,7 @@ export declare class PptxAgentPresentation extends PrototypeDocument<SlideTextCh
     preview(slideId: string | number, options?: {
         scale?: number;
     }): Promise<RenderedPage>;
-    exportMarkdown(options?: PptxExportOptions): Promise<MarkdownExport<'pptx'>>;
+    exportMarkdown(options?: PptxExportOptions, markdownOptions?: PptxMarkdownOptions): Promise<MarkdownExport<'pptx'>>;
     render(page?: number, proposal?: string): Promise<RenderedPage>;
     private applyOperation;
     private replacementRuns;

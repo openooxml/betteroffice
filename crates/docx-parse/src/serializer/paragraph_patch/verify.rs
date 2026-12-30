@@ -55,6 +55,13 @@ pub(super) fn markers(
     properties: &Attrs,
     code: PatchErrorCode,
 ) -> Result<(), Failure> {
+    // Bookmarks use the two edges of an inline control. The edit stream counts it once.
+    let controls: Vec<_> = lowered
+        .cells
+        .iter()
+        .filter(|cell| matches!(&cell.unit, UnitV1::Atom {atom_kind, ..} if atom_kind == "sdt"))
+        .map(|cell| cell.to)
+        .collect();
     let mut bookmarks = Vec::new();
     let mut comments = Vec::new();
     let mut drawing_end = 0;
@@ -93,6 +100,7 @@ pub(super) fn markers(
                 .and_then(|value| crate::xml::parse_javascript_integer_prefix(&value))
         };
         if node.word("bookmarkStart") || node.word("bookmarkEnd") {
+            let offset = offset + controls.partition_point(|end| *end <= offset) as u32;
             let start = node.word("bookmarkStart");
             let mut bookmark = json!({
                 "id": number("w:id").unwrap_or_default(),

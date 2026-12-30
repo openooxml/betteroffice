@@ -1,8 +1,9 @@
 import { beforeAll, expect, test } from 'bun:test';
+import { roomFullError } from '../../../../shared/collaboration-errors';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import { collaborationPipeFor } from '../collaboration/asyncReplica';
 import { CollaborationProvider } from '../collaboration/provider';
-import { decodeAwarenessUpdate, decodeMessages, encodeAwarenessUpdate, encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';
+import { decodeAwarenessUpdate, decodeMessages, encodeAwarenessUpdate, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';
 import type { CollaborationError, CollaborationProviderOptions, CollaborationTransport, CollaborationTransportEvent } from '../collaboration/types';
 import { openWorkbook } from '../wasm/loader';
 import type { WorkbookAck, WorkbookSharedCommand } from './commandProtocol';
@@ -136,6 +137,49 @@ test('a refused update fails the provider with replica error and leaves the work
     expect((await room.session.editSession!.submit('editCell', { payload: { args: [0, 2, 1, 'still alive'] } }).ack).status).toBe('applied');
     expect((await room.session.call.cellInputs(0, 'B3')).cells[0][0].input).toBe('still alive');
   } finally { room.provider.destroy(); peer.dispose(); await room.session.dispose(); }
+});
+
+test('an oversized worker sync answer reports one document error with the original diagnostic', async () => {
+  const room = await open({ maxFrameBytes: 512 });
+  const peer = openWorkbook(bytes, { collaborative: true, clientId: 8102 });
+  try {
+    const vector = await room.session.replica!.async.encodeStateVector();
+    peer.editCell(0, 2, 1, 'x'.repeat(1024));
+    await room.session.replica!.async.applyUpdate(peer.encodeStateAsUpdate(vector));
+    expect(room.errors).toEqual([]);
+    room.wire.emit({ type: 'message', data: encodeSyncStep1(vector) });
+    await until(() => room.errors.length > 0);
+    expect(room.errors).toHaveLength(1);
+    expect(room.errors[0]).toMatchObject({ code: 'protocol', message: 'This document is too large to be edited together.' });
+    expect((room.errors[0].cause as Error).message).toBe('Failed to encode SyncStep2: Frame exceeds 512 bytes');
+    expect(room.provider.status).toBe('disconnected');
+  } finally { room.provider.destroy(); peer.dispose(); await room.session.dispose(); }
+});
+
+test.each(['oversized edit', 'full room'])('the worker saves unshared and subsequent edits (%s)', async (failure) => {
+  const room = await open(failure === 'full room' ? {} : { maxFrameBytes: 512 });
+  const edit = (col: number, input: string) =>
+    room.session.editSession!.submit('editCell', { payload: { args: [0, 2, col, input] } }).ack;
+  try {
+    const text = 'x'.repeat(1024);
+    expect((await edit(1, text)).status).toBe('applied');
+    if (failure === 'full room') room.wire.emit({ type: 'error', error: roomFullError() });
+    await until(() => room.errors.length > 0);
+    expect(room.provider.status).toBe('disconnected');
+    if (failure === 'full room') {
+      expect(room.errors[0]).toMatchObject({ code: 'transport', message: 'This room is full. Your changes are no longer shared.' });
+    } else {
+      expect(room.errors[0]).toMatchObject({ code: 'protocol', message: 'This change is too large to be shared. Your changes are no longer shared.' });
+      expect((room.errors[0].cause as Error).message).toBe('Failed to encode update: Frame exceeds 512 bytes');
+    }
+    expect((await edit(2, 'offline')).status).toBe('applied');
+    const saved = openWorkbook(await room.session.save());
+    try {
+      expect(saved.cell(0, 2, 1).input).toBe(text);
+      expect(saved.cell(0, 2, 2).input).toBe('offline');
+    } finally { saved.dispose(); }
+    expect(room.errors).toHaveLength(1);
+  } finally { room.provider.destroy(); await room.session.dispose(); }
 });
 
 test('disconnect and reconnect resync through the same worker provider', async () => {

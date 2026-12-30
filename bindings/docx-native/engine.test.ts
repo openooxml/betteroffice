@@ -55,6 +55,35 @@ beforeAll(async () => {
   });
 });
 
+test('opening bytes resolves Word paragraph defaults', () => {
+  const cases: { xml: string; after: number | null; line: number | null }[] = JSON.parse(
+    readFileSync(new URL('../../crates/docx-edit/tests/fixtures/paragraph-defaults/cases.json', import.meta.url), 'utf8')
+  );
+  const encoder = new TextEncoder();
+  for (const { xml, after, line } of cases) {
+    const parts = wasm.unzip_docx(fixture) as Record<string, Uint8Array>;
+    const types = new TextDecoder().decode(parts['[Content_Types].xml']);
+    parts['[Content_Types].xml'] = encoder.encode(types.replace('</Types>',
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+    parts['word/_rels/document.xml.rels'] = encoder.encode(
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
+    );
+    parts['word/styles.xml'] = encoder.encode(`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+      xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${xml}</w:styles>`);
+    const session = new native.EditSession(42);
+    try {
+      session.seed_from_docx(wasm.rezip_docx(parts), 'opening');
+      const { properties } = JSON.parse(session.paragraphs('body'))[0];
+      expect(properties.spaceAfter ?? null).toBe(after);
+      expect(properties.lineSpacing ?? null).toBe(line);
+      expect(properties.lineSpacingRule ?? null).toBe(line === null ? null : 'auto');
+    } finally {
+      session.free();
+    }
+  }
+});
+
 function read(session: Session): ParagraphRead {
   const result = JSON.parse(session.read_paragraphs_json(request)) as ParagraphRead;
   expect(result.ok).toBe(true);

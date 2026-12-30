@@ -19,6 +19,7 @@ mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;
 mod move_range;
+mod sha256;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;
@@ -80,6 +81,8 @@ pub use workbook::reads::{
     DefinedNamesResult, UnevaluatedStatus,
 };
 pub use workbook::selection::{SelectionData, SelectionDirection, SelectionRegion};
+#[doc(hidden)]
+pub use workbook::state::WorkbookState;
 pub use workbook::target::{
     CellPosition, CellRead, CellTarget, CellsRead, FindMatch, FindOutcome, FindRequest,
     ProtectedSheets, RangeAddress, RangeRead, RangeTarget, ReadCalculation, ReadOutcome,
@@ -99,6 +102,8 @@ pub use xlsx_parse::{
 
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
+#[doc(hidden)]
+pub use xlsx_model::numfmt::{DateConventions, FormatConventions, NumberSeparators};
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,

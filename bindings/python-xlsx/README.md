@@ -171,10 +171,13 @@ if not result["ok"]:
     print(result["failure"]["code"])   # "stale-version", "content-mismatch", ...
 ```
 
+A `displayText` guard accepts the formatted text or the structured export's display text.
 Steps set inputs (parsed like `set`), formulas (source without `=`), number
-formats and styles. `validate_edits` stages a batch without changing anything,
-`find_text` searches display text exactly, and `history: "none"` keeps a batch
-out of undo. A malformed request raises `ValueError`.
+formats and styles. `{"op": "addTable", "target": ..., "name": "Sales"}` makes a
+table of a range, with optional `headerRow`, `totalsRow` and `style`; cell edits
+in the same batch are applied first. `validate_edits` stages a batch without changing anything,
+`find_text` searches formatted text exactly, and `history: "none"` keeps a batch
+out of undo (`addTable` refuses it). A malformed request raises `ValueError`.
 
 ## Workbook reads
 
@@ -196,9 +199,13 @@ Sheet arguments accept a name or index, and reads never recalculate.
 ## Structured export
 
 `export_structured` returns sparse cells, sheet metadata and diagnostics with
-the version they were read at; `export_markdown` renders the same read as
-bounded Markdown grids with `<!-- xlsx-export:N -->` markers. Neither
-recalculates: formula results are the stored values.
+the version they were read at; `export_markdown` returns bounded Markdown grids
+with `<!-- xlsx-export:N -->` markers by default. Pass
+`markdown_options={"blockMarkers": False}` on export or `block_markers=False` to
+`render_xlsx_markdown` to omit the markers and leave `anchors` empty. Neither
+export recalculates: formula results are the stored values.
+For text in a symbol font, `displayText` gives the characters a reader sees.
+A formula with no stored or calculated result appears as inline code in the Markdown grid.
 
 ```python
 result = wb.export_structured(scope=[{"sheet": 0, "range": "A1:D20"}])
@@ -215,8 +222,13 @@ Anchors carry `sheet: {"sheetId", "index", "name"}`: a cell or range anchor's
 is its `apply_edits` target at the exported version (`sheet:{index}` ids for
 bytes). Hidden sheets, rows, columns and names are excluded unless asked for
 (`include_hidden_sheets=True`, ...). Comments, rich-text runs, charts and
-pictures are diagnosed or exported as placeholders. `max_cells` and `max_bytes`
-stop at a complete record with `truncated`. Unusable scopes come back as
+pictures are diagnosed or exported as placeholders. Structured exports stop at
+a complete record with `truncated` when they reach `max_cells` or `max_bytes` of
+compact JSON. Markdown shares grid positions and UTF-8 bytes across sheets,
+keeping whole rows. The smaller of `max_bytes` and `markdown_options["maxBytes"]`
+limits the returned Markdown, defaulting to 8 MiB if neither is set.
+The export's `max_cells` limit on stored cells can also stop Markdown before later sheets.
+Unusable scopes come back as
 `{"ok": False, ...}`; malformed options raise `ValueError`.
 
 ## Formatting
@@ -291,6 +303,7 @@ editing.
 
 | | |
 | --- | --- |
+| `Workbook.new()` | a new workbook with one empty sheet, `Sheet1` |
 | `Workbook.open(data)` | open from `bytes` |
 | `Workbook.open_path(path)` | open from a path |
 | `Workbook.open_recalculated(data)` | open and evaluate every formula |

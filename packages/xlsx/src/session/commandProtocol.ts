@@ -10,7 +10,7 @@ import type {
 import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { validWorkbookToolbarArgs } from './commandToolbar';
-import { validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
+import { validFormatConventions, validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
@@ -85,7 +85,7 @@ type CommandArgs<K extends WorkbookReplayMethod> = K extends 'propose'
   : Extract<WorkbookReplayOp, { method: K }>['args'];
 
 type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, { method: K }> extends infer O
-  ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & { args: CommandArgs<K> } & WorkbookIntent &
+  ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & (K extends 'editCell' ? Pick<O, 'formatConventions'> : {}) & { args: CommandArgs<K> } & WorkbookIntent &
     { target?: XlsxRangeTarget } & (K extends 'setActiveSheet' ? { expectVersion?: string } : {}) : never
   : never;
 
@@ -269,7 +269,8 @@ export function isWorkbookCommandFrameRequest(value: unknown): value is Workbook
     finite(value.zoom) && value.zoom > 0 && finite(value.dpr) && value.dpr > 0 &&
     record(value.viewport) && finite(value.viewport.x) && finite(value.viewport.y) &&
     finite(value.viewport.width) && value.viewport.width > 0 &&
-    finite(value.viewport.height) && value.viewport.height > 0;
+    finite(value.viewport.height) && value.viewport.height > 0 &&
+    (value.viewport.formatConventions === undefined || validFormatConventions(value.viewport.formatConventions));
 }
 
 export function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand {
@@ -327,7 +328,7 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         if (command.kind === 'applyEdits' && !batchValue(payload.args)) throw new WorkbookCommandRefusal('invalid-command');
         validateWorkbookReplayEnvelope({ sequence: command.seq,
           calculation: payload.calculation ?? { nowSerial: 0, randSeed: 0 },
-          op: { method: command.kind, args: payload.args } });
+          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions } });
       } catch (error) {
         if (command.kind !== 'applyEdits' && (!(error instanceof Error) || error.name !== 'WorkbookReplayValidationError')) throw error;
         valid = false;

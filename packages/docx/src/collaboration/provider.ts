@@ -1,3 +1,4 @@
+import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, FrameSizeError, createErrorNormalizer } from '../../../../shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -31,7 +32,6 @@ import {
   CollaborationError,
   type AsyncCollaborationReplica,
   type CollaborationCursor,
-  type CollaborationErrorCode,
   type CollaborationErrorListener,
   type CollaborationPeer,
   type CollaborationPeerListener,
@@ -80,20 +80,7 @@ function requireUpdates(value: unknown, operation: string): Uint8Array[] {
   return value;
 }
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === 'string' && cause) return cause;
-  return 'Unknown error';
-}
-
-function normalizeError(
-  code: CollaborationErrorCode,
-  context: string,
-  cause: unknown
-): CollaborationError {
-  if (cause instanceof CollaborationError) return cause;
-  return new CollaborationError(code, `${context}: ${errorMessage(cause)}`, cause);
-}
+const normalizeError = createErrorNormalizer(CollaborationError);
 
 function requireBytes(value: unknown, operation: string): Uint8Array {
   if (!(value instanceof Uint8Array)) {
@@ -697,7 +684,7 @@ export class CollaborationProvider {
       try {
         this.sendFrame(encodeUpdate(update, this.maxFrameBytes));
       } catch (cause) {
-        this.failConnection(token, normalizeError('protocol', 'Failed to encode collaboration handshake', cause));
+        this.failConnection(token, normalizeError('protocol', 'Failed to encode collaboration handshake', cause, DOCUMENT_TOO_LARGE));
       }
     };
     const fail = (cause: unknown) => {
@@ -1092,7 +1079,7 @@ export class CollaborationProvider {
     if (updates.some((update) => syncFrameBytes(update.byteLength) > this.maxFrameBytes)) {
       this.failConnection(
         token,
-        new CollaborationError('protocol', `Failed to encode SyncStep2: Frame exceeds ${this.maxFrameBytes} bytes`)
+        normalizeError('protocol', 'Failed to encode SyncStep2', new FrameSizeError(this.maxFrameBytes), DOCUMENT_TOO_LARGE)
       );
       return;
     }
@@ -1104,7 +1091,7 @@ export class CollaborationProvider {
           ? encodeSyncStep2(updates[index], this.maxFrameBytes)
           : encodeUpdate(updates[index], this.maxFrameBytes);
       } catch (cause) {
-        this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause));
+        this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause, DOCUMENT_TOO_LARGE));
         return;
       }
       this.sendFrame(frame);
@@ -1254,7 +1241,7 @@ export class CollaborationProvider {
     try {
       this.sendFrame(encodeUpdate(ownedUpdate, this.maxFrameBytes));
     } catch (cause) {
-      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause));
+      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause, CHANGE_TOO_LARGE));
     }
   }
 

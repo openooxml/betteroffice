@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { normalizeRange } from '@betteroffice/xlsx';
 import type { WorkbookHandle, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxRangeTarget } from '@betteroffice/xlsx';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type {
   WorkbookAck, WorkbookCommandSelection, WorkbookCommandFrameRequest, WorkbookEditState,
 } from '@betteroffice/xlsx/worker';
@@ -33,6 +34,9 @@ import type {
 } from './types';
 
 import type { WorkerXlsxEditorBridge } from './useWorkerXlsxCommands';
+import type { selectionHidden } from '../selectionData';
+
+type CommandBridge = PeerlessWorkerXlsxEditorBridge & { hidden?(sheet: number): ReturnType<typeof selectionHidden> };
 
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'zoom',
@@ -50,6 +54,10 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
   deliverPng?(bytes: Uint8Array): void;
+  /** Tells the host about a save or a print that failed in a session that goes on. */
+  outputFailed?(error: unknown): void;
+  /** A print worked: an earlier notice that the sheet could not be drawn goes. */
+  printed?(): void;
   /** The faces the editor paints these fonts with, forwarded to a PNG export. */
   exportFonts?(fonts: XlsxPngFont[]): Promise<XlsxFontFace[] | undefined>;
   coordinator: PeerlessWorkerInputCoordinator;
@@ -81,7 +89,7 @@ function nextSheetName(prefix: string, sheets: readonly string[]): string {
   }
 }
 
-function deniedClipboard(error: unknown): boolean {
+export function deniedClipboard(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError';
 }
 
@@ -116,7 +124,7 @@ function peerlessA1(selection: XlsxSelectionEnvironment): string {
 }
 
 export function createPeerlessWorkerXlsxCommandBinding(
-  bridge: () => PeerlessWorkerXlsxEditorBridge
+  bridge: () => CommandBridge
 ): PeerlessWorkerXlsxCommandBinding {
   const listeners = new Set<() => void>();
   let watched: ReturnType<PeerlessWorkerXlsxEditorBridge['session']> = null;
@@ -298,15 +306,21 @@ export function createPeerlessWorkerXlsxCommandBinding(
     };
     try {
       if (id === 'save') {
-        const bytes = await worker(() => current.coordinator.save());
+        const bytes = await current.coordinator.save();
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
         current.deliver(bytes);
         return done();
       }
       if (id === 'print') {
-        await worker(() => current.coordinator.whenPresented());
+        const drawn = await current.coordinator.whenPresented().then(() => true, (error) => {
+          if (error instanceof XlsxCommandAdmissionError || current.coordinator.error) throw error;
+          if (bridge().generation() === generation && bridge().session() === session) current.outputFailed?.(error);
+          return false;
+        });
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
+        if (!drawn) return fail('render-failed');
         window.print();
+        current.printed?.();
         return done();
       }
       if (id === 'exportPng') {
@@ -329,8 +343,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
       }
       if (id === 'clearContents') {
         if (!menu) return fail('unsupported-command');
-        await menu.clear();
-        return bridge().generation() === generation && bridge().session() === session ? done() : fail('document-replaced');
+        const result = await menu.clear();
+        return bridge().generation() === generation && bridge().session() === session ? done(result !== false) : fail('document-replaced');
       }
       if (id === 'renameSheet' && args === null) {
         if (!menu) return fail('unsupported-command');
@@ -350,7 +364,21 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const count = rows ? cells.bottom - cells.top + 1 : cells.right - cells.left + 1;
           const at = rows ? (after ? cells.bottom + 1 : cells.top) : (after ? cells.right + 1 : cells.left);
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
-          input = { kind: 'applyOps', payload: { args: [[{ type, sheet: cells.sheet, at, count, target }]], selection } };
+          const op = { type, sheet: cells.sheet, at, count, target };
+          const visibility = id === 'deleteRows' ? current.hidden?.(cells.sheet) : undefined;
+          if (visibility?.hasHiddenRows(cells) && session.call) {
+            const call = session.call;
+            const ticket = current.coordinator.clipboard(() => visibility.workerRows(call, cells.sheet, cells), (runs) => {
+              if (runs?.length === 0) return null;
+              const ops = runs ? runs.reverse().map(({ start, end }) =>
+                ({ ...op, at: start, count: end - start + 1 })) : [op];
+              return { kind: 'applyOps', payload: { args: [ops], selection } };
+            }, { frame: admitted?.frame, selectionRevision: admitted?.selectionRevision });
+            const status = await worker(() => ticket.result);
+            return bridge().generation() === generation && bridge().session() === session
+              ? done(status.status !== 'noop') : fail('document-replaced');
+          }
+          input = { kind: 'applyOps', payload: { args: [[op]], selection } };
           break;
         }
         case 'insertSheet': {
@@ -463,6 +491,11 @@ export function createPeerlessWorkerXlsxCommandBinding(
       if (error instanceof XlsxCommandAdmissionError) {
         return error.code === 'host-refused' ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
       }
+      if (id === 'save') {
+        if (current.coordinator.error) return fail('command-failed');
+        current.outputFailed?.(error);
+        return { ok: false, failure: { code: 'command-failed', message: env.translate('editor.failedToSave' as string as TranslationKey) } };
+      }
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
       if (deniedClipboard(error)) return fail('clipboard-denied');
       return fail('command-failed');
@@ -503,7 +536,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
 }
 
 export function usePeerlessWorkerXlsxCommands(
-  controller: XlsxCommandController, bridge: PeerlessWorkerXlsxEditorBridge
+  controller: XlsxCommandController, bridge: CommandBridge
 ): void {
   const latest = useRef(bridge);
   latest.current = bridge;

@@ -21,7 +21,7 @@ async function open(page: Page, count: number): Promise<Locator> {
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'many-runs.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 90_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 90_000 });
   const input = page.locator('.paged-editor__input');
   await input.focus();
   await expect(input).toBeEditable();

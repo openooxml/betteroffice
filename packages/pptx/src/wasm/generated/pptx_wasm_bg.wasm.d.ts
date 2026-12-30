@@ -13,7 +13,7 @@ export const __wbindgen_start: () => void;
 export const compileSlideJson: (a: number, b: number) => [number, number, number, number];
 export const decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
 export const decodeTiffPng: (a: number, b: number) => [number, number, number, number];
-export const exportPptxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const exportPptxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const exportPptxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const memory: WebAssembly.Memory;
 export const parsePptxJson: (a: number, b: number) => [number, number, number, number];
@@ -34,6 +34,7 @@ export const pptxdocument_bringShapeForwardJson: (a: number, b: number, c: numbe
 export const pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_canRedo: (a: number) => number;
 export const pptxdocument_canUndo: (a: number) => number;
+export const pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
 export const pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
 export const pptxdocument_clearUpdateObservation: (a: number) => void;
 export const pptxdocument_clientId: (a: number) => number;
@@ -49,7 +50,7 @@ export const pptxdocument_duplicateSlideJson: (a: number, b: number, c: number) 
 export const pptxdocument_encodeDiff: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_encodeStateAsUpdate: (a: number) => [number, number];
 export const pptxdocument_encodeStateVector: (a: number) => [number, number];
-export const pptxdocument_exportMarkdownJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -99,6 +100,7 @@ export const pptxdocument_setParagraphAlignmentJson: (a: number, b: number, c: n
 export const pptxdocument_setShapeAdjustJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeFillJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];

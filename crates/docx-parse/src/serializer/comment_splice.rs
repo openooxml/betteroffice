@@ -31,13 +31,9 @@ pub(super) struct SplicedComments {
 
 pub(super) fn removed_comment_ids(
     source: &[u8],
-    comments: &[Comment],
+    kept: &HashSet<String>,
 ) -> Result<HashSet<String>, ParseError> {
     let source = std::str::from_utf8(source).map_err(|error| error_xml(error.to_string()))?;
-    let kept: HashSet<_> = comments
-        .iter()
-        .map(|comment| js_number(comment.id))
-        .collect();
     Ok(comment_spans(source)?
         .0
         .into_iter()

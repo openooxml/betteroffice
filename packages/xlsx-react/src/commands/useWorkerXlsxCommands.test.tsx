@@ -7,8 +7,10 @@ import type {
 } from '@betteroffice/xlsx/worker';
 import { WorkbookEditPeerFailedError } from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
+import { selectionHidden } from '../selectionData';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
+import { SessionFailure } from '../../../../shared/office-session';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
 import type { InputDraft } from './inputCoordinator';
 import { PLAIN_FORMATTING } from './testing';
@@ -137,7 +139,7 @@ function harness(ready = true, attach = true) {
     readCells: mock((_request: unknown) => ({ ok: true, sheets: [{ editable: true }] })),
     patchRangeStyle: rawMutation, setNumberFormat: rawMutation, applyOps: rawMutation,
     undo: rawMutation, redo: rawMutation, acceptProposal: rawMutation, rejectProposal: rawMutation,
-    editCell: rawMutation, save: rawMutation,
+    editCell: rawMutation, save: rawMutation, version: mock(() => 'v0'),
   };
   const flush = mock(async () => { log.push('flush'); });
   const edits = {
@@ -203,6 +205,28 @@ describe('peerless worker XLSX commands', () => {
     { index: 4, id: 'sheet:4', name: 'Last' },
     { index: 5, id: 'hidden:5', name: 'Hidden end', hidden: true },
   ];
+
+  test('deletes the whole selection when the worker filter lookup throws', async () => {
+    const { store, bridge, session, coordinator, errors, sent, ack } = peerlessCommands();
+    const error = new Error('Worker read failed');
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    Object.assign(bridge, { hidden: () => selectionHidden({
+      startRow: 0, startCol: 0, rowOffsets: [0, 24], colOffsets: [0, 96], hiddenRowSpans: [[1, 1]],
+    }) });
+    Object.assign(session, { call: { readCells: async () => { throw error; } } });
+    const posted = deferred<void>();
+    const off = coordinator.subscribe((event) => { if (event.type === 'dispatched') posted.resolve(); });
+    const deleting = store.execute('deleteRows', null);
+    await posted.promise;
+    off();
+    expect(sent[0]).toMatchObject({ kind: 'applyOps', payload: {
+      args: [[{ type: 'deleteRows', sheet: 0, at: 0, count: 3 }]],
+    } });
+    ack(1);
+    expect(await deleting).toEqual({ ok: true, status: 'executed' });
+    expect(coordinator.error).toBeNull();
+    expect(errors).toEqual([]);
+  });
 
   test('moves to the next visible sheet and disables moves past visible edges', async () => {
     for (const [from, to, direction, edge] of [[1, 4, 'right', 'left'], [4, 1, 'left', 'right']] as const) {
@@ -801,6 +825,44 @@ describe('worker XLSX commands', () => {
     edits.patchRangeStyle.mockImplementation(() => { throw failure; });
     expect(await store.execute('bold', null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
     expect(errors).toEqual([failure]);
+  });
+
+  test.each([
+    ['undo', 'a failed session', () => new WorkbookEditPeerFailedError(new Error('Replay stopped')), false],
+    ['redo', 'a crash', () => new SessionFailure('crash', 'Worker stopped'), false],
+    ['undo', 'a step that did change the workbook', () => new Error('something went wrong half way'), true],
+    ['undo', 'a trap of the engine', () => new WebAssembly.RuntimeError('unreachable'), false],
+    ['redo', 'a trap of the engine', () => new WebAssembly.RuntimeError('unreachable'), false],
+  ] as const)('an %s that meets %s is a failure, not declined', async (id, _what, failure, changed) => {
+    const { store, edits, peer, errors } = harness();
+    const error = failure();
+    edits[id].mockImplementation(() => {
+      if (changed) peer.version.mockImplementation(() => 'v1');
+      throw error;
+    });
+    expect(await store.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(errors).toEqual([error]);
+  });
+
+  test.each([
+    ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['undo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['undo', 'row insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['redo', 'column insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['undo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
+    ['redo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
+  ] as const)('a refused %s declines the step and keeps the session: %s', async (id, reason, message) => {
+    const { store, edits, bridge, errors } = harness();
+    bridge.refuse = mock((_reason: { message: string }) => {});
+    edits[id].mockImplementation(() => {
+      throw new Error(reason);
+    });
+    expect(await store.execute(id, null)).toEqual({ ok: false, failure: { code: 'edit-unsupported', message } });
+    expect(bridge.refuse).toHaveBeenCalledWith({ message });
+    expect(bridge.apply).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
   });
 
   test('retains unapplied commands when preview fails before facade mutation', async () => {

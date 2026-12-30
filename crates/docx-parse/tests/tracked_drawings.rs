@@ -116,6 +116,53 @@ fn a_text_box_inside_a_tracked_insertion_survives_a_save() {
     }
 }
 
+#[test]
+fn negative_tracked_change_ids_survive_parse_and_serialize() {
+    let author = r#"w:author="Editor" w:date="2018-07-05T14:06:00Z""#;
+    let body = format!(
+        r#"<w:p><w:ins w:id="-3" {author}><w:r><w:t>Inserted</w:t></w:r></w:ins></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:del w:id="-7" {author}><w:r><w:delText>Deleted</w:delText></w:r></w:del></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="-4" {author}/></w:rPr></w:pPr><w:r><w:t>Marked</w:t></w:r></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:r><w:rPr><w:rPrChange w:id="-5" {author}><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr><w:t>RunChanged</w:t></w:r></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:pPr><w:pPrChange w:id="-6" {author}><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>ParaChanged</w:t></w:r></w:p>"#
+    ) + &format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="-8" {author}/></w:trPr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+    ) + r#"<w:p><w:ins w:id="-0" w:author="Zero"><w:r><w:t>Zero</w:t></w:r></w:ins></w:p><w:p><w:ins w:author="Missing"><w:r><w:t>Missing</w:t></w:r></w:ins></w:p>"#
+        + &format!(
+            r#"<w:p><w:del w:id="bad" {author}><w:r><w:delText>Bad</w:delText></w:r></w:del></w:p>"#
+        )
+        + &format!(
+            r#"<w:p><w:ins w:id="-2147483648" {author}><w:r><w:t>Minimum</w:t></w:r></w:ins></w:p>"#
+        )
+        + &format!(
+            r#"<w:p><w:ins w:id="-2147483649" {author}><w:r><w:t>BelowMinimum</w:t></w:r></w:ins></w:p>"#
+        )
+        + &format!(
+            r#"<w:p><w:pPr><w:rPr><w:ins w:id="-2147483649" {author}/></w:rPr></w:pPr><w:r><w:t>MarkBelowMinimum</w:t></w:r></w:p>"#
+        );
+    let source = fixture(&body);
+    let xml = saved(&source, true);
+    for expected in [
+        r#"<w:ins w:id="-3""#,
+        r#"<w:del w:id="-7""#,
+        r#"<w:ins w:id="-4""#,
+        r#"<w:rPrChange w:id="-5""#,
+        r#"<w:pPrChange w:id="-6""#,
+        r#"<w:ins w:id="-8""#,
+        r#"<w:ins w:id="-2147483648""#,
+    ] {
+        assert!(xml.contains(expected), "{expected}: {xml}");
+    }
+    assert!(!xml.contains(r#"w:id="-0""#), "{xml}");
+    assert!(!xml.contains(r#"w:id="-2147483649""#), "{xml}");
+    assert_eq!(xml.matches(r#"<w:ins w:id="0""#).count(), 4, "{xml}");
+    assert_eq!(xml.matches(r#"<w:del w:id="0""#).count(), 1, "{xml}");
+}
+
 fn unbound_prefixes(xml: &str) -> Vec<String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
