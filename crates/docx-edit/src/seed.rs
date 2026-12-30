@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::serializer::{XmlWriter, escape_xml, js_number};
@@ -314,6 +315,7 @@ impl StoryPlan {
 }
 
 struct ProjectedCell<'a> {
+    last_line: Option<MergedLine>,
     paragraph_formatting: Option<Value>,
     run_formatting: Option<Value>,
     attrs: JsonObject,
@@ -402,8 +404,54 @@ struct SourceStructure {
     body_paragraph_properties: HashMap<String, BTreeMap<String, Any>>,
     #[serde(skip)]
     raw_marks: HashMap<String, Any>,
+    /// Merged cells whose last row gives them another bottom line than the row they start in, by
+    /// story. Never shared: the borders in the document stay those of the first row.
+    #[serde(skip)]
+    merged_lines: HashMap<String, MergedLine>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
+}
+
+/// The bottom side that the last row of a merged cell gives it, null for none.
+struct MergedLine {
+    last: Any,
+    /// What the cell and its table were opened with: its borders and [`table_shape`].
+    borders: Any,
+    shape: u32,
+}
+
+/// Which cells each row of a table has, by story, and how many columns and rows they span, as one
+/// number.
+pub(crate) fn table_shape<Story: AsRef<str>>(
+    rows: impl Iterator<Item = impl Iterator<Item = (Story, [Option<f64>; 2])>>,
+) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    for row in rows {
+        for (story, spans) in row {
+            let spans = spans.map(|span| span.unwrap_or(1.0) as u32);
+            (story.as_ref(), spans).hash(&mut hasher);
+        }
+        0u8.hash(&mut hasher);
+    }
+    hasher.finish() as u32
+}
+
+pub(crate) fn any_maps(value: Option<&Any>) -> impl Iterator<Item = &HashMap<String, Any>> {
+    let values = match value {
+        Some(Any::Array(values)) => values.as_ref(),
+        _ => &[],
+    };
+    values.iter().filter_map(|value| match value {
+        Any::Map(map) => Some(map.as_ref()),
+        _ => None,
+    })
+}
+
+pub(crate) fn any_text<'a>(map: &'a HashMap<String, Any>, key: &str) -> Option<&'a str> {
+    match map.get(key) {
+        Some(Any::String(value)) => Some(value),
+        _ => None,
+    }
 }
 
 struct BodyInlineSlot {
@@ -919,6 +967,28 @@ impl SourceMetadata {
         bidi: bool,
     ) -> [Option<f64>; 4] {
         self.styles.table_cell_margins(style_id, bidi)
+    }
+
+    /// The bottom side the merged cell `story` was opened with, if its last row gives it another.
+    pub(crate) fn opened_merge_bottom(&self, story: &str) -> Option<Any> {
+        let line = self.structure.merged_lines.get(story)?;
+        Some(match &line.borders {
+            Any::Map(sides) => sides.get("bottom").cloned().unwrap_or(Any::Null),
+            _ => Any::Null,
+        })
+    }
+
+    /// The bottom side that its last row gives a merged cell, null for none: while the cell has the
+    /// borders and its table the cells they were opened with. After that its own borders count.
+    pub(crate) fn merged_line(
+        &self,
+        story: &str,
+        borders: Option<&Any>,
+        shape: impl FnOnce() -> u32,
+    ) -> Option<&Any> {
+        let line = self.structure.merged_lines.get(story)?;
+        let unchanged = same_any(&line.borders, borders.unwrap_or(&Any::Null));
+        (unchanged && line.shape == shape()).then_some(&line.last)
     }
 
     pub(crate) fn plain_patch_style_supported(
@@ -6555,41 +6625,92 @@ fn cell_grid_span(cell: &Value) -> usize {
     number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize
 }
 
+/// Whether a source cell holds nothing but empty paragraphs, and no tracked change.
+fn is_blank_cell(cell: &Value) -> bool {
+    field(Some(cell), "structuralChange").is_none()
+        && array(field(Some(cell), "propertyChanges")).is_empty()
+        && array(field(Some(cell), "content")).iter().all(|block| {
+            string(field(Some(block), "type")) == Some("paragraph")
+                && array(field(Some(block), "content")).is_empty()
+                && array(field(Some(block), "propertyChanges")).is_empty()
+                && field(Some(block), "pPrIns").is_none()
+                && field(Some(block), "pPrDel").is_none()
+        })
+}
+
+/// Whether two source cells have the same borders and shading.
+fn same_look(a: &Value, b: &Value) -> bool {
+    ["borders", "shading"].iter().all(|key| {
+        let look = |cell| field(field(Some(cell), "formatting"), key);
+        look(a) == look(b)
+    })
+}
+
+/// The tracked insertion and deletion of a source row.
+fn row_changes(row: &Value) -> [Option<&Value>; 2] {
+    ["structuralChange", "structuralDeletion"].map(|key| field(Some(row), key))
+}
+
 fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)> {
     let mut result = BTreeMap::new();
-    let mut active = BTreeMap::<usize, usize>::new();
-    for (row_index, row) in array(field(Some(table), "rows")).iter().enumerate() {
+    let mut active = BTreeMap::<usize, (usize, usize)>::new();
+    let columns = table_column_count(table);
+    let rows = array(field(Some(table), "rows"));
+    let mut joined = false;
+    for (row_index, row) in rows.iter().enumerate() {
         let mut column = row_grid_before(row);
         let cells: Vec<_> = array(field(Some(row), "cells"))
             .iter()
             .map(|cell| {
                 let current = column;
-                column = column.saturating_add(cell_grid_span(cell));
+                let span = cell_grid_span(cell);
+                column = column.saturating_add(span);
                 (
                     current,
+                    span,
                     string(field(field(Some(cell), "formatting"), "vMerge")),
                 )
             })
             .collect();
-        let empty = !cells.is_empty()
-            && cells
-                .iter()
-                .all(|(column, merge)| *merge == Some("continue") && active.contains_key(column));
-        if empty {
-            for (column, _) in cells {
+        let continues = cells
+            .iter()
+            .all(|(column, _, merge)| *merge == Some("continue") && active.contains_key(column));
+        // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
+        // They start and end together and share one row change, so no row goes without the rest.
+        let owner = active.get(&0).map(|(start, _)| *start);
+        let joins = continues
+            && row_grid_before(row) == 0
+            && column == columns
+            && cells.iter().all(|(column, span, _)| {
+                active
+                    .get(column)
+                    .is_some_and(|(start, width)| Some(*start) == owner && width == span)
+            })
+            && owner.is_some_and(|start| {
+                let owners = array(field(Some(&rows[start]), "cells"));
+                row_changes(&rows[start]) == row_changes(row)
+                    && (array(field(Some(row), "cells")).iter().zip(owners))
+                        .all(|(cell, owner)| is_blank_cell(cell) && same_look(cell, owner))
+            });
+        if joined && !joins {
+            active.clear();
+        }
+        joined = joins;
+        if continues && !joins {
+            for (column, ..) in cells {
                 active.remove(&column);
                 result.insert((row_index, column), (1, false));
             }
             continue;
         }
-        for (column, merge) in cells {
+        for (column, span, merge) in cells {
             match merge {
                 Some("restart") => {
-                    active.insert(column, row_index);
+                    active.insert(column, (row_index, span));
                     result.insert((row_index, column), (1, false));
                 }
                 Some("continue") => {
-                    if let Some(start) = active.get(&column).copied() {
+                    if let Some((start, _)) = active.get(&column).copied() {
                         if let Some(owner) = result.get_mut(&(start, column)) {
                             owner.0 += 1;
                         }
@@ -6630,6 +6751,91 @@ pub(crate) fn border_side_sources(
         ("left", if first_column { "left" } else { "insideV" }),
         ("right", if last_column { "right" } else { "insideV" }),
     ]
+}
+
+/// The bottom line a cell merged over `rowspan` rows from `row_index` has in its last row: that of
+/// the cell there, else the table's or its style's for that row. `None` where seeding gave the
+/// merged cell the same line, and where only its first cell draws a line of its own.
+fn last_row_line(
+    table: &Value,
+    style_context: &TableStyleContext<'_>,
+    first: &Value,
+    attrs: &JsonObject,
+    (row_index, rowspan): (usize, usize),
+    (start_column, end_column, grid_before): (usize, usize, usize),
+) -> Option<MergedLine> {
+    let rows = array(field(Some(table), "rows"));
+    let last_index = row_index + rowspan - 1;
+    let last_row = rows.get(last_index)?;
+    let last = cell_at_column(last_row, start_column + grid_before)?;
+    let own = |cell| {
+        let borders = field(field(Some(cell), "formatting"), "borders");
+        field(borders, "bottom").filter(|line| !line.is_null())
+    };
+    let drawn = |line: &Value| {
+        !line.is_null() && !matches!(string(field(Some(line), "style")), Some("none" | "nil"))
+    };
+    let inherited = own(last).is_none();
+    if own(first).is_some_and(drawn) && inherited {
+        return None;
+    }
+    let start = (start_column + grid_before).checked_sub(row_grid_before(last_row))?;
+    let end = start + (end_column - start_column);
+    let outer = cell_outer_edges(rows.len(), last_index, start, end, row_total_columns(table));
+    let style_cell = table_cell_style_properties(
+        table,
+        style_context.style,
+        last_index,
+        start,
+        end,
+        style_context.column_count,
+        1,
+        outer,
+    );
+    let borders = cell_borders(
+        field(Some(last), "formatting"),
+        style_context.borders,
+        field(style_cell.as_ref(), "borders"),
+        outer[0],
+        outer[1],
+        outer[2],
+        outer[3],
+    );
+    let last = nullish(field(borders.as_ref(), "bottom"));
+    let seeded = nullish(field(attrs.get("borders"), "bottom"));
+    let plain = |value| any_from_value(drop_nulls(value)).unwrap_or(Any::Null);
+    let differs = last != seeded && (drawn(&last) || drawn(&seeded));
+    (differs || !inherited && !drawn(&last)).then(|| MergedLine {
+        last: plain(last),
+        borders: plain(nullish(attrs.get("borders"))),
+        shape: 0,
+    })
+}
+
+/// The cell of `row` that starts at grid column `start`.
+fn cell_at_column(row: &Value, start: usize) -> Option<&Value> {
+    let mut column = row_grid_before(row);
+    array(field(Some(row), "cells")).iter().find(|cell| {
+        let at = column;
+        column = column.saturating_add(cell_grid_span(cell));
+        at == start
+    })
+}
+
+pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
+    let number = |value: &Any| match value {
+        Any::Number(value) => Some(*value),
+        Any::BigInt(value) => Some(*value as f64),
+        _ => None,
+    };
+    match (a, b) {
+        (Any::Map(a), Any::Map(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_any(a, b)))
+        }
+        _ => a == b || number(a).is_some_and(|a| number(b) == Some(a)),
+    }
 }
 
 fn cell_borders(
@@ -6805,6 +7011,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
     }
     let content = array(field(Some(cell), "content"));
     ProjectedCell {
+        last_line: None,
         paragraph_formatting: None,
         run_formatting: None,
         attrs,
@@ -6830,16 +7037,12 @@ fn table_column_count(table: &Value) -> usize {
         .iter()
         .map(|row| {
             let row_formatting = field(Some(row), "formatting");
-            let omitted = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize
-                + number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
-            omitted
-                + array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum::<usize>()
+            let before = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize;
+            let after = number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(cell_grid_span)
+                .fold(before.saturating_add(after), usize::saturating_add)
         })
         .max()
         .unwrap_or(0)
@@ -7215,6 +7418,16 @@ fn project_row<'a>(
                 table_bidi: truthy(field(field(Some(table), "formatting"), "bidi")),
             },
         );
+        if let Some((rowspan, _)) = span.filter(|(rowspan, _)| *rowspan > 1) {
+            projected.last_line = last_row_line(
+                table,
+                style_context,
+                cell,
+                &projected.attrs,
+                (row_index, *rowspan),
+                (start_column, column, grid_before),
+            );
+        }
         projected.paragraph_formatting = table_cell_style_formatting(
             table,
             style_context.style,
@@ -7235,7 +7448,7 @@ fn project_row<'a>(
         );
         cells.push(projected);
     }
-    if cells.is_empty() {
+    if cells_source.is_empty() {
         let synthetic = if total_columns > 1 {
             json!({
                 "type": "tableCell",
@@ -7282,6 +7495,7 @@ fn project_row<'a>(
             },
         );
         cells.push(ProjectedCell {
+            last_line: None,
             paragraph_formatting: table_cell_style_formatting(
                 table,
                 style_context.style,
@@ -8295,6 +8509,17 @@ fn visit_story(
                     context.theme.as_ref(),
                     context.compatibility_mode,
                 );
+                let cell_story =
+                    &|row, cell| table_cell_story_id(&story_id, current_table, row, cell);
+                let mut cells = rows.iter().flat_map(|row| &row.cells);
+                let shape = cells.any(|cell| cell.last_line.is_some()).then(|| {
+                    table_shape(rows.iter().enumerate().map(|(row, cells)| {
+                        cells.cells.iter().enumerate().map(move |(cell, seeded)| {
+                            let span = |key| seeded.attrs.get(key).and_then(Value::as_f64);
+                            (cell_story(row, cell), ["colspan", "rowspan"].map(span))
+                        })
+                    }))
+                });
                 let payload_rows = rows
                     .iter_mut()
                     .enumerate()
@@ -8358,6 +8583,11 @@ fn visit_story(
                 let sources = source_cells(block);
                 for (row_index, row) in rows.into_iter().enumerate() {
                     for (cell_index, cell) in row.cells.into_iter().enumerate() {
+                        if let (Some(line), Some(shape)) = (cell.last_line, shape) {
+                            let line = MergedLine { shape, ..line };
+                            let story = cell_story(row_index, cell_index);
+                            context.source.merged_lines.insert(story, line);
+                        }
                         context
                             .styles
                             .set_table_paragraph_formatting(cell.paragraph_formatting);
@@ -10304,6 +10534,63 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_cell_keeps_note_of_the_line_its_last_row_draws() {
+        let line = |side: &str, style: &str| {
+            format!("<w:{side} w:val=\"{style}\" w:sz=\"8\" w:color=\"FF0000\"/>")
+        };
+        let outer = format!(
+            "<w:tblBorders>{}{}</w:tblBorders>",
+            line("bottom", "single"),
+            line("insideH", "nil")
+        );
+        let own = |style: &str| format!("<w:tcBorders>{}</w:tcBorders>", line("bottom", style));
+        for (table, first, last, expected) in [
+            (outer.as_str(), String::new(), String::new(), Some("single")),
+            (outer.as_str(), String::new(), own("nil"), Some("nil")),
+            (outer.as_str(), own("double"), String::new(), None),
+            ("", String::new(), own("double"), Some("double")),
+            ("", String::new(), String::new(), None),
+            ("", own("nil"), own("double"), Some("double")),
+        ] {
+            let body = format!(
+                concat!(
+                    "<w:tbl><w:tblPr>{}</w:tblPr><w:tblGrid><w:gridCol w:w=\"900\"/>",
+                    "<w:gridCol w:w=\"900\"/></w:tblGrid>",
+                    "<w:tr><w:tc><w:tcPr><w:vMerge w:val=\"restart\"/>{}</w:tcPr><w:p/></w:tc>",
+                    "<w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/>{}</w:tcPr><w:p/></w:tc>",
+                    "<w:tc><w:p/></w:tc></w:tr></w:tbl>"
+                ),
+                table, first, last
+            );
+            let doc = EditingDoc::new(74110);
+            seed_from_docx(&doc, &fixture::Package::new(&body).bytes()).unwrap();
+            let source = doc.source_metadata().unwrap();
+            let kept = source.structure.merged_lines.get("body:t0:r0c0");
+            let style = kept.and_then(|kept| match &kept.last {
+                Any::Map(side) => side.get("style").map(|style| style.to_string()),
+                _ => None,
+            });
+            assert_eq!(style.as_deref(), expected, "{table} {first} {last}");
+            let bottom = || {
+                let env = crate::bridge::RenderEnv::default();
+                let blocks = crate::bridge::yrs_doc_to_layout_blocks(&doc, "body", &env).unwrap();
+                let docx_layout::types::LayoutBlock::Table(table) = &blocks[0] else {
+                    panic!()
+                };
+                let borders = table.rows[0].cells[0].borders.clone();
+                borders.and_then(|borders| borders.bottom?.style)
+            };
+            if let Some(line) = expected.filter(|line| *line != "nil") {
+                let line = Some(if line == "single" { "solid" } else { line });
+                assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
+                let (editor, cell) = (EditCtx::local("", ""), crate::CellLoc::new("body", 0, 1, 1));
+                doc.insert_row(&editor, &cell, true).unwrap();
+                assert_ne!(bottom().as_deref(), line, "{table} {first} {last}");
+            }
+        }
+    }
+
+    #[test]
     fn seed_ranges_pin_every_story_unit_like_sticky_index() {
         let mut parts = fixture::principal_parts();
         for (path, bytes) in &mut parts {
@@ -11047,7 +11334,7 @@ mod tests {
     }
 
     #[test]
-    fn full_width_vertical_merge_keeps_the_base_continuation_story() {
+    fn full_width_vertical_merge_leaves_no_cell_in_a_blank_continuation_row() {
         let bytes = fixture::Package::new(concat!(
             "<w:tbl><w:tblPr/><w:tblGrid>",
             "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
@@ -11065,10 +11352,115 @@ mod tests {
         else {
             panic!("expected a table");
         };
-        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 1);
+        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 2);
         assert_eq!(rows[0]["cells"][0]["tcPr"]["colspan"], 2);
-        assert_eq!(rows[1]["cells"].as_array().unwrap().len(), 1);
-        assert_eq!(doc.paragraphs("body:t0:r1c0").unwrap().len(), 1);
+        assert!(rows[1]["cells"].as_array().unwrap().is_empty());
+        assert!(doc.paragraphs("body:t0:r1c0").is_err());
+    }
+
+    #[test]
+    fn a_blank_full_width_continuation_keeps_its_cell_for_a_tracked_change() {
+        for (key, change) in [
+            ("cellMarker", "<w:cellIns w:id=\"7\" w:author=\"Ann\"/>"),
+            (
+                "tcPrChange",
+                "<w:tcPrChange w:id=\"7\" w:author=\"Ann\"><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr></w:tcPrChange>",
+            ),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid>",
+                    "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
+                    "</w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/>",
+                    "<w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/><w:vMerge/>{}",
+                    "</w:tcPr><w:p/></w:tc></w:tr></w:tbl>"
+                ),
+                change
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74106);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert!(
+                !rows[1]["cells"][0]["tcPr"][key].is_null(),
+                "{key}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_width_continuation_keeps_its_cell_for_tracked_paragraphs_and_rows() {
+        let change = |id: u32, name: &str| format!("<w:{name} w:id=\"{id}\" w:author=\"Ann\"/>");
+        let mark = |name| format!("<w:pPr><w:rPr>{}</w:rPr></w:pPr>", change(7, name));
+        let row = |id, name| format!("<w:trPr>{}</w:trPr>", change(id, name));
+        let format = concat!(
+            "<w:pPr><w:jc w:val=\"center\"/>",
+            "<w:pPrChange w:id=\"7\" w:author=\"Ann\"><w:pPr/></w:pPrChange></w:pPr>"
+        );
+        for (owner, covered, paragraph, cells) in [
+            (String::new(), String::new(), mark("ins"), 1),
+            (String::new(), String::new(), mark("del"), 1),
+            (String::new(), String::new(), format.to_owned(), 1),
+            (row(1, "del"), String::new(), String::new(), 1),
+            (String::new(), row(1, "ins"), String::new(), 1),
+            (row(1, "ins"), row(2, "ins"), String::new(), 1),
+            (row(1, "ins"), row(1, "ins"), String::new(), 0),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p>{}</w:p></w:tc></w:tr></w:tbl>"
+                ),
+                owner, covered, paragraph
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74107);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert_eq!(
+                rows[1]["cells"].as_array().unwrap().len(),
+                cells,
+                "{owner} {covered} {paragraph}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_width_continuation_joins_only_a_cell_with_the_same_look() {
+        let border = |color| json!({"borders": {"bottom": {"style": "single", "size": 8, "color": {"rgb": color}}}});
+        let fill = json!({"shading": {"fill": {"rgb": "00FF00"}}});
+        for (owner, covered, kept) in [
+            (json!({}), json!({}), 0),
+            (border("FF0000"), border("FF0000"), 0),
+            (border("FF0000"), border("0000FF"), 1),
+            (json!({}), border("FF0000"), 1),
+            (border("FF0000"), json!({}), 1),
+            (fill.clone(), fill.clone(), 0),
+            (json!({}), fill, 1),
+            (json!({}), json!({"verticalAlign": "center"}), 0),
+        ] {
+            let row = |merge, look: &Value| {
+                let mut formatting = look.clone();
+                formatting["vMerge"] = json!(merge);
+                json!({"cells": [{"formatting": formatting, "content": []}]})
+            };
+            let table = json!({"rows": [row("restart", &owner), row("continue", &covered)]});
+            assert_eq!(
+                super::source_cells(&table)[1].len(),
+                kept,
+                "{owner} {covered}"
+            );
+        }
     }
 
     #[test]
@@ -11096,7 +11488,7 @@ mod tests {
                 })
                 .collect::<Vec<Vec<bool>>>()
         };
-        let cases: [(Rows<'_>, &[&[bool]]); 6] = [
+        let cases: [(Rows<'_>, &[&[bool]]); 9] = [
             (
                 &[
                     &[(1, Some("restart")), (1, None)],
@@ -11134,7 +11526,33 @@ mod tests {
             ),
             (
                 &[&[(2, Some("restart"))], &[(2, Some("continue"))]],
-                &[&[false], &[false]],
+                &[&[false], &[true]],
+            ),
+            (
+                &[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]],
+                &[&[false, false], &[false]],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                    &[(1, Some("continue")), (1, None)],
+                    &[(1, Some("continue")), (1, None)],
+                ],
+                &[
+                    &[false, false],
+                    &[true, true],
+                    &[false, false],
+                    &[false, false],
+                ],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, None)],
+                    &[(1, Some("continue")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                ],
+                &[&[false, false], &[true, false], &[false, false]],
             ),
         ];
         for (rows, expected) in cases {
@@ -14258,7 +14676,6 @@ mod tests {
                     "body:t0:r1c0",
                     "body:t0:r2c0",
                     "body:t1:r0c0",
-                    "body:t1:r1c0",
                 ]
             );
             for (parent, table_index, source) in [
@@ -14314,7 +14731,6 @@ mod tests {
                 "body:t0:r0c1",
                 "body:t0:r2c0",
                 "body:t1:r0c0",
-                "body:t1:r1c0",
             ] {
                 let plan = context
                     .plans
