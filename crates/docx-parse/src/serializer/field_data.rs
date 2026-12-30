@@ -414,8 +414,10 @@ fn lost(
             // All of one code at once.
             let [was, now] = std::mem::take(fields.at(&key(*at, code)));
             let held = |fields: &[usize]| fields.iter().sum::<usize>();
-            missing |= stands[*at].is_some() && held(&now) < held(&was);
-            bare |= now.len() - held(&now) > was.len() - held(&was);
+            let fewer = stands[*at].is_some() && held(&now) < held(&was);
+            missing |= fewer;
+            // Even if as many stood bare before: it cannot be told which of them is gone.
+            bare |= fewer && now.len() > held(&now);
             if now.len() < was.len() {
                 left.push((lost.len(), code, was.len() - now.len()));
             }
@@ -866,6 +868,17 @@ mod tests {
                 (written.clone(), lost)
             );
         }
+    }
+
+    #[test]
+    fn a_citation_that_takes_the_place_of_a_bare_one_is_named() {
+        let source = part(&[
+            (1, text("One ") + &cite("[1]", "") + &cite("[2]", "MjIy")),
+            (2, text("Last")),
+        ]);
+        let written = part(&[(1, text("One ") + &cite("[2]", "")), (2, text("Last"))]);
+        let lost = vec![(0, true)];
+        assert_eq!(saved(&source, &written, None, &[0]), (written, lost));
     }
 
     #[test]
