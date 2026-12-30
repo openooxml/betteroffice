@@ -2298,7 +2298,15 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     hostSearch: hostSearch.api,
   });
 
-  const pageSection = (pageIndex: number) => pagedEditorRef.current?.getLayout()?.pages.at(pageIndex)?.sectionIndex;
+  const pageSection = (pageIndex: number) => {
+    const layout = pagedEditorRef.current?.getLayout(), page = layout?.pages.at(pageIndex);
+    return layout && !page ? undefined : page?.sectionIndex ?? 0;
+  };
+  const lastSection = () => {
+    const last = Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1);
+    // The model lags behind without a change listener, and the layout names only the first section of a page.
+    return last === pageSection(-1) ? last : (yrsCore.session?.listSections().length ?? 1) - 1;
+  };
   const initialSectionProperties = useMemo(
     () => getInitialSectionProperties(history.state),
     [history.state]
@@ -2878,14 +2886,12 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
           onTabStopRemove: handleTabStopRemove,
         }}
         verticalRulerProps={{
-          sectionProps: (pageIndex) => {
-            const section = pageSection(pageIndex);
-            return (section === undefined ? undefined : history.state?.package.document.sections?.[section]?.properties) ?? initialSectionProperties;
-          },
+          sectionProps: (pageIndex) =>
+            history.state?.package.document.sections?.[pageSection(pageIndex) ?? 0]?.properties ?? initialSectionProperties,
           zoom: state.zoom,
           unit: rulerUnit,
           // Margin changes reach only the last section in this editor.
-          editable: (pageIndex) => !readOnly && yrsCore.replicaReady && pageSection(pageIndex) === pageSection(-1),
+          editable: (pageIndex) => !readOnly && yrsCore.replicaReady && pageSection(pageIndex) === lastSection(),
           onTopMarginChange: handleTopMarginChange,
           onBottomMarginChange: handleBottomMarginChange,
         }}

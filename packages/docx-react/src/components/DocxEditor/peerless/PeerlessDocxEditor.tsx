@@ -1578,7 +1578,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         event.preventDefault(); focus();
       }} onEditorContextMenu={contextMenu.open}
       horizontalRulerProps={horizontalRulerProps}
-      verticalRulerProps={{ sectionProps: rulers.pageSectionProps, zoom, unit: props.rulerUnit ?? 'inch', editable: () => rulers.editable,
+      verticalRulerProps={{ sectionProps: rulers.pageSectionProps, zoom, unit: props.rulerUnit ?? 'inch', editable: rulers.pageEditable,
         onTopMarginChange: rulers.handleTopMarginChange, onBottomMarginChange: rulers.handleBottomMarginChange,
         onDragStart: rulers.startDrag, onDragEnd: () => { void rulers.endDrag(); } }}
       outlineProps={{ headings: navigation.headings.map((heading) => ({ text: heading.text, level: heading.level, pmPos: heading.position })),

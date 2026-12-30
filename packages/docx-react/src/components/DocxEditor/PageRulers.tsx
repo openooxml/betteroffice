@@ -29,7 +29,7 @@ const FIRST_PAGE: readonly RulerPage[] = [{ index: 0, top: 48, inView: true }];
 const OVERSCAN_PX = 100;
 
 /** The pages near the scroller's box, found by bisection because a long document mounts every page. */
-function pagesInView(content: HTMLElement, kept: ReadonlyArray<RulerPage | null>): readonly RulerPage[] {
+function pagesInView(content: HTMLElement, dragged: RulerPage | null, focused: RulerPage | null): readonly RulerPage[] {
   const box = content.getBoundingClientRect();
   const scale = effectiveZoom(content) * transformScale(content);
   const scroller = content.closest('.docx-editor__scroll-container')?.getBoundingClientRect();
@@ -48,11 +48,13 @@ function pagesInView(content: HTMLElement, kept: ReadonlyArray<RulerPage | null>
   }
   const pages: RulerPage[] = [];
   for (let at = first; at < papers.length && papers[at]!.getBoundingClientRect().top < to; at++) pages.push(rulerPage(papers[at]!));
-  for (const page of kept) {
-    if (!page || pages.some(({ index }) => index === page.index)) continue;
-    const paper = content.querySelector<HTMLElement>(`.canvas-page[data-page-index="${page.index}"]`);
-    pages.push(paper ? rulerPage(paper) : page);
+  const missing = (page: RulerPage | null): page is RulerPage => !!page && !pages.some(({ index }) => index === page.index);
+  if (missing(dragged)) {
+    // Its ruler ends the drag, so it stays even when the page itself is unmounted.
+    const paper = content.querySelector<HTMLElement>(`.canvas-page[data-page-index="${dragged.index}"]`);
+    pages.push(paper ? rulerPage(paper) : dragged);
   }
+  if (missing(focused)) pages.push(focused);
   // In page order, because a focused element that is moved in the document loses the focus.
   return pages.length ? pages.sort((first, second) => first.index - second.index) : FIRST_PAGE;
 }
@@ -69,15 +71,14 @@ export function PageRulers({ left, zoom, unit, editable, sectionProps, onTopMarg
   const dragged = useRef<RulerPage | null>(null);
   const frame = useRef<number | null>(null);
   const [pages, setPages] = useState(FIRST_PAGE);
-  const [focused, setFocused] = useState<RulerPage | null>(null);
-  const movable = pages.filter(({ index }) => editable(index));
+  const [focusedPage, setFocused] = useState<RulerPage | null>(null);
+  const focused = focusedPage && editable(focusedPage.index) ? focusedPage : null;
   // Focus scrolls a marker into view, which brings in the next page: its ruler must not be the next stop.
-  const tabStop = (movable.find(({ index }) => index === focused?.index) ?? movable.find(({ inView }) => inView))?.index;
+  const tabStop = (focused ?? pages.find(({ index, inView }) => inView && editable(index)))?.index;
   const measure = useCallback(() => {
     const content = layer.current?.parentElement;
     if (!content) return;
-    // The ruler of a drag ends it, and removing the one with the focus would drop the focus.
-    const next = pagesInView(content, [dragged.current, focused]);
+    const next = pagesInView(content, dragged.current, focused);
     setPages((previous) => (samePages(previous, next) ? previous : next));
   }, [focused]);
   const schedule = useCallback(() => {

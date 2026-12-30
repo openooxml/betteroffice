@@ -191,3 +191,20 @@ test('a tab drag that started on the held read is not written over tabs the re-r
     { kind: 'setTabStops', payload: { selection: moved.selection, tabs: next, expectVersion: 'v2' } },
   ]);
 });
+
+test('a drag begun while the sections are read again writes the section that was shown, or none', async () => {
+  for (const [names, written] of [[['new', 'final'], ['final']], [['new', 'other'], []]] as const) {
+    const { hook, view, reads, settle, publish, applyQuery } = liveFixture();
+    await settle(1);
+    await waitFor(() => expect(hook.result.current.editable).toBe(true));
+    publish({ status: 'ready', view: view(2) });
+    reads.length = 0;
+    await act(async () => { hook.result.current.startDrag(); await hook.result.current.handleTopMarginChange(720, 0); });
+    const released = hook.result.current.endDrag();
+    await act(async () => {
+      reads.shift()!({ version: 'v2', selection: null, value: { version: 'v2', paragraphs: [], sections: names.map((section) => ({ section, properties: {} })) } });
+      await released;
+    });
+    expect(applyQuery.mock.calls.map((call) => (call[1] as { payload: { section: string } }).payload.section)).toEqual([...written]);
+  }
+});
