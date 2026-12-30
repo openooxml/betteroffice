@@ -558,6 +558,12 @@ fn workbook_scope(scope: &str) -> Option<&str> {
         .map(|(_, sheet)| sheet)
 }
 
+/// Whether `text` starts with a signed whole number, as `-3`.
+fn starts_signed_digits(text: &str) -> bool {
+    text.strip_prefix(['+', '-'])
+        .is_some_and(|digits| digits.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '_' | '.' | '$' | '\\')
 }
@@ -839,12 +845,13 @@ impl Lexer<'_> {
             self.bump();
         }
         let decimal = self.decimal();
-        // Where the decimal is a comma, `1,E2` holds the cell E2.
-        let before_exponent = decimal != '.'
+        // Where the decimal is a comma, `1,E2` holds the cell E2 and `1,E-2` is a number.
+        let before_name = decimal != '.'
             && self.input[self.pos..]
                 .strip_prefix(decimal)
-                .is_some_and(|rest| rest.starts_with(['e', 'E']));
-        if self.peek() == Some(decimal) && !before_exponent {
+                .and_then(|rest| rest.strip_prefix(['e', 'E']))
+                .is_some_and(|rest| !starts_signed_digits(rest));
+        if self.peek() == Some(decimal) && !before_name {
             self.bump();
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();

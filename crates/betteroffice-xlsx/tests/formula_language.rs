@@ -336,6 +336,9 @@ fn a_cell_after_a_comma_is_no_exponent() {
     for (typed, english) in [
         ("=SUM(1,E2)", "=SUM(1,E2)"),
         ("=ALS(A1>1,E2,F2)", "=IF(A1>1,E2,F2)"),
+        ("=SUM(1,E-A1)", "=SUM(1,E-A1)"),
+        ("=SOM(1,E-3)", "=SUM(1.E-3)"),
+        ("=SOM(1,E+3;2)", "=SUM(1.E+3,2)"),
         ("=1,5E2", "=1.5E2"),
         ("=SOM(1E2;2)", "=SUM(1E2,2)"),
     ] {
