@@ -1,4 +1,4 @@
-import { expect, test, type Page } from 'playwright/test';
+import { expect, test, type Locator, type Page } from 'playwright/test';
 import JSZip from 'jszip';
 import { pinnedEvaluate } from '../pinned-evaluate';
 
@@ -18,7 +18,8 @@ interface WorkerCommentsProbe {
   setComments(comments: unknown[] | undefined): void;
   pageInView(index: number): boolean;
   scrollToTop(): void;
-  saved(): Promise<number[]>;
+  saved(second?: boolean): Promise<number[]>;
+  second: WorkerCommentsProbe['editor'];
 }
 declare global { interface Window { __workerComments: WorkerCommentsProbe } }
 
@@ -126,6 +127,106 @@ test('a reply typed on a tracked text change is kept as a comment through undo, 
   await pinnedEvaluate(page, bytes => { window.__workerComments.editor = null; window.__workerComments.load(bytes); }, bytes);
   await expect.poll(() => page.evaluate(() => window.__workerComments.editor?.getComments().length ?? 0), { timeout: 60_000 }).toBe(2);
   await expect(reply).toBeVisible();
+  expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
+});
+
+/** The words of the first paragraph in the saved file. */
+async function savedLine(page: Page, second = false) {
+  const zip = await JSZip.loadAsync(Uint8Array.from(await pinnedEvaluate(page, (other) => window.__workerComments.saved(other), second)));
+  return (await zip.file('word/document.xml')!.async('string')).split('</w:p>')[0]!.replace(/<[^>]+>/g, '');
+}
+
+/** A click as a person does it, who needs longer than two frames to the next key. */
+async function clickAsPerson(target: Locator) {
+  await target.click();
+  await target.page().evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+test('a click on a card of one document sends no letter from another one there', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto('/docx-worker-comments.html?two=1');
+  await pinnedEvaluate(page, (bytes) => window.__workerComments.load(bytes), await reviewDocx());
+  await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor && !!window.__workerComments.second), { timeout: 60_000 }).toBe(true);
+  await pinnedEvaluate(page, () => Promise.all([window.__workerComments.editor!, window.__workerComments.second!].map(editor => editor.whenLayoutComplete({ timeoutMs: 60_000 }))));
+  const [first, second] = [0, 1].map(index => page.locator('.docx-editor').nth(index));
+  const input = first!.locator('.paged-editor__input').first();
+  await input.focus();
+  await input.press('ControlOrMeta+Home');
+  await page.keyboard.type('One ');
+  await clickAsPerson(second!.locator('.docx-tracked-change-card .docx-review-card__name'));
+  await page.keyboard.type('two ');
+  await input.focus();
+  await clickAsPerson(second!.locator('.docx-tracked-change-card .docx-review-accept'));
+  await page.keyboard.type('three ');
+  await expect(second!.locator('.docx-tracked-change-card')).toHaveCount(0);
+  expect([await savedLine(page), await savedLine(page, true)]).toEqual(['One Intro', 'Intro']);
+});
+
+test('a change rejected on its card leaves the page where the person reads, and the next letter shows the caret', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1280, height: 420 });
+  const zip = await JSZip.loadAsync(Uint8Array.from(await reviewDocx()));
+  zip.file('word/document.xml', `<w:document ${W}><w:body><w:p w14:paraId="00000001"><w:ins w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"><w:r><w:t>Inserted. </w:t></w:r></w:ins>` +
+    `<w:r><w:t>${'One long line of words. '.repeat(300)}</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`);
+  await page.goto('/docx-worker-comments.html');
+  await pinnedEvaluate(page, (bytes) => window.__workerComments.load(bytes), [...await zip.generateAsync({ type: 'uint8array' })]);
+  await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor), { timeout: 60_000 }).toBe(true);
+  await pinnedEvaluate(page, () => window.__workerComments.editor!.whenLayoutComplete({ timeoutMs: 60_000 }));
+  const change = page.locator('.docx-tracked-change-card[data-revision-id="9"]');
+  const scrolled = () => page.evaluate(() => {
+    let sum = 0;
+    for (let element = document.querySelector('.paged-editor__page')?.parentElement; element; element = element.parentElement) sum += element.scrollTop;
+    return sum;
+  });
+  const input = page.locator('.paged-editor__input').first();
+  await input.focus();
+  await input.press('ControlOrMeta+End');
+  await expect.poll(scrolled).toBeGreaterThan(0);
+  await page.evaluate(() => window.__workerComments.scrollToTop());
+  await clickAsPerson(change.locator('.docx-review-reject'));
+  await expect(change).toHaveCount(0);
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+  expect(await scrolled()).toBe(0);
+  await page.keyboard.type('End');
+  await expect.poll(scrolled).toBeGreaterThan(0);
+  expect(await savedLine(page)).toMatch(/^One long line .* words\. End$/);
+});
+
+test('letters typed after a click on a card reach the text where the caret stands', async ({ page }) => {
+  test.setTimeout(180_000);
+  await open(page);
+  const change = page.locator('.docx-tracked-change-card[data-revision-id="9"]');
+  const comment = page.locator('.docx-comment-card[data-comment-id="3"]');
+  const firstLine = () => savedLine(page);
+  const click = clickAsPerson;
+  const input = page.locator('.paged-editor__input').first();
+  await input.focus();
+  await input.press('ControlOrMeta+Home');
+  await page.keyboard.type('One ');
+  await click(change.locator('.docx-review-card__name'));
+  await page.keyboard.type('two ');
+  await click(comment.locator('.docx-review-card__name'));
+  await page.keyboard.type('three ');
+  await click(comment.locator('.docx-review-card__body'));
+  await page.keyboard.type('four ');
+  await expect.poll(firstLine).toBe('One two three four Intro');
+
+  await click(change.locator('.docx-review-accept'));
+  await expect(change).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(change).toBeVisible();
+
+  const reply = comment.locator('.docx-review-input');
+  if (!await reply.isVisible()) await click(comment.locator('.docx-review-card__name'));
+  await click(reply);
+  await page.keyboard.type('Reply words');
+  await expect(reply).toHaveValue('Reply words');
+  expect(await firstLine()).toBe('One two three four Intro');
+
+  await click(comment.locator('.docx-review-resolve'));
+  await expect(comment).toHaveCount(0);
+  await page.keyboard.type('five ');
+  await expect.poll(firstLine).toBe('One two three four five Intro');
   expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
 });
 
