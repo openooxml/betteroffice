@@ -304,6 +304,17 @@ pub fn parse_paragraph(
     )
 }
 
+/// The attribute a `w:p` carries its valid paragraph ID in, and the ID.
+pub(crate) fn authored_paragraph_id(element: &XmlElement) -> Option<(&str, &str)> {
+    element
+        .para_id_attribute
+        .as_deref()
+        .into_iter()
+        .chain(["paraId", "w:paraId"])
+        .find_map(|name| Some((name, element.attributes.get(name)?.as_str())))
+        .filter(|(_, value)| parse_paragraph_id(value).is_some())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_paragraph_with_story_context(
     element: &XmlElement,
@@ -321,13 +332,7 @@ pub(crate) fn parse_paragraph_with_story_context(
 ) -> Result<Paragraph, ParseError> {
     budget.check_nesting_depth(depth, part)?;
     budget.charge_paragraph(part)?;
-    let para_id = element
-        .para_id_attribute
-        .as_deref()
-        .into_iter()
-        .chain(["paraId", "w:paraId"])
-        .find_map(|name| Some((name, element.attributes.get(name)?.as_str())))
-        .filter(|(_, value)| parse_paragraph_id(value).is_some());
+    let para_id = authored_paragraph_id(element);
     let mut paragraph = Paragraph {
         node_type: "paragraph".to_owned(),
         extra_attributes: extra_paragraph_attributes(element, para_id.map(|(name, _)| name)),
@@ -339,12 +344,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
-        text_id: normalize_hex_id(
-            element
-                .attribute(Some("w14"), "textId")
-                .or_else(|| element.attribute(Some("w"), "textId")),
-            ids,
-        ),
+        text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,
         p_pr_ins: None,
@@ -2222,6 +2222,15 @@ pub fn paragraph_starts_with_rendered_page_break(element: &XmlElement) -> bool {
         Some(false) => saw,
         None => false,
     }
+}
+
+/// The text ID of a `w:p`, a new one for an invalid one.
+pub(crate) fn paragraph_text_id(element: &XmlElement, ids: &mut HexIdAllocator) -> Option<String> {
+    let authored = element.attribute(Some("w14"), "textId");
+    normalize_hex_id(
+        authored.or_else(|| element.attribute(Some("w"), "textId")),
+        ids,
+    )
 }
 
 fn normalize_hex_id(value: Option<&str>, ids: &mut HexIdAllocator) -> Option<String> {

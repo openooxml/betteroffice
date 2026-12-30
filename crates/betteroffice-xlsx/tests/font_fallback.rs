@@ -420,3 +420,48 @@ fn a_fallback_render_of_other_text_does_not_refuse_a_later_strict_render() {
     assert_eq!(after.substitutions, fresh.substitutions);
     assert!(cell(&workbook, 2, FontPolicy::Strict).is_err());
 }
+
+#[cfg(feature = "fonts-latin")]
+#[test]
+fn aptos_narrow_draws_its_numbers_and_signs_as_calibri_does() {
+    let png = |family: &str, value: CellValue| {
+        let mut model = WorkbookModel::default();
+        let style = model
+            .styles
+            .intern_cell_format(&CellFormat {
+                font: Font {
+                    name: Some(family.into()),
+                    ..Default::default()
+                },
+                number_format: xlsx_model::NumberFormat::Builtin { id: 3 },
+                ..Default::default()
+            })
+            .unwrap();
+        let mut sheet = Sheet::new("Text");
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            Cell {
+                value,
+                style,
+                ..Default::default()
+            },
+        );
+        model.sheets.push(sheet);
+        let bytes = Workbook::from_model(model).unwrap().save().unwrap();
+        let workbook = Workbook::open_with_options(&bytes, &OpenOptions::default()).unwrap();
+        render(&workbook, FontPolicy::Fallback).unwrap().bytes
+    };
+    let text = |value: &str| CellValue::Text {
+        value: value.into(),
+    };
+    for value in [
+        CellValue::Number { value: 1234567.0 },
+        text("\u{25b2} \u{25a0} \u{251c}"),
+    ] {
+        assert!(
+            png("Aptos Narrow", value.clone()) == png("Calibri", value.clone()),
+            "{value:?}"
+        );
+    }
+    assert!(png("Aptos Narrow", text("\u{25b2}")) != png("Aptos Narrow", text("\u{e000}")));
+}

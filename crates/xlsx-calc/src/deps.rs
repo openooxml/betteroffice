@@ -97,6 +97,44 @@ pub fn positional_argument(name: &str, index: usize, arg: &Expr) -> bool {
         )
 }
 
+/// what the place or size of an expression's result hangs on: the position
+/// under `INDEX`, the distances under `OFFSET` and the choice of an `IF` or
+/// `CHOOSE` go to `inputs`, a name to `names`, for its own place. the result of
+/// any other function is not followed.
+pub(crate) fn place_inputs<'e>(
+    expr: &'e Expr,
+    inputs: &mut Vec<&'e Expr>,
+    names: &mut Vec<(&'e Option<String>, &'e str)>,
+) {
+    match expr {
+        Expr::Name { scope, name } => names.push((scope, name)),
+        Expr::FuncCall { name, args, .. } => {
+            let places = match name.to_ascii_uppercase().as_str() {
+                "INDEX" | "OFFSET" => 0..1,
+                "IF" | "CHOOSE" => 1..args.len(),
+                _ => return,
+            };
+            for (index, arg) in args.iter().enumerate() {
+                if places.contains(&index) {
+                    place_inputs(arg, inputs, names);
+                } else {
+                    inputs.push(arg);
+                }
+            }
+        }
+        Expr::RangeJoin { start, end } => {
+            place_inputs(start, inputs, names);
+            place_inputs(end, inputs, names);
+        }
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => place_inputs(expr, inputs, names),
+        Expr::Binary { lhs, rhs, .. } => {
+            place_inputs(lhs, inputs, names);
+            place_inputs(rhs, inputs, names);
+        }
+        _ => {}
+    }
+}
+
 fn walk(
     expr: &Expr,
     out: &mut Vec<(Option<String>, CellRange)>,

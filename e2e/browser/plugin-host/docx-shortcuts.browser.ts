@@ -10,7 +10,7 @@ type Probe = {
   load(bytes: number[], shortcuts: unknown): void;
   saved(): Promise<number[]>;
 };
-const PAGE = 'canvas[data-page-index="0"] >> nth=0';
+const PAGE = '.canvas-page[data-page-index="0"] >> nth=0';
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 
 async function docx(): Promise<number[]> {
@@ -26,7 +26,7 @@ async function open(page: Page, mode: string, shortcuts: unknown, query = '') {
   await page.goto(`/docx-shortcuts.html?mode=${mode}${query}`);
   const bytes = await docx();
   await page.evaluate(([data, map]) => (window as unknown as { __shortcuts: Probe }).__shortcuts.load(data as number[], map), [bytes, shortcuts] as const);
-  await expect(page.locator(PAGE)).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator('canvas[data-page-index="0"]').first()).toBeVisible({ timeout: 120_000 });
   const input = page.locator('.paged-editor__input, [data-testid=yrs-input]').first();
   await input.focus();
   await input.press('ControlOrMeta+End');

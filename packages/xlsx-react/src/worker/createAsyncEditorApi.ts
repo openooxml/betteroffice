@@ -86,7 +86,7 @@ export interface XlsxAsyncEditorApi {
   printDisplayList(...args: Parameters<WorkbookHandle['printDisplayList']>): Promise<ReturnType<WorkbookHandle['printDisplayList']>>;
 }
 
-export { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
+export { XlsxAsyncApiSyncAccessError } from './workerEditorErrors';
 
 export interface XlsxAsyncExportBridge {
   editorDocument?(): ReturnType<typeof createPeerlessPluginDocument> | null;

@@ -151,6 +151,17 @@ impl From<docx_edit::EditRefusal> for DocumentToolError {
     }
 }
 
+impl From<betteroffice_pptx::EditRefusal> for DocumentToolError {
+    fn from(refusal: betteroffice_pptx::EditRefusal) -> Self {
+        let failure = refusal.failure;
+        let code = json!(failure.code);
+        Self {
+            details: Some(json!(failure)),
+            ..Self::new(code.as_str().unwrap_or("ENGINE_ERROR"), failure.message)
+        }
+    }
+}
+
 impl From<betteroffice_xlsx::EditRefusal> for DocumentToolError {
     fn from(refusal: betteroffice_xlsx::EditRefusal) -> Self {
         let mut failure = refusal.failure;

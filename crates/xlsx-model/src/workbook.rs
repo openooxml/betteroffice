@@ -1053,12 +1053,16 @@ impl Workbook {
             .find(|table| table.name.eq_ignore_ascii_case(name))
     }
 
+    /// the name `sheet` sees under `name`, its own first. `[0]!name` is the
+    /// workbook's.
     pub fn defined_name(&self, sheet: SheetId, name: &str) -> Option<&DefinedName> {
+        let (local, name) = match name.strip_prefix("[0]!") {
+            Some(name) => (None, name),
+            None => (Some(sheet), name),
+        };
         self.defined_names
             .iter()
-            .find(|defined| {
-                defined.local_sheet == Some(sheet) && defined.name.eq_ignore_ascii_case(name)
-            })
+            .find(|defined| defined.local_sheet == local && defined.name.eq_ignore_ascii_case(name))
             .or_else(|| {
                 self.defined_names.iter().find(|defined| {
                     defined.local_sheet.is_none() && defined.name.eq_ignore_ascii_case(name)
@@ -1500,6 +1504,11 @@ mod tests {
         );
         assert_eq!(
             wb.defined_name(SheetId(1), "RATE")
+                .map(|defined| defined.formula.as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            wb.defined_name(SheetId(0), "[0]!RATE")
                 .map(|defined| defined.formula.as_str()),
             Some("1")
         );

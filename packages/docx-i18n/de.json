@@ -571,7 +571,8 @@
     "addComment": "Kommentieren",
     "resizeImage": "Bildgröße ändern",
     "moveImage": "Bild verschieben",
-    "columnWidth": "Spaltenbreite"
+    "columnWidth": "Spaltenbreite",
+    "updatePageNumbers": "Seitenzahlen aktualisieren"
   },
   "documentOutline": {
     "ariaLabel": "Dokumentgliederung",
@@ -742,8 +743,9 @@
     "linkCopied": "Link in Zwischenablage kopiert",
     "pasteFailed": "Das Einfügen konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
     "cutRefused": "Die Auswahl enthält Objekte, die nicht ausgeschnitten werden können. Es wurde nichts geändert.",
-    "failedToSave": "Dokument konnte nicht gespeichert werden",
+    "failedToSave": "Das Dokument konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "documentInput": "Dokumenteingabe",
+    "leaveDocument": "Um den Fokus aus dem Dokument zu bewegen, drücken Sie Esc, lassen Sie die Taste los und drücken Sie dann Tab, oder Umschalt und Tab gleichzeitig, um zurückzugehen.",
     "documentPreview": "Dokumentvorschau",
     "closeNote": "Notiz schließen",
     "recoverableText": "Wiederherstellbarer Dokumenttext",

@@ -571,7 +571,8 @@
     "addComment": "הוסף הערה",
     "resizeImage": "שנה גודל תמונה",
     "moveImage": "הזז תמונה",
-    "columnWidth": "רוחב עמודה"
+    "columnWidth": "רוחב עמודה",
+    "updatePageNumbers": "עדכון מספרי עמודים"
   },
   "documentOutline": {
     "ariaLabel": "מתווה המסמך",
@@ -742,8 +743,9 @@
     "linkCopied": "הקישור הועתק ללוח",
     "pasteFailed": "לא ניתן היה להשלים את ההדבקה. לא שונה דבר.",
     "cutRefused": "הבחירה מכילה אובייקטים שלא ניתן לגזור. לא שונה דבר.",
-    "failedToSave": "שגיאה בשמירת המסמך",
+    "failedToSave": "לא ניתן היה לשמור את המסמך. השינויים שלך עדיין כאן.",
     "documentInput": "קלט מסמך",
+    "leaveDocument": "כדי להעביר את המוקד אל מחוץ למסמך, לחץ על מקש Esc ושחרר אותו, ולאחר מכן לחץ על Tab, או על Shift ועל Tab יחד כדי לחזור.",
     "documentPreview": "תצוגה מקדימה של המסמך",
     "closeNote": "סגור הערה",
     "recoverableText": "טקסט מסמך הניתן לשחזור",

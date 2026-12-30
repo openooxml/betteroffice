@@ -158,13 +158,14 @@ impl EditingDoc {
         self.clear_edit_provenance();
         let PeerMetadata {
             mut source,
-            index,
+            mut index,
             media,
             retained_source,
             source_digest,
             comment_baseline: CommentBaseline::RebaseOnFirstLoad,
             media_sources,
         } = bootstrap.metadata;
+        index.keep_body_tables(self);
         source.watch_comments(self);
         self.install_source(source, entropy);
         self.retain_source(SourcePackage::Ready(Arc::new(index)));
@@ -211,7 +212,7 @@ impl EditingDoc {
                 .unwrap_or_default();
             self.load_state_v1(&state)
                 .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
-            self.rebase_comment_writes(written);
+            self.rebase_loaded_comment_writes(written);
             self.joined_seed_clients.get_or_init(|| seed_clients);
         }
         Ok(())
@@ -2305,6 +2306,7 @@ mod tests {
             },
             depth,
             &docx_parse::ParseLimits::default(),
+            true,
         )?;
         document.install_media(media);
         document.begin_opening(Some("peer-bootstrap-test"));

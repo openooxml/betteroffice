@@ -852,7 +852,7 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
           onChange={(family) => choose('fontFamily', { family })}
           disabled={disabled}
           description={description}
-          width={60}
+          width={120}
           placeholder="Arial"
         />
       );
@@ -1059,6 +1059,9 @@ function CommandPaste({ className }: { className?: string }) {
       onSelect: () => {
         const active = document.activeElement;
         void run().then(result => {
+          if (wrapper.current && !result.ok && result.failure.code === 'target-changed') {
+            toast(t('editor.pasteFailed'));
+          }
           const current = document.activeElement;
           if (wrapper.current && (current === active || wrapper.current.contains(current))) {
             restoreFocusAfterPointer(store, result);

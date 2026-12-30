@@ -138,6 +138,7 @@ describe('readTableFragment', () => {
         ],
         inner: [
           textSegment('gone', { del: { id: 'r1' } }),
+          embedSegment('field', { linkRuns: '[]', displayText: '12' }, { del: { id: 'r1' } }),
           textSegment('kept'),
           embedSegment('field', { displayText: 'F' }),
           pilcrowSegment('pinner'),

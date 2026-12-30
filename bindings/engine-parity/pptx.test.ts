@@ -446,6 +446,7 @@ const rows: Row<Pptx>[] = [
   { method: 'PptxDocument.moveShapeJson', mutates: true, call: ({ doc }) => doc.moveShapeJson(json({ ...ids(doc, 'Body'), x: 500000, y: 600000 })) },
   { method: 'PptxDocument.resizeShapeJson', mutates: true, call: ({ doc }) => doc.resizeShapeJson(json({ ...ids(doc, 'Body'), width: 4000000, height: 800000 })) },
   { method: 'PptxDocument.setShapeRectJson', mutates: true, call: ({ doc }) => doc.setShapeRectJson(json({ ...ids(doc, 'Body'), rect: RECT })) },
+  { method: 'PptxDocument.setShapeRotationJson', mutates: true, call: ({ doc }) => doc.setShapeRotationJson(json({ ...ids(doc, 'Body'), degrees: -45 })) },
   { method: 'PptxDocument.setShapeFillJson', mutates: true, call: ({ doc }) => doc.setShapeFillJson(json({ ...ids(doc, 'Body'), color: '#3367D6' })) },
   {
     method: 'PptxDocument.setShapeStrokeJson',

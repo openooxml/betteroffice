@@ -23,7 +23,7 @@ async function marginDocx(note = false) {
 async function open(page: Page, note = false, bottom = false) {
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'margin-click.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await marginDocx(note) });
-  const canvas = page.locator('.paged-editor__page canvas').first();
+  const canvas = page.locator('canvas[data-page-index]').first();
   await expect(canvas).toBeVisible({ timeout: 60_000 });
   if (bottom) await canvas.evaluate((node) => node.scrollIntoView({ block: 'end' }));
   const box = (await canvas.boundingBox())!;

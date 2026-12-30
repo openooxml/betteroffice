@@ -7,7 +7,7 @@ async function open(page: Page, arm: string) {
   await page.goto('/?format=docx' + arm);
   await page.locator('input[type=file]').last().setInputFiles(resolve(root, 'apps/demo/public/betteroffice-demo.docx'));
   await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
-  await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
 }
 
 for (const arm of ['&peerless=0', '']) {

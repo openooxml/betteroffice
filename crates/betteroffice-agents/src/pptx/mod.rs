@@ -3,10 +3,16 @@ use std::sync::{Mutex, PoisonError};
 use betteroffice_pptx::Presentation;
 
 use crate::Result;
+use crate::checkpoint::Checkpoints;
 
 mod anchor;
+mod attribution;
+mod changes;
 #[cfg(feature = "raster")]
 mod check;
+mod checkpoint;
+mod compare;
+mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
 mod proposals;
@@ -17,12 +23,15 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
+pub use compare::Comparison;
+pub use dry_run::DryRun;
 #[cfg(feature = "raster")]
 pub use labels::*;
 pub use proposals::*;
 pub use reading::*;
 
 pub struct PptxAgentPresentation {
+    checkpoints: Checkpoints<checkpoint::State>,
     presentation: Presentation,
     proposals: crate::proposals::Store<ProposalChange>,
     reading: Mutex<reading::Cache>,
@@ -34,6 +43,7 @@ pub fn open_pptx(bytes: &[u8]) -> Result<PptxAgentPresentation> {
 
 pub fn attach_pptx(presentation: Presentation) -> PptxAgentPresentation {
     PptxAgentPresentation {
+        checkpoints: Default::default(),
         presentation,
         proposals: Default::default(),
         reading: Default::default(),

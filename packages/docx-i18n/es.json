@@ -571,7 +571,8 @@
     "addComment": "Comentar",
     "resizeImage": "Cambiar tamaño de la imagen",
     "moveImage": "Mover imagen",
-    "columnWidth": "Ancho de columna"
+    "columnWidth": "Ancho de columna",
+    "updatePageNumbers": "Actualizar números de página"
   },
   "documentOutline": {
     "ariaLabel": "Esquema del documento",
@@ -742,8 +743,9 @@
     "linkCopied": "Vínculo copiado en el portapapeles",
     "pasteFailed": "No se pudo completar el pegado. No se ha cambiado nada.",
     "cutRefused": "La selección contiene objetos que no se pueden cortar. No se ha cambiado nada.",
-    "failedToSave": "No se pudo guardar el documento",
+    "failedToSave": "No se pudo guardar el documento. Sus cambios siguen aquí.",
     "documentInput": "Entrada del documento",
+    "leaveDocument": "Para sacar el foco del documento, presione y suelte Esc y, después, presione Tab, o Mayúsculas y Tab a la vez para retroceder.",
     "documentPreview": "Vista previa del documento",
     "closeNote": "Cerrar nota",
     "recoverableText": "Texto del documento recuperable",

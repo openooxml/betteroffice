@@ -26,7 +26,7 @@ async function open(page: Page, worker: boolean, off = false) {
   });
   await page.goto(`/?format=docx&peerless=${worker ? 1 : 0}${off ? '&unbuiltPageMirror=off' : ''}`);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'unbuilt-pages.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await docxFile() });
-  await expect(page.locator('[data-page-index="0"] canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index="0"]').first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('.canvas-page-mirror').getByText(heading(1), { exact: true })).toBeAttached();
   if (worker && !off) await expect(page.locator('[data-docx-unbuilt-page="30"]')).toBeAttached({ timeout: 60000 });
 }
@@ -60,7 +60,7 @@ test('an unbuilt paragraph navigates to its page and hands focus to the matching
   await target.focus();
   const mirror = page.locator('[data-page-index="30"] .canvas-page-mirror');
   const block = mirror.getByRole('paragraph').filter({ hasText: paragraph(31) });
-  await expect(page.locator('[data-page-index="30"] canvas')).toBeVisible();
+  await expect(page.locator('canvas[data-page-index="30"]')).toBeVisible();
   await expect(section).toHaveCount(0);
   await expect(block).toBeFocused();
   await expect(block).toHaveText(paragraph(31));
@@ -75,7 +75,7 @@ test('native find scrolls and builds an unbuilt page and a second find lands in 
   test.setTimeout(120000);
   await open(page, true);
   expect(await findFromStart(page, paragraph(31))).toEqual({ found: true, unbuilt: '30', built: null });
-  await expect(page.locator('[data-page-index="30"] canvas')).toBeVisible();
+  await expect(page.locator('canvas[data-page-index="30"]')).toBeVisible();
   await expect(page.locator('[data-docx-unbuilt-page="30"]')).toHaveCount(0);
   expect(await page.evaluate(() => !document.activeElement?.closest('.canvas-page-mirror'))).toBe(true);
   await expect.poll(() => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('[data-page-index="30"] .canvas-page-mirror') ? 'built' : 'other')).toBe('built');
@@ -111,14 +111,14 @@ for (const worker of [false, true]) {
         await expect(page.locator('[data-docx-unbuilt-range]')).toHaveCount(0);
       }
       if (worker && off) expect((await findFromStart(page, paragraph(31))).found).toBe(false);
-      const canvas = page.locator('[data-page-index="0"] canvas').first();
+      const canvas = page.locator('canvas[data-page-index="0"]').first();
       await canvas.scrollIntoViewIfNeeded();
       const hit = await canvas.evaluate((element) => {
         const rect = element.getBoundingClientRect();
         const target = document.elementFromPoint(rect.left + 150, rect.top + 110);
         return `${target?.tagName}:${target?.className ?? ''}:${target?.getAttribute('data-page-index') ?? ''}`;
       });
-      await canvas.click({ position: { x: 150, y: 110 } });
+      await page.locator('.canvas-page[data-page-index="0"]').first().click({ position: { x: 150, y: 110 } });
       const input = page.locator(worker ? '.paged-editor__input' : '[data-testid="yrs-input"]');
       await input.focus();
       await page.keyboard.press('ControlOrMeta+Home');

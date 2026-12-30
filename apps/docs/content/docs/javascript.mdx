@@ -30,7 +30,8 @@ The deprecated `legacySyncApi` prop enables the synchronous API. It stays availa
 through 0.x and is planned for removal in 1.0.0. See [Migrating to 0.5](./migrating-to-0-5).
 Without `onSave`, File > Save downloads the edited bytes. Configure
 [fonts](./packages#fonts) before mounting the DOCX editor for consistent text
-measurement and pagination.
+measurement and pagination. In the default editor, Tab and Shift+Tab stay in the
+document while it is being edited; Escape, then Tab or Shift+Tab, moves the focus out.
 
 The spreadsheet and presentation editors take a `Uint8Array` or an `ArrayBuffer`:
 
@@ -193,7 +194,8 @@ import {
 />;
 ```
 
-In the worker-based editor, the **Paste** button reads the clipboard like **Paste**
+The default toolbar starts with the **Paste** button, `<ToolbarCommand id="paste" />`.
+In the worker-based editor, it reads the clipboard like **Paste**
 in the context menu and shows no message if the browser blocks the read.
 When the clipboard has no formatted content, the button reads it twice, so
 Firefox and Safari may ask for permission twice.
@@ -562,7 +564,9 @@ so one component can draw every card and keep its state while that `id` stays.
 `navigation.scrollToParagraph`
 flushes input, waits briefly for a matching layout, keeps focus unless asked, and
 reports `layout-unavailable` or `unsupported` instead of success when it cannot
-scroll. In a narrow editor, side docks show tabs that open panels as drawers.
+scroll. `block` (`start`, `center` or `nearest`) and `offset`, a top inset in
+CSS pixels, choose where the paragraph's first line goes; `offset` alone means
+`start`. In a narrow editor, side docks show tabs that open panels as drawers.
 
 **Failures.** Each contribution renders behind its own error boundary and with
 a command context restricted to its plugin. A throwing hook, renderer, sidebar
@@ -1597,8 +1601,9 @@ last save date and who last saved the file usually do not block comparison.
 bounds. The result is reopened and checked against both inputs before it is
 returned: accepting every change gives the revised text and formatting,
 rejecting every change gives the original. Review in BetterOffice is tested;
-Word validation is reported separately. Native Rust and Python comparison is
-not available.
+Word validation is reported separately. In Rust, use
+[`compare_docx`](./rust), which refuses some documents that this function can
+redline. Python does not offer comparison.
 
 ## Operation profiles
 

@@ -122,11 +122,13 @@ pub(crate) fn validate(author: &str, note: Option<&str>, count: usize) -> Result
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct Store<C, D = String> {
     next_id: u64,
     pub held: Vec<Held<C, D>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Held<C, D> {
     pub value: Proposal<C>,
     pub data: D,
@@ -142,6 +144,15 @@ impl<C, D> Default for Store<C, D> {
 }
 
 impl<C, D> Store<C, D> {
+    /// Takes the proposals of `earlier`; ids given out since are not given out again.
+    pub fn revert(&mut self, earlier: &Self)
+    where
+        C: Clone,
+        D: Clone,
+    {
+        self.held.clone_from(&earlier.held);
+    }
+
     pub fn index(&self, id: &str) -> Result<usize> {
         self.held
             .iter()

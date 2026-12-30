@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/yrsToDocument.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { Document, BlockContent, Paragraph, Run, RunContent, TextFormatting, ComplexField } from '../types/document';
+import type { Document, BlockContent, Paragraph, Run, RunContent, TextFormatting, HyperlinkContent, ComplexField } from '../types/document';
 import type { YrsSession } from './index';
 type Attrs = Record<string, unknown>;
 /** @internal */
@@ -28,6 +28,16 @@ export declare function assertCommentBookmarkReplacement(blocks: readonly BlockC
 export declare function restoreBlockBookmarks(projected: BlockContent[], base: readonly BlockContent[], storyId: string): BlockContent[];
 /** Editable runs preceding the page reference of an unlinked spanning TOC. @internal */
 export declare function unlinkedTocEntryRuns(field: ComplexField): Run[] | undefined;
+/**
+ * The page reference whose runs start `children` of a hyperlink: as a field, the run its result
+ * shows, and how many runs it takes. One whose result is more than text of one look stays text.
+ * @internal
+ */
+export declare function linkedPageReference(children: readonly HyperlinkContent[], start?: number): {
+    field: ComplexField;
+    shown: Run;
+    runs: number;
+} | undefined;
 /** The session key of the pilcrow a projected paragraph was built from. @internal */
 export declare function projectedSessionKey(paragraph: Paragraph): string | undefined;
 /**

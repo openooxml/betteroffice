@@ -378,7 +378,7 @@ function loadEngine(): Promise<RustDisplayListEngine & RustDisplayListQueryEngin
   enginePromise ??= import('../wasm/index').then(async (m) => {
     await m.preloadLayoutWasm();
     return { ...(await loadRustDisplayListQueryEngine()), buildDisplayListJson: m.buildDisplayListJson };
-  });
+  }).catch((error: unknown) => { enginePromise = null; throw error; });
   return enginePromise;
 }
 
@@ -405,7 +405,7 @@ export function loadRustDisplayListQueryEngine(): Promise<RustDisplayListQueryEn
       rangeRectsOnPagesByHandle: m.rangeRectsOnPagesByHandle,
       rangeRectsRegionByHandle: m.rangeRectsRegionByHandle,
     });
-  });
+  }).catch((error: unknown) => { queryEnginePromise = null; throw error; });
   return queryEnginePromise;
 }
 

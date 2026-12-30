@@ -7753,7 +7753,7 @@ trait FingerprintSink {
 
 impl FingerprintSink for Sha256 {
     fn feed(&mut self, bytes: &[u8]) {
-        self.update(bytes);
+        crate::sha256::update(self, bytes);
     }
 }
 

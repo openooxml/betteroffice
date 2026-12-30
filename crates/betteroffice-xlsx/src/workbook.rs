@@ -28,6 +28,7 @@ pub mod selection;
 #[path = "snapshot/assembly.rs"]
 pub(crate) mod snapshot_assembly;
 mod staging;
+pub(crate) mod state;
 pub(crate) mod target;
 #[cfg(test)]
 mod update_tests;
@@ -2264,7 +2265,8 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
-        let (rows, cols) = self.validate_bounded_range(sheet, range)?;
+        self.sheet(sheet)?;
+        let (rows, cols) = self.validate_read_range(range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
@@ -3344,6 +3346,8 @@ impl Workbook {
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
+        let scales_move =
+            crate::conditional::color_scales_move(&preview, &self.preserved.axes, &axes);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3364,7 +3368,10 @@ impl Workbook {
             apply: StagedApply::new(preview, inverse),
             origins,
             axes,
-            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+            auxiliary_changed: proposals_changed
+                || drawings_move
+                || annotations_move
+                || scales_move,
         })
     }
 
@@ -4801,8 +4808,13 @@ impl Workbook {
     }
 
     fn validate_bounded_range(&self, sheet: SheetId, range: CellRange) -> Result<(u64, u64)> {
-        validate_range(range)?;
         self.ensure_worksheet_sheet(sheet)?;
+        self.validate_read_range(range)
+    }
+
+    /// Checks a range that is only read, which any kind of sheet allows.
+    fn validate_read_range(&self, range: CellRange) -> Result<(u64, u64)> {
+        validate_range(range)?;
         let rows = u64::from(range.end.row - range.start.row + 1);
         let columns = u64::from(range.end.col - range.start.col + 1);
         if rows * columns > MAX_RANGE_CELLS {
@@ -6255,6 +6267,9 @@ impl Workbook {
         }
         for op in ops {
             match *op {
+                // the text an emptied cell gets back by undo is the source's own
+                Op::SetCell { ref cell, .. }
+                    if cell.value == CellValue::Empty && cell.formula.is_none() => {}
                 Op::SetCell { sheet, at, .. } => self.invalidate_text_source(sheet, at),
                 Op::AddSheet { index, .. } => self.preserved.insert(index),
                 Op::RemoveSheet { index } => self.preserved.remove(index),
@@ -8497,6 +8512,7 @@ impl Workbook {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
+            &self.preserved.axes,
             &self.model,
             sheet,
             rows,
@@ -8581,15 +8597,19 @@ impl Workbook {
             );
             (plan, Some(bytes))
         };
+        let file = || self.chart_file();
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
         {
-            let space = xlsx_parse::preserved_chart_space(&bytes, &self.model, owner, theme)
+            let moved = ChartRefreshPlan::new(&bytes);
+            let refresh = moved.refresh_with_file(&plan, &self.model, owner, file);
+            let space = moved
+                .chart_space(&refresh, &bytes, theme)
                 .map(|space| Arc::new(self.with_user_shapes(chart, space)));
             cache.edited.insert(key, space.clone());
             return space.ok_or_else(failed);
         }
-        let refresh = plan.refresh(&self.model, owner);
+        let refresh = plan.refresh_with_file(&plan, &self.model, owner, file);
         if let Some(hit) = cache.spaces.get_mut(&key)
             && refresh == hit.refresh
             && hit.theme == *theme
@@ -8620,6 +8640,19 @@ impl Workbook {
             },
         );
         Ok(space)
+    }
+
+    /// The package the charts were read from, and where its sheets, rows and columns are now.
+    #[allow(clippy::type_complexity)]
+    fn chart_file(
+        &self,
+    ) -> Option<(
+        &xlsx_parse::PreservedPackage,
+        &[Option<usize>],
+        &[Option<xlsx_parse::SheetAxes>],
+    )> {
+        let package = self.source_package.as_ref()?.materialize().ok()?;
+        Some((package, &self.preserved.origins, &self.preserved.axes))
     }
 
     /// `space` with the shapes of the chart's `c:userShapes` part.
@@ -9128,7 +9161,9 @@ fn keeps_sheet_inputs(before: &Sheet, after: &Sheet, renamed: bool) -> bool {
         moved |= next != Ordering::Equal;
     }
     let end = |sheet: &Sheet| sheet.used_range().map(|range| range.end);
-    before.array_formulas().eq(after.array_formulas()) && (!moved || end(before) == end(after))
+    before.array_formulas().eq(after.array_formulas())
+        && before.auto_filter == after.auto_filter
+        && (!moved || end(before) == end(after))
 }
 
 fn reads(cell: &xlsx_model::Cell) -> bool {

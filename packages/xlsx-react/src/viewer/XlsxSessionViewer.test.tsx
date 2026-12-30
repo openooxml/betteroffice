@@ -11,6 +11,7 @@ import { ToolbarCommandButton } from '../components/toolbar/ToolbarCommand';
 import { workbookSessionOpener, ViewerSession } from './useSessionWorkbook';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
 import { testSessionCommands } from '../commands/testing';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -1106,6 +1107,11 @@ describe('workbook session viewer', () => {
     view.rerender(<XlsxEditor legacySyncApi file={new Uint8Array([4])} readOnly experimentalWorkerOpen onError={errors} />);
     await waitFor(() => expect(view.getByRole('alert').textContent).toContain(failure.message));
     expect(errors).toHaveBeenCalledWith(failure);
+    expect(view.getByTestId('xlsx-error').getAttribute('data-failure')).toBe('open');
+    opener.mockRejectedValue(markEngineLoadError(new Error('Load failed')));
+    view.rerender(<XlsxEditor legacySyncApi file={new Uint8Array([5])} readOnly experimentalWorkerOpen onError={errors} />);
+    await waitFor(() => expect(view.getByRole('alert').textContent).toContain("The editor couldn't load"));
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
     expect(xlsx.openWorkbook).not.toHaveBeenCalled();
     expect(xlsx.initWasm).not.toHaveBeenCalled();
   });

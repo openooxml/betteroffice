@@ -110,7 +110,7 @@ pub struct RenderedPage {
     pub warnings: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Pending {
     edits: Vec<EditStep>,
     baseline: Baseline,

@@ -1765,7 +1765,7 @@ pub(crate) fn remap_auto_filter(sheet: &mut xlsx_model::Sheet, id: SheetId, op: 
     let previous = sheet.auto_filter.clone();
     sheet.auto_filter = sheet.auto_filter.take().and_then(|mut filter| {
         let old_range = filter.range;
-        filter.range = remap_hyperlink_range(old_range, op)?;
+        filter.range = remap_clipped_range(old_range, op)?;
         filter.filter_columns = filter
             .filter_columns
             .iter()
@@ -1895,7 +1895,7 @@ fn remap_auto_filter_xml(
                         {
                             state.remove = true;
                         }
-                        match remap_hyperlink_range(range, op) {
+                        match remap_clipped_range(range, op) {
                             Some(moved) => {
                                 if sort {
                                     state.region = Some(moved);
@@ -1984,7 +1984,7 @@ fn remap_auto_filter_xml(
     Some((xml, has_sort_state))
 }
 
-pub(crate) fn remap_hyperlink_range(range: CellRange, op: &Op) -> Option<CellRange> {
+pub(crate) fn remap_clipped_range(range: CellRange, op: &Op) -> Option<CellRange> {
     match remap_span(range, op) {
         Remapped::Unchanged => Some(range),
         Remapped::Moved(range) => Some(range),
@@ -4669,6 +4669,57 @@ mod tests {
         remap_defined_names(&mut workbook, &insert_rows(0, 0, 1)).unwrap();
         assert_eq!(workbook.defined_names[0].formula, "=(Data!A2-Data!B2)");
         assert_eq!(workbook.defined_names[1].formula, "((Data!A2:B3,Data!D2))");
+    }
+
+    #[test]
+    fn every_rewritten_formula_keeps_its_omitted_arguments() {
+        let sheet = SheetId(0);
+        let op = insert_rows(0, 0, 1);
+        let mut workbook = wb(&["Data"]);
+        set_formula(&mut workbook, sheet, "D5", "OFFSET(A1,,2)");
+        workbook.defined_names = vec![defined("Pick", "=OFFSET(Data!$A$1,,2)")];
+        charted(&mut workbook, sheet, &["OFFSET(Data!$A$1,,,2,)"]);
+        workbook.sheets[0].hyperlinks = vec![Hyperlink {
+            range: CellRange::parse_a1("D5").unwrap(),
+            external_target: None,
+            location: Some("#OFFSET(Data!A1,,2)".into()),
+            tooltip: None,
+            display: None,
+        }];
+        remap_formulas(&mut workbook, &op).unwrap();
+        remap_defined_names(&mut workbook, &op).unwrap();
+        remap_charts(&mut workbook, &op).unwrap();
+        remap_hyperlink_locations(&mut workbook, &op);
+        assert_eq!(
+            formula(&workbook, sheet, "D5").as_deref(),
+            Some("OFFSET(A2,,2)")
+        );
+        assert_eq!(workbook.defined_names[0].formula, "=OFFSET(Data!$A$2,,2)");
+        assert_eq!(chart_formulas(&workbook, sheet), ["OFFSET(Data!$A$2,,,2,)"]);
+        assert_eq!(
+            workbook.sheets[0].hyperlinks[0].location.as_deref(),
+            Some("#OFFSET(Data!A2,,2)")
+        );
+        assert_eq!(
+            remap_proposal_formula("OFFSET(A1,,2)", sheet, &["Data".to_owned()], &op).as_deref(),
+            Some("OFFSET(A2,,2)")
+        );
+    }
+
+    /// A reference the edit deletes is an error in its place, never a gap.
+    #[test]
+    fn a_deleted_argument_does_not_become_an_omitted_one() {
+        let sheet = SheetId(0);
+        for (source, expected) in [
+            ("SUM(A1)", "SUM(#REF!)"),
+            ("OFFSET(A1,,2)", "OFFSET(#REF!,,2)"),
+            ("IF(A2>5,A1,)", "IF(A1>5,#REF!,)"),
+        ] {
+            let mut workbook = wb(&["Data"]);
+            set_formula(&mut workbook, sheet, "D5", source);
+            remap_formulas(&mut workbook, &delete_rows(0, 0, 1)).unwrap();
+            assert_eq!(formula(&workbook, sheet, "D5").as_deref(), Some(expected));
+        }
     }
 
     #[test]

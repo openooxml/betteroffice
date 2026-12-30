@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { Comment } from '@betteroffice/docx/types/content';
 import type { CollaborationPeer } from '@betteroffice/docx/collaboration';
@@ -96,6 +96,59 @@ test('resolve, menu delete, escape and reply keep working', () => {
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(onReply).toHaveBeenCalledWith(1, 'A reply');
   expect(toggle).not.toHaveBeenCalled();
+});
+
+test('a reply keeps its text until it was added', async () => {
+  const added: ((done: boolean) => void)[] = [];
+  const onReply = mock((_id: number, _text: string) => new Promise<boolean>(resolve => { added.push(resolve); }));
+  const view = render(<CommentCard {...sidebarProps} isExpanded comment={comment} replies={[]} onReply={onReply} />);
+  const input = () => view.getByPlaceholderText('Reply or add others with @') as HTMLInputElement;
+  fireEvent.click(input());
+  fireEvent.change(input(), { target: { value: 'My answer' } });
+  for (const done of [false, true]) {
+    fireEvent.click(view.getByRole('button', { name: 'Reply' }));
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(input().value).toBe('My answer');
+    await act(async () => { added.shift()!(done); });
+    expect(input().value).toBe(done ? '' : 'My answer');
+  }
+  expect(onReply.mock.calls).toEqual([[1, 'My answer'], [1, 'My answer']]);
+});
+
+test('a reply closed on its way is there again when it was refused, and gone when it was added', async () => {
+  for (const [leave, done] of [['Escape', false], ['Cancel', false], ['Escape', true]] as const) {
+    let settle!: (done: boolean) => void;
+    const view = render(<CommentCard {...sidebarProps} isExpanded comment={comment} replies={[]} onReply={() => new Promise<boolean>(resolve => { settle = resolve; })} />);
+    const input = () => view.getByPlaceholderText('Reply or add others with @') as HTMLInputElement;
+    fireEvent.click(input());
+    fireEvent.change(input(), { target: { value: 'My answer' } });
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    if (leave === 'Escape') fireEvent.keyDown(input(), { key: 'Escape' });
+    else fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    expect(view.queryByRole('button', { name: 'Reply' })).toBeNull();
+    await act(async () => { settle(done); });
+    fireEvent.click(input());
+    expect(input().value).toBe(done ? '' : 'My answer');
+    expect(input().readOnly).toBe(false);
+    view.unmount();
+  }
+});
+
+test('a host callback that rejects leaves the written text open for another try', async () => {
+  const logged = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const fails = mock(async (..._args: unknown[]): Promise<boolean> => { throw new Error('Host failed'); });
+    const card = render(<CommentCard {...sidebarProps} isExpanded comment={comment} replies={[]} onReply={fails} />);
+    const input = () => card.getByPlaceholderText('Reply or add others with @') as HTMLInputElement;
+    fireEvent.click(input());
+    const fresh = render(<AddCommentCard {...sidebarProps} isExpanded={false} onSubmit={fails} />);
+    const composer = () => fresh.container.querySelector('textarea')!;
+    for (const [box, calls] of [[input, 2], [composer, 4]] as const) {
+      fireEvent.change(box(), { target: { value: 'My words' } });
+      for (let press = 0; press < 2; press += 1) await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }); });
+      expect([box().value, box().readOnly, fails.mock.calls.length]).toEqual(['My words', false, calls]);
+    }
+  } finally { logged.mockRestore(); }
 });
 
 test('resolved cards show the status, reopen, and no reply input', () => {

@@ -139,7 +139,7 @@ explicit null indices.
 
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
-`setShapeAdjust`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
+`setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
 `addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
@@ -378,7 +378,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.media()` | embedded images and other binary parts |
 | `insert_slide` / `delete_slide` / `move_slide` | slide order |
 | `add_text_box` / `add_shape` / `remove_shape` | shape lifecycle |
-| `move_shape` / `resize_shape` / `set_shape_rect` | shape geometry |
+| `move_shape` / `resize_shape` / `set_shape_rect` / `set_shape_rotation` | shape geometry |
 | `set_shape_fill` / `set_shape_stroke` / `set_shape_adjust` | shape styling |
 | `insert_text` / `delete_text` / `format_text` | text editing |
 | `insert_paragraph_break` | split a paragraph |
