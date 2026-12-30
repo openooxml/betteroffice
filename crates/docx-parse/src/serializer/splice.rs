@@ -861,7 +861,7 @@ fn layout<'s>(
 pub(crate) const KEPT_UNCHANGED: &str = "kept:structure";
 
 /// The elements whose count a paragraph whose run formatting alone changed must keep.
-const STRUCTURE: [&str; 32] = [
+const STRUCTURE: [&str; 31] = [
     "w:hyperlink",
     "w:smartTag",
     "w:customXml",
@@ -870,7 +870,6 @@ const STRUCTURE: [&str; 32] = [
     "w:sdt",
     "w:fldSimple",
     "w:fldChar",
-    "w:fldData",
     "w:instrText",
     "w:br",
     "w:tab",
@@ -1859,7 +1858,9 @@ fn carry_field_characters(source: &str, written: &str) -> Option<String> {
 
 /// The tags of `tags`, one `w:p` element, between its start and end tags, with the index ranges
 /// in them of the elements directly inside it. `None` where `tags` is not one paragraph.
-fn paragraph_elements<'t, 'a>(tags: &'t [Tag<'a>]) -> Option<(&'t [Tag<'a>], Vec<Range<usize>>)> {
+pub(super) fn paragraph_elements<'t, 'a>(
+    tags: &'t [Tag<'a>],
+) -> Option<(&'t [Tag<'a>], Vec<Range<usize>>)> {
     let [open, inner @ .., close] = tags else {
         return None;
     };
@@ -1871,7 +1872,7 @@ fn paragraph_elements<'t, 'a>(tags: &'t [Tag<'a>]) -> Option<(&'t [Tag<'a>], Vec
 
 /// The index ranges in `tags` of the elements at its top level. `None` where an end tag in
 /// `tags` closes nothing it opened or an element is left open.
-fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
+pub(super) fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
     let mut elements = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -3816,10 +3817,6 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
-/// The reason of a story part whose inserted paragraphs stand right beside their anchors, for want
-/// of a surer place.
-pub(super) const UNPLACED: &str = "insertion: no place in the source";
-
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
 /// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
@@ -3976,9 +3973,6 @@ pub(crate) fn replace_story_part(
         .map(|(_, ((anchor, _), _))| *anchor)
         .collect();
     unplaced.dedup();
-    if !unplaced.is_empty() {
-        reasons.push(UNPLACED.to_owned());
-    }
     for (at, (anchor, xml)) in inserted.iter().enumerate() {
         if rows.inserted.contains(&at) {
             continue;

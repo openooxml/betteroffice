@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "La modification est indisponible. Téléchargez la présentation récupérée pour conserver vos modifications.",
     "loadError": "L’éditeur n’a pas pu se charger",
     "loadErrorDescription": "Vérifiez votre connexion, puis rechargez la page.",
+    "failedToSave": "La présentation n’a pas pu être enregistrée. Vos modifications sont toujours là.",
     "reloadPage": "Recharger la page",
     "showDetails": "Afficher les détails",
     "placeholders": {

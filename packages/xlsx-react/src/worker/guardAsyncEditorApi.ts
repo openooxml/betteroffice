@@ -1,4 +1,4 @@
-import { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
+import { XlsxAsyncApiSyncAccessError } from './workerEditorErrors';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
 
 const legacyAlternatives: Readonly<Record<string, string>> = {

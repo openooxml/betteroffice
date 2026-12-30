@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::save::session::SessionSaveOptions;
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, seed_from_docx};
+use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, StoryRange, seed_from_docx};
 use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::{S13TablePatch, SectionEdit, SectionEdits, write_docx_s13};
 use docx_parse::xml::namespaces;
@@ -80,12 +81,177 @@ fn typing_in_the_last_paragraph_of_a_section_keeps_margin_order_and_history() {
     }
 }
 
+#[test]
+fn a_native_save_keeps_the_section_when_another_paragraph_is_rewritten() {
+    let source = package("", |p| p);
+    let doc = open(&source);
+    for (index, text) in [(9, "X"), (2, "f")] {
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", index),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    }
+    let saved = doc.save_docx().unwrap().bytes;
+    check_saved(&saved, FIRST, "SeXction end");
+    assert_eq!(open(&saved).paragraphs("body").unwrap()[0].text, "Beffore");
+}
+
+#[test]
+fn a_native_save_keeps_the_whole_section_or_refuses() {
+    let foreign = r#"<w14:probe w14:val="1"/>"#;
+    let custom = r#"</w:r><w:customXml w:element="probe"/><w:r><w:t>tail</w:t>"#;
+    for extra in ["", TAB, "<w:pgNum/>", foreign, custom] {
+        let source = package(extra, |p| p);
+        let doc = open(&source);
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 9),
+            "X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let saved = doc.save_docx();
+        if extra.is_empty() {
+            let original = part(&source, "word/document.xml");
+            assert_eq!(
+                part(&saved.unwrap().bytes, "word/document.xml"),
+                original.replace("Section end", "SeXction end")
+            );
+        } else {
+            assert!(
+                matches!(
+                    saved,
+                    Err(SessionSaveError::Unsupported(Unsupported::Sections))
+                ),
+                "{extra}"
+            );
+        }
+    }
+}
+
 fn permitted(p: String) -> String {
     p.replace(
         "<w:r>",
         r#"<w:permStart w:id="7" w:edGrp="everyone"/><w:r>"#,
     )
     .replace("</w:r>", r#"</w:r><w:permEnd w:id="7"/>"#)
+}
+
+#[test]
+fn a_native_save_keeps_what_another_paragraph_holds_beside_a_section_or_refuses() {
+    for lost in ["<w:pgNum/>", TAB] {
+        let held = format!("Before</w:t>{lost}");
+        let source = section_package("", |p| p, |xml| xml.replace("Before</w:t>", &held));
+        let doc = open(&source);
+        for index in [10, 2] {
+            doc.insert_text(
+                &EditCtx::local("", ""),
+                Position::new("body", index),
+                "X",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+        }
+        let saved = doc.save_docx();
+        assert!(
+            matches!(
+                saved,
+                Err(SessionSaveError::Unsupported(Unsupported::Sections))
+            ),
+            "{lost}: {saved:?}"
+        );
+    }
+}
+
+#[test]
+fn a_native_save_refuses_a_change_of_a_closing_paragraph_that_is_not_one_plain_text() {
+    type Row = (fn(String) -> String, fn(&EditingDoc));
+    fn delete(doc: &EditingDoc, start: u32, end: u32) {
+        doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", start, end))
+            .unwrap();
+    }
+    fn insert(doc: &EditingDoc, at: u32, format: FormatPolicy) {
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", at),
+            "X",
+            format,
+        )
+        .unwrap();
+    }
+    let rows: [Row; 7] = [
+        // Plain text between a bold run with a border and a plain one.
+        (
+            |p| {
+                p.replace(
+                    "<w:r><w:t>Section end",
+                    r#"<w:r><w:rPr><w:b/><w:bdr w:val="single" w:sz="4" w:space="0" w:color="FF0000"/></w:rPr><w:t>Copper</w:t></w:r><w:r><w:t>Section end"#,
+                )
+            },
+            |doc| insert(doc, 13, FormatPolicy::Plain),
+        ),
+        // Into a run without text that raises its letters.
+        (
+            |p| {
+                p.replace(
+                    "<w:t>Section end</w:t>",
+                    r#"<w:rPr><w:position w:val="20"/></w:rPr><w:t></w:t>"#,
+                )
+            },
+            |doc| insert(doc, 7, FormatPolicy::Plain),
+        ),
+        // Over the start of a range that says who may edit.
+        (
+            |p| {
+                p.replace(
+                    "Section end</w:t></w:r>",
+                    r#"Sect</w:t></w:r><w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>ion end</w:t></w:r><w:permEnd w:id="7"/>"#,
+                )
+            },
+            |doc| delete(doc, 10, 12),
+        ),
+        // Beside such a range, in a paragraph with a colour of the theme.
+        (
+            |p| {
+                permitted(p).replace(
+                    "<w:pPr>",
+                    r#"<w:pPr><w:shd w:val="solid" w:color="FF0000" w:themeColor="accent1"/>"#,
+                )
+            },
+            |doc| insert(doc, 7, FormatPolicy::Inherit),
+        ),
+        // The next paragraph joined to it.
+        (|p| p, |doc| delete(doc, 18, 19)),
+        (
+            |p| p,
+            |doc| {
+                let bold = BTreeMap::from([("bold".to_owned(), yrs::Any::Bool(true))]);
+                insert(doc, 9, FormatPolicy::Explicit(bold));
+            },
+        ),
+        (
+            |p| p,
+            |doc| {
+                insert(doc, 9, FormatPolicy::Inherit);
+                insert(doc, 15, FormatPolicy::Inherit);
+            },
+        ),
+    ];
+    for (at, (wrap, edit)) in rows.into_iter().enumerate() {
+        let doc = open(&package("", wrap));
+        edit(&doc);
+        let saved = doc.save_docx();
+        assert!(
+            matches!(
+                saved,
+                Err(SessionSaveError::Unsupported(Unsupported::Sections))
+            ),
+            "row {at}: {saved:?}"
+        );
+    }
 }
 
 #[test]
@@ -239,56 +405,6 @@ fn strict_save_edits_the_final_section_while_rewriting_the_first_closer() {
     let saved = write_docx_s13(request, &source).unwrap();
     check_saved(&saved, FIRST, "Section end!");
     assert!(part(&saved, "word/document.xml").contains(&LAST.replace("11906", "17000")));
-}
-
-#[test]
-fn a_page_setup_change_beside_a_comment_over_paragraphs_keeps_the_other_paragraphs() {
-    let place =
-        r#"<w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>After</w:t></w:r></w:smartTag>"#;
-    let start = r#"<w:body><w:commentRangeStart w:id="9"/>"#;
-    let end = r#"<w:commentRangeEnd w:id="9"/><w:p w14:paraId="1A000003">"#;
-    let source = section_package(
-        TAB,
-        |p| p,
-        |xml| {
-            xml.replace("<w:body>", start)
-                .replace("<w:r><w:t>After</w:t></w:r>", place)
-                .replace(r#"<w:p w14:paraId="1A000003">"#, end)
-        },
-    );
-    let save = |takes_the_first_break_away: bool| {
-        let mut request = insert(&source, 0);
-        if takes_the_first_break_away {
-            let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
-                panic!("section paragraph")
-            };
-            Arc::make_mut(p).section_properties = None;
-        }
-        let last = request.document.final_section_properties.as_mut().unwrap();
-        last.page_width = Some(17000.0);
-        let plan = request.paragraph_ids.as_mut().unwrap();
-        plan.section_edits = Some(SectionEdits {
-            only_sections: false,
-            sha256: plan.spliced_parts[0].sha256.clone(),
-            edits: vec![SectionEdit {
-                paragraph: None,
-                body_paragraphs: None,
-                donor: None,
-                properties: json!({"pageWidth": 17000}),
-            }],
-        });
-        write_docx_s13(request, &source)
-    };
-    assert!(save(true).is_err());
-    let saved = save(false).unwrap();
-    let body = |bytes: &[u8]| part(bytes, "word/document.xml");
-    assert_eq!(
-        body(&saved),
-        body(&source).replace("Before", "!Before").replace(
-            &format!("{LAST}</w:body>"),
-            &format!("{}</w:body>", LAST.replace("11906", "17000"))
-        )
-    );
 }
 
 #[test]

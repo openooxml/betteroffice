@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Vuelva a abrir el libro para seguir editando.",
     "loadError": "No se pudo cargar el editor",
     "loadErrorDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "failedToSave": "No se pudo guardar el libro. Sus cambios siguen aquí.",
     "reloadPage": "Volver a cargar la página",
     "showDetails": "Mostrar detalles",
     "openPrompt": "Abrir un archivo XLSX",
