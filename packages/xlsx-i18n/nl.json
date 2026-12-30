@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Open de werkmap opnieuw om verder te bewerken.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "failedToSave": "De werkmap kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "reloadPage": "Pagina opnieuw laden",
     "showDetails": "Details weergeven",
     "openPrompt": "Een XLSX-bestand openen",

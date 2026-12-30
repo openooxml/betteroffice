@@ -1265,10 +1265,10 @@ function pointer(
     visualLinesOnPage: () => lines,
   }));
   releasesAfterTest.push(() => queries.mockRestore());
-  return (position: number | null, kind: 'selectPoint' | 'extendSelection' = 'selectPoint', shift = false, y = 40) => {
+  return (position: number | null, kind: 'selectPoint' | 'extendSelection' = 'selectPoint', shift = false, y = 40, clickCount = 1) => {
     hit = position;
     const intent = command(arm, kind, {
-      page: { pageId: '1', pageIndex: 0 }, x: 0, y, layoutRevision: 0, frameEpoch: 1, clickCount: 1,
+      page: { pageId: '1', pageIndex: 0 }, x: 0, y, layoutRevision: 0, frameEpoch: 1, clickCount,
       modifiers: { shift, alt: false, ctrl: false, meta: false },
     }) as DocxSelectionCommandIntent;
     return resolveDocxSelectionIntent({
@@ -1341,6 +1341,53 @@ test('click_before_and_after_the_only_control_of_a_paragraph_lands_at_the_clicke
   for (const [content, offset] of [[0, 0], [1, 0], [2, 1], [3, 1]] as const) {
     arm.state.selection = selection('body-0', 2);
     expect(click(8 + content).selection, `content unit ${content}`).toEqual(selection('body-1', offset));
+  }
+});
+
+test('selecting_words_behind_a_table_or_a_block_control_leaves_it_out', () => {
+  const block = (embedKind: string, payload: Record<string, unknown>) =>
+    ({ embed: { kind: 'embed', embedKind, attributes: {}, payload } satisfies YrsStorySegment });
+  const table = (story: string) => block('table', { tblPr: {}, grid: [], rows: [{ cells: [{ story }] }] });
+  for (const [name, blocks] of [
+    ['one table', [table('body:t0:r0c0')]], ['two tables', [table('body:t0:r0c0'), table('body:t1:r0c0')]],
+    ['a block control', [block('blockSdt', { story: 'body:sdt0' })]], ['nothing', []],
+  ] as const) for (const text of ['Old words', '']) {
+    const arm = controlArm({ body: [['Before'], [...blocks, text]], 'body:t0:r0c0': [['Cell']], 'body:t1:r0c0': [['Cell']], 'body:sdt0': [['Clause']] });
+    const index = new DisplayPositionIndex({
+      ...arm.engine.geometryReader, selectionText: arm.engine.selectionText, resolveComment: arm.engine.resolveComment,
+    });
+    const first = blocks.length, word = first + (text ? 3 : 0), end = first + text.length;
+    const click = pointer(arm), at = index.positionOf({ story: 'body', paraId: 'body-1', offset: first }, 'body')! + (text ? 1 : 0);
+    const move = (unit: 'character' | 'word' | 'paragraph', from: number) => {
+      arm.state.selection = selection('body-1', from);
+      return runNavigation(arm, fakeFrame([]), { unit, direction: 'backward', extend: true }).selection;
+    };
+    expect(click(at, 'selectPoint', false, 40, 2).selection, `${name}: double click`).toEqual(selection('body-1', first, word));
+    expect(click(at, 'selectPoint', false, 40, 3).selection, `${name}: triple click`).toEqual(selection('body-1', first, end));
+    if (text) for (const unit of ['word', 'paragraph'] as const) {
+      expect(move(unit, word), `${name}: one ${unit} back`).toEqual(selection('body-1', word, first));
+    }
+    for (const unit of ['character', 'word'] as const) expect(move(unit, first), `${name}: one ${unit} back from the start`).toEqual({
+      anchor: selection('body-1', first).anchor, focus: selection('body-0', 6).focus,
+    });
+  }
+  const arm = controlArm({ body: [[table('body:t0:r0c0'), 'Old']], 'body:t0:r0c0': [['Cell']] });
+  arm.state.selection = selection('body-0', 1);
+  expect(runNavigation(arm, fakeFrame([]), { unit: 'character', direction: 'backward', extend: true }).selection).toEqual(selection('body-0', 1));
+});
+
+test('a step over the end of a line stops in front of the break behind it, and a word step goes back', () => {
+  const pause = { embed: { kind: 'embed', embedKind: 'columnBreak', attributes: {}, payload: {} } satisfies YrsStorySegment };
+  const arm = controlArm({ body: [['Front'], [pause, 'Old']] });
+  const at = (paraId: string, offset: number) => ({ story: 'body', paraId, offset });
+  const step = (unit: 'character' | 'word', direction: 'forward' | 'backward') => {
+    arm.state.selection = runNavigation(arm, fakeFrame([]), { unit, direction, extend: true }).selection;
+    return arm.state.selection;
+  };
+  for (const unit of ['character', 'word'] as const) {
+    arm.state.selection = selection('body-0', 5);
+    expect(step('character', 'forward')).toEqual({ anchor: at('body-0', 5), focus: at('body-1', 0) });
+    expect(step(unit, 'backward')).toEqual({ anchor: at('body-0', 5), focus: at('body-0', 5) });
   }
 });
 

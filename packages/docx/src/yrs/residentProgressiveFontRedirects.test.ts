@@ -32,7 +32,7 @@ for (const rejectRedirects of [true, undefined] as const) {
     try {
       expect(await resident.ensure(new Map([[10, new Set([1])]]))).toEqual(new Set([10]));
       expect(fetch.mock.calls.map(([url, init]) => [String(url), init])).toEqual(
-        files.map(file => [urls[file], rejectRedirects ? { redirect: 'error' } : undefined]),
+        files.map(file => [urls[file], { ...(rejectRedirects && { redirect: 'error' }), signal: expect.any(AbortSignal) }]),
       );
     } finally {
       resident.dispose();

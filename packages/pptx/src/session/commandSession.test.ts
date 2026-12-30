@@ -10,7 +10,7 @@ import type { SessionTransport } from '../../../../shared/office-session/transpo
 import { SessionFailure } from '../../../../shared/office-session/types';
 import type { PptxReadResult, PptxStoryText } from '../edits';
 import type { PresentationCommandFailure } from '../worker';
-import type { SlideDisplayList } from '../types';
+import type { DeckSnapshot, SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
@@ -745,6 +745,47 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
     } finally { await client?.dispose(); host.dispose(); }
   });
 
+  for (const next of ['typing behind it', 'an edit of the app'] as const)
+  test(`an undo that somebody else's move at the same moment rules out does nothing and says so; then ${next} (${mode})`, async () => {
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const place = (snapshot: DeckSnapshot) => {
+        const { x, y } = snapshot.slides[0]!.shapes.find(({ id }) => id === story.shapeId)!;
+        return { x, y };
+      };
+      const peer = host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 1);
+      try {
+        host.handle().moveShape(story.slideId, story.shapeId, 900_000, 900_000);
+        const vector = peer.encodeStateVector();
+        peer.moveShapeJson(JSON.stringify({ slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 }));
+        await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes: peer.encodeDiff(vector).slice().buffer } });
+        const selected = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 2) } });
+        let known = selected.version;
+        client.subscribe((ack) => { if (ack.change) known = ack.change.version; });
+        const seq = selected.throughSeq + 1;
+        const undoing = client.dispatch({ kind: 'undo', payload: input });
+        const typing = next === 'typing behind it' ? client.dispatch({ kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq }, text: 'Z' } }) : undefined;
+        const undone = await undoing;
+        expect(undone.outcomes[0]).toEqual({ seq, status: 'noop', reason: 'stale-basis', committed: true });
+        expect(undone.editState).toMatchObject({ canUndo: false, canRedo: false });
+        expect(undone.selection).toEqual(selected.selection);
+        expect(place(undone.change!.snapshot)).toEqual({ x: 900_000, y: 900_000 });
+        const then = await (typing ?? client.dispatch({ kind: 'applyEdits', payload: { ...input, request: {
+          expectVersion: known, steps: [{ op: 'insertText', at: 'start', text: 'Z', target: {
+            kind: 'range', slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId, start: 2, end: 2 } }] } } }));
+        expect(then.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+        expect(host.handle().story(story.storyId).paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('alZpha');
+        const seen = JSON.parse(peer.applyUpdateJson(host.handle().encodeStateAsUpdate())) as DeckSnapshot;
+        expect(place(seen)).toEqual({ x: 900_000, y: 900_000 });
+        expect(seen).toEqual(host.handle().snapshot());
+      } finally { peer.free(); }
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
   test(`late observation and a recovered worker each start with complete pictures (${mode})`, async () => {
     const bytes = await deck();
     let initialUpdate: Uint8Array | undefined;
@@ -1391,7 +1432,7 @@ for (const scenario of ['star adjustment', 'Backspace after deleting a field', '
         expect(Object.keys(adjustments)).toContain('hf');
         expect(Object.keys(adjustments)).toContain('vf');
         intent = { kind: 'invoke', payload: { ...input, method: 'setShapeAdjust',
-          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3 }] } };
+          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3, other: 1 }] } };
       } else {
         expect(story.text).toBe('Top\n1');
         const remove = scenario === 'Backspace after deleting a field';
@@ -1818,6 +1859,45 @@ test('p1_public_client_rebases_original_range_without_implicit_afterSeq', async 
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(host.document().canUndo()).toBe(false);
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+});
+
+test('every kind of line end in inserted text starts a paragraph and leaves no character behind', async () => {
+  for (const kind of ['replaceText', 'insertText'] as const) {
+    const session = await open(['alpha']);
+    try {
+      const before = (await session.read()).stories;
+      const at = { source: 'confirmed' as const, selection: selection(before[0]!, 5) };
+      const ack = await session.rpc.call.command(envelope(session.state, 1,
+        { kind, payload: { ...input, at, text: ' one\r\ntwo\rthree\nfour\r\n\r\nfive' } }));
+      expect(ack.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+      const story = (await session.read(1)).stories[0]!;
+      expect(story.text).toBe('alpha one\ntwo\nthree\nfour\n\nfive');
+      expect(story.paragraphs).toHaveLength(6);
+      expect(ack.selection).toMatchObject({ anchor: story.text.length, focus: story.text.length });
+      const xml = await (await JSZip.loadAsync(session.document().saveBytes())).file('ppt/slides/slide1.xml')!.async('string');
+      expect(xml).not.toMatch(/\r|&#(?:x0*D|0*13);/i);
+      await session.rpc.call.command(envelope(ack, 2, { kind: 'undo', payload: input }));
+      expect((await session.read(2)).stories).toEqual(before);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('more paragraphs than a text can show are refused before they are written, and typing goes on', async () => {
+  const session = await open(['alpha\nbeta']);
+  try {
+    const before = (await session.read()).stories;
+    const paste = (anchor: number, focus: number, lines: number): PresentationCommandIntent => ({ kind: 'replaceText', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(before[0]!, anchor, focus) }, text: 'x\n'.repeat(lines) } });
+    let seq = 0;
+    for (const [anchor, focus, lines] of [[5, 5, 19_999], [0, 10, 20_000]] as const) {
+      const refused = await session.rpc.call.command(envelope(session.state, ++seq, paste(anchor, focus, lines)));
+      expect(refused.outcomes).toEqual([expect.objectContaining({ seq, status: 'refused', reason: 'unsupported', committed: false })]);
+      expect((await session.read()).stories).toEqual(before);
+    }
+    const typed = await session.rpc.call.command(envelope(session.state, ++seq, insert(selection(before[0]!, 5), '!')));
+    expect(typed.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect((await session.read(seq)).stories[0]!.text).toBe('alpha!\nbeta');
+  } finally { await session.dispose(); }
 });
 
 test('p1_rebase_insertion_ties_preserve_carets_and_range_edges', async () => {

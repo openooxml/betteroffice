@@ -448,6 +448,7 @@ impl Scalar for u32 {}
 impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
+impl Scalar for docx_parse::serializer::S13PageNumbers {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1459,7 +1460,7 @@ record!(ooxml_drawingml::chart::ChartPlotGroup {
     size_represents => "sizeRepresents",
     data_labels => "dataLabels",
 } skip {
-    overlap, gap_width, vary_colors, first_slice_angle, hole_size, show_data_labels,
+    overlap, gap_width, vary_colors, first_slice_angle, hole_size, pie_tilt, show_data_labels,
     bubble_scale, wireframe, hi_low_lines, up_down_bars, marker,
 });
 
@@ -1816,7 +1817,7 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
-});
+} skip { page_numbers });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
 
@@ -1838,6 +1839,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     part,
     sha256,
     inserted,
+    replaced,
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",

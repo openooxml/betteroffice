@@ -479,7 +479,7 @@ for (const mapped of [false, true]) {
       } finally { deck.close(); }
     }
     expect(saved[1]).toBe(saved[0]);
-    expect(saved[0]).toMatch(/<a:bodyPr><a:normAutofit fontScale="\d+"/);
+    expect(saved[0]).toContain('<a:bodyPr><a:normAutofit fontScale="90000" lnSpcReduction="0"/>');
   });
 }
 
@@ -547,6 +547,7 @@ test('PPTX export saves the version it fitted and refuses a document closed whil
   zip.file(master, (await zip.file(master)!.async('string')).replace('<p:sldMaster ', `<p:sldMaster xmlns:a="${a}" `).replace('<p:spTree/>', '<p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:p/></p:txBody></p:sp></p:spTree>'));
   const path = 'ppt/slides/slide1.xml';
   zip.file(path, (await zip.file(path)!.async('string')).replace('<a:ext cx="8000000" cy="1000000"/>', '<a:ext cx="8000000" cy="360000"/>'));
+  for (const part of [path, master, 'ppt/slideLayouts/slideLayout1.xml', 'ppt/slideLayouts/slideLayout2.xml']) zip.file(part, (await zip.file(part)!.async('string')).replaceAll('<p:ph type="title"', '<p:ph type="body"'));
   const bytes = await zip.generateAsync({ type: 'uint8array' });
   const title = 'Punishments: 2011 to 2018 '.repeat(4).trim();
   const firstEdit = (deck: PptxAgentPresentation) => { const target = first(deck); apply(deck, [{ op: 'set_slide_layout', slide: target.slide, layout: 'Title Only' }, { op: 'replace_text', slide: target.slide, shape: target.shape, text: title }]); };

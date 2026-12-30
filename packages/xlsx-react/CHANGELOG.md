@@ -1,5 +1,119 @@
 # @betteroffice/xlsx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- 4407a07: In the default Excel editor, pressing Ctrl+S while the content of an open cell still loads no longer loses a digit typed meanwhile, or leaves the workbook unable to edit and save.
+- 1dd03ba: A click from a cell you are typing in, into a field or on a button of your own page, now leaves the keyboard there. Before, the sheet took it back and the next text replaced the cell.
+- 1dd03ba: In the default Excel editor, Korean typed into an empty cell on Linux arrives, and taking back composed text leaves the cell open instead of closing it and losing the keyboard.
+- 1dd03ba: In the default Excel editor, clicking another cell or a header while text is still being composed with an input method keeps that text and moves on, instead of losing it to what is typed next.
+- 1dd03ba: A failed save by key, button or command no longer ends the workbook session: the changes stay and the next save can work. `onError` receives the error, also one your `onSave` throws. An engine crash still ends the session.
+- 1dd03ba: After saving while a cell is still being typed, the keyboard stays in the sheet: what you type next arrives.
+- d28eb8a: Pasted text keeps its quotation marks: a formula such as `=IF(A1>0,"yes","no")` works after pasting, and lines such as `5" nail` stay in their own cells.
+- 1dd03ba: Printing after a command the editor refused no longer ends the workbook session with "Reopen the workbook to keep editing". If the sheet cannot be drawn for printing, the editor says so and the workbook stays open.
+- 1dd03ba: The default Excel editor can be typed into inside a shadow root, for example in a web component, and its shortcuts work there.
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [a5105d9]
+- Updated dependencies [26599e8]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [32602b1]
+- Updated dependencies [26599e8]
+- Updated dependencies [9890ed8]
+- Updated dependencies [26599e8]
+- Updated dependencies [092d63e]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [7f2cc82]
+- Updated dependencies [d28eb8a]
+- Updated dependencies [26599e8]
+- Updated dependencies [983d7f0]
+- Updated dependencies [93148ed]
+- Updated dependencies [26599e8]
+  - @betteroffice/xlsx@0.8.1
+  - @betteroffice/xlsx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
+## 0.8.0
+
+### Minor Changes
+
+- fe9f7d6: **Breaking:** `XlsxEditOperation` and `XlsxEditStep` gain `addTable`, so handle the new `op` in exhaustive switches.
+- 88ffcf3: The async `XlsxEditor` accepts an optional `formatLocale` for decimal and grouping separators in the grid, formula bar and typed numbers. The default remains `en-US`.
+- df98ebd: `XlsxEditor` now uses the optional `formatLocale` for displaying and entering dates as well as numbers. The default remains en-US. With another region, typed dates follow its order, whatever the cell's format.
+
+### Patch Changes
+
+- 13b9063: The default editor now explains when the browser blocks clipboard access during a keyboard copy, cut or paste.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 13b9063: Paste into cells with Ctrl/Cmd+V without a browser prompt in the default editor.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- 13b9063: Formulas copied in the sheet move their references when pasted in Firefox too.
+- 13b9063: Within a workbook, negative numbers now stay numeric after copy and paste in both editors and after cut and paste in the default editor. Previously, they arrived as text and `SUM` skipped them.
+- df98ebd: In the async `XlsxEditor`, F2 and the formula bar show a date, not its serial number, when typing it back gives the same value.
+- df98ebd: Cells with the built-in minutes, seconds and tenths format show `30:12.5`, as Excel does.
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+- 2a5c8b6: In the default editor, text typed in a protected cell is dropped with a message and no longer blocks saving. What you type next is kept.
+- df98ebd: Dates typed with `/` into cells that show a weekday and the month before the day, like `Sunday, February 1, 2026`, are read month first: `2/1/2026` is stored as 1 February, not 2 January, and `31/1/2026` stays text.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [802541a]
+- Updated dependencies [7a143e5]
+- Updated dependencies [fe9f7d6]
+- Updated dependencies [7365f66]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3cf7f8f]
+- Updated dependencies [725d7d1]
+- Updated dependencies [0a022fa]
+- Updated dependencies [3a6aae5]
+- Updated dependencies [df98ebd]
+- Updated dependencies [df98ebd]
+- Updated dependencies [dabf378]
+- Updated dependencies [ce80d6b]
+- Updated dependencies [9b5d2fa]
+- Updated dependencies [b504e82]
+- Updated dependencies [00d0e63]
+- Updated dependencies [13b9063]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [f7d94ea]
+- Updated dependencies [88ffcf3]
+- Updated dependencies [4aea5ac]
+- Updated dependencies [426c1e0]
+- Updated dependencies [a147b43]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3f3c020]
+- Updated dependencies [fb4fc9b]
+- Updated dependencies [df98ebd]
+- Updated dependencies [9aaa8f1]
+- Updated dependencies [44b0d79]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [2a35bca]
+- Updated dependencies [df98ebd]
+- Updated dependencies [13b9063]
+  - @betteroffice/xlsx@0.8.0
+  - @betteroffice/fonts@0.6.1
+  - @betteroffice/xlsx-i18n@0.8.0
+
 ## 0.7.1
 
 ### Patch Changes

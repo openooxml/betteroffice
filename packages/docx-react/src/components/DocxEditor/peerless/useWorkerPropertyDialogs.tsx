@@ -20,6 +20,7 @@ import { imageWrapTarget } from '../hooks/useDocxCommands';
 import { yrsImageTransformForProjectedNode } from '../yrsCommands';
 import { useWorkerQuery } from './useWorkerQuery';
 import { useWorkerPageSetupControls, useWorkerWatermarkControls } from './workerPropertyControls';
+import { selectedUnits } from './selection';
 import { applyWorkerProperty, readWorkerSection, type WorkerPropertyQuery, type WorkerShellController } from './workerProperties';
 
 export function imageWrapTargetFromAttrs(attrs: Readonly<Record<string, unknown>> | null | undefined): ImageLayoutTarget | null {
@@ -46,7 +47,7 @@ export function buildImageTransformPatch(currentAttrs: Readonly<Record<string, u
   return { transform: yrsImageTransformForProjectedNode({ kind: 'image', attrs: currentAttrs }, action) };
 }
 
-type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean };
+type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean; holdsPageNumber: boolean };
 
 /** One unit within a paragraph: the only shape that can be an object, though one ordinary character also matches and the worker answers it with null. */
 function selectsOneUnit(selection: DocxCommandSelection) {
@@ -118,7 +119,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const text = await controller.readAt({ kind: 'rawSelectionInfo', selection: targetSelection }, query.version);
     const collapsed = selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset;
     return { query, initialData: { url: hyperlink?.href, tooltip: hyperlink?.tooltip ?? undefined, displayText: text.selectedText },
-      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null) };
+      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null),
+      holdsPageNumber: range.start.paraId === range.end.paraId && selectedUnits(text) !== text.selectedText };
   };
   const openLink = async () => {
     if (link) return { ok: true, status: 'opened' } as const;
@@ -141,7 +143,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const hyperlink = data ? { href: data.bookmark ? `#${data.bookmark}` : data.url ?? '', ...(data.tooltip ? { tooltip: data.tooltip } : {}) } : null;
     const { anchor, focus } = opened.targetSelection;
     const collapsed = anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const label = data && opened.replaceText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
+    const keepsText = opened.holdsPageNumber && data?.displayText?.trim() === opened.initialData.displayText?.trim();
+    const label = data && opened.replaceText && !keepsText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
     const clean = docxInputText(label ?? '');
     const displayText = clean ? label : undefined;
     if (!await applyWorkerProperty(controller, opened.query, { kind: 'setHyperlink', payload: { selection: opened.targetSelection,

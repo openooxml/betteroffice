@@ -51,7 +51,7 @@ impl EditSessionCore {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
         }
         if let Some(written) = written {
-            self.engine.doc().rebase_comment_writes(written);
+            self.engine.doc().rebase_loaded_comment_writes(written);
             self.awaiting_comment_baseline.set(false);
         }
         self.engine.doc().rotate_version(self.host.entropy());
