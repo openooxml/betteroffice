@@ -4042,8 +4042,8 @@ fn process_hyperlink_part<'a>(
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
 ) -> Result<(), ParseError> {
     let mut relationships = read_rels_or_stub(package, relationships_path)?;
-    let owner = relationships_path.replacen("_rels/", "", 1);
-    let mut owner = package.bytes(owner.trim_end_matches(".rels"));
+    let (folder, name) = relationships_path.rsplit_once("_rels/").unwrap_or_default();
+    let mut owner = package.bytes(&format!("{folder}{}", name.trim_end_matches(".rels")));
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
