@@ -1492,7 +1492,7 @@ fn snapshot_cell_edit_recapture_parses_and_matches_worker_refusal() {
 }
 
 #[test]
-fn snapshot_structured_reference_insert_rows_refusal_matches_source() {
+fn snapshot_table_header_delete_refusal_matches_source() {
     let mut worker = worker(&source(false, false));
     let mut peer = hydrate(&worker, budgets()[0]);
     assert_edited_identity(&worker, &peer);
@@ -1503,9 +1503,9 @@ fn snapshot_structured_reference_insert_rows_refusal_matches_source() {
         workbook.recalculate_all(context());
         workbook.set_active_sheet(SheetId(0)).unwrap();
     }
-    let operation = Op::InsertRows {
+    let operation = Op::DeleteRows {
         sheet: SheetId(0),
-        at: 0,
+        at: 3,
         count: 1,
     };
     for workbook in [&mut worker, &mut peer] {
@@ -1515,10 +1515,7 @@ fn snapshot_structured_reference_insert_rows_refusal_matches_source() {
             .unwrap_err();
         assert!(matches!(
             failure,
-            crate::Error::Operation(xlsx_ops::OpError::FormulaNotRewritable {
-                sheet: SheetId(0),
-                cell,
-            }) if cell == CellRef::new(2, 0)
+            crate::Error::Operation(xlsx_ops::OpError::InvalidTable(_))
         ));
         assert_eq!(canonical_model(workbook.model()), before);
     }
