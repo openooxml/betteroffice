@@ -38,6 +38,7 @@ import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/crea
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
 import { DocxEditorShell } from '../DocxEditorShell';
+import { tellRefusedReview } from '../../reviewNotice';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
 import { DefaultLoadingIndicator, DefaultPlaceholder, ParseError } from '../../DocxEditorHelpers';
@@ -1440,7 +1441,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const revisionRead = useWorkerQuery<'sidebar'>(controller, workerRevisionRequest(commentReview));
   useLayoutEffect(() => controller.revisions(commentReview, revisionRead), [controller, commentReview, revisionRead]);
   const trackedChanges = controller.trackedChanges();
-  const revisionCallbacks = useMemo(() => workerRevisionCallbacks(controller), [controller]);
+  const revisionCallbacks = useMemo(() => workerRevisionCallbacks(controller, result => tellRefusedReview(result, t)), [controller, t]);
   const documentKey = shellState.view?.identity.session;
   const commentPlacement = useMemo(() => ({ positions: new Map<string, number>() }),
     [sourceKey, documentKey, shellState.view?.identity.incarnation, shellState.view?.identity.epoch]);

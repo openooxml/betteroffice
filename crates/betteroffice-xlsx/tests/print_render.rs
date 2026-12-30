@@ -1,6 +1,7 @@
 use betteroffice_xlsx::{
-    Cell, CellRange, CellRef, CellValue, ColStyle, DrawCmd, Error, FreezePane, GridGeometry,
-    Hyperlink, PrintMetrics, Sheet, SheetId, Viewport, Workbook, WorkbookModel,
+    Cell, CellRange, CellRef, CellValue, ColStyle, DefinedName, DisplayList, DrawCmd, Error,
+    FreezePane, GridGeometry, Hyperlink, PrintMetrics, Sheet, SheetId, Viewport, Workbook,
+    WorkbookModel,
 };
 use xlsx_model::styles::{Border, BorderEdge, BorderStyle, Color, Fill, Stylesheet, Xf};
 use xlsx_render::geometry::{autofit_row_height_pt, row_pt_to_px};
@@ -539,4 +540,211 @@ fn zero_default_row_height_prints_only_the_sized_rows() {
         )
         .unwrap();
     assert!((printed.height - row_pt_to_px(30.0)).abs() < 0.001);
+}
+
+const CELL_RULE: &str = r#"<conditionalFormatting sqref="A1:D4">
+    <cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
+</conditionalFormatting>"#;
+
+fn conditional_book(worksheet: &str) -> Workbook {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    model.styles.cell_xfs.push(Default::default());
+    model.defined_names.push(DefinedName {
+        name: "_xlnm.Print_Titles".into(),
+        formula: "Data!$1:$1".into(),
+        local_sheet: Some(SheetId(0)),
+        hidden: false,
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            *bytes = format!("<worksheet>{worksheet}</worksheet>").into_bytes();
+        } else if name == "xl/styles.xml" {
+            *bytes = br#"<styleSheet>
+                <fills count="2"><fill><patternFill patternType="none"/></fill>
+                <fill><patternFill patternType="solid"><fgColor rgb="FF204060"/></patternFill></fill></fills>
+                <cellXfs count="2"><xf/><xf fillId="1" applyFill="1"/></cellXfs>
+                <dxfs count="1"><dxf><font><b/><color rgb="FF9C0006"/></font>
+                <fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs>
+            </styleSheet>"#
+                .to_vec();
+        }
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+fn cell_rule_book(setup: &str) -> Workbook {
+    conditional_book(&format!(
+        r#"<sheetData>
+            <row r="1"><c r="A1"><v>9</v></c><c r="B1" s="1"><v>1</v></c></row>
+            <row r="2"><c r="A2"><v>2</v></c></row>
+            <row r="3"><c r="A3"><v>3</v></c></row>
+        </sheetData>{CELL_RULE}{setup}"#
+    ))
+}
+
+fn print(book: &Workbook, range: &str) -> DisplayList {
+    book.print_display_list(
+        SheetId(0),
+        CellRange::parse_a1(range).unwrap(),
+        &metrics(),
+        false,
+    )
+    .unwrap()
+}
+
+fn without_formats(book: &Workbook, range: &str) -> DisplayList {
+    let model = book.model();
+    let geometry = GridGeometry::for_print(&model.sheets[0], &model.styles, &metrics());
+    let viewport = xlsx_render::region::viewport_for_range_with_geometry(
+        &geometry,
+        CellRange::parse_a1(range).unwrap(),
+    );
+    xlsx_render::build_print_display_list_with_geometry(
+        model,
+        SheetId(0),
+        &viewport,
+        &geometry,
+        &metrics(),
+        false,
+        &[],
+        None,
+        |_| -> Result<ooxml_drawingml::chart::ChartSpace, _> { unreachable!() },
+    )
+    .unwrap()
+}
+
+fn screen(book: &Workbook) -> DisplayList {
+    book.display_list(&Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 1200.0,
+    })
+    .unwrap()
+}
+
+fn fill_at(list: &DisplayList, row: usize, col: usize) -> Option<&str> {
+    list.commands
+        .iter()
+        .skip(1)
+        .rev()
+        .find_map(|cmd| match cmd {
+            DrawCmd::FillRect { x, y, color, .. }
+                if (*x - list.grid.col_offsets[col]).abs() < 0.01
+                    && (*y - list.grid.row_offsets[row]).abs() < 0.01 =>
+            {
+                Some(color.as_ref())
+            }
+            _ => None,
+        })
+}
+
+fn font_of<'a>(list: &'a DisplayList, value: &str) -> Option<(&'a str, bool)> {
+    list.commands.iter().find_map(|cmd| match cmd {
+        DrawCmd::Text {
+            text, color, bold, ..
+        } if text.as_ref() == value => Some((color.as_ref(), *bold)),
+        _ => None,
+    })
+}
+
+#[test]
+fn printed_cell_rule_matches_the_screen_without_resizing_the_grid() {
+    let book = cell_rule_book("");
+    let screen = screen(&book);
+    let page = print(&book, "A1:B3");
+    assert_eq!(fill_at(&screen, 0, 0), Some("#ffc7ce"));
+    assert_eq!(font_of(&screen, "9"), Some(("#9c0006", true)));
+    assert_eq!(fill_at(&page, 0, 0), fill_at(&screen, 0, 0));
+    assert_eq!(font_of(&page, "9"), font_of(&screen, "9"));
+    assert_eq!(fill_at(&page, 1, 0), None);
+    assert_eq!(page.grid, without_formats(&book, "A1:B3").grid);
+}
+
+#[test]
+fn two_pages_share_the_whole_color_scale_without_spending_the_screen_budget() {
+    let rows: String = (1..=40)
+        .map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#))
+        .collect();
+    let book = conditional_book(&format!(
+        r#"<sheetData>{rows}</sheetData><conditionalFormatting sqref="A1:A40">
+            <cfRule type="colorScale" priority="1"><colorScale>
+            <cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/>
+            </colorScale></cfRule></conditionalFormatting>"#
+    ));
+    book.set_conditional_budget(1);
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 800.0,
+    };
+    let (_, pending) = book.display_list_frame_for(SheetId(0), &viewport).unwrap();
+    assert!(pending > 0);
+    let stats = book.conditional_stats();
+    let second = print(&book, "A21:A40");
+    let first = print(&book, "A1:A20");
+    assert_eq!(book.conditional_stats(), stats);
+    let (_, remaining) = book.display_list_frame_for(SheetId(0), &viewport).unwrap();
+    assert_eq!(remaining, pending - 1);
+    let screen = screen(&book);
+    assert_eq!(fill_at(&screen, 0, 0), Some("#ff0000"));
+    assert_eq!(fill_at(&screen, 39, 0), Some("#00ff00"));
+    for row in 0..40 {
+        let page = if row < 20 { &first } else { &second };
+        let expected = fill_at(&screen, row, 0).unwrap();
+        assert_eq!(fill_at(page, row % 20, 0), Some(expected), "row {row}");
+    }
+}
+
+#[test]
+fn repeated_print_titles_keep_their_own_rule() {
+    let book = cell_rule_book("");
+    let ranges = xlsx_parse::parse_print_ranges(&book.model().defined_names, SheetId(0), "Data");
+    assert_eq!(ranges.title_rows, Some((0, 0)));
+    let first = print(&book, "A1:B2");
+    let body = print(&book, "A3:B3");
+    let title = print(&book, "A1:B1");
+    assert_eq!(fill_at(&body, 0, 0), None);
+    assert_eq!(fill_at(&first, 0, 0), Some("#ffc7ce"));
+    assert_eq!(fill_at(&title, 0, 0), fill_at(&first, 0, 0));
+    assert_eq!(font_of(&title, "9"), font_of(&first, "9"));
+}
+
+#[test]
+fn clipped_merges_and_hidden_tracks_keep_the_source_cell_rule() {
+    let book = conditional_book(&format!(
+        r#"<cols><col min="2" max="2" hidden="1"/></cols><sheetData>
+            <row r="1"><c r="A1"><v>9</v></c></row><row r="2" hidden="1"/>
+            <row r="4"><c r="D4"><v>8</v></c></row>
+        </sheetData><mergeCells count="1"><mergeCell ref="A1:C3"/></mergeCells>{CELL_RULE}"#
+    ));
+    let page = print(&book, "A1:D4");
+    assert_eq!(fill_at(&page, 2, 2), Some("#ffc7ce"));
+    let clipped = print(&book, "C3:D4");
+    assert_eq!(fill_at(&clipped, 0, 0), Some("#ffc7ce"));
+    assert_eq!(fill_at(&clipped, 1, 1), Some("#ffc7ce"));
+    assert_eq!(font_of(&clipped, "9"), Some(("#9c0006", true)));
+}
+
+#[test]
+fn black_and_white_and_draft_keep_only_the_ordinary_fill() {
+    for setup in [
+        r#"<pageSetup blackAndWhite="1"/>"#,
+        r#"<pageSetup draft="true"/>"#,
+    ] {
+        let book = cell_rule_book(setup);
+        assert_eq!(fill_at(&screen(&book), 0, 0), Some("#ffc7ce"));
+        let page = print(&book, "A1:B3");
+        assert_eq!(fill_at(&page, 0, 1), Some("#204060"));
+        assert_eq!(page, without_formats(&book, "A1:B3"));
+    }
+}
+
+#[test]
+fn a_sheet_without_rules_prints_like_the_unformatted_builder() {
+    let book = workbook();
+    assert_eq!(print(&book, "A2:B3"), without_formats(&book, "A2:B3"));
 }

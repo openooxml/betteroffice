@@ -8,6 +8,7 @@ import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolba
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
 import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { rememberReviewCards, rememberReviewList } from './residentReviewLists';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -2543,6 +2544,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = commandHost && review && (review.previewVersion !== previewVersion || review.version !== layoutVersion ||
           registry.snapshot().previewVersion !== previewVersion || engine.version() !== layoutVersion || retainedFrame?.frameEpoch !== frame?.frameEpoch)
           ? null : review;
+        if (value) rememberReviewList(session);
         break;
       }
       case 'toolbarMetadata':
@@ -2576,6 +2578,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
         value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
+        rememberReviewList(session);
         break;
       }
       case 'listStories':
@@ -2704,9 +2707,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
           request.read.expectVersion
         );
         break;
-      case 'sidebar':
-        value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+      case 'sidebar': {
+        const sidebar = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+        if (sidebar) rememberReviewCards(session, sidebar.trackedChanges.entries);
+        value = sidebar;
         break;
+      }
       case 'headings':
         value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
@@ -2718,10 +2724,15 @@ async function handle(request: ScheduledRequest): Promise<void> {
           ? null : { pages: JSON.parse(session.pageTextsJson(Uint32Array.from(request.read.pages))),
             frameEpoch: retainedFrame.frameEpoch, layoutRevision };
         break;
-      case 'adjacentRevision':
-        value = readAdjacentRevision(session.geometryReader, request.read.selection, request.read.direction,
+      case 'adjacentRevision': {
+        const { selection, direction } = request.read;
+        // Others may have edited in front of the selection since the page saw it.
+        const now = selection && currentSelectionRange(session, selection);
+        value = readAdjacentRevision(session.geometryReader,
+          now ? { anchor: { story: now.story, ...now.start }, focus: { story: now.story, ...now.end } } : selection, direction,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
+      }
       case 'stickyAnchors': {
         const currentSession = session;
         value = request.read.locs.map((loc) => {
