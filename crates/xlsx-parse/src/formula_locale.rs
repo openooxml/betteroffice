@@ -38,7 +38,7 @@ pub fn formula_from_locale<'a>(
             .map(|(span, name)| (span, Cow::Borrowed(name)));
         Some(splice(text, edits)).filter(|english| is_formula_source(english))
     };
-    english_punctuation(text, locale, names)
+    english_punctuation(text, locale)
         .and_then(|english| rename(&english, false))
         .or_else(|| rename(text, true))
         .map_or(Cow::Borrowed(text), Cow::Owned)
@@ -84,14 +84,10 @@ fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> O
     Some(splice(&named, edits))
 }
 
-/// `text` with the separators, numbers, booleans and errors of `locale` in
-/// English, or `None` when they do not read as such. In Dutch `A1,1` holds the
-/// number `,1`, which in English would join the reference as the name `A1.1`.
-fn english_punctuation(
-    text: &str,
-    locale: &FormulaLocale,
-    names: FormulaNames<'_>,
-) -> Option<String> {
+/// `text` with the separators, numbers and errors of `locale` in English, or
+/// `None` when they do not read as such. In Dutch `A1,1` holds the number
+/// `,1`, which in English would join the reference as the name `A1.1`.
+fn english_punctuation(text: &str, locale: &FormulaLocale) -> Option<String> {
     let tokens = lex_localized(text, locale).ok()?;
     let decimal = locale.separators().decimal;
     let edits = tokens.iter().filter_map(|token| {
@@ -100,8 +96,6 @@ fn english_punctuation(
             TokKind::Comma => ",".into(),
             TokKind::Semicolon => ";".into(),
             TokKind::Num(_) => slice.replace(decimal, ".").into(),
-            TokKind::Bool(_) if names.defines(slice) => return None,
-            TokKind::Bool(value) => if *value { "TRUE" } else { "FALSE" }.into(),
             kind => {
                 return error_edit(kind, token, slice, |error| {
                     let (english, _) = locale.errors().iter().find(|(_, text)| *text == error)?;

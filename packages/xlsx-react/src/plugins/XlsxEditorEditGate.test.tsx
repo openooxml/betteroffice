@@ -510,6 +510,18 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       expect(book.errors).toEqual([]);
     });
 
+    it('writes a plugin formula that reads like the one shown in another language', async () => {
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) =>
+        commit.input === '=2' ? { action: 'replace', input: '=MAX(1,5)' } : { action: 'accept' } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=MAX(1,5)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1.5)'));
+      await book.select(0);
+      await book.type('=2');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1,5)'));
+      expect(book.errors).toEqual([]);
+    });
+
     it('a definition replaced with the same id and revision gates with its own hooks', async () => {
       const seen: string[] = [];
       const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) => {

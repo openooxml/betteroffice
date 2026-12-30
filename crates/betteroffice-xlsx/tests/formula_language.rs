@@ -315,3 +315,30 @@ fn a_formula_kept_as_shown_keeps_its_stored_text() {
     assert_eq!(english(&workbook, "A1"), "=sum(b1,true)");
     assert_eq!(workbook.version(), version);
 }
+
+#[test]
+fn booleans_and_functions_are_read_in_one_language() {
+    for (typed, english) in [
+        ("=ALS(WAAR,\"ja\",\"nee\")", "=IF(TRUE,\"ja\",\"nee\")"),
+        ("=ALS(ONWAAR;1;2)", "=IF(FALSE,1,2)"),
+        ("=SOM(WAAR!A1;T[WAAR])", "=SUM(WAAR!A1,T[WAAR])"),
+    ] {
+        assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+    both_ways("=LET(waar,2,waar+1)", "=LET(waar;2;waar+1)");
+    let mut workbook = workbook(&[("WAAR", "Blad1!$A$1")]);
+    enter(&mut workbook, "B2", "=ALS(WAAR,1,2)");
+    assert_eq!(english(&workbook, "B2"), "=IF(WAAR,1,2)");
+}
+
+#[test]
+fn a_cell_after_a_comma_is_no_exponent() {
+    for (typed, english) in [
+        ("=SUM(1,E2)", "=SUM(1,E2)"),
+        ("=ALS(A1>1,E2,F2)", "=IF(A1>1,E2,F2)"),
+        ("=1,5E2", "=1.5E2"),
+        ("=SOM(1E2;2)", "=SUM(1E2,2)"),
+    ] {
+        assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+}

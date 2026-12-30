@@ -2382,7 +2382,10 @@ impl Workbook {
     ) -> Result<Vec<Vec<CellEdit>>> {
         self.sheet(sheet)?;
         let (rows, cols) = self.validate_read_range(range)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            conventions.and_then(formula_locale),
+        );
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
         for row in range.start.row..=range.end.row {
@@ -2777,7 +2780,10 @@ impl Workbook {
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
         self.ensure_cells_writable(sheet, [cell], protection)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            formula_locale(conventions),
+        );
         let (mut state, format) = edit_cell_state_with_separators(
             &self.model,
             &names,

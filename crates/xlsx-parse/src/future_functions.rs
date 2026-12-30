@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use xlsx_calc::{FormulaLocale, is_localized_function};
+use xlsx_calc::FormulaLocale;
 use xlsx_model::DefinedName;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS, SheetId};
 
@@ -592,7 +592,8 @@ const LAMBDA_HELPERS: &[(&str, Callback)] = &[
 #[derive(Debug, Default)]
 pub struct DefinedFunctionNames {
     functions: HashSet<(Option<SheetId>, &'static str)>,
-    /// upper-cased names that are a function's name in another language.
+    /// upper-cased names that are a function's name in the language formulas
+    /// are typed and shown in.
     localized: HashSet<(Option<SheetId>, String)>,
 }
 
@@ -605,12 +606,23 @@ impl DefinedFunctionNames {
                 .iter()
                 .filter_map(|name| Some((name.local_sheet, canonical(&name.name)?)))
                 .collect(),
-            localized: defined
-                .iter()
-                .filter(|name| is_localized_function(&name.name))
-                .map(|name| (name.local_sheet, name.name.to_uppercase()))
-                .collect(),
+            localized: HashSet::new(),
         }
+    }
+
+    /// [`Self::new`] for formulas typed or shown in `locale`, whose function
+    /// names a defined name may have too.
+    #[doc(hidden)]
+    pub fn for_locale(defined: &[DefinedName], locale: Option<&FormulaLocale>) -> Self {
+        let mut names = Self::new(defined);
+        if let Some(locale) = locale {
+            names.localized = defined
+                .iter()
+                .filter(|name| locale.english(&name.name).is_some())
+                .map(|name| (name.local_sheet, name.name.to_uppercase()))
+                .collect();
+        }
+        names
     }
 
     /// The names a formula on `sheet` resolves, or a workbook-scoped name's
@@ -708,8 +720,8 @@ pub fn display_formula<'a>(formula: &'a str, names: FormulaNames<'_>) -> Cow<'a,
     Cow::Borrowed(formula)
 }
 
-/// Where `formula` names a worksheet function, with its English name, read in
-/// English and, given a locale, in that language too. Names a `LET`, `LAMBDA`
+/// Where `formula` names a worksheet function or, given a locale, a boolean,
+/// with its English name, read in English and in that language. Names a `LET`, `LAMBDA`
 /// or defined name gives keep out; `prefer_english` settles a name both
 /// languages have.
 pub(crate) fn function_names(
@@ -1106,6 +1118,13 @@ impl<'a> Pass<'a> {
         }
         let text = self.english(text);
         if !call {
+            if used
+                && self.locale.is_some()
+                && let Some(functions) = &mut self.functions
+                && let Some(name @ ("TRUE" | "FALSE")) = canonical(text)
+            {
+                functions.push((token.start..token.end, name));
+            }
             if self.eta[index]
                 && let Some(name) = eta_function(text)
                 && !self.names.contains(name)

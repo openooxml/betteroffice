@@ -838,7 +838,13 @@ impl Lexer<'_> {
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.bump();
         }
-        if self.peek() == Some(self.decimal()) {
+        let decimal = self.decimal();
+        // Where the decimal is a comma, `1,E2` holds the cell E2.
+        let before_exponent = decimal != '.'
+            && self.input[self.pos..]
+                .strip_prefix(decimal)
+                .is_some_and(|rest| rest.starts_with(['e', 'E']));
+        if self.peek() == Some(decimal) && !before_exponent {
             self.bump();
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();

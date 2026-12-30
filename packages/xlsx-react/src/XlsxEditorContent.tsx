@@ -1631,7 +1631,8 @@ export function XlsxEditorContent({
       if (!handle) return false;
       if (readOnlyRef.current) return true;
       try {
-        const current = () => editableCell(handle, draft.sheet, draft.row, draft.col, draft.formatConventions).input;
+        const current = (conventions = draft.formatConventions) =>
+          editableCell(handle, draft.sheet, draft.row, draft.col, conventions).input;
         if (current() === draft.value) return true;
         const source = draft.source === 'cell' ? 'cell-editor' : 'formula-bar';
         const gated = gateOutcome(gateWrites(editGate, handle, draft.sheet,
@@ -1639,11 +1640,10 @@ export function XlsxEditorContent({
           t('commands.reasons.hostStarting')));
         if (!Array.isArray(gated)) return gated;
         const [{ input }] = gated;
-        if (current() !== input) {
-          const options = draft.formatConventions && {
-            formatConventions: writtenConventions(draft.formatConventions, input === draft.value),
-          };
-          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input, options));
+        const conventions = draft.formatConventions && writtenConventions(draft.formatConventions, input === draft.value);
+        if (current(conventions) !== input) {
+          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input,
+            conventions && { formatConventions: conventions }));
         }
         return true;
       } catch (e) {

@@ -78,13 +78,6 @@ impl FormulaLocale {
     }
 }
 
-/// Whether `name` is a function name in any shipped language.
-pub fn is_localized_function(name: &str) -> bool {
-    by_translation()
-        .iter()
-        .any(|names| find(names, name).is_some())
-}
-
 fn by_translation() -> &'static [Vec<(&'static str, &'static str)>] {
     static NAMES: OnceLock<Vec<Vec<(&'static str, &'static str)>>> = OnceLock::new();
     NAMES.get_or_init(|| {
