@@ -1051,7 +1051,12 @@ fn write_package(
         let planned = stories.touched.get(path).map(|part| &part.touched);
         let changed = stories.spliced.get(path);
         let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
-        changed.into_iter().flatten().chain(planned.into_iter().flatten()).copied().collect()
+        changed
+            .into_iter()
+            .flatten()
+            .chain(planned.into_iter().flatten())
+            .copied()
+            .collect()
     };
     let ordinals = source_ordinals(body_source_ordinals, source);
     for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
