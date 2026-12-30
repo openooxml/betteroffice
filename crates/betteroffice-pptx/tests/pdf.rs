@@ -74,7 +74,10 @@ fn assert_pages(deck: &Presentation, visible: &[&str], all: &[&str]) {
         let options = PdfOptions::default().include_hidden(include_hidden);
         for presentation in [deck, &reopened] {
             let export = presentation.export_pdf(&options).unwrap();
-            assert_eq!(page_links(&String::from_utf8_lossy(&export.bytes)), expected);
+            assert_eq!(
+                page_links(&String::from_utf8_lossy(&export.bytes)),
+                expected
+            );
         }
     }
 }

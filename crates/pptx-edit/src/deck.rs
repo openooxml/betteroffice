@@ -535,7 +535,10 @@ impl DeckSession {
             .map(|id| {
                 let slide = slide_ref(&txn, &id)?;
                 let path = map_string(&slide, &txn, "sourcePartPath");
-                Ok(crate::paragraph::slide_hidden(&self.package, path.as_deref()))
+                Ok(crate::paragraph::slide_hidden(
+                    &self.package,
+                    path.as_deref(),
+                ))
             })
             .collect()
     }

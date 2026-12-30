@@ -289,22 +289,17 @@ impl SlidePaint<'_> {
             return entry;
         }
         let entry = self.fonts.font_bytes(id).ok().map(|bytes| {
-            if let Some(index) = self
-                .builder
-                .document
-                .fonts
-                .iter()
-                .position(|font| font.data.len() == bytes.len() && font.data.as_ref() == bytes)
-            {
-                return PdfFontId(index as u32);
-            }
-            let index = self.builder.document.fonts.len() as u32;
-            self.builder.document.fonts.push(PdfFont {
-                data: Arc::from(bytes),
-                index: 0,
-                coords: Vec::new(),
+            let fonts = &mut self.builder.document.fonts;
+            let known = fonts.iter().position(|font| *font.data == *bytes);
+            let index = known.unwrap_or_else(|| {
+                fonts.push(PdfFont {
+                    data: Arc::from(bytes),
+                    index: 0,
+                    coords: Vec::new(),
+                });
+                fonts.len() - 1
             });
-            PdfFontId(index)
+            PdfFontId(index as u32)
         });
         self.builder.fonts.insert(key, entry);
         entry
@@ -1463,12 +1458,13 @@ mod tests {
     fn colour_stops_at_the_same_place_keep_the_file_order() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
-        let stops = [(0.0, "#FF0000"), (-0.0, "#00FF00"), (1.0, "#0000FF")].map(
-            |(position, color)| crate::display_list::GradientStop {
-                position,
-                color: color.into(),
-            },
-        );
+        let stops =
+            [(0.0, "#FF0000"), (-0.0, "#00FF00"), (1.0, "#0000FF")].map(|(position, color)| {
+                crate::display_list::GradientStop {
+                    position,
+                    color: color.into(),
+                }
+            });
         let Some(PdfPaint::Linear(gradient)) = paint(&mut builder, &fonts).gradient(
             GradientType::Linear,
             None,
@@ -1494,7 +1490,10 @@ mod tests {
             w: 10.0,
             h: 30.0,
             anchor: TextAnchor::Top,
-            paragraphs: vec![paragraph("abc", &[(0, 2, "https://a"), (2, 3, "https://b")])],
+            paragraphs: vec![paragraph(
+                "abc",
+                &[(0, 2, "https://a"), (2, 3, "https://b")],
+            )],
             lines: vec![line("abc", 0, 20.0)],
             overflow,
             transform: SlideTransform {
