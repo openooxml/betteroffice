@@ -37,9 +37,11 @@ let png = presentation.render_png(PngTarget { slide: 0 }, &RenderOptions::defaul
 With the opt-in `pdf` feature, `export_pdf` writes the deck as vector PDF pages
 through the shared `betteroffice-ooxml-pdf` writer: one page per slide at the
 slide size, with selectable text, embedded fonts, shapes, gradients, pictures
-and hyperlinks. `PdfOptions` narrows the export to a slide selection and decides
-whether hidden slides take part; `PdfExport::warnings` lists what the PDF could
-not keep, such as drop shadows and picture effects.
+and hyperlinks. `PdfOptions::slides` and `PdfExport::warnings` use zero-based
+positions in the edited deck, counting hidden slides. Hidden slides are skipped
+unless you call `.include_hidden(true)`. Slides with unknown visibility are exported
+with a warning. Reopen the session with its source file to recover visibility.
+`PdfExport::warnings` also lists omitted effects such as drop shadows.
 
 ```rust
 use betteroffice_pptx::PdfOptions;

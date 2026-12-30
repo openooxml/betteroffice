@@ -4,13 +4,16 @@
 #[path = "../../pptx-parse/tests/support/header_footer.rs"]
 mod support;
 
-use betteroffice_pptx::{PdfOptions, PdfWarningKind, Presentation};
+use betteroffice_pptx::{EditCtx, OpenOptions, PdfOptions, PdfWarningKind, Presentation};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
 fn open(bytes: &[u8]) -> Presentation {
-    let mut presentation = Presentation::open(bytes).unwrap();
+    with_fonts(Presentation::open(bytes).unwrap())
+}
+
+fn with_fonts(mut presentation: Presentation) -> Presentation {
     for bold in [false, true] {
         presentation
             .register_font("Arial", bold, false, FONT)
@@ -46,16 +49,89 @@ fn contains(pdf: &[u8], needle: &[u8]) -> bool {
 }
 
 fn deck_with_hidden_second_slide() -> Presentation {
-    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
-    let slide = parts
-        .iter_mut()
-        .find(|(name, _)| name == "ppt/slides/slide2.xml")
+    open(&linked_deck(&[("a", false), ("b", true), ("c", false)]))
+}
+
+fn page_links(pdf: &str) -> Vec<&str> {
+    pdf.split("\nendobj")
+        .filter(|page| page.contains("/Type /Page\n"))
+        .map(|page| {
+            let Some((_, refs)) = page.split_once("/Annots [") else {
+                return "";
+            };
+            let (id, _) = refs.split_once(" R").unwrap();
+            let (_, object) = pdf.split_once(&format!("\n{id} obj\n")).unwrap();
+            let (annotation, _) = object.split_once("\nendobj").unwrap();
+            let (_, uri) = annotation.split_once("/URI (https://example.com/").unwrap();
+            uri.split_once(')').unwrap().0
+        })
+        .collect()
+}
+
+fn assert_pages(deck: &Presentation, visible: &[&str], all: &[&str]) {
+    let reopened = open(&deck.save().unwrap());
+    for (include_hidden, expected) in [(false, visible), (true, all)] {
+        let options = PdfOptions::default().include_hidden(include_hidden);
+        for presentation in [deck, &reopened] {
+            let export = presentation.export_pdf(&options).unwrap();
+            assert_eq!(page_links(&String::from_utf8_lossy(&export.bytes)), expected);
+        }
+    }
+}
+
+#[test]
+fn moving_a_hidden_slide_to_the_front() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    deck.move_slide(&EditCtx::local("pdf"), &ids[1], 0).unwrap();
+    assert_pages(&deck, &["a", "c"], &["b", "a", "c"]);
+}
+
+#[test]
+fn a_copy_stays_hidden_after_deleting_the_original() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    let ctx = EditCtx::local("pdf");
+    deck.duplicate_slide(&ctx, &ids[1], 3).unwrap();
+    deck.delete_slide(&ctx, &ids[1]).unwrap();
+    assert_pages(&deck, &["a", "c"], &["a", "c", "b"]);
+}
+
+#[test]
+fn inserting_a_slide_before_a_hidden_slide() {
+    let deck = deck_with_hidden_second_slide();
+    deck.insert_slide(&EditCtx::local("pdf"), 1, None).unwrap();
+    assert_pages(&deck, &["a", "", "c"], &["a", "", "b", "c"]);
+    let export = deck
+        .export_pdf(&PdfOptions::default().slides([3, 2]))
         .unwrap();
-    let xml = String::from_utf8(std::mem::take(&mut slide.1)).unwrap();
-    let patched = xml.replacen("<p:sld", "<p:sld show=\"0\"", 1);
-    assert_ne!(xml, patched, "the slide root lost its tag");
-    slide.1 = patched.into_bytes();
-    open(&ooxml_opc::rezip_parts(&parts).unwrap())
+    assert_eq!(page_links(&String::from_utf8_lossy(&export.bytes)), ["c"]);
+    assert!(contains(&export.bytes, b"(slide-3)"));
+}
+
+#[test]
+fn deleting_a_visible_slide_before_a_hidden_slide() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    deck.delete_slide(&EditCtx::local("pdf"), &ids[0]).unwrap();
+    assert_pages(&deck, &["c"], &["b", "c"]);
+}
+
+#[test]
+fn a_legacy_session_warns_for_each_slide_of_unknown_visibility() {
+    let update =
+        include_bytes!("../../pptx-edit/tests/fixtures/deck-schema-v2-connectors.update.bin");
+    let deck = with_fonts(Presentation::open_from_update(update, 87, None).unwrap());
+    let count = deck.slide_ids().unwrap().len();
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert_eq!(page_count(&export.bytes), count);
+    let pages: Vec<_> = export
+        .warnings
+        .iter()
+        .filter(|warning| warning.kind == PdfWarningKind::VisibilityUnknown)
+        .map(|warning| warning.page)
+        .collect();
+    assert_eq!(pages, (0..count as u32).map(Some).collect::<Vec<_>>());
 }
 
 #[test]
@@ -146,9 +222,32 @@ fn metadata_lands_in_the_document_info() {
     assert!(contains(&export.bytes, b"Rune"));
 }
 
+fn fontless_deck() -> Presentation {
+    let options = OpenOptions::default();
+    #[cfg(feature = "fonts")]
+    let options = OpenOptions {
+        font_source: betteroffice_pptx::fonts::FontSource::Backstop,
+        ..options
+    };
+    Presentation::open_with_options(FIXTURE, &options).unwrap()
+}
+
+#[cfg(any(not(feature = "raster"), target_arch = "wasm32"))]
+#[test]
+fn a_deck_without_a_font_is_refused_without_a_backstop() {
+    use betteroffice_pptx::{Error, RenderError};
+
+    let error = fontless_deck()
+        .export_pdf(&PdfOptions::default())
+        .unwrap_err();
+    assert!(matches!(error, Error::Render(RenderError::NoFont)));
+    assert!(error.to_string().contains("no font"), "{error}");
+}
+
+#[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
 #[test]
 fn a_deck_without_a_font_reports_the_substitution() {
-    let presentation = Presentation::open(FIXTURE).unwrap();
+    let presentation = fontless_deck();
     let export = presentation.export_pdf(&PdfOptions::default()).unwrap();
     assert!(
         export
@@ -197,22 +296,29 @@ fn with_slide_relationship(bytes: Vec<u8>, slide: usize, relationship: &str) -> 
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
-fn linked_deck() -> Vec<u8> {
+fn linked_deck(slides: &[(&str, bool)]) -> Vec<u8> {
     let run = r#"<a:r><a:rPr lang="en-US" sz="2400"><a:hlinkClick r:id="rId2"/></a:rPr><a:t>Example site</a:t></a:r>"#;
     let shape = text_shape(&format!("<a:p>{run}</a:p>"));
-    let bytes = support::deck(&[(&shape, false)], "", "", "", None);
-    with_slide_relationship(
-        bytes,
-        1,
-        &format!(
-            r#"<Relationship Id="rId2" Type="{HYPERLINK_REL}" Target="https://example.com/pdf" TargetMode="External"/>"#
-        ),
-    )
+    let shapes: Vec<_> = slides
+        .iter()
+        .map(|&(_, hidden)| (shape.as_str(), hidden))
+        .collect();
+    let mut bytes = support::deck(&shapes, "", "", "", None);
+    for (index, (path, _)) in slides.iter().enumerate() {
+        bytes = with_slide_relationship(
+            bytes,
+            index + 1,
+            &format!(
+                r#"<Relationship Id="rId2" Type="{HYPERLINK_REL}" Target="https://example.com/{path}" TargetMode="External"/>"#
+            ),
+        );
+    }
+    bytes
 }
 
 #[test]
 fn a_text_hyperlink_becomes_a_link_annotation() {
-    let export = open(&linked_deck())
+    let export = open(&linked_deck(&[("pdf", false)]))
         .export_pdf(&PdfOptions::default())
         .unwrap();
     assert!(
@@ -275,8 +381,10 @@ fn slide_link_deck(action: Option<&str>) -> Vec<u8> {
 
 #[test]
 fn a_slide_link_keeps_pointing_at_its_slide_in_a_partial_export() {
-    let export = open(&slide_link_deck(Some("ppaction://hlinksldjump")))
-        .export_pdf(&PdfOptions::default().slides([1, 2]))
+    let deck = open(&slide_link_deck(Some("ppaction://hlinksldjump")));
+    deck.insert_slide(&EditCtx::local("pdf"), 0, None).unwrap();
+    let export = deck
+        .export_pdf(&PdfOptions::default().slides([2, 3]))
         .unwrap();
     assert_eq!(page_count(&export.bytes), 2);
     assert!(
@@ -287,10 +395,7 @@ fn a_slide_link_keeps_pointing_at_its_slide_in_a_partial_export() {
         "the link should resolve: {:?}",
         export.warnings
     );
-    assert!(
-        contains(&export.bytes, b"slide-2"),
-        "the destination of slide 3 is not named by its deck index"
-    );
+    assert!(contains(&export.bytes, b"/D (slide-3)"));
 }
 
 #[test]
@@ -306,7 +411,7 @@ fn a_navigation_link_resolves_to_the_next_exported_slide() {
         "the jump should resolve: {:?}",
         export.warnings
     );
-    assert!(contains(&export.bytes, b"slide-2"));
+    assert!(contains(&export.bytes, b"/D (slide-2)"));
 }
 
 #[test]
@@ -315,10 +420,10 @@ fn a_navigation_link_with_nowhere_to_go_is_reported() {
         .export_pdf(&PdfOptions::default().slides([1]))
         .unwrap();
     assert!(
-        export
-            .warnings
-            .iter()
-            .any(|warning| matches!(&warning.kind, PdfWarningKind::DestinationMissing { .. })),
+        export.warnings.iter().any(|warning| {
+            warning.page == Some(1)
+                && matches!(&warning.kind, PdfWarningKind::DestinationMissing { .. })
+        }),
         "expected a destination warning, got {:?}",
         export.warnings
     );

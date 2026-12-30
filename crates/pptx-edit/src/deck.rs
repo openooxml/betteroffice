@@ -527,6 +527,19 @@ impl DeckSession {
         live_slide_ids(&self.doc.transact())
     }
 
+    #[doc(hidden)]
+    pub fn slide_hidden_flags(&self) -> EditResult<Vec<Option<bool>>> {
+        let txn = self.doc.transact();
+        live_slide_ids(&txn)?
+            .into_iter()
+            .map(|id| {
+                let slide = slide_ref(&txn, &id)?;
+                let path = map_string(&slide, &txn, "sourcePartPath");
+                Ok(crate::paragraph::slide_hidden(&self.package, path.as_deref()))
+            })
+            .collect()
+    }
+
     /// Snapshot one slide without materializing the rest of the deck.
     pub fn slide_scope(&self, slide_index: usize) -> EditResult<SlideScope> {
         slide_scope(&self.doc, &self.package, slide_index)

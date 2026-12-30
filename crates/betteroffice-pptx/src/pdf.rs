@@ -26,17 +26,17 @@ pub struct PdfOptions {
 }
 
 impl PdfOptions {
-    /// Selects slides by zero-based index, as [`crate::PngTarget::slide`]; duplicates are
-    /// collapsed and slides are exported in deck order whatever the given order.
+    /// Selects slides by zero-based position in the edited deck, counting hidden slides.
+    /// Duplicate positions are ignored. Pages follow deck order.
     /// An empty selection or an index at or past the slide count makes `export_pdf` fail with
-    /// `ExportFailureCode::InvalidOptions`. The default exports every slide.
+    /// `ExportFailureCode::InvalidOptions`. The default selects every slide.
     pub fn slides(mut self, slides: impl IntoIterator<Item = u32>) -> Self {
         self.slides = Some(slides.into_iter().collect());
         self
     }
 
-    /// Whether hidden slides (`p:sld/@show="0"`) take part. The default leaves them out, like
-    /// PowerPoint's own PDF export; a selected slide that is hidden is skipped.
+    /// Includes hidden slides (`p:sld/@show="0"`). By default even selected hidden slides
+    /// are skipped. Slides with unknown visibility are included with a warning.
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = include_hidden;
         self
@@ -118,25 +118,28 @@ impl PdfOptions {
 #[derive(Debug, Clone)]
 pub struct PdfExport {
     pub bytes: Vec<u8>,
-    /// Warnings; `page` is the zero-based slide index.
+    /// A warning's `page`, when present, is the zero-based slide index in the edited deck.
     pub warnings: Vec<PdfWarning>,
 }
 
 impl Presentation {
     /// Exports slides as vector PDF pages through the deck's own layout and font registry.
     ///
-    /// Every slide becomes one page at the slide size, with its text as selectable glyph runs,
+    /// Each exported slide becomes one page at the slide size, with selectable glyph runs,
     /// embedded fonts, vector shapes and gradients, pictures, and hyperlinks. A hidden slide is
-    /// left out unless [`PdfOptions::include_hidden`] asks for it. Effects the PDF writer keeps
-    /// no state for (shadows, picture filters, tiling, line ends) are dropped and reported as
-    /// warnings instead of failing the export.
+    /// left out unless [`PdfOptions::include_hidden`] asks for it. Older sessions without
+    /// a source file may lack visibility data. Those slides are exported with a
+    /// [`VisibilityUnknown`](PdfWarningKind::VisibilityUnknown) warning each. Reopen with
+    /// the source file to recover their visibility.
+    ///
+    /// Unsupported effects (shadows, picture filters, tiling, line ends) are dropped
+    /// and reported as warnings.
     pub fn export_pdf(&self, options: &PdfOptions) -> Result<PdfExport> {
-        let slides = self.slides();
-        let count = slides.len();
-        options.validate(count)?;
-        let selected: Vec<usize> = (0..count)
+        let hidden = self.session.slide_hidden_flags()?;
+        options.validate(hidden.len())?;
+        let selected: Vec<usize> = (0..hidden.len())
             .filter(|&index| options.selects(index))
-            .filter(|&index| options.include_hidden || !slides[index].hidden.unwrap_or(false))
+            .filter(|&index| options.include_hidden || hidden[index] != Some(true))
             .collect();
         if selected.is_empty() {
             return Err(ExportFailure {
@@ -184,11 +187,12 @@ impl Presentation {
                             .map(|(_, bytes)| bytes.clone())
                     })
             };
-            if !crate::font_substitutions(&rendered).is_empty() {
-                builder.add_warning(warning(
-                    Some(builder.page_count() as u32),
-                    PdfWarningKind::FontSubstituted,
-                ));
+            let page = Some(builder.page_count() as u32);
+            if hidden[index].is_none() {
+                builder.add_warning(warning(page, PdfWarningKind::VisibilityUnknown));
+            }
+            if !rendered.font_substitutions.is_empty() {
+                builder.add_warning(warning(page, PdfWarningKind::FontSubstituted));
             }
             let position = positions[&(index as u32)];
             let destination = |target: &TextLinkTarget| -> Option<String> {
