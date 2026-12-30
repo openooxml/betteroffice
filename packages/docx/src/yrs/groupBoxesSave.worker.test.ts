@@ -89,3 +89,25 @@ for (const [name, content] of BOXES.slice(0, 3)) test(`a changed text in a group
   expect(saved).toContain('Alpha');
   expect(saved).toContain('Beta edited');
 });
+
+const w15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"';
+const numbers = (text: string) => [...text.matchAll(/<wp:docPr id="(\d+)"/g)].map((match) => match[1]);
+
+for (const [name, content] of BOXES.slice(0, 2)) test(`a group with ${name}, repeated in one session after another, keeps its texts`, async () => {
+  const item = `<w:sdt><w:sdtPr><w:id w:val="8"/><w15:repeatingSection ${w15}/></w:sdtPr><w:sdtContent><w:sdt><w:sdtPr><w:id w:val="9"/><w15:repeatingSectionItem ${w15}/></w:sdtPr><w:sdtContent>${group(content)}</w:sdtContent></w:sdt></w:sdtContent></w:sdt>`;
+  let bytes = file(item);
+  for (let count = 2; count < 5; count += 1) {
+    const page = await openPage(start, bytes);
+    try {
+      const first = page.engine.controlTargets().find((target) => target.control.controlType === 'repeatingSectionItem');
+      page.engine.repeatControlAt(first!.at, false);
+      if (count > 2) page.engine.insertColumn(CELL, 'right');
+      const files = await page.files(), text = new TextDecoder().decode(files['word/document.xml']!);
+      expect(await page.text()).toBe(text);
+      expect(groups(text)).toHaveLength(count);
+      for (const one of groups(text)) for (const word of ['Alpha', 'Beta']) expect(one).toContain(word);
+      expect(new Set(numbers(text)).size).toBe(count);
+      bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(files))));
+    } finally { page.client.destroy?.(); }
+  }
+});

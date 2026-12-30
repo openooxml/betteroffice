@@ -1,6 +1,7 @@
 import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
 import { isEngineTrap } from '../../../shared/office-session/trap';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { lineBreakOffsets, offsetPastLine } from '../../../shared/pptxLineBreaks';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';
@@ -3625,9 +3626,10 @@ export function paintSelection(
   ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
   if (start !== end) {
     ctx.fillStyle = 'rgba(59, 130, 246, 0.26)';
-    for (const line of textBox.lines) {
+    const breaks = lineBreakOffsets(textBox.paragraphs);
+    for (const [index, line] of textBox.lines.entries()) {
       const lineStart = Math.max(start, line.start);
-      const lineEnd = Math.min(end, line.end);
+      const lineEnd = Math.min(end, offsetPastLine(line, textBox.lines[index + 1], breaks));
       if (lineStart >= lineEnd) continue;
       const x1 = caretX(line, lineStart);
       const x2 = caretX(line, lineEnd);

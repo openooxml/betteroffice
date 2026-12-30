@@ -1066,6 +1066,7 @@ fn write_package(
             }
         }
     }
+    number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report()))
@@ -1124,6 +1125,100 @@ fn restore_field_data<'a>(
         }
     }
     lost
+}
+
+/// Gives a copied group or canvas, as an added item of a repeating section brings along, a
+/// `wp:docPr` id no drawing of the document has. A group is put back from its source by that id,
+/// so two that share one are lost at the next save. An id the source part held twice stays.
+fn number_copied_groups(package: &mut Package) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
+    let mut taken: Option<HashSet<u32>> = None;
+    let mut written: Vec<usize> = package.overrides.keys().copied().collect();
+    written.sort_unstable();
+    for index in written {
+        let (Some(xml), Some(source)) = (
+            package.overrides.get(&index).and_then(|bytes| text(bytes)),
+            package.source(index).and_then(text),
+        ) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut copies = group_ids(xml);
+        copies.retain(|(id, _)| !seen.insert(id.clone()));
+        if copies.is_empty() {
+            continue;
+        }
+        let held = group_ids(source);
+        copies.retain(|(id, _)| held.iter().filter(|(held, _)| held == id).count() == 1);
+        if copies.is_empty() {
+            continue;
+        }
+        let taken = taken.get_or_insert_with(|| {
+            package
+                .refs()
+                .into_iter()
+                .filter_map(|(_, bytes)| text(bytes))
+                .flat_map(|xml| drawing_ids(xml, |_| true))
+                .filter_map(|(id, _)| id.parse().ok())
+                .collect()
+        });
+        let mut xml = xml.to_owned();
+        let free: Vec<_> = copies
+            .into_iter()
+            .map(|(id, range)| {
+                let mut number = id.parse::<u32>().unwrap_or_default();
+                loop {
+                    number = number % 0x7fff_ffff + 1;
+                    if taken.insert(number) {
+                        return (range, number.to_string());
+                    }
+                }
+            })
+            .collect();
+        for (range, number) in free.into_iter().rev() {
+            xml.replace_range(range, &number);
+        }
+        package.overrides.insert(index, xml.into_bytes());
+    }
+}
+
+fn group_ids(xml: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let kinds = ["/wordprocessingGroup", "/wordprocessingCanvas"];
+    if !kinds.iter().any(|kind| xml.contains(kind)) {
+        return Vec::new();
+    }
+    drawing_ids(xml, |uri| kinds.iter().any(|kind| uri.ends_with(kind)))
+}
+
+/// The `wp:docPr` ids of the drawings in `xml` whose graphic `kind` accepts, and where they stand.
+fn drawing_ids(xml: &str, kind: impl Fn(&str) -> bool) -> Vec<(String, std::ops::Range<usize>)> {
+    use crate::paragraph_identity::{attribute, tags, unescaped};
+
+    let mut found = Vec::new();
+    if !xml.contains("docPr") {
+        return found;
+    }
+    let mut properties = None;
+    for tag in tags(xml).unwrap_or_default().iter().filter(|tag| !tag.end) {
+        match tag.name.rsplit(':').next() {
+            Some("drawing") => properties = None,
+            Some("docPr") if properties.is_none() => {
+                properties = Some(
+                    attribute(tag, "id")
+                        .and_then(|range| Some((unescaped(xml, range.clone())?, range))),
+                );
+            }
+            Some("graphicData") => {
+                let uri = attribute(tag, "uri").map_or("", |range| &xml[range]);
+                found.extend(properties.take().flatten().filter(|_| kind(uri)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn set_story_drawings(context: &mut SerializerContext, xml: &str) {

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { expect, test, type Page } from 'playwright/test';
 
@@ -113,3 +114,24 @@ for (const arm of ['&peerless=0', '']) {
     }
   });
 }
+
+test('the hybrid editor moves the margins of a last section that begins in the middle of a page', async ({ page }) => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const document = (file: JSZip) => file.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', (await document(zip)).replace('"nextPage"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>', '"continuous"/><w:pgSz w:w="12240" w:h="15840"/>'));
+  await open(page, '&peerless=0', await zip.generateAsync({ type: 'nodebuffer' }));
+  const marker = (await rulerBeside(page, 1)).getByRole('slider', { name: 'Top margin: Page 2', exact: true });
+  await expect(marker).toHaveAttribute('aria-valuetext', 'Top margin: 0.50"');
+  await expect(marker).toHaveAttribute('tabindex', '0');
+  const box = (await marker.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 72, { steps: 4 });
+  await page.mouse.up();
+  await expect(marker).toHaveAttribute('aria-valuetext', 'Top margin: 1.25"');
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const saved = await document(await JSZip.loadAsync(await readFile(await (await downloading).path())));
+  expect([...saved.matchAll(/w:top="(\d+)"/g)].map(([, top]) => Number(top))).toEqual([1440, 1800]);
+});

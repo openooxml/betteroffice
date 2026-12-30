@@ -102,6 +102,7 @@ async function openPage(way: 'opened' | 'joined', body: string, meanwhile: Meanw
     left: async () => (await client.documentRead({ kind: 'readRevisions' })).value,
     reveal: (scrollToReviewTarget: NonNullable<Parameters<typeof controller.update>[0]['scrollToReviewTarget']>) => controller.update({ ...options, scrollToReviewTarget }),
     selected: () => viewStore.getSnapshot(),
+    list,
     /** The person types a letter; answers what the worker did with it. */
     type: async (text: string) => {
       const typed = admitIntent(admission, { kind: 'insertText', payload: { text } });
@@ -279,6 +280,225 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
       expect(refused).toHaveLength(altered ? 2 : 0);
     } finally { await review.close(); }
   }, 20_000);
+
+  const by = (id: number, author: string) => `w:id="${id}" w:author="${author}" w:date="2026-01-0${id}T00:00:00Z"`;
+  const added = (id: number, text: string, author = 'Ada') => `<w:ins ${by(id, author)}>${run(text)}</w:ins>`;
+  const struck = (id: number, text: string, author = 'Ada') => `<w:del ${by(id, author)}><w:r><w:delText>${text}</w:delText></w:r></w:del>`;
+  const beside = [
+    ['two insertions by two people', line(added(1, 'one') + added(2, 'two', 'Bob') + run(' end')), ['1', '2']],
+    ['a word replaced by somebody else', line(struck(1, 'old') + added(2, 'new', 'Bob') + run(' end')), ['1', '2']],
+    ['three in a row', line(added(1, 'one') + struck(2, 'two', 'Bob') + added(3, 'three')), ['1', '2', '3']],
+    ['at the start of a line', `<w:p>${added(1, 'one')}${added(2, 'two', 'Bob')}${run(' end')}</w:p>`, ['1', '2']],
+    ['across two lines', line(added(1, 'one')) + `<w:p>${added(2, 'two', 'Bob')}${run(' end')}</w:p>`, ['1', '2']],
+    ['three rows of one table', `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>${[1, 2, 3].map(id => `<w:tr><w:trPr><w:ins ${by(id, id === 2 ? 'Bob' : 'Ada')}/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>${run('Cell')}</w:p></w:tc></w:tr>`).join('')}<w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>${run('Kept')}</w:p></w:tc></w:tr></w:tbl>`, ['1', '2', '3']],
+    ['the ends of empty lines', [1, 2, 3].map(id => `<w:p><w:pPr><w:rPr><w:ins ${by(id, 'Ada')}/></w:rPr></w:pPr></w:p>`).join(''), ['1', '2', '3']],
+    ['new text that somebody else gave another look', line(`<w:ins ${by(1, 'Ada')}><w:r><w:rPr><w:b/><w:rPrChange ${by(2, 'Bob')}><w:rPr/></w:rPrChange></w:rPr><w:t>Same</w:t></w:r></w:ins>`), ['2', '1']],
+    ['one alone', line(added(1, 'one') + run(' end')), ['1']],
+  ] as const;
+  test.each(beside.flatMap(([shape, body, ids]) => [[shape, 'alone', body, ids], [shape, 'while somebody types elsewhere', body, ids]] as const))(
+    'the toolbar stops at every change and decides the one it stopped at (%s, %s)', async (_shape, together, body, ids) => {
+    const typing = together !== 'alone';
+    for (const [step, order] of [['reviewNext', ids], ['reviewPrevious', [...ids].reverse()]] as const) {
+      for (const [at, id] of order.entries()) {
+        const review = await openReview(body, other => { if (typing) typesIn(other, 0); });
+        const { store } = review.controller.commands;
+        try {
+          review.reveal(async (_target, found) => {
+            const { story, start, end } = found!;
+            return (await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...end }, focus: { story, ...start } } } })).ok;
+          });
+          for (let press = 0; press <= at; press += 1) {
+            if (typing) { typesIn(review.other, 0); await review.merge(); }
+            expect(await store.execute(step, null)).toEqual({ ok: true, status: 'executed' });
+          }
+          expect(review.controller.markedRevision()).toBe(id);
+          expect(review.controller.environment().currentRevisionId).toBe(id);
+          expect(await store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+          const left = new Set((await review.left()).map(({ revisionId }) => revisionId));
+          expect(left).toEqual(new Set(ids.filter(other => other !== id)));
+          // A second press decides no neighbour, and the way goes on from there.
+          expect(await store.execute('reviewAccept', null)).toMatchObject({ ok: false, failure: { code: 'revision-required' } });
+          expect(new Set((await review.left()).map(({ revisionId }) => revisionId))).toEqual(left);
+          if (left.size) {
+            expect(await store.execute(step, null)).toEqual({ ok: true, status: 'executed' });
+            expect(review.controller.markedRevision()).toBe(order[(at + 1) % order.length]);
+          }
+        } finally { await review.close(); }
+      }
+    }
+  }, 60_000);
+
+  /** The toolbar's way to a change as the page takes it. */
+  const walks = (review: Awaited<ReturnType<typeof openPage>>) => review.reveal(async (_target, found) => {
+    const { story, start, end } = found!;
+    return (await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...end }, focus: { story, ...start } } } })).ok;
+  });
+  const names = async (review: Awaited<ReturnType<typeof openPage>>) => [...new Set((await review.left()).map(({ revisionId }) => revisionId))];
+  const two = line(added(1, 'one') + added(2, 'two', 'Bob') + run(' end'));
+
+  test('accept pressed right behind next takes the change that next leads to, or nothing when it does not get there', async () => {
+    for (const arrives of [true, false]) {
+      const review = await openReview(two, () => {});
+      const { store } = review.controller.commands;
+      try {
+        walks(review);
+        expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+        expect(review.controller.markedRevision()).toBe('1');
+        if (!arrives) review.reveal(async () => false);
+        const [next, accepted] = await Promise.all([store.execute('reviewNext', null), store.execute('reviewAccept', null)]);
+        expect([next.ok, accepted.ok]).toEqual([arrives, arrives]);
+        expect(await names(review)).toEqual(arrives ? ['1'] : ['1', '2']);
+      } finally { await review.close(); }
+    }
+  }, 30_000);
+
+  test('a change that somebody altered is not decided in the toolbar because a program has read it since', async () => {
+    const review = await openReview(two, () => false);
+    try {
+      walks(review);
+      await review.controller.commands.store.execute('reviewNext', null);
+      typesIn(review.other, 1, 8);
+      await review.merge();
+      await review.controller.ref.readRevisions();
+      expect(await review.controller.commands.store.execute('reviewAccept', null)).toEqual(altered);
+      expect(await names(review)).toEqual(['1', '2']);
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test('next finds a change that somebody suggests after the only one was decided', async () => {
+    const review = await openReview(line(added(1, 'one') + run(' end')), () => {});
+    const { store } = review.controller.commands;
+    try {
+      walks(review);
+      for (const id of ['reviewNext', 'reviewAccept'] as const) expect(await store.execute(id, null)).toEqual({ ok: true, status: 'executed' });
+      const { paraId } = review.other.paragraphs('body')[0]!;
+      review.other.insertText({ story: 'body', paraId, offset: 3 }, 'new', { name: 'Bob', date: '2026-01-03T00:00:00Z' });
+      await review.merge();
+      const [suggested] = await review.list();
+      expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.markedRevision()).toBe(suggested!);
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test('a change that somebody else decided is not meant any more, nor the one beside it, also when they take that back', async () => {
+    const review = await openReview(two, () => {});
+    const { store } = review.controller.commands;
+    try {
+      walks(review);
+      await store.execute('reviewNext', null);
+      review.other.acceptChange({ revisionId: '1' });
+      await review.merge();
+      expect(await store.execute('reviewAccept', null)).toMatchObject({ ok: false });
+      await review.list();
+      expect([review.controller.markedRevision(), review.controller.environment().currentRevisionId]).toEqual([null, null]);
+      expect(await store.execute('reviewAccept', null)).toMatchObject({ ok: false, failure: { code: 'revision-required' } });
+      expect(await names(review)).toEqual(['2']);
+      expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.markedRevision()).toBe('2');
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test("a new look is not meant any more once somebody rejects the text it stands on by that text's card", async () => {
+    const review = await openReview(line(`<w:ins ${by(1, 'Ada')}><w:r><w:rPr><w:b/><w:rPrChange ${by(2, 'Bob')}><w:rPr/></w:rPrChange></w:rPr><w:t>Same</w:t></w:r></w:ins>`) + `<w:p>${added(3, 'three')}</w:p>`, () => {});
+    const { store } = review.controller.commands;
+    try {
+      walks(review);
+      await store.execute('reviewNext', null);
+      expect(review.controller.markedRevision()).toBe('2');
+      expect(await store.execute('reviewReject', { revisionId: '1' })).toEqual({ ok: true, status: 'executed' });
+      await review.list();
+      expect(review.controller.markedRevision()).toBeNull();
+      expect(await names(review)).toEqual(['3']);
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test("a decision on a card while the toolbar is on its way to that change stands", async () => {
+    const review = await openReview(two, () => {});
+    const { store } = review.controller.commands;
+    try {
+      let press: Promise<unknown> | undefined;
+      review.reveal(async (_target, found) => {
+        const { story, start, end } = found!;
+        const { ok } = await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...end }, focus: { story, ...start } } } });
+        press = store.execute('reviewAccept', { revisionId: '1' });
+        await press;
+        return ok;
+      });
+      await store.execute('reviewNext', null);
+      expect(await press).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.markedRevision()).toBeNull();
+      review.reveal(async () => { throw new Error('gone'); });
+      await store.execute('reviewNext', null).catch(() => {});
+      expect(review.controller.markedRevision()).not.toBe('2');
+      expect(await names(review)).toEqual(['2']);
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test('a change that a program or a dot leads to is meant until the person moves, however little', async () => {
+    for (const moves of [false, true]) {
+      const review = await openReview(two, () => {});
+      try {
+        review.reveal(async (_target, found) => {
+          const { story, start, end } = found!;
+          const { ok } = await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...end }, focus: { story, ...start } } } });
+          if (moves) await review.caret(1, 8);
+          return ok;
+        });
+        await review.controller.ref.scrollToChange('2');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(review.controller.markedRevision()).toBe(moves ? undefined : '2');
+        expect(await review.controller.commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        expect(await names(review)).toEqual([moves ? '2' : '1']);
+      } finally { await review.close(); }
+    }
+  }, 20_000);
+
+  test('next does not pass over a change that somebody suggests right behind the one that was decided', async () => {
+    const review = await openReview(line(added(1, 'one') + run(' and more ') + added(2, 'two', 'Bob')), () => {});
+    const { store } = review.controller.commands;
+    try {
+      walks(review);
+      for (const id of ['reviewNext', 'reviewAccept'] as const) expect(await store.execute(id, null)).toEqual({ ok: true, status: 'executed' });
+      const { paraId } = review.other.paragraphs('body')[1]!;
+      review.other.insertText({ story: 'body', paraId, offset: 15 }, 'new', { name: 'Cid', date: '2026-01-03T00:00:00Z' });
+      await review.merge();
+      const suggested = (await review.list()).find(id => id !== '2')!;
+      expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.markedRevision()).toBe(suggested);
+      expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.markedRevision()).toBe('2');
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test("a card's own button leaves the toolbar at the change the caret stands in", async () => {
+    const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob')), () => {});
+    const { store } = review.controller.commands;
+    try {
+      walks(review);
+      await store.execute('reviewNext', null);
+      await review.caret(1, 16);
+      expect(await store.execute('reviewAccept', { revisionId: '1' })).toEqual({ ok: true, status: 'executed' });
+      expect(review.controller.environment().currentRevisionId).toBe('2');
+      expect(await store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      expect(await names(review)).toEqual([]);
+    } finally { await review.close(); }
+  }, 20_000);
+
+  test.each(beside)('a card and a program decide the change they name (%s)', async (_shape, body, ids) => {
+    for (const id of ids) for (const way of ['card', 'program'] as const) {
+      const review = await openReview(body, () => {});
+      const { store } = review.controller.commands;
+      try {
+        if (way === 'program') expect(await store.execute('reviewAccept', { revisionId: id })).toEqual({ ok: true, status: 'executed' });
+        else {
+          const refused: unknown[] = [];
+          await workerRevisionCallbacks(review.controller, result => { refused.push(result); }).onAcceptChangeById!(Number(id));
+          expect(refused).toEqual([]);
+        }
+        expect(new Set((await review.left()).map(({ revisionId }) => revisionId))).toEqual(new Set(ids.filter(other => other !== id)));
+      } finally { await review.close(); }
+    }
+  }, 60_000);
 
   test('the next change is the one behind the caret where somebody else moved it', async () => {
     const review = await openReview(first + `<w:p><w:ins w:id="9" w:author="Ada">${run('Later')}</w:ins></w:p>`, () => {});
