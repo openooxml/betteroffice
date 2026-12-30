@@ -2381,10 +2381,21 @@ function liveBreakChange(
     let end = 0;
     const holder = content.find((child) => (end += paragraphContentLength(child)) > at);
     if (!holder) return null;
-    if (!isTrackedWrapper(holder)) return undefined;
-    return holder.type === change.type ? { type: holder.type, info: holder.info } : null;
+    const wrapper = isTrackedWrapper(holder) ? holder : undefined;
+    if (wrapper?.type === change.type && sameRevision(wrapper.info, change.info)) return change;
+    // Words kept beside the change can read like its own once those are gone.
+    const without = recorded.slice(0, from) + recorded.slice(to);
+    if (textDistance(recorded, live) >= textDistance(without, live)) return null;
+    if (!wrapper) return undefined;
+    return wrapper.type === change.type && wrapper.info.author === change.info.author &&
+      wrapper.info.date === change.info.date ? { type: wrapper.type, info: wrapper.info } : null;
   }
   return null;
+}
+
+function textDistance(from: string, to: string): number {
+  const { prefix, suffix } = textAlignment(from, to, true);
+  return from.length + to.length - 2 * (prefix + suffix);
 }
 
 interface TextAlignment {

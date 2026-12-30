@@ -152,6 +152,13 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(struck))[1]).toBe(' kept');
   });
 
+  it('is not written once its deletion is accepted in front of the same words', async () => {
+    const session = await opened(docx(del(PAGE + dt('The ')) + t('The cat')));
+    resolveAll(session, 'acceptChange');
+    type(session, OWN, 'x', 7);
+    expect((await saved(session))[1]).toBe('The catx');
+  });
+
   it('does not take the place of a page break typed behind it', async () => {
     const session = await opened(docx(ins(t('Ow') + PAGE + t('n'))));
     session.insertPageBreak({ story: 'body', paraId: OWN, offset: 3 });
