@@ -19,7 +19,7 @@ const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries({
   '_rels/.rels': `<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="r1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
   'word/_rels/document.xml.rels': `<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="rIdOwn" Type="${REL}/header" Target="header1.xml"/></Relationships>`,
   'word/header1.xml': `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${paragraph('Own')}</w:hdr>`,
-  'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${REL}"><w:body>${paragraph('Intro text')}${paragraph('Section one', '<w:sectPr/>')}${paragraph('Middle')}${paragraph('Section two', '<w:sectPr><w:headerReference w:type="default" r:id="rIdOwn"/></w:sectPr>')}${paragraph('Tail')}<w:sectPr/></w:body></w:document>`,
+  'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${REL}"><w:body>${paragraph('Start')}${paragraph('Section zero', '<w:sectPr/>')}${paragraph('Intro text')}${paragraph('Section one', '<w:sectPr/>')}${paragraph('Middle')}${paragraph('Section two', '<w:sectPr><w:headerReference w:type="default" r:id="rIdOwn"/></w:sectPr>')}${paragraph('Tail')}<w:sectPr/></w:body></w:document>`,
 }).map(([name, xml]) => [name, toBytes(xml)]))));
 
 beforeAll(async () => {
@@ -27,11 +27,11 @@ beforeAll(async () => {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'))));
 });
 
-/** `document` with a new header in its first section. */
+/** `document` with a new header in its second section. */
 const withHeader = (document: Document): Document => ({ ...document, package: { ...document.package,
   headers: new Map([...document.package.headers ?? [], [NEW, { type: 'header', hdrFtrType: 'default', content: [] }]]),
   relationships: new Map([...document.package.relationships ?? [], [NEW, { id: NEW, type: `${REL}/header`, target: 'header-new.xml' }]]),
-  document: { ...document.package.document, sections: document.package.document.sections!.map((section, index) => index ? section
+  document: { ...document.package.document, sections: document.package.document.sections!.map((section, index) => index !== 1 ? section
     : { ...section, properties: { ...section.properties, headerReferences: [{ type: 'default', rId: NEW }] } }) } } });
 
 const withoutHeader = (document: Document): Document => ({ ...document, package: { ...document.package,
@@ -39,8 +39,10 @@ const withoutHeader = (document: Document): Document => ({ ...document, package:
   document: { ...document.package.document, sections: document.package.document.sections!.map(section => ({ ...section,
     properties: { ...section.properties, headerReferences: section.properties.headerReferences?.filter(({ rId }) => rId !== NEW) } })) } } });
 
-/** Saves the document with the new header, runs `change` at pause `turn` of that save, and gives the file, the next one and the number of pauses. */
-async function saveWith(turn: number, change: (engine: ResidentEngineSession) => void, ready?: (engine: ResidentEngineSession) => void) {
+type Change = (engine: ResidentEngineSession) => void;
+
+/** Saves the document with the new header while `changes` run, each at its pause of that save, and gives the file, the next one and the number of pauses. */
+async function saveWith(changes: Record<number, Change>, ready?: Change) {
   const engine = await createResidentEngineSession(undefined, 9400);
   try {
     const hostJson = engine.openSourceDocx(bytes.slice(), {}), record = { full: false };
@@ -51,7 +53,7 @@ async function saveWith(turn: number, change: (engine: ResidentEngineSession) =>
       const files = unzipContainer(new Uint8Array(await engine.save(bytes.slice(), hostJson, undefined, [], record, undefined, yieldSave)));
       return { files, text: (name: string) => new TextDecoder().decode(files[name]) };
     };
-    const first = await save(async () => { if (pauses++ === turn) change(engine); });
+    const first = await save(async () => { changes[pauses++]?.(engine); });
     return { first, second: await save(), pauses };
   } finally { engine.destroy(); }
 }
@@ -67,50 +69,60 @@ const shown = (xml: string) => {
   return Object.entries(closing(xml)).map(([text, ids]) => [text, header = ids[0] ?? header]);
 };
 
+const ids = (engine: ResidentEngineSession) => engine.paragraphs('body').map(({ paraId }) => paraId);
+const cut = (engine: ResidentEngineSession, start: string, offset: number, end: string, last: number) =>
+  engine.deleteRange({ story: 'body', start: { paraId: start, offset }, end: { paraId: end, offset: last } });
+const own = { 'Section zero': undefined, 'Section two': 'rIdOwn' } as Record<string, string | undefined>;
+
 // Both leave as many sections as before.
 for (const [name, gone, change, after] of [
-  ['a new section in front while the second goes', 'Section two', (engine, [intro, , middle, two]) => {
+  ['a new section in front while the last goes', 'Section two', engine => {
+    const [, , intro, , middle, two] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
-    engine.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: two!, offset: 11 } });
-  }, [['Intro', NEW], ['Section one', NEW]]],
-  ['a new section behind while the first goes', 'Section one', (engine, [intro, one, , , tail]) => {
+    cut(engine, middle!, 6, two!, 11);
+  }, [['Section zero', undefined], ['Intro', NEW], ['Section one', NEW]]],
+  ['a new section behind while the first goes', 'Section zero', engine => {
+    const [start, zero, , , , , tail] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: tail!, offset: 2 }, 'nextPage');
-    engine.deleteRange({ story: 'body', start: { paraId: intro!, offset: 10 }, end: { paraId: one!, offset: 11 } });
-  }, [['Section two', 'rIdOwn'], ['Ta', 'rIdOwn']]],
-] as [string, string, (engine: ResidentEngineSession, paragraphs: string[]) => void, [string, string][]][]) test(`${name}, and every section keeps its header while the page saves`, async () => {
-  const { pauses } = await saveWith(-1, () => {});
+    cut(engine, start!, 5, zero!, 12);
+  }, [['Section one', NEW], ['Section two', 'rIdOwn'], ['Ta', 'rIdOwn']]],
+] as [string, string, Change, [string, string | undefined][]][]) test(`${name}, and every section keeps its header while the page saves`, async () => {
+  const { pauses } = await saveWith({});
   let before = 0;
   for (let turn = 0; turn < pauses; turn++) {
-    const { first, second } = await saveWith(turn, engine => change(engine, engine.paragraphs('body').map(({ paraId }) => paraId)));
+    const { first, second } = await saveWith({ [turn]: change });
     const sections = shown(first.text('word/document.xml'));
     before += Number(sections.some(([text]) => text === gone));
-    expect([turn, sections.filter(([text, header]) => text === 'Section two' && header !== 'rIdOwn')]).toEqual([turn, []]);
+    expect([turn, sections.filter(([text, header]) => text! in own && header !== own[text!])]).toEqual([turn, []]);
     expect([turn, shown(second.text('word/document.xml'))]).toEqual([turn, after]);
   }
   expect(before).toBeGreaterThan(0);
 }, TIMEOUT);
 
 test('a footnote added while the page saves leaves the new header in its section', async () => {
-  const { pauses } = await saveWith(-1, () => {});
+  const { pauses } = await saveWith({});
   for (let turn = 0; turn < pauses; turn++) {
-    const { first } = await saveWith(turn, engine => {
+    const { first } = await saveWith({ [turn]: engine => {
       const document = engine.partDocument();
       expect(engine.setPartDocument({ ...document, package: { ...document.package, footnotes: [{ type: 'footnote', id: 1, noteType: 'normal', content: [] }] } })).toBe(true);
-    });
-    expect([turn, closing(first.text('word/document.xml'))]).toEqual([turn, { 'Section one': [NEW], 'Section two': ['rIdOwn'] }]);
+    } });
+    expect([turn, closing(first.text('word/document.xml'))]).toEqual([turn, { 'Section zero': [], 'Section one': [NEW], 'Section two': ['rIdOwn'] }]);
   }
 }, TIMEOUT);
 
 for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}removed while the page saves leaves no part in the next file`, async () => {
   // A section break gives the section in front the header of the one it splits.
-  const ready = split ? (engine: ResidentEngineSession) => { engine.insertSectionBreak({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 5 }, 'nextPage'); } : undefined;
-  const { pauses } = await saveWith(-1, () => {}, ready);
+  const ready: Change | undefined = split ? engine => { engine.insertSectionBreak({ story: 'body', paraId: ids(engine)[2]!, offset: 5 }, 'nextPage'); } : undefined;
+  const remove: Change = engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); };
+  // The section in front goes as well, later in the same save.
+  const join: Change = engine => { const [, zero, intro] = ids(engine); cut(engine, zero!, 12, intro!, 5); };
+  const { pauses } = await saveWith({}, ready);
   let written = 0;
-  for (let turn = 0; turn < pauses; turn++) {
-    const { first, second } = await saveWith(turn, engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); }, ready);
+  for (let turn = 0; turn < pauses; turn++) for (let later = split ? turn + 1 : pauses; later <= pauses; later++) {
+    const { first, second } = await saveWith({ [turn]: remove, ...(later < pauses ? { [later]: join } : {}) }, ready);
     written += Number(Object.keys(first.files).some(name => name.includes('header-new')));
-    for (const file of [first, second]) for (const id of Object.values(closing(file.text('word/document.xml'))).flat()) expect([turn, file.text('word/_rels/document.xml.rels')]).toEqual([turn, expect.stringContaining(`"${id}"`)]);
-    expect([turn, Object.keys(second.files).filter(name => name.startsWith('word/header'))]).toEqual([turn, ['word/header1.xml']]);
+    for (const file of [first, second]) for (const id of Object.values(closing(file.text('word/document.xml'))).flat()) expect([turn, later, file.text('word/_rels/document.xml.rels')]).toEqual([turn, later, expect.stringContaining(`"${id}"`)]);
+    expect([turn, later, Object.keys(second.files).filter(name => name.startsWith('word/header'))]).toEqual([turn, later, ['word/header1.xml']]);
     expect(second.text('word/document.xml') + second.text('[Content_Types].xml') + second.text('word/_rels/document.xml.rels')).not.toMatch(/header-new|rIdPartNew/);
   }
   expect(written).toBeGreaterThan(0);
