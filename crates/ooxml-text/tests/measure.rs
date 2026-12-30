@@ -2358,6 +2358,52 @@ fn a_tab_past_the_line_edge_keeps_a_picture_and_text_on_the_line() {
 }
 
 #[test]
+fn a_tab_past_the_line_edge_leaves_no_room_for_a_floating_picture() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "0" },
+                { "kind": "image", "width": 48.0, "height": 20.0,
+                  "wrapType": "square", "displayMode": "float",
+                  "position": { "horizontal": { "posOffset": 0 } } }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": TOC_LINE_WIDTH_TWIPS + 720 }] }
+        }),
+        TOC_LINE_WIDTH_PX,
+    )
+    .unwrap();
+    assert_eq!(v["lines"].as_array().unwrap().len(), 1);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX,
+        "the text ends at the line edge",
+    );
+}
+
+#[test]
+fn a_condensed_space_after_a_tab_at_the_line_edge_stays_on_the_line() {
+    for alignment in ["right", "center", "decimal"] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "text", "text": "0" },
+                    { "kind": "tab" },
+                    { "kind": "text", "text": " ", "letterSpacing": -16.0 / 3.0 }
+                ],
+                "attrs": { "tabs": [{ "val": alignment, "pos": 1500 }] }
+            }),
+            100.0,
+        )
+        .unwrap();
+        assert_eq!(v["lines"].as_array().unwrap().len(), 1, "{alignment}");
+    }
+}
+
+#[test]
 fn near_edge_tab_keeps_grid_advance_when_following_text_is_too_wide() {
     let v = measure_with(
         json!({

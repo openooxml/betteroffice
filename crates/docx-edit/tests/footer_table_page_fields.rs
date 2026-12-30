@@ -36,6 +36,11 @@ fn table(column: u32, cells: [&str; 2]) -> String {
 
 /// Twelve pages whose footer table ends in a right-aligned `paragraph` cell.
 fn document(paragraph: &str) -> Vec<u8> {
+    document_from(1, paragraph)
+}
+
+/// [`document`] with its first page numbered `start`.
+fn document_from(start: u32, paragraph: &str) -> Vec<u8> {
     let body = (1..=PAGES)
         .map(|page| {
             let properties = if page > 1 {
@@ -54,7 +59,7 @@ fn document(paragraph: &str) -> Vec<u8> {
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
         ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#.to_owned()),
-        ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
+        ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:pgNumType w:start="{start}"/></w:sectPr></w:body></w:document>"#)),
         ("word/footer1.xml", footer),
     ];
     ooxml_opc::rezip_parts(
@@ -207,4 +212,64 @@ fn page_and_numpages_fields_in_a_nested_footer_table_stay_right_aligned() {
     assert_close(width(&total_twelve), width(&twelve));
     assert_close(total_two.right, total_two.clip_right);
     assert_close(total_twelve.right, total_twelve.clip_right);
+}
+
+/// A `Page {PAGE}` paragraph whose number follows a tab to one stop, cached as "1".
+fn tabbed_page_paragraph(alignment: &str, position: u32) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:tabs><w:tab w:val="{alignment}" w:pos="{position}"/></w:tabs></w:pPr><w:r><w:t>Page</w:t></w:r><w:r><w:tab/></w:r>{}</w:p>"#,
+        field("PAGE", "1", "")
+    )
+}
+
+/// The footer numbers of pages 9, 10 and 100, each of a document that begins shortly before it.
+fn nine_ten_and_a_hundred(paragraph: &str) -> [Painted; 3] {
+    let from = |start: u32, page: usize| {
+        docx_layout::clear_measure_fonts();
+        let field = footer_field(&display_list(&document_from(start, paragraph)), page);
+        assert_eq!(field.text, (start as usize + page).to_string());
+        field
+    };
+    [from(1, 8), from(1, 9), from(95, 5)]
+}
+
+#[test]
+fn a_page_number_after_a_right_tab_ends_at_the_stop_on_every_page() {
+    let [nine, ten, hundred] = nine_ten_and_a_hundred(&tabbed_page_paragraph("right", 3000));
+    assert_close(nine.right, ten.right);
+    assert_close(nine.right, hundred.right);
+    assert!(hundred.left < ten.left - 3.0 && ten.left < nine.left - 3.0);
+}
+
+#[test]
+fn a_page_number_after_a_tab_past_the_edge_ends_at_the_edge_on_every_page() {
+    for alignment in ["right", "center", "decimal"] {
+        for position in [4513, 4543, 4801] {
+            for number in nine_ten_and_a_hundred(&tabbed_page_paragraph(alignment, position)) {
+                assert_close(number.right, number.clip_right);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_number_stays_centered_on_its_stop_on_every_page() {
+    let [nine, ten, hundred] = nine_ten_and_a_hundred(&tabbed_page_paragraph("center", 2000));
+    let middle = |number: &Painted| (number.left + number.right) / 2.0;
+    assert_close(middle(&nine), middle(&ten));
+    assert_close(middle(&nine), middle(&hundred));
+}
+
+#[test]
+fn a_wider_page_number_leaves_the_text_after_its_tab_in_place() {
+    let paragraph = format!(
+        r#"<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="1000"/></w:tabs></w:pPr>{}<w:r><w:tab/></w:r>{}</w:p>"#,
+        field("PAGE", "1", ""),
+        field("NUMPAGES", "12", "")
+    );
+    docx_layout::clear_measure_fonts();
+    let display = display_list(&document(&paragraph));
+    let total = |page: usize| footer_fields(&display, page).pop().unwrap();
+    assert_eq!(total(11).text, "12");
+    assert_close(total(0).left, total(11).left);
 }

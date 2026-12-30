@@ -228,6 +228,14 @@ impl TabAdvance {
     }
 }
 
+/// Width of the runs after a tab up to the next one: all they declare, which
+/// stops anchor on, and what of it stands in the tab's line.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FollowingWidth {
+    pub declared: f32,
+    pub in_line: f32,
+}
+
 pub(super) fn calculate_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
@@ -240,7 +248,10 @@ pub(super) fn calculate_tab_width(
         current_x_px,
         declared,
         left_indent_twips,
-        following_width_px,
+        FollowingWidth {
+            declared: following_width_px,
+            in_line: following_width_px,
+        },
         available_width_px,
         false,
         interval_twips,
@@ -254,7 +265,7 @@ pub(super) fn calculate_line_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
-    following_width_px: f32,
+    following: FollowingWidth,
     available_width_px: f32,
     line_edge_is_paragraph_edge: bool,
     interval_twips: f32,
@@ -273,7 +284,8 @@ pub(super) fn calculate_line_tab_width(
     };
 
     let line_edge_twips = px_to_twips(current_x_px + available_width_px);
-    let clamped_width = available_width_px - following_width_px;
+    let following_width_px = following.declared;
+    let clamped_width = available_width_px - following.in_line.max(0.0);
     if line_edge_is_paragraph_edge
         && matches!(kind, StopKind::End | StopKind::Center | StopKind::Decimal)
         && clamped_width >= 1.0
