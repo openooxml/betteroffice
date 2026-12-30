@@ -143,7 +143,6 @@ fn picture_commands(
         }]
     };
     Some(match &picture.content {
-        PictureContent::Shapes(_) => return None,
         PictureContent::Image { media, crop } => {
             let (crop, rect) = placement(*crop, plot_rect_to_rect(frame)?)?;
             image(media, crop, rect)
@@ -160,6 +159,7 @@ fn picture_commands(
         PictureContent::BoxPlot(plot) => {
             plot_clipped(clip, ops, |sink| plot_box_plot(plot, frame, sink))
         }
+        _ => return None,
     })
 }
 

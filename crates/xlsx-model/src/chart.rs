@@ -183,6 +183,7 @@ pub struct PictureCrop {
 
 /// What a [`SheetPicture`] draws.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PictureContent {
     /// `media` is the package path of the image part the blip embeds.
     Image {
