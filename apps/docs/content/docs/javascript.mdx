@@ -1595,8 +1595,9 @@ last save date and who last saved the file usually do not block comparison.
 bounds. The result is reopened and checked against both inputs before it is
 returned: accepting every change gives the revised text and formatting,
 rejecting every change gives the original. Review in BetterOffice is tested;
-Word validation is reported separately. Native Rust and Python comparison is
-not available.
+Word validation is reported separately. In Rust, use
+[`compare_docx`](./rust), which refuses some documents that this function can
+redline. Python does not offer comparison.
 
 ## Operation profiles
 
