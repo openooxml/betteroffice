@@ -232,7 +232,8 @@ impl Groups {
 /// `written` with the field data of `source` in each paragraph nobody touched: the one that has
 /// its ID, which the save may have `assigned`, or without IDs its place among the `ordinals` of
 /// the written body, that `edited` does not name and that reads as before. The ones beside it
-/// must be the same too, as a paragraph that is joined or deleted may leave its ID to the next.
+/// must be the same too, whatever was typed there, as a paragraph that is joined or deleted may
+/// leave its ID to the next.
 /// `None` when nothing is missing or a part cannot be read.
 pub(super) fn restore<'a>(
     source: &str,
@@ -300,13 +301,19 @@ pub(super) fn restore<'a>(
         if paragraph.data().next().is_none() {
             continue;
         }
+        let as_before = |at: usize| {
+            stands[at].is_some_and(|to: usize| !edited(before[at].ordinal) && now[to].reads == was[at].reads)
+        };
         let same = stands[at].map(|at| &now[at]).filter(|now| {
             let mut beside = paragraph.beside.iter().zip(now.beside);
-            !edited(before[at].ordinal)
-                && now.reads == paragraph.reads
+            as_before(at)
                 && now.marks.len() == paragraph.marks.len()
-                && beside.all(|(was, now)| match was {
-                    Some(was) => stands[*was].is_some() && stands[*was] == now,
+                && beside.all(|(was, now)| match *was {
+                    Some(was) => {
+                        now.is_some()
+                            && stands[was] == now
+                            && (edited(before[was].ordinal) || as_before(was))
+                    }
                     None => now.is_none(),
                 })
         });
@@ -569,6 +576,39 @@ mod tests {
         let ordinals = [Some(0), Some(2), Some(3), None, Some(4)];
         let (xml, lost) = saved(&source, &nameless(&moved), Some(&ordinals), &[1]);
         assert_eq!((xml, lost), (nameless(&moved), vec![(1, true), (2, true), (3, true)]));
+    }
+
+    #[test]
+    fn source_ordinals_count_the_paragraphs_of_text_boxes_and_tables() {
+        let boxed = |value: &str| {
+            format!("<w:txbxContent><w:p>{}</w:p></w:txbxContent>", text(value))
+        };
+        let plain = format!("<w:r><w:pict>{}</w:pict></w:r>", boxed("In a box"));
+        let twice = format!(
+            "<w:r><mc:AlternateContent><mc:Choice>{0}</mc:Choice><mc:Fallback>{0}</mc:Fallback></mc:AlternateContent></w:r>",
+            boxed("In a box")
+        );
+        let table = format!("<w:tbl><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>", text("Cell"));
+        let list = |front: &str, data: [&str; 2], last: &str| {
+            let line = |content: &str| format!("<w:p>{content}</w:p>");
+            let cited = data.map(|data| line(&cite("[1]", data))).concat();
+            body(&format!("{front}{}{cited}{}", line(&text("Plain")), line(&text(last))))
+        };
+        for (front, ordinals, last) in [
+            (format!("<w:p>{plain}</w:p>"), vec![0, 2, 3, 4, 5], 5),
+            (format!("<w:p>{twice}</w:p>"), vec![0, 3, 4, 5, 6], 6),
+            (table, vec![0, 1, 2, 3, 4], 4),
+        ] {
+            let ordinals: Vec<_> = ordinals.into_iter().map(Some).collect();
+            let source = list(&front, ["MTEx", "MjIy"], "Last");
+            let written = list(&front, ["", ""], "Last!");
+            let expected = list(&front, ["MTEx", "MjIy"], "Last!");
+            assert_eq!(saved(&source, &written, Some(&ordinals), &[last]), (expected, vec![]));
+            // One line off, though as many, is seen in the lines beside it.
+            let mut shifted = ordinals.clone();
+            shifted.rotate_left(1);
+            assert_eq!(saved(&source, &written, Some(&shifted), &[last]).0, written);
+        }
     }
 
     #[test]
