@@ -790,30 +790,60 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
     }
 }
 
-/// A step can format the new row beside the array too: its result stays one there as well.
+/// A step can do more beside the array than put the row in: the result there stays one all the same.
 #[test]
-fn a_formatted_new_row_keeps_the_result_of_the_array_beside_it() {
-    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
-    let sheet = other(&workbook);
-    workbook.recalculate_all(OPTIONS);
-    let start = workbook.model().clone();
-    let format = Op::SetRangeNumberFormat {
+fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_else_the_step_does() {
+    let sheet = SheetId(3);
+    let (at_col, count) = (5, 1);
+    let row = || shift_below(sheet, true);
+    let column = || Op::InsertCols {
         sheet,
-        range: betteroffice_xlsx::CellRange::new(at("A5"), at("B5")),
+        at: at_col,
+        count,
+    };
+    let format = |from, to| Op::SetRangeNumberFormat {
+        sheet,
+        range: betteroffice_xlsx::CellRange::new(at(from), at(to)),
         format: betteroffice_xlsx::NumberFormatMutation::Percent,
     };
-    workbook
-        .apply_ops(vec![shift_below(sheet, true), format], OPTIONS)
-        .unwrap();
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    let edited = workbook.model().clone();
-    let formatted = edited.sheet(sheet).unwrap().cell(at("A5")).unwrap();
-    assert!(formatted.style.is_some());
-    for round in 0..4 {
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model().sheets, start.sheets, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-        assert_eq!(workbook.model().sheets, edited.sheets, "{round}");
+    let across = || formula_cell(sheet, "A5", "SUM(First:Data!A1)");
+    let clear = || Op::SetCell {
+        sheet,
+        at: at("A5"),
+        cell: Default::default(),
+    };
+    let front = || Op::AddSheet {
+        index: 0,
+        name: "New".into(),
+    };
+    for (case, ops) in [
+        vec![row(), format("A5", "B5")],
+        vec![row(), column(), format("A5", "B5")],
+        vec![format("A5", "B5"), row(), column()],
+        vec![row(), insert_rows(3, 0), format("A6", "B6")],
+        vec![row(), across(), clear()],
+        vec![row(), format("A5", "B5"), front()],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
+        workbook.recalculate_all(OPTIONS);
+        let start = workbook.model().clone();
+        workbook.apply_ops(ops, OPTIONS).unwrap();
+        let edited = workbook.model().clone();
+        let results = |model: &xlsx_model::Workbook| {
+            let sheet = model.sheets.iter().find(|sheet| sheet.name == "Other");
+            let cells = sheet.unwrap().iter_cells();
+            cells.filter(|(_, cell)| cell.value == number(3.0)).count()
+        };
+        assert_eq!(results(&edited), results(&start) + 1, "{case}");
+        for round in 0..4 {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model().sheets, start.sheets, "{case} {round}");
+            workbook.redo(OPTIONS).unwrap();
+            assert_eq!(workbook.model().sheets, edited.sheets, "{case} {round}");
+        }
     }
 }
 
@@ -1061,6 +1091,26 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         workbook.redo(OPTIONS).unwrap();
     }
 
+    // so does the redo of an edit that cleared it before the row went
+    let extra = r#"<row r="8"><c r="A8"><f>SUM(First:Data!A1)</f><v>0</v></c></row>"#;
+    let mut workbook = Workbook::open_recalculated(&book_with(extra), OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let deletion = Op::DeleteRows {
+        sheet,
+        at: 7,
+        count: 1,
+    };
+    workbook
+        .apply_ops(vec![clear("A8"), deletion], OPTIONS)
+        .unwrap();
+    let edited = workbook.model().clone();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &edited, "{round}");
+    }
+
     // the undo clears it before the row goes, which a table with a formula on cells waits for
     let kept =
         r#"name="Amt"><calculatedColumnFormula>B2*$D$20</calculatedColumnFormula></tableColumn>"#;
@@ -1073,6 +1123,28 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         workbook.undo(OPTIONS).unwrap();
         assert_eq!(workbook.model(), &start, "{round}");
         workbook.redo(OPTIONS).unwrap();
+    }
+}
+
+/// Moving rows to where they are is no edit of them, whatever the workbook holds by then.
+#[cfg(feature = "unstable-track-moves")]
+#[test]
+fn a_move_to_the_same_place_refuses_nothing() {
+    let book = without_table_formulas(COUNTED, &[]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let stays = Op::MoveRows {
+        sheet,
+        row: 0,
+        count: 1,
+        before: 0,
+    };
+    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
+    let ops = vec![insert_rows(3, 3), reads, stays];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for _ in 0..2 {
+        assert!(workbook.undo(OPTIONS).unwrap().applied);
+        assert!(workbook.redo(OPTIONS).unwrap().applied);
     }
 }
 

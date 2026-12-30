@@ -3313,7 +3313,7 @@ impl Workbook {
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
-            let refused = (shifts_cells(op) || moves_tracks(op)) && refused_row_edits(staged);
+            let refused = edited_tracks_sheet(op).is_some() && refused_row_edits(staged);
             ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op), || refused)?;
             refused_before |= refused;
             if !refused && array_taken.is_none() {
@@ -5095,8 +5095,7 @@ impl Workbook {
     /// Refuses a history step that an edit would be refused for, before it changes anything. What
     /// would lose something is refused only where the edit, or its undo, always used to be.
     fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
-        let shifts = |op: &Op| shifts_cells(op) || moves_tracks(op);
-        let Some(last) = ops.iter().rposition(shifts) else {
+        let Some(last) = ops.iter().rposition(|op| edited_tracks_sheet(op).is_some()) else {
             return Ok(());
         };
         let ensure = |model: &WorkbookModel, op: &Op| {
@@ -8048,21 +8047,28 @@ fn shifts_cells(op: &Op) -> bool {
     )
 }
 
-/// The sheet whose rows or columns `op` puts in, takes out or moves.
+/// The sheet whose rows or columns `op` puts in, takes out or moves. None for a move to where they
+/// are.
 fn edited_tracks_sheet(op: &Op) -> Option<SheetId> {
     match *op {
         Op::InsertRows { sheet, .. }
         | Op::DeleteRows { sheet, .. }
         | Op::InsertCols { sheet, .. }
-        | Op::DeleteCols { sheet, .. }
-        | Op::MoveRows { sheet, .. }
-        | Op::MoveCols { sheet, .. } => Some(sheet),
+        | Op::DeleteCols { sheet, .. } => Some(sheet),
+        Op::MoveRows {
+            sheet,
+            row: at,
+            count,
+            before,
+        }
+        | Op::MoveCols {
+            sheet,
+            col: at,
+            count,
+            before,
+        } => (!move_is_noop(at, count, before)).then_some(sheet),
         _ => None,
     }
-}
-
-fn moves_tracks(op: &Op) -> bool {
-    matches!(op, Op::MoveRows { .. } | Op::MoveCols { .. })
 }
 
 /// Whether a sheet has an array formula, or `ops` can bring one back.
