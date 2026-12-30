@@ -955,7 +955,10 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     // alone decides what follows: one column throughout, before the edit too, no
     // reserved note space, no later section break that changed and none that ends
     // on a section mark.
-    let skippable = changed.as_ref().is_some_and(|changed| changed.len() > 1)
+    let skippable = changed
+        .as_ref()
+        .and_then(|changed| changed.last())
+        .is_some_and(|&last| last > dirty_index)
         && plan
             .section_configs
             .iter()

@@ -378,6 +378,26 @@ fn editing_after_a_hundred_widow_controlled_page_starts_reuses_their_checkpoints
 }
 
 #[test]
+fn changing_the_break_after_a_hundred_pages_skips_the_pages_before_it() {
+    let mut blocks: Vec<_> = (0..100)
+        .map(|id| paragraph(id, 1, json!({"pageBreakBefore": id > 0})))
+        .collect();
+    blocks.push(section("first", 1));
+    blocks.push(paragraph(100, 1, json!({})));
+    blocks.push(section("second", 1));
+    blocks.push(paragraph(101, 1, json!({})));
+    let engine = EngineSession::new(72);
+    engine
+        .layout_document_json(&request_with(&mut blocks, json!({})))
+        .unwrap();
+    let before = engine.stats().pagination_blocks_placed;
+    blocks[100]["block"]["type"] = json!("evenPage");
+    check_request(&engine, &request_with(&mut blocks, json!({})));
+    let placed = engine.stats().pagination_blocks_placed - before;
+    assert!(placed <= 10, "placed {placed} blocks");
+}
+
+#[test]
 fn a_paragraph_kept_with_a_picture_uses_the_original_page_capacity() {
     let blocks = vec![
         paragraph(0, 6, json!({})),
