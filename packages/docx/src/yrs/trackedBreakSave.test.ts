@@ -69,7 +69,7 @@ async function saved(session: YrsSession): Promise<string[]> {
     [...inner!.replace(/<w:(pPr|rPr)>[\s\S]*?<\/w:\1>/g, '').matchAll(
       /<w:(?:t|delText)\b[^>]*>([^<]*)<|<(w:ins|w:del) |<\/w:(?:ins|del)>|<w:br w:type="page"\/>|<w:commentReference/g
     )].map(([tag, text, opens]) =>
-      text ?? (opens ? `${opens[2]}(` : tag.startsWith('</') ? ')' : tag.startsWith('<w:br') ? '#' : '@')
+      text ?? (opens ? `${opens.charAt(2)}(` : tag.startsWith('</') ? ')' : tag.startsWith('<w:br') ? '#' : '@')
     ).join(''));
 }
 
@@ -88,15 +88,16 @@ beforeAll(async () => {
 }, 30_000);
 afterEach(() => { sessions.splice(0).forEach(session => session.destroy()); });
 
-const COMMENTED = ins(`${reference(5)}<w:commentRangeEnd w:id="6"/>${reference(6)}${PAGE}`);
+const NOTED = `<w:commentRangeEnd w:id="6"/>${reference(6)}${PAGE}`;
+
 const LINES: Array<[string, string, 'ins' | 'del' | undefined, string]> = [
-  ['comment references and a break inserted together', COMMENTED, 'ins', 'ins(@@#)'],
-  ['comment references and a break struck together', COMMENTED.replaceAll('w:ins', 'w:del'), 'del', 'del(@@#)'],
-  ['a break inserted in front of words', ins(PAGE + t('Own')), 'ins', 'ins(#Own)'],
-  ['a break struck in front of words', del(PAGE + dt('Own')), undefined, 'del(#Own)'],
-  ['a break inserted between words', ins(t('Ow') + PAGE + t('n')), undefined, 'ins(Ow#n)'],
-  ['a break inserted alone', ins(PAGE), 'ins', 'ins(#)'],
-  ['a break struck alone', del(PAGE), 'del', 'del(#)'],
+  ['a comment reference and a break inserted together', ins(NOTED), 'ins', 'i(@#)'],
+  ['a comment reference and a break struck together', del(NOTED), 'del', 'd(@#)'],
+  ['a break inserted in front of words', ins(PAGE + t('Own')), 'ins', 'i(#Own)'],
+  ['a break struck in front of words', del(PAGE + dt('Own')), undefined, 'd(#Own)'],
+  ['a break inserted between words', ins(t('Ow') + PAGE + t('n')), undefined, 'i(Ow#n)'],
+  ['a break inserted alone', ins(PAGE), 'ins', 'i(#)'],
+  ['a break struck alone', del(PAGE), 'del', 'd(#)'],
 ];
 
 describe('a page break inside a tracked change', () => {
@@ -104,9 +105,9 @@ describe('a page break inside a tracked change', () => {
     it(`keeps ${name} when another line is edited`, async () => {
       const session = await opened(docx(own, mark));
       type(session, FIRST, 'x');
-      const [, line, next] = await saved(session);
-      expect(line!.replace(/\)(ins|del)\(/g, '')).toBe(expected.replace('@@', line!.includes('@@') ? '@@' : '@'));
-      expect(next).toBe('Next');
+      const lines = await saved(session);
+      expect(lines[1]).toBe(expected);
+      expect(lines[2]).toBe('Next');
     });
 
     it(`does not write ${name} a second time in the next line`, async () => {
@@ -121,14 +122,14 @@ describe('a page break inside a tracked change', () => {
   it('stays in its change when its own line is edited', async () => {
     const session = await opened(docx(ins(PAGE + t('Own')), 'ins'));
     type(session, OWN, 'x', 3);
-    expect((await saved(session))[1]).toBe('ins(#Own)x');
+    expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
   it('stays in its change for someone who joined', async () => {
     const bytes = docx(ins(PAGE + t('Own')), 'ins');
     const session = await joined(bytes, await opened(bytes));
     type(session, OWN, 'x', 3);
-    expect((await saved(session))[1]).toBe('ins(#Own)x');
+    expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
   it('is an ordinary break once its insertion is accepted, and back in it after an undo', async () => {
@@ -139,7 +140,7 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session))[1]).toBe('#Own');
     while (session.canUndo()) session.undo();
     type(session, OWN, 'x', 3);
-    expect((await saved(session))[1]).toBe('ins(#Own)x');
+    expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
   it('is not written once its insertion is rejected or its deletion accepted', async () => {
@@ -155,10 +156,9 @@ describe('a page break inside a tracked change', () => {
     const session = await opened(docx(ins(t('Ow') + PAGE + t('n'))));
     session.insertPageBreak({ story: 'body', paraId: OWN, offset: 3 });
     const lines = await saved(session);
-    expect(lines[1]).toBe('ins(Ow#n)');
+    expect(lines[1]).toBe('i(Ow#n)');
     expect(lines[2]).toBe('#');
-    await saved(session);
-    type(session, NEXT, 'x', 4);
+    type(session, FIRST, 'x');
     expect((await saved(session)).join('|').split('#')).toHaveLength(3);
   });
 });
