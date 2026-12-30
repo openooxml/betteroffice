@@ -38,7 +38,9 @@ export { proposalEn } from './proposals';
 /** @internal */
 export { menuEn } from './menus';
 
-export type LocaleStrings = typeof en;
+type EnglishStrings = typeof editorEn & typeof proposalEn & typeof menuEn;
+/** A complete translation. No text joins these types in a patch release: `failedToSave` is only in the locale files so far. */
+export type LocaleStrings = Omit<EnglishStrings, 'editor'> & { editor: Omit<EnglishStrings['editor'], 'failedToSave'> };
 export type LocaleCode =
   | 'en'
   | 'ar'
@@ -62,8 +64,7 @@ export type LocaleCode =
   | 'zh-CN'
   | 'zh-TW';
 
-export const en = /* @__PURE__ */ deepMerge(deepMerge(editorEn, proposalEn), menuEn) as typeof editorEn &
-  typeof proposalEn & typeof menuEn;
+export const en = /* @__PURE__ */ deepMerge(deepMerge(editorEn, proposalEn), menuEn) as LocaleStrings;
 export const ar: PartialLocaleStrings = arJson;
 export const da: PartialLocaleStrings = daJson;
 export const de: PartialLocaleStrings = deJson;

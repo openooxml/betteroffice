@@ -160,6 +160,7 @@ export async function sessionWasmFactory<Client>(clientPath: string, workerPath:
         startWorker(scope, {
           Module: moduleConstructor,
           RuntimeError: runtimeError,
+          CompileError: WebAssembly.CompileError,
           compileStreaming: () => compileOnce(),
           compile: () => compileOnce(),
         }, (input: URL) => {

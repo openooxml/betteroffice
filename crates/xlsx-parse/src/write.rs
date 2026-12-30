@@ -22,6 +22,7 @@ use xlsx_model::{
 
 use crate::ParseError;
 use crate::axis::SheetAxes;
+use crate::cell_metadata::DynamicArrayMarks;
 use crate::future_functions::{DefinedFunctionNames, FormulaNames, excel_formula};
 use crate::package::{
     ContentTypeEntry, PartReference, PreservedPackage, PreservedSheet, Relationship,
@@ -691,6 +692,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     let style_plan = style_derivation::StylePlan::new(wb, package, origins, sheet_axes)?;
     let style_match = StyleMatch::new(&package.original_workbook.styles, &wb.styles)
         .with_derived(style_plan.pairs.clone());
+    let dynamic_arrays = DynamicArrayMarks::new(package);
     let empty_provenance = SharedStringCells::new();
     let axes_changed = sheet_axes.iter().flatten().any(|axes| !axes.is_identity());
     let defined_names = package
@@ -783,6 +785,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     shared_string_plan.as_ref(),
                     axes,
                     &style_match,
+                    &dynamic_arrays,
                     index,
                     &cf_plan,
                 )?
@@ -1066,8 +1069,8 @@ fn patch_chart_parts(
         } else {
             source.to_vec()
         };
-        if let Some(bytes) =
-            refreshed_chart_bytes(&rewritten, &claims, wb, &package.original_workbook)
+        let file = (package, origins, sheet_axes);
+        if let Some(bytes) = refreshed_chart_bytes(&rewritten, source, &claims, wb, file)
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));
@@ -1143,14 +1146,18 @@ fn followed_drawings<'a>(
 
 fn refreshed_chart_bytes(
     source: &[u8],
+    opened: &[u8],
     claims: &[ChartClaim<'_>],
     wb: &Workbook,
-    original: &Workbook,
+    file: crate::chart::ChartFile<'_>,
 ) -> Option<Vec<u8>> {
     let plan = crate::chart::ChartRefreshPlan::new(source);
+    let opened = (source != opened).then(|| crate::chart::ChartRefreshPlan::new(opened));
+    let opened = opened.as_ref().unwrap_or(&plan);
+    let edited = claims.iter().any(|claim| claim.chart.raw_xml.is_some());
     let mut refresh = plan
-        .save_refresh(wb, original)
-        .edited(claims.iter().any(|claim| claim.chart.raw_xml.is_some()));
+        .save_refresh(wb, &file.0.original_workbook)
+        .edited(edited);
     let mut refreshed = None;
     let mut seen: BTreeMap<_, Vec<&[ChartRef]>> = BTreeMap::new();
     for claim in claims {
@@ -1173,12 +1180,16 @@ fn refreshed_chart_bytes(
             continue;
         }
         references.push(claim.original_refs.as_ref());
-        let bytes = refresh
-            .refresh_changed(
-                claim.sheet,
-                claim.original_sheet,
-                claim.original_refs.as_ref(),
-            )
+        let bytes = (!edited)
+            .then(|| plan.saved_with_gaps(opened, wb, claim.sheet, file))
+            .flatten()
+            .or_else(|| {
+                refresh.refresh_changed(
+                    claim.sheet,
+                    claim.original_sheet,
+                    claim.original_refs.as_ref(),
+                )
+            })
             .unwrap_or_else(|| source.to_vec());
         match &refreshed {
             Some(first) if *first != bytes => return None,
@@ -3647,6 +3658,7 @@ fn patched_grid(
     shared_string_cells: &SharedStringCells,
     shared_string_plan: Option<&SharedStringPlan>,
     styles: &StyleMatch<'_>,
+    dynamic_arrays: &DynamicArrayMarks<'_>,
     names: FormulaNames<'_>,
 ) -> Result<(Option<Vec<u8>>, Vec<u8>), ParseError> {
     let mut sst_index: HashMap<&str, usize> = HashMap::with_capacity(wb.shared_strings.len());
@@ -3665,6 +3677,7 @@ fn patched_grid(
         retained: shared_string_cells,
         plan: shared_string_plan,
         styles,
+        dynamic_arrays,
         names,
     };
     let columns = patch
@@ -3737,6 +3750,7 @@ fn worksheet_xml_with_template(
     shared_string_plan: Option<&SharedStringPlan>,
     sheet_axes: Option<&SheetAxes>,
     styles: &StyleMatch<'_>,
+    dynamic_arrays: &DynamicArrayMarks<'_>,
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
@@ -3767,6 +3781,7 @@ fn worksheet_xml_with_template(
             shared_string_cells,
             shared_string_plan,
             styles,
+            dynamic_arrays,
             names,
         )?),
         _ => None,
@@ -4388,7 +4403,8 @@ where
     }
     w.write_event(Event::Start(start))?;
     while let Some((addr, cell)) = cells.next_if(|(addr, _)| addr.row == row) {
-        let retained = shared_string_index(cell, addr, wb, sst_index, retained, shared_string_plan);
+        let stored = shared_string_index(cell, addr, wb, sst_index, retained, shared_string_plan)
+            .map(StoredText::SharedString);
         let style = source_styles.map_or(cell.style, |source| source.style(addr, cell));
         write_cell(
             w,
@@ -4396,8 +4412,9 @@ where
             cell,
             style,
             sst_index,
-            retained,
+            stored,
             sheet.array_formula(addr),
+            None,
             names,
         )?;
     }
@@ -4427,9 +4444,18 @@ pub(crate) fn shared_string_index(
     }
 }
 
+/// What the source file already holds for the text of a cell.
+#[derive(Clone, Copy)]
+pub(crate) enum StoredText {
+    SharedString(usize),
+    /// An error this crate has no value for, read as its text.
+    Error,
+}
+
 /// serialize a single cell with `style` as its `s`, choosing the `t` type and
 /// body from its value and whether it carries a formula, writing the formula
-/// as Excel stores it with the defined `names` in its scope.
+/// as Excel stores it with the defined `names` in its scope. `mark` is the
+/// cell metadata entry of a formula that spills by itself.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cell(
     w: &mut Writer<Vec<u8>>,
@@ -4437,12 +4463,13 @@ pub(crate) fn write_cell(
     cell: &Cell,
     style: Option<u32>,
     sst_index: &HashMap<&str, usize>,
-    retained: Option<usize>,
+    stored: Option<StoredText>,
     array_ref: Option<xlsx_model::CellRange>,
+    mark: Option<&str>,
     names: FormulaNames<'_>,
 ) -> io::Result<()> {
     let a1 = addr.to_a1();
-    let CellValueMarkup { ty, value, inline } = cell_value_markup(cell, sst_index, retained);
+    let CellValueMarkup { ty, value, inline } = cell_value_markup(cell, sst_index, stored);
 
     let mut start = BytesStart::new("c");
     start.push_attribute(("r", a1.as_str()));
@@ -4452,6 +4479,9 @@ pub(crate) fn write_cell(
     }
     if let Some(t) = ty {
         start.push_attribute(("t", t));
+    }
+    if let Some(mark) = mark {
+        start.push_attribute(("cm", mark));
     }
     w.write_event(Event::Start(start))?;
     if let Some(f) = &cell.formula {
@@ -4486,7 +4516,7 @@ pub(crate) struct CellValueMarkup {
 pub(crate) fn cell_value_markup(
     cell: &Cell,
     sst_index: &HashMap<&str, usize>,
-    retained: Option<usize>,
+    stored: Option<StoredText>,
 ) -> CellValueMarkup {
     let mut markup = CellValueMarkup {
         ty: None,
@@ -4505,11 +4535,19 @@ pub(crate) fn cell_value_markup(
             markup.value = Some(value.as_str().to_owned());
         }
         CellValue::Text { value } => {
+            let entry = match stored {
+                Some(StoredText::Error) => {
+                    markup.ty = Some("e");
+                    markup.value = Some(value.clone());
+                    return markup;
+                }
+                Some(StoredText::SharedString(index)) => Some(index),
+                None => sst_index.get(value.as_str()).copied(),
+            };
             if cell.formula.is_some() {
                 markup.ty = Some("str");
                 markup.value = Some(encode_xstring(value));
-            } else if let Some(index) = retained.or_else(|| sst_index.get(value.as_str()).copied())
-            {
+            } else if let Some(index) = entry {
                 markup.ty = Some("s");
                 markup.value = Some(index.to_string());
             } else {

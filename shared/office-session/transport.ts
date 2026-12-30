@@ -1,3 +1,4 @@
+import { markEngineLoadError } from './engineLoad';
 import { attachFontPackSource } from './fontPackSource';
 import { SessionFailure } from './types';
 
@@ -20,6 +21,7 @@ export interface SessionScope {
 function transportFor(scope: SessionScope, close: () => void): SessionTransport {
   const cleanups = new Set<() => void>();
   let closed = false;
+  let heard = false;
   function subscribe(type: string, listener: EventListener): () => void {
     if (closed) return () => {};
     scope.addEventListener(type, listener);
@@ -37,12 +39,18 @@ function transportFor(scope: SessionScope, close: () => void): SessionTransport 
       scope.postMessage(message, transfer);
     },
     listen(listener) {
-      return subscribe('message', (event) => listener((event as MessageEvent).data));
+      return subscribe('message', (event) => {
+        heard = true;
+        listener((event as MessageEvent).data);
+      });
     },
     onError(listener) {
-      const crash = subscribe('error', (event) => listener(new SessionFailure(
-        'crash', (event as ErrorEvent).message || 'Session worker crashed'
-      )));
+      const crash = subscribe('error', (event) => {
+        const { message } = event as ErrorEvent;
+        const failure = new SessionFailure('crash', message || 'Session worker crashed');
+        // A worker whose script could not be loaded has sent nothing, and its error has no message.
+        listener(message || heard ? failure : markEngineLoadError(failure));
+      });
       const message = subscribe('messageerror', () => listener(new SessionFailure(
         'message', 'Session transport received an unreadable message'
       )));

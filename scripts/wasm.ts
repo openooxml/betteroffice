@@ -5,7 +5,7 @@
 // `lto = true` release profile.
 import { spawnSync } from 'node:child_process';
 import { createHash, type Hash } from 'node:crypto';
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +31,10 @@ interface Stamp {
 }
 
 const WASM_PACK_VERSION = '0.15.0';
+/** Cloudflare Workers and Pages refuse a static file above 25 MiB. */
+const MAX_WASM_BYTES = 26_214_400;
+/** CI splits the crates for a faster build, which makes the modules larger than the published ones. */
+const PUBLISHED_BUILD = Number(process.env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS || 1) === 1;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** `<tool> --version`; throws `missing` when the tool is not on PATH. */
@@ -217,6 +221,11 @@ export async function buildWasmModules(modules: WasmModule[]): Promise<void> {
         { stdio: 'inherit' }
       );
       if (build.status !== 0) process.exit(build.status ?? 1);
+    }
+
+    const { size } = await stat(resolve(output, `${name}_bg.wasm`));
+    if (PUBLISHED_BUILD && size > MAX_WASM_BYTES) {
+      throw new Error(`${name}_bg.wasm has ${size} bytes, more than the ${MAX_WASM_BYTES} Cloudflare accepts for one file`);
     }
 
     await mkdir(dest, { recursive: true });

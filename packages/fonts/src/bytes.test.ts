@@ -180,3 +180,138 @@ test.each([
     clock.mockRestore();
   }
 });
+
+function intervalClock() {
+  let now = 0;
+  let nextId = 0;
+  const timers = new Map<number, { at: number; every: number; run: () => void }>();
+  const start = spyOn(globalThis, 'setInterval').mockImplementation(((run: () => void, every: number) => {
+    timers.set(++nextId, { at: now + every, every, run });
+    return nextId;
+  }) as unknown as typeof setInterval);
+  const stop = spyOn(globalThis, 'clearInterval').mockImplementation(((id: number) => {
+    timers.delete(id);
+  }) as unknown as typeof clearInterval);
+  return {
+    timers,
+    async advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const [due] = [...timers.values()].sort((a, b) => a.at - b.at);
+        if (!due || due.at > end) break;
+        now = due.at;
+        due.at += due.every;
+        due.run();
+      }
+      now = end;
+      await Bun.sleep(0);
+    },
+    restore() {
+      start.mockRestore();
+      stop.mockRestore();
+    },
+  };
+}
+
+test.each([['before it answers', 120_000], ['in the middle', 121_000]] as const)(
+  "a font from the page's server that falls silent %s ends after two minutes, and the next read fetches again", async (when, ends) => {
+    const url = new URL('https://font-bytes.example/silent.zst');
+    let silent = true;
+    let signal: AbortSignal | null | undefined;
+    const fetch = spyOnFontFetch(async (_input, init) => {
+      if (!silent) return new Response(Uint8Array.of(42));
+      signal = init?.signal;
+      const ended = (end: (reason: unknown) => void) => signal?.addEventListener('abort', () => end(signal!.reason));
+      if (when === 'before it answers') return new Promise<Response>((_, reject) => ended(reject));
+      return new Response(new ReadableStream({ start(body) {
+        body.enqueue(Uint8Array.of(1));
+        ended((reason) => body.error(reason));
+      } }));
+    });
+    const clock = intervalClock();
+    try {
+      let outcome: unknown = 'waiting';
+      void readFontBytes('silent.zst', url).then(() => { outcome = 'read'; }, (error) => { outcome = error; });
+      await clock.advance(0);
+      await clock.advance(ends - 1);
+      expect(outcome).toBe('waiting');
+      await clock.advance(1);
+      expect(outcome).toMatchObject({ name: 'TimeoutError', message: 'No font data received for 120 s' });
+      expect(signal?.aborted).toBe(true);
+      silent = false;
+      expect(new Uint8Array(await readFontBytes('silent.zst', url))).toEqual(Uint8Array.of(42));
+      expect(clock.timers.size).toBe(0);
+    } finally {
+      clock.restore();
+      fetch.mockRestore();
+    }
+  });
+
+/** The package's entries are separate bundles, so a page can run several copies of this module. */
+async function anotherCopy(): Promise<typeof readFontBytes> {
+  const built = await Bun.build({ entrypoints: [new URL('./bytes.ts', import.meta.url).pathname], target: 'bun' });
+  const source = Buffer.from(await built.outputs[0]!.text()).toString('base64');
+  return (await import(`data:text/javascript;base64,${source}`)).readFontBytes;
+}
+
+test.each(['the same entry', 'another entry'] as const)("a slow font from the page's server keeps itself and the fonts waiting behind it in %s alive", async (entry) => {
+  const readWaiting = entry === 'another entry' ? await anotherCopy() : readFontBytes;
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const signals = new Map<string, AbortSignal | null | undefined>();
+  const fetch = spyOnFontFetch(async (input, init) => {
+    const file = String(input).split('/').pop()!;
+    const signal = init?.signal;
+    signals.set(file, signal);
+    if (file === 'waiting.zst') return new Promise<Response>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
+    return new Response(new ReadableStream({ start(stream) {
+      body = stream;
+      signal?.addEventListener('abort', () => stream.error(signal.reason));
+    } }));
+  });
+  const clock = intervalClock();
+  try {
+    const slow = readFontBytes('slow.zst', new URL('https://font-bytes.example/slow.zst'));
+    const waiting = readWaiting('waiting.zst', new URL('https://font-bytes.example/waiting.zst')).catch((error: unknown) => error);
+    await clock.advance(0);
+    for (const byte of [1, 2, 3, 4]) {
+      await clock.advance(119_000);
+      body.enqueue(Uint8Array.of(byte));
+      await clock.advance(0);
+    }
+    body.close();
+    expect(new Uint8Array(await slow)).toEqual(Uint8Array.of(1, 2, 3, 4));
+    await clock.advance(120_999);
+    expect(signals.get('waiting.zst')?.aborted).toBe(false);
+    await clock.advance(1);
+    expect(await waiting).toMatchObject({ name: 'TimeoutError' });
+    expect(clock.timers.size).toBe(0);
+  } finally {
+    clock.restore();
+    fetch.mockRestore();
+  }
+});
+
+test.each(['no streams', 'streams of another kind'] as const)('a font whose arrival cannot be watched, with %s, is not ended', async (streams) => {
+  const { TransformStream } = globalThis;
+  let finish!: (bytes: ArrayBuffer) => void;
+  let signal: AbortSignal | null | undefined;
+  const fetch = spyOnFontFetch(async (_input, init) => {
+    signal = init?.signal;
+    if (streams === 'no streams') return { ok: true, body: {}, arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => { finish = resolve; }) } as unknown as Response;
+    return new Response(new ReadableStream({ start(body) { finish = (bytes) => { body.enqueue(new Uint8Array(bytes)); body.close(); }; } }));
+  });
+  if (streams !== 'no streams') globalThis.TransformStream = class { readable = {}; writable = {}; } as unknown as typeof TransformStream;
+  const clock = intervalClock();
+  try {
+    const read = readFontBytes('plain.zst', new URL('https://font-bytes.example/plain.zst'));
+    await clock.advance(0);
+    await clock.advance(300_000);
+    expect(signal?.aborted ?? false).toBe(false);
+    finish(Uint8Array.of(7).buffer);
+    expect(new Uint8Array(await read)).toEqual(Uint8Array.of(7));
+  } finally {
+    globalThis.TransformStream = TransformStream;
+    clock.restore();
+    fetch.mockRestore();
+  }
+});

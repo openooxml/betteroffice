@@ -13,7 +13,6 @@ use base64::Engine as _;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
@@ -316,7 +315,7 @@ fn numbered_source(
     let (index, (_, source)) = index
         .and_then(|index| Some((*index, package.original.get(*index)?)))
         .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| format!("{:x}", crate::sha256::digest(bytes));
     let was = digest(source);
     if was != numbers.sha256.to_ascii_lowercase() {
         // Over another package the part is written from the model, which holds the numbers.
@@ -457,7 +456,7 @@ fn write_package(
                     && package
                         .original_bytes(package.resolve_path(&part.part))
                         .is_some_and(|original| {
-                            format!("{:x}", Sha256::digest(original))
+                            format!("{:x}", crate::sha256::digest(original))
                                 == part.sha256.to_ascii_lowercase()
                         }))
         });
@@ -487,7 +486,8 @@ fn write_package(
             let original = package
                 .original_bytes(package.resolve_path(&part.part))
                 .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-            if format!("{:x}", Sha256::digest(original)) != part.sha256.to_ascii_lowercase() {
+            if format!("{:x}", crate::sha256::digest(original)) != part.sha256.to_ascii_lowercase()
+            {
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
@@ -562,7 +562,8 @@ fn write_package(
         let original = package
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
-        if format!("{:x}", Sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
+        if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase()
+        {
             return Err(save_error("section source digest mismatch").into());
         }
     }
@@ -774,13 +775,19 @@ fn write_package(
             let splice = stories.spliced.get(&path).copied();
             context.field_spans =
                 FieldSpans::from_document(xml, &request.document.content, splice, |_, _| true);
-            if splice.is_none() {
+        }
+        let replay_codes = |context: &mut SerializerContext| {
+            if let Some(xml) = package
+                .original_bytes(&path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
                 let ordinals = body_source_ordinals
                     .filter(|ordinals| {
                         ordinals.part == path
                             && xml.contains("fldChar")
                             && source.is_some_and(|bytes| {
-                                format!("{:x}", Sha256::digest(bytes)) == ordinals.package_sha256
+                                format!("{:x}", crate::sha256::digest(bytes))
+                                    == ordinals.package_sha256
                             })
                     })
                     .map(|ordinals| ordinals.ordinals.as_slice());
@@ -793,7 +800,7 @@ fn write_package(
                     || crate::s9::source_body_blocks(&package.numbered_parts(), source, limits),
                 );
             }
-        }
+        };
         let keep_section = |written: String| {
             if paragraph_ids.section_edits.is_none()
                 && let Some(properties) = request.document.final_section_properties.as_ref()
@@ -809,6 +816,9 @@ fn write_package(
             }
         };
         stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
+            if context.field_spans.whole {
+                replay_codes(context);
+            }
             serialize_document_part(&request.document, context)
         })?
     };
@@ -1904,12 +1914,13 @@ impl StoryParts<'_> {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice").into());
             }
+            context.field_spans.whole = true;
             let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                && format!("{:x}", Sha256::digest(source.as_bytes()))
+                && format!("{:x}", crate::sha256::digest(source.as_bytes()))
                     == whole.sha256.to_ascii_lowercase()
                 && let dropped = dropped_names(dropped_by_formatting(source, &xml), source, &xml)
                 && !dropped.is_empty()
@@ -1977,6 +1988,7 @@ impl StoryParts<'_> {
                 Err(WriteError::RetryWithoutCompleteChanges)
             }
             _ => {
+                context.field_spans.whole = true;
                 let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
@@ -2155,7 +2167,7 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
         let needs_retry =
             || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
@@ -2199,7 +2211,7 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
         let carried = &context.field_spans.carried;
@@ -2225,22 +2237,30 @@ impl StoryParts<'_> {
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
-        context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
-        if !self.strict
-            && part.part == "word/document.xml"
-            && self.spliced.contains_key("word/document.xml")
-            && source.is_some()
-        {
-            context.record_sections(
-                part.changed
-                    .iter()
-                    .copied()
-                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
-            );
-        }
-        let serialized = serialize(context);
-        let written = context.end_splice();
-        let mut serialized = serialized?;
+        let is_document = part.part == "word/document.xml";
+        let record = |context: &mut SerializerContext| {
+            context.begin_splice(part.paragraphs.iter().copied(), token_prefix.clone());
+            if !self.strict
+                && is_document
+                && self.spliced.contains_key("word/document.xml")
+                && source.is_some()
+            {
+                context.record_sections(
+                    part.changed
+                        .iter()
+                        .copied()
+                        .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+                );
+            }
+            let serialized = serialize(context);
+            let written = context.end_splice();
+            serialized.map(|serialized| (serialized, written))
+        };
+        // The state a whole write starts from when the short save is refused below.
+        let before = source
+            .filter(|source| is_document && super::code_spans::may_span(source))
+            .map(|_| context.clone());
+        let (mut serialized, written) = record(context)?;
         let (Some(source), Some(mut written)) = (source, written) else {
             if strict {
                 return Err(save_error("section splice source unavailable"));
@@ -2260,6 +2280,7 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        super::paragraph_settings::keep(source, &mut written, &mut serialized);
         if !written.conflict && !part.replaced.is_empty() {
             written.conflict =
                 super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
@@ -2419,6 +2440,16 @@ impl StoryParts<'_> {
         }
         if strict {
             return Err(save_error("unsafe section paragraph splice"));
+        }
+        if let Some(before) = before {
+            *context = before;
+            context.field_spans.whole = true;
+            let (whole, written) = record(context)?;
+            serialized = whole;
+            if let Some(mut written) = written {
+                super::permissions::keep(source, part, &mut written, &mut serialized);
+                super::paragraph_settings::keep(source, &mut written, &mut serialized);
+            }
         }
         for &ordinal in patched.keys() {
             count_replace(
@@ -4637,7 +4668,8 @@ fn build_source_patched_document_xml(
     sources: &S13SourceParagraphs,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    if format!("{:x}", Sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase() {
+    if format!("{:x}", crate::sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase()
+    {
         return Err(save_error(
             "the main document part is not the one the source paragraphs address",
         ));
@@ -5166,6 +5198,7 @@ fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
     mod paragraph_patch_tests {
         include!("paragraph_patch/s13_tests.rs");

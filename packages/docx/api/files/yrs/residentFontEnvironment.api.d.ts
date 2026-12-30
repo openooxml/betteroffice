@@ -36,7 +36,7 @@ interface PreparedFonts {
 export declare function validFontEnvironment(value: unknown): value is DocxFontEnvironment;
 /**
  * Whether an applied command may need fonts the open-time requirements lacked: text in a script
- * with its own fallback face, a paragraph style it sets, or a change the payload does not spell out.
+ * with its own fallback face, a paragraph style or text marks it sets, or a change the payload does not spell out.
  * Showing or hiding hidden text is judged by the worker, which knows the setting before and after.
  */
 export declare function commandMayNeedNewFonts(kind: string, payload: unknown): boolean;

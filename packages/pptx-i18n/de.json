@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Präsentation herunter, um Ihre Änderungen zu behalten.",
     "loadError": "Der Editor konnte nicht geladen werden",
     "loadErrorDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "failedToSave": "Die Präsentation konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "reloadPage": "Seite neu laden",
     "showDetails": "Details anzeigen",
     "placeholders": {

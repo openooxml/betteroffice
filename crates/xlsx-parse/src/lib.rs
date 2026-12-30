@@ -2,6 +2,7 @@
 //! every byte as attacker-controlled with depth and collection caps.
 
 mod axis;
+mod cell_metadata;
 mod cell_pictures;
 mod chart;
 mod drawing_anchors;
@@ -70,7 +71,7 @@ pub use page_setup::{
 pub use patch::{keeps_source, keeps_source_conditional_formats};
 pub use pictures::{picture_source_parts, sheet_pictures};
 #[doc(hidden)]
-pub use read::styles_part_name;
+pub use read::{ColorScaleStop, cf_color_scale, styles_part_name};
 pub use read::{
     LegacySheetDimensions, SharedStringCells, SourceCellFacts, cf_rule_attribute, parse_workbook,
     workbook_calculation_settings, workbook_full_precision, workbook_iterate,

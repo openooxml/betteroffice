@@ -483,6 +483,42 @@ mod measured {
     include!("../../tests/fixtures/base_latin.rs");
 
     #[test]
+    fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let face = fonts.register_slice(bytes).unwrap();
+        let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+        for (text, shadow) in [("12", false), ("אבג 12", false), ("אבג 12", true)] {
+            let block = json!({
+                "kind": "paragraph", "id": 0, "attrs": {"bidi": true},
+                "runs": [{"kind": "field", "fieldType": "OTHER", "fallback": text,
+                          "fontFamily": "Face", "fontSize": 12, "textShadow": shadow,
+                          "pmStart": 1, "pmEnd": 2}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 200);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(source, text);
+            let number = ordered.last().unwrap();
+            assert_eq!(number.text, "12");
+            assert_eq!(number.level % 2, 0);
+            assert_eq!(number.clusters[0].text, 0..1);
+            assert_eq!(number.clusters[1].text, 1..2);
+            if text != "12" {
+                assert!(number.origin.x < ordered[0].origin.x);
+            }
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
     fn justified_east_asian_text_keeps_its_source_at_the_gap_limit() {
         use super::{PT, Resources, paint_page, runs};
 
@@ -793,6 +829,53 @@ fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
         runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
         2
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
     );
 }
 

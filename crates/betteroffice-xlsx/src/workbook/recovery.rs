@@ -632,7 +632,7 @@ const DIGEST_CHUNK: usize = 16 << 20;
 fn digest(payload: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for chunk in payload.chunks(DIGEST_CHUNK) {
-        hasher.update(chunk);
+        crate::sha256::update(&mut hasher, chunk);
         pulse();
     }
     hasher.finalize().into()
