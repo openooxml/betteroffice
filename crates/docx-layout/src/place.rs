@@ -891,8 +891,8 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     let dirty_section = plan
         .break_indices
         .partition_point(|&index| index < dirty_index);
-    let first = previous_checkpoints
-        .partition_point(|checkpoint| checkpoint.section_index < dirty_section);
+    let first =
+        previous_checkpoints.partition_point(|checkpoint| checkpoint.section_index < dirty_section);
     let balanced = previous_checkpoints.get(first).is_some_and(|checkpoint| {
         checkpoint.section_index == dirty_section && checkpoint.flow.balanced_section
     });
