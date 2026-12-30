@@ -681,18 +681,27 @@ fn a_picture_in_a_cell_ends_when_its_cell_is_written() {
     assert_eq!(shown(&workbook), 1);
     workbook.undo(CalculationOptions::default()).unwrap();
     assert_eq!(shown(&workbook), 2);
-    // The value of another picture, as a sort or a paste writes it.
+    // The value of another picture. Alone it changes neither the workbook nor the file; with a
+    // change beside it, as a sort or a paste writes it, the cell counts as written.
     let cell = |a1: &str| CellRef::parse_a1(a1).unwrap();
-    let other = workbook.model().sheets[0].cell(cell("B3")).unwrap();
-    let copy = Op::SetCell {
+    let write = |at: &str, cell_state| Op::SetCell {
         sheet: SheetId(0),
-        at: cell("B2"),
-        cell: other.clone().into(),
+        at: cell(at),
+        cell: cell_state,
     };
-    workbook
-        .apply_ops(vec![copy], CalculationOptions::default())
-        .unwrap();
-    assert_eq!(shown(&workbook), 1);
+    let sheet = &workbook.model().sheets[0];
+    let other = sheet.cell(cell("B3")).unwrap().clone();
+    let beside = sheet.cell(cell("D9")).unwrap().clone();
+    let copy = write("B2", other.into());
+    for (ops, pictures) in [
+        (vec![copy.clone()], 2),
+        (vec![copy, write("D8", beside.into())], 1),
+    ] {
+        workbook
+            .apply_ops(ops, CalculationOptions::default())
+            .unwrap();
+        assert_eq!(shown(&workbook), pictures);
+    }
 }
 
 #[test]
