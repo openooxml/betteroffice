@@ -1882,6 +1882,24 @@ test('every kind of line end in inserted text starts a paragraph and leaves no c
   }
 });
 
+test('more paragraphs than a text can show are refused before they are written, and typing goes on', async () => {
+  const session = await open(['alpha\nbeta']);
+  try {
+    const before = (await session.read()).stories;
+    const paste = (anchor: number, focus: number, lines: number): PresentationCommandIntent => ({ kind: 'replaceText', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(before[0]!, anchor, focus) }, text: 'x\n'.repeat(lines) } });
+    let seq = 0;
+    for (const [anchor, focus, lines] of [[5, 5, 19_999], [0, 10, 20_000]] as const) {
+      const refused = await session.rpc.call.command(envelope(session.state, ++seq, paste(anchor, focus, lines)));
+      expect(refused.outcomes).toEqual([expect.objectContaining({ seq, status: 'refused', reason: 'unsupported', committed: false })]);
+      expect((await session.read()).stories).toEqual(before);
+    }
+    const typed = await session.rpc.call.command(envelope(session.state, ++seq, insert(selection(before[0]!, 5), '!')));
+    expect(typed.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect((await session.read(seq)).stories[0]!.text).toBe('alpha!\nbeta');
+  } finally { await session.dispose(); }
+});
+
 test('p1_rebase_insertion_ties_preserve_carets_and_range_edges', async () => {
   const cases = [
     { anchor: 1, focus: 1, expected: 'aAAXlpha' },
