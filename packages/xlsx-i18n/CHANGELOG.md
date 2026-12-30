@@ -1,5 +1,17 @@
 # @betteroffice/xlsx-i18n
 
+## 0.8.1
+
+### Patch Changes
+
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+
+## 0.8.0
+
+### Patch Changes
+
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+
 ## 0.7.1
 
 ## 0.7.0

@@ -9,6 +9,7 @@ use crate::eval::{EvalContext, err, evaluate, text, to_text};
 use crate::fmath;
 use crate::parser::Expr;
 
+use super::math::at_fifteen_digits;
 use super::{
     argument_cells, coerce_number, collect_numbers, datetime, finite, nth_number, omitted,
 };
@@ -395,13 +396,11 @@ fn precise_rounding(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) 
 /// a whole significance needs no help: a decimal that is a multiple of it is
 /// a whole number, which a double holds exactly below 2^53. a fractional one
 /// such as 0.1 is not exact in binary, so 0.3 / 0.1 = 2.9999999999999996;
-/// there the quotient is snapped to a whole number within one ulp first, as
-/// excel does not lose that multiple either, and only below 2^51 where an ulp
-/// is still smaller than any real half. a significance whose reciprocal is
-/// whole divides by that reciprocal rather than multiplying, so
-/// FLOOR.MATH(0.3, 0.1) is 0.3 and not 0.30000000000000004. a quotient past
-/// 2^52 is already whole, so the number is its own multiple, and one that
-/// underflows keeps its sign.
+/// there a quotient below 10^15 is taken at fifteen digits, as excel does. a
+/// significance whose reciprocal is whole divides by that reciprocal rather
+/// than multiplying, so FLOOR.MATH(0.3, 0.1) is 0.3 and not
+/// 0.30000000000000004. a quotient past 2^52 is already whole, so the number
+/// is its own multiple, and one that underflows keeps its sign.
 fn to_multiple(number: f64, significance: f64, rule: fn(f64) -> f64) -> f64 {
     let significance = significance.abs();
     if significance == 0.0 || number == 0.0 {
@@ -421,7 +420,7 @@ fn to_multiple(number: f64, significance: f64, rule: fn(f64) -> f64) -> f64 {
     let quotient = if quotient == 0.0 {
         number.signum() * f64::MIN_POSITIVE
     } else if fractional {
-        near_whole(quotient).unwrap_or(quotient)
+        near_whole(quotient).unwrap_or_else(|| at_fifteen_digits(quotient))
     } else {
         quotient
     };

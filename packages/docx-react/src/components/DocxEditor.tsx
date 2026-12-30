@@ -1623,6 +1623,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleDocxFileChange,
     handleInsertImageClick,
     handleImageFileChange,
+    clearFailedSave,
   } = useFileIO({
     pagedEditorRef,
     shared: !!collaboration,
@@ -1643,6 +1644,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadBuffer,
     focusActiveEditor,
   });
+  useEffect(clearFailedSave, [clearFailedSave, yrsSeedGeneration]);
 
   const handleZoomChange = useCallback((zoom: number) => {
     setState((prev) => ({ ...prev, zoom }));

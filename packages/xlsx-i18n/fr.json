@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Rouvrez le classeur pour continuer la modification.",
     "loadError": "L’éditeur n’a pas pu se charger",
     "loadErrorDescription": "Vérifiez votre connexion, puis rechargez la page.",
+    "failedToSave": "Le classeur n’a pas pu être enregistré. Vos modifications sont toujours là.",
     "reloadPage": "Recharger la page",
     "showDetails": "Afficher les détails",
     "openPrompt": "Ouvrir un fichier XLSX",
