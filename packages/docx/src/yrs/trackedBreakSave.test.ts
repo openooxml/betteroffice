@@ -4,7 +4,9 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -61,14 +63,17 @@ async function joined(bytes: Uint8Array, host: YrsSession): Promise<YrsSession> 
   return session;
 }
 
+const documentXml = (bytes: Uint8Array): string => new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+
 async function savedXml(session: YrsSession): Promise<string> {
-  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
-  return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  return documentXml((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
 }
 
 /** Every saved line in short: `#` a page break, `i( )` and `d( )` its changes, `@` a comment reference. */
-async function saved(session: YrsSession): Promise<string[]> {
-  return [...(await savedXml(session)).matchAll(/<w:p [^>]*>([\s\S]*?)<\/w:p>/g)].map(([, inner]) =>
+const saved = async (session: YrsSession): Promise<string[]> => lines(await savedXml(session));
+
+function lines(xml: string): string[] {
+  return [...xml.matchAll(/<w:p [^>]*>([\s\S]*?)<\/w:p>/g)].map(([, inner]) =>
     [...inner!.replace(/<w:(pPr|rPr)>[\s\S]*?<\/w:\1>/g, '').matchAll(
       /<w:(?:t|delText)\b[^>]*>([^<]*)<|<(w:ins|w:del) |<\/w:(?:ins|del)>|<w:br w:type="page"\/>|<w:commentReference/g
     )].map(([tag, text, opens]) =>
@@ -257,5 +262,46 @@ describe('a page break inside a tracked change', () => {
     expect(lines[2]).toBe('#');
     type(session, FIRST, 'x');
     expect((await saved(session)).join('|').split('#')).toHaveLength(3);
+  });
+});
+
+describe('a page break inside a tracked change over several saves of one editor', () => {
+  async function inEditor(own: string) {
+    const worker = (await residentWorkerFactory({ transferBuffers: true }))(7);
+    const client = new DocxSourceWorkerClient(worker);
+    await client.openSource({ bytes: docx(own), fieldsInChanges: true });
+    const engine = worker.sessions.at(-1)!;
+    engine.beginUndoCapture();
+    engine.addUndoBoundary();
+    return {
+      client, engine,
+      save: async () => lines(documentXml(new Uint8Array((await client.save({ comments: [] })).bytes))),
+      resolve(how: 'acceptChange' | 'rejectChange') {
+        for (const { revisionId } of engine.geometryReader.listRevisions()) engine[how]({ revisionId });
+      },
+      undo() { while (engine.canUndo()) engine.undo(); },
+    };
+  }
+
+  it('does not come back when its insertion is rejected after an accept that was saved and undone', async () => {
+    const { client, resolve, save, undo } = await inEditor(ins(t('new') + PAGE) + t(' kept'));
+    try {
+      resolve('acceptChange');
+      await save();
+      undo();
+      resolve('rejectChange');
+      expect((await save()).slice(1)).toEqual([' kept', 'Next']);
+    } finally { client.destroy(); }
+  });
+
+  it('is in its change again when words typed at its line are saved and undone', async () => {
+    const { client, engine, save, undo } = await inEditor(ins(t('Own') + PAGE));
+    try {
+      engine.insertText({ story: 'body', paraId: OWN, offset: 3 }, ' more');
+      expect((await save()).slice(1)).toEqual(['i(Own) morei(#)', 'Next']);
+      undo();
+      engine.insertText({ story: 'body', paraId: FIRST, offset: 0 }, 'x');
+      expect((await save()).slice(1)).toEqual(['i(Own#)', 'Next']);
+    } finally { client.destroy(); }
   });
 });

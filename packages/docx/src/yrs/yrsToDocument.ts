@@ -2176,8 +2176,9 @@ function withTrackedBreaks(
 }
 
 function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBoundary[] {
-  const recorded = paragraph && projectedBlocks.get(paragraph)?.sourceRuns;
-  if (recorded) return recorded;
+  const memo = paragraph && projectedBlocks.get(paragraph);
+  // `openedBreaks` places the breaks of a line opened with one in a change, not what an earlier save left of them.
+  if (memo?.sourceRuns || memo?.opened) return memo.sourceRuns ?? [];
   const boundaries: OriginalRunBoundary[] = [];
   for (const child of paragraph?.content ?? []) {
     if (child.type !== 'run') {
