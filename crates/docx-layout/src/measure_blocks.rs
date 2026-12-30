@@ -866,6 +866,15 @@ fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashM
     }
 }
 
+fn font_requirement_key(family: &str, bold: bool, italic: bool) -> String {
+    format!(
+        "{}|{}|{}",
+        family.to_lowercase(),
+        u8::from(bold),
+        u8::from(italic)
+    )
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -873,12 +882,7 @@ fn add_font_requirement(
     scripts: &[String],
     requirements: &mut BTreeMap<String, FontRequirement>,
 ) -> String {
-    let key = format!(
-        "{}|{}|{}",
-        family.to_lowercase(),
-        u8::from(bold),
-        u8::from(italic)
-    );
+    let key = font_requirement_key(family, bold, italic);
     let requirement = requirements
         .entry(key.clone())
         .or_insert_with(|| FontRequirement {
@@ -1163,6 +1167,7 @@ pub fn name_font_alternates(
     requirements: &mut BTreeMap<String, FontRequirement>,
     alternates: Option<&BTreeMap<String, Vec<String>>>,
 ) {
+    let mut painted = Vec::new();
     for requirement in requirements.values_mut() {
         let family = requirement.family.trim().to_lowercase();
         if family == "aptos narrow" {
@@ -1170,6 +1175,25 @@ pub fn name_font_alternates(
             requirement.exact_alternates = true;
         } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
             requirement.alternates.clone_from(names);
+        }
+        if requirement.alternates.is_empty() {
+            continue;
+        }
+        let primary = css_primary_family(&requirement.family);
+        if primary != requirement.family && !primary.is_empty() {
+            painted.push((
+                font_requirement_key(primary, requirement.bold, requirement.italic),
+                requirement.alternates.clone(),
+                requirement.exact_alternates,
+            ));
+        }
+    }
+    for (key, names, exact) in painted {
+        if let Some(alias) = requirements.get_mut(&key)
+            && alias.alternates.is_empty()
+        {
+            alias.alternates = names;
+            alias.exact_alternates = exact;
         }
     }
 }
@@ -10672,6 +10696,26 @@ mod tests {
         let mut preview = BTreeMap::new();
         collect_preview_font_requirements_into([&block], "Calibri", &mut preview);
         assert!(preview.contains_key("book|0|0"));
+    }
+
+    #[test]
+    fn painted_family_inherits_alternates_unless_it_has_its_own() {
+        let block: LayoutBlock = serde_json::from_value(json!({
+            "kind": "paragraph", "id": "p", "runs": [{
+                "kind": "text", "text": "Silver", "fontFamily": "ABCDEE+Calibri,Bold",
+                "bold": true, "smallCaps": true
+            }]
+        }))
+        .unwrap();
+        let mut collector = FontRequirementCollector::default();
+        collector.collect([&block], "Calibri");
+        let mut requirements = collector.finish();
+        let mut table = BTreeMap::from([("abcdee+calibri,bold".into(), vec!["Orchard".into()])]);
+        name_font_alternates(&mut requirements, Some(&table));
+        assert_eq!(requirements["abcdee+calibri|1|0"].alternates, ["Orchard"]);
+        table.insert("abcdee+calibri".into(), vec!["Willow".into()]);
+        name_font_alternates(&mut requirements, Some(&table));
+        assert_eq!(requirements["abcdee+calibri|1|0"].alternates, ["Willow"]);
     }
 
     #[test]

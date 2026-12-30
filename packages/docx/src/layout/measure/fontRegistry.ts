@@ -579,7 +579,7 @@ export class TextMeasureFontRegistry {
     });
 
     for (const byFamily of [this.facesByFamily, this.appFacesByFamily]) {
-      const face = this.pickEmbeddedFace(family, bold, italic, byFamily);
+      const face = this.pickEmbeddedFace(family, bold, italic, byFamily, alternate === 'supplied');
       if (face) {
         const id = await this.registerFace(face);
         if (alternate && id !== null) return { ids: [id], retryable };
@@ -715,6 +715,7 @@ export class TextMeasureFontRegistry {
     bold: boolean,
     italic: boolean,
     byFamily: ReadonlyMap<string, EmbeddedFaceInput[]>,
+    exact = false,
   ): EmbeddedFaceInput | undefined {
     const faces = byFamily.get(familyKey(family));
     if (!faces) return undefined;
@@ -722,7 +723,7 @@ export class TextMeasureFontRegistry {
     const style = italic ? 'italic' : 'normal';
     return (
       faces.find((f) => f.weight === weight && f.style === style) ??
-      faces.find((f) => f.weight === 'normal' && f.style === 'normal')
+      (exact ? undefined : faces.find((f) => f.weight === 'normal' && f.style === 'normal'))
     );
   }
 

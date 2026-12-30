@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use docx_layout::display_list::DisplayList;
 use docx_layout::text_placement::FontChains;
+use ooxml_text::FontId;
 use serde_json::{Value, json};
 
 use crate::font::BackstopFonts;
@@ -299,11 +300,10 @@ impl Document {
             .iter()
             .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
             .collect();
-        chains.extend(
-            aliases
-                .iter()
-                .map(|(key, (ids, _))| (key.clone(), ids.iter().map(|id| id.to_u32()).collect())),
-        );
+        for (key, (ids, _)) in &aliases {
+            let chain = alias_chain(&fonts.chains, key, ids);
+            chains.insert(key.clone(), chain.iter().map(|id| id.to_u32()).collect());
+        }
         request["measurement"]["fontChains"] = json!(chains);
         let request = request.to_string();
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
@@ -332,6 +332,18 @@ fn saved_display_list(
     docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
 }
 
+fn alias_chain(chains: &FontChains, key: &str, ids: &[FontId]) -> Vec<FontId> {
+    if let Some(&head) = ids.first()
+        && head.base_latin_style().is_none()
+        && let Some(current) = chains.get(key)
+    {
+        let mut chain = vec![head];
+        chain.extend(current.iter().copied().filter(|&id| id != head));
+        return chain;
+    }
+    ids.to_vec()
+}
+
 pub(crate) fn display_font_chains(
     chains: &FontChains,
     aliases: BackstopFonts,
@@ -339,9 +351,12 @@ pub(crate) fn display_font_chains(
     if aliases.is_empty() {
         Cow::Borrowed(chains)
     } else {
-        let mut chains = chains.clone();
-        chains.extend(aliases.into_iter().map(|(key, (ids, _))| (key, ids)));
-        Cow::Owned(chains)
+        let mut display = chains.clone();
+        for (key, (ids, _)) in aliases {
+            let chain = alias_chain(chains, &key, &ids);
+            display.insert(key, chain);
+        }
+        Cow::Owned(display)
     }
 }
 
@@ -520,6 +535,32 @@ mod font_table_tests {
             assert_eq!(report, ["Garden -> Orchard"]);
             assert_eq!(families(&doc), families(&open("Garden", "", "")));
         }
+    }
+
+    #[cfg(all(feature = "fonts-latin", feature = "fonts-intl"))]
+    #[test]
+    fn the_first_render_keeps_the_script_face_loaded_for_a_list_marker() {
+        let mut doc = open("Garden", "", &alt_name("Orchard"));
+        doc.register_font("Orchard", false, false, CARLITO).unwrap();
+        let render = |family: &str| {
+            let (list, aliases, report) = doc
+                .model_display_list(FontPolicy::Fallback, &|_| true)
+                .unwrap();
+            let mut list = list.unwrap().0;
+            let marker = serde_json::from_value(json!({
+                "kind": "text", "listMarker": true, "text": "ب", "x": 48, "baselineY": 96,
+                "width": 24, "font": format!("24px '{family}'"), "color": "#000000"
+            }))
+            .unwrap();
+            list.pages[0].primitives.push(marker);
+            let options = RenderOptions::default();
+            doc.render_display_list_scaled(&list, 0, &options, aliases, Some(report))
+                .unwrap()
+                .bytes
+        };
+        let first = render("Garden");
+        assert_eq!(first, render("Garden"));
+        assert_eq!(first, render("Noto Naskh Arabic"));
     }
 
     #[test]

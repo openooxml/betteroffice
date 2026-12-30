@@ -8957,14 +8957,34 @@ fn condensed_face(font: &docx_parse::FontInfo) -> Option<&'static str> {
     }
 }
 
+fn has_font_metrics(name: &str) -> bool {
+    let known = |family: &str| {
+        ooxml_text::word_fonts::requested_line_metrics(family).is_some()
+            || ooxml_text::family_metrics::family_metrics(family, false, false).is_some()
+    };
+    if known(name) {
+        return true;
+    }
+    let mut words = name.split(|ch: char| ch.is_whitespace() || ch == '-');
+    let weight = words.next_back().unwrap_or_default();
+    let light = matches!(
+        weight,
+        "thin" | "hairline" | "extralight" | "ultralight" | "semilight" | "light" | "medium"
+    );
+    let heavy = matches!(
+        weight,
+        "semibold" | "black" | "heavy" | "extrabold" | "ultrabold" | "extrablack" | "ultra"
+    );
+    let base = words.filter(|word| !word.is_empty());
+    (light || heavy) && known(&base.collect::<Vec<_>>().join(" "))
+}
+
 /// The families `font` may be drawn with, in order: those `w:altName` lists,
 /// then the condensed one its typeface hints describe.
 fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
     let name = font.name.trim();
-    if name.is_empty()
-        || name.contains('|')
-        || ooxml_text::word_fonts::requested_line_metrics(name).is_some()
-    {
+    let key = name.to_lowercase();
+    if name.is_empty() || name.contains('|') || has_font_metrics(&key) {
         return None;
     }
     let mut alternates: Vec<String> = Vec::new();
@@ -8985,7 +9005,7 @@ fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)
             alternates.push(family.to_owned());
         }
     }
-    (!alternates.is_empty()).then(|| (name.to_lowercase(), alternates))
+    (!alternates.is_empty()).then_some((key, alternates))
 }
 
 fn collect_font_table_fonts(envelope: &docx_parse::S9WireEnvelope, fonts: &mut BTreeSet<String>) {
@@ -10632,6 +10652,7 @@ mod tests {
     #[test]
     fn condensed_fonts_use_table_hints_without_rewriting_the_requested_face() {
         const SWISS: &str = "020F0506020204030204";
+        const LIGHT: &str = "020B0306020204030204";
         const ROMAN: &str = "02020506020204030204";
         const VERY_CONDENSED: &str = "020F0508020204030204";
         const REGULAR: &str = "020F0503020204030204";
@@ -10660,6 +10681,11 @@ mod tests {
             ),
             ("Garden", "calibri", "swiss", SWISS, latin, &["calibri"]),
             ("Aptos Narrow", "Arial", "swiss", SWISS, latin, none),
+            ("Open Sans Light", "", "swiss", LIGHT, latin, none),
+            ("Open Sans ExtraBold", "", "swiss", SWISS, latin, none),
+            ("Impact", "", "swiss", SWISS, latin, none),
+            ("Garden Light", "", "swiss", SWISS, latin, calibri),
+            ("Lucida Grande", "Segoe UI", "swiss", REGULAR, latin, none),
             ("Garden", "", "roman", SWISS, latin, cambria),
             ("Garden", "", "swiss", ROMAN, latin, calibri),
             ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),

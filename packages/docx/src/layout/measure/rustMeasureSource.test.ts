@@ -689,6 +689,24 @@ test('an exact alternate takes a supplied face and never a stand-in for it', () 
   expect((await drawnWith([narrow], [calibri])).head(narrow.key).bytes).toEqual(new Uint8Array(calibri.data));
 }));
 
+test('bold Aptos Narrow takes only a supplied bold Calibri', async () => {
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: { resolve: () => undefined, resolveLastResort: () => async () => Uint8Array.of(1).buffer },
+  });
+  const plain = { ...missing('Aptos Narrow'), key: 'aptos narrow|1|0', bold: true };
+  const narrow = { ...plain, alternates: ['Calibri'], exactAlternates: true };
+  const calibri = face('Calibri', 2);
+  source.setEmbeddedFaces([], [calibri]);
+  await source.prepareFontRequirements([plain]);
+  const before = source.measurementConfigForRequirements([plain])!.fontChains[plain.key]!;
+  await source.prepareFontRequirements([narrow]);
+  expect(source.measurementConfigForRequirements([narrow])!.fontChains[narrow.key]).toEqual(before);
+  source.setEmbeddedFaces([], [calibri, { ...face('Calibri', 3), weight: 'bold' }]);
+  await source.prepareFontRequirements([narrow]);
+  expect(source.measurementConfigForRequirements([narrow])!.fontChains[narrow.key]).toEqual([3, ...before]);
+});
+
 test('Aptos Narrow keeps its Japanese fallback behind hosted Calibri', () => silently(async () => {
   const japanese = fontManager.resolveScriptFallbackFace('cjk-jp', false, false)!.byteLength;
   const resolveScriptFallback = mock(() => async () => new ArrayBuffer(japanese));

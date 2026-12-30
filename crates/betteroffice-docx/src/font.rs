@@ -528,12 +528,7 @@ impl Document {
             let Some((id, used)) = alternate else {
                 continue;
             };
-            let mut ids = aliases
-                .remove(&key)
-                .map(|(ids, _)| ids)
-                .or_else(|| fonts.chains.get(&key).cloned())
-                .unwrap_or_default();
-            ids.retain(|&other| other != id);
+            let mut ids = aliases.remove(&key).map(|(ids, _)| ids).unwrap_or_default();
             ids.insert(0, id);
             aliases.insert(
                 key,
