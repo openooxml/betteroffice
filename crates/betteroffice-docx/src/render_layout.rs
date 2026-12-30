@@ -469,7 +469,9 @@ mod font_table_tests {
             packs: vec![FontPack::Intl],
             base_url: Some("missing-font-pack".into()),
         });
-        doc.font_manager = FontManager::new(&source, Default::default()).unwrap().into();
+        doc.font_manager = FontManager::new(&source, Default::default())
+            .unwrap()
+            .into();
         doc
     }
 
@@ -497,7 +499,9 @@ mod font_table_tests {
         let hinted = with_missing_pack("Garden", &alt_name("Noto Sans Thai"));
         assert_eq!(png(&hinted), png(&with_missing_pack("Garden", "")));
         let mut next = with_missing_pack("Garden", &alt_name("Noto Sans Thai, Orchard"));
-        let orchard = next.register_font("Orchard", false, false, CARLITO).unwrap();
+        let orchard = next
+            .register_font("Orchard", false, false, CARLITO)
+            .unwrap();
         assert_eq!(drawn(&next).0, orchard);
         assert!(
             with_missing_pack("Noto Sans Thai", "")
