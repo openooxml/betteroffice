@@ -336,14 +336,14 @@ export function useXlsxCommandBinding(
           return done(result.applied);
         });
       /** An engine refusal that left the workbook as it was declines the edit; it is no failure. */
-      const declinable = (work: () => XlsxCommandResult) => attempt(() => {
+      const declinable = (work: () => XlsxCommandResult, step = false) => attempt(() => {
         const version = handle.version();
         try {
           return work();
         } catch (error) {
           if (!(error instanceof Error) || isEngineTrap(error) || handle.version() !== version) throw error;
           const refusal = engineStructuralRefusal(error, 'applyOps');
-          if (!refusal && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
+          if (!refusal && !step && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
           const message = env.translate(REFUSAL_CAUSE_KEYS[refusal?.cause ?? 'other']);
           current.refuse('edit-unsupported', message);
           return { ok: false, failure: { code: 'edit-unsupported', message } };
@@ -529,7 +529,7 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'redo':
           return declinable(() => {
             const result = handle.redo();
@@ -542,7 +542,7 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'save':
           try {
             current.deliver(handle.save());

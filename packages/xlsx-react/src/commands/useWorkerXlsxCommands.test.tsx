@@ -833,6 +833,8 @@ describe('worker XLSX commands', () => {
     ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
     ['undo', 'row insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
     ['redo', 'column insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['undo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
+    ['redo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
   ] as const)('a refused %s declines the step and keeps the session: %s', async (id, reason, message) => {
     const { store, edits, bridge, errors } = harness();
     bridge.refuse = mock((_reason: { message: string }) => {});

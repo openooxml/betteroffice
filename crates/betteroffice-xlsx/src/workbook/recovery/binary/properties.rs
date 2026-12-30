@@ -818,6 +818,7 @@ fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
             proposals_after: None,
             active_sheet: None,
             closed: index % 2 == 1,
+            refused_before: index % 3 == 1,
         })
         .collect()
 }

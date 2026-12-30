@@ -101,6 +101,7 @@ impl Codec for RecoveryPreservedHistory {
             pair.write(w);
         }
         self.closed.write(w);
+        self.refused_before.write(w);
     }
 
     fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
@@ -126,6 +127,7 @@ impl Codec for RecoveryPreservedHistory {
                 None
             },
             closed: Codec::read(r)?,
+            refused_before: Codec::read(r)?,
         })
     }
 }

@@ -687,6 +687,12 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   return undefined;
 }
 
+/** An undo or redo the engine will not make is declined, whatever it says. */
+function refusedStep(error: unknown, method: WorkbookReplayMethod): WorkbookCommandRefusal | undefined {
+  return (method === 'undo' || method === 'redo') && error instanceof Error && !isEngineTrap(error)
+    ? structuralRefusal(error.message) : undefined;
+}
+
 export interface WorkbookCommandState {
   historyReset?: boolean;
   identity: CommandIdentity;
@@ -966,7 +972,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
       result = applyWorkbookReplayOp(handle, op);
     }
   } catch (error) {
-    const refusal = classifyRefusal(error, op.method);
+    const refusal = classifyRefusal(error, op.method) ?? refusedStep(error, op.method);
     if (refusal && handle.version() === before) {
       if (op.calculation) handle.setCalculationContext(state.calculation);
       throw refusal;

@@ -364,9 +364,8 @@ struct PreservedStateHistory {
     active_sheet: Option<ActiveSheetHistory>,
     /// Whether the step can no longer be undone or redone, see [`Workbook::close_shifting_steps`].
     closed: bool,
-    /// Whether the step has a row or column edit that this workbook used to refuse; `None` after a
-    /// recovery, whose file does not say.
-    refused_before: Option<bool>,
+    /// The step has a row or column edit that this workbook used to refuse.
+    refused_before: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3633,9 +3632,8 @@ impl Workbook {
         };
         ensure_open(self.preserved_undo.last())?;
         let step = self.preserved_undo.last();
-        let refused_before = step.map_or(Some(false), |step| step.refused_before);
-        let refused_before = refused_before.or_else(|| took_refused_formula(&ops).then_some(true));
-        let refused_before = self.ensure_shifts_history(&ops, refused_before)?;
+        let refused_before = step.is_some_and(|step| step.refused_before);
+        self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
@@ -3753,8 +3751,8 @@ impl Workbook {
         };
         ensure_open(self.preserved_redo.last())?;
         let step = self.preserved_redo.last();
-        let refused_before = step.map_or(Some(false), |step| step.refused_before);
-        let refused_before = self.ensure_shifts_history(&ops, refused_before)?;
+        let refused_before = step.is_some_and(|step| step.refused_before);
+        self.ensure_shifts_history(&ops, refused_before)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
@@ -5091,24 +5089,20 @@ impl Workbook {
     }
 
     /// Refuses a history step that an edit would be refused for, before it changes anything. What
-    /// would lose something is refused only where the edit, or its undo, always used to be. Returns
-    /// whether the edit was one the workbook used to refuse: `refused_before`, and after a recovery
-    /// what the ops tell.
-    fn ensure_shifts_history(&self, ops: &[Op], refused_before: Option<bool>) -> Result<bool> {
+    /// would lose something is refused only where the edit, or its undo, always used to be.
+    fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
         let Some(last) = ops.iter().rposition(|op| edited_tracks_sheet(op).is_some()) else {
-            return Ok(refused_before.unwrap_or(false));
+            return Ok(());
         };
         let ensure = |model: &WorkbookModel, op: &Op| {
-            let refused = || refused_before == Some(true) || refused_row_edits(model).is_some();
+            let refused = || refused_before || refused_row_edits(model).is_some();
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
             ensure_arrays_stay_whole(model, op, cut, refused)?;
-            if let Err(error) = validate_insert_capacity(model, op)
-                && refused()
-            {
-                return Err(error);
+            match validate_insert_capacity(model, op) {
+                Err(error) if refused() => Err(error),
+                _ => Ok(()),
             }
-            Ok(refused_before.unwrap_or_else(|| edited_tracks_sheet(op).is_some() && refused()))
         };
         if last == 0 {
             return ensure(&self.model, &ops[0]);
@@ -5118,17 +5112,16 @@ impl Workbook {
             && !holds_arrays(&self.model)
             && !pushes_off_the_sheet(&self.model, ops)
         {
-            return Ok(refused_before.unwrap_or(false));
+            return Ok(());
         }
         let mut preview = self.model.clone();
         let mut batch =
             xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
-        let mut refused = false;
         for op in &ops[..last] {
-            refused |= ensure(batch.workbook(), op)?;
+            ensure(batch.workbook(), op)?;
             batch.apply(op)?;
         }
-        Ok(refused | ensure(batch.workbook(), &ops[last])?)
+        ensure(batch.workbook(), &ops[last])
     }
 
     /// Closes the recorded row and column edits to undo and redo. They hold the column names, and
@@ -5836,7 +5829,7 @@ impl Workbook {
                 proposals_after: None,
                 active_sheet: None,
                 closed: false,
-                refused_before: Some(false),
+                refused_before: false,
             });
             self.preserved_redo.clear();
         }
@@ -8085,17 +8078,6 @@ fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
     let inserts = |op: &&Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
     ops.iter().find(inserts).is_some_and(|insertion| {
         several_structure_edits(ops) || validate_insert_capacity(model, insertion).is_err()
-    })
-}
-
-/// Whether `ops`, which undo a step, bring back a formula that made the workbook refuse row and column
-/// edits, with the rows or columns the step deleted. What comes back with these ends at the links.
-fn took_refused_formula(ops: &[Op]) -> bool {
-    let inserts = |op: &Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
-    let links = |op: &Op| matches!(op, Op::SetHyperlinks { .. });
-    ops.split(inserts).skip(1).any(|back| {
-        let mut back = back.iter().take_while(|op| !links(op));
-        back.any(xlsx_ops::writes_refused_formula)
     })
 }
 

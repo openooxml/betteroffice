@@ -18,6 +18,7 @@ import {
 import { XLSX_COMMAND_DESCRIPTORS } from './descriptors';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './refusalCause';
 import { inputRefusal, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
+import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { isSheetProtectedError } from './workerInputErrors';
 
 import { sheetEditable, type XlsxEditorBridge } from './useXlsxCommands';
@@ -213,7 +214,8 @@ export function createWorkerXlsxCommandBinding(
         return work();
       } catch (error) {
         if (isSheetProtectedError(error)) return protectedSheet();
-        const declined = engineStructuralRefusal(error, 'applyOps');
+        const step = (id === 'undo' || id === 'redo') && error instanceof Error && !isEngineTrap(error);
+        const declined = engineStructuralRefusal(error, 'applyOps') ?? (step ? { cause: 'other' as const } : null);
         if (declined) {
           const message = current.translate(REFUSAL_CAUSE_KEYS[declined.cause]);
           current.refuse?.({ message });

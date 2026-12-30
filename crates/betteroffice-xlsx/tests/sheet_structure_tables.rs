@@ -877,7 +877,7 @@ fn a_new_row_keeps_the_result_of_the_array_beside_it_after_the_last_table_formul
     }
 }
 
-/// The same after a crash, which forgets that the workbook used to refuse the step.
+/// The same after a crash.
 #[test]
 fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash() {
     let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
@@ -895,6 +895,69 @@ fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash() {
         assert_eq!(workbook.model().sheets, start, "{round}");
         workbook.redo(OPTIONS).unwrap();
         assert_eq!(workbook.model().sheets, edited, "{round}");
+    }
+}
+
+/// The same when both come together: a crash, an undo, and a program that clears the last formula
+/// that names a table.
+#[test]
+fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash_and_the_last_table_formula() {
+    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
+    let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    edit(&mut workbook, shift_below(sheet, true)).unwrap();
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    let mut workbook = restored.unwrap().0;
+    workbook.undo(OPTIONS).unwrap();
+    for cell in ["A1", "A2"] {
+        write_on(&mut workbook, "sheet:3", at(cell), &[""], EditHistory::None);
+    }
+    let column = |workbook: &Workbook| ["A3", "A4", "A5"].map(|cell| value(workbook, cell));
+    for round in 0..3 {
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), [1.0, 2.0, 3.0].map(number), "{round}");
+        workbook.undo(OPTIONS).unwrap();
+    }
+    workbook.redo(OPTIONS).unwrap();
+    write_on(
+        &mut workbook,
+        "sheet:3",
+        at("A6"),
+        &["99"],
+        EditHistory::None,
+    );
+    let error = workbook.undo(OPTIONS).unwrap_err().to_string();
+    assert!(error.contains("cannot be safely rewritten"), "{error}");
+    assert_eq!(value(&workbook, "A6"), number(99.0));
+}
+
+/// A result of the array is taken out of its own sheet only, not a value at the same address of
+/// another one, which nobody may be able to calculate again.
+#[test]
+fn a_kept_value_on_another_sheet_survives_the_redo_beside_an_array() {
+    let bytes = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let sheet = other(&workbook);
+    let kept = Op::SetCell {
+        sheet: SheetId(0),
+        at: at("A5"),
+        cell: betteroffice_xlsx::CellState {
+            value: number(42.0),
+            formula: Some(r#"WEBSERVICE("https://example.com/"&Other!C6)"#.into()),
+            style: None,
+        },
+    };
+    workbook.apply_ops(vec![kept], OPTIONS).unwrap();
+    let on_first = |workbook: &Workbook| workbook.model().value(SheetId(0), at("A5"));
+    let before = on_first(&workbook);
+    assert_eq!(before, number(42.0));
+    edit(&mut workbook, shift_below(sheet, true)).unwrap();
+    for round in 0..3 {
+        assert_eq!(on_first(&workbook), before, "{round}");
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(on_first(&workbook), before, "{round}");
+        workbook.redo(OPTIONS).unwrap();
     }
 }
 
@@ -1023,6 +1086,7 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
         (rows, ""),
         (rows, "formatted"),
         (rows, "recovered"),
+        (rows, "redone and recovered"),
         (row, "cleared"),
         (column, ""),
     ] {
@@ -1055,7 +1119,11 @@ fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
         };
         edit(&mut workbook, deletion).unwrap();
         let place = "sheet:3";
-        if also == "recovered" {
+        if also == "redone and recovered" {
+            workbook.undo(OPTIONS).unwrap();
+            workbook.redo(OPTIONS).unwrap();
+        }
+        if also.ends_with("recovered") {
             let saved = workbook.recovery_checkpoint_with_history(1, None, true);
             workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
                 .unwrap()

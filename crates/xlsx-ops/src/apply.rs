@@ -1733,8 +1733,8 @@ impl<'a> InPlaceBatch<'a> {
                 let mut inverse =
                     apply_in_place_with_cell_restoration(self.wb, op, self.restore_cells)?;
                 for back in &mut inverse.0 {
-                    if let Op::SetCell { at, cell, .. } = back
-                        && taken.contains(at)
+                    if let Op::SetCell { sheet, at, cell } = back
+                        && taken.contains(&(*sheet, *at))
                     {
                         cell.value = CellValue::Empty;
                     }
@@ -2384,12 +2384,12 @@ fn whole_arrays(wb: &Workbook, sheet: SheetId, op: &Op) -> Vec<Op> {
 }
 
 /// The results that the deletion `op` takes from array formulas which stay.
-fn results_taken(wb: &Workbook, op: &Op) -> HashSet<CellRef> {
-    let (Op::DeleteRows { sheet, .. } | Op::DeleteCols { sheet, .. }) = op else {
+fn results_taken(wb: &Workbook, op: &Op) -> HashSet<(SheetId, CellRef)> {
+    let (Op::DeleteRows { sheet: id, .. } | Op::DeleteCols { sheet: id, .. }) = op else {
         return HashSet::new();
     };
     let gone = |at| remap_ref(at, op).is_none();
-    let Some(sheet) = wb.sheet(*sheet) else {
+    let Some(sheet) = wb.sheet(*id) else {
         return HashSet::new();
     };
     let arrays = sheet.array_formulas();
@@ -2397,7 +2397,7 @@ fn results_taken(wb: &Workbook, op: &Op) -> HashSet<CellRef> {
         .filter(|(anchor, _)| !gone(*anchor))
         .flat_map(|(_, filled)| sheet.cells_in_range(filled))
         .filter(|(at, cell)| gone(*at) && !has_formula(cell))
-        .map(|(at, _)| at)
+        .map(|(at, _)| (*id, at))
         .collect()
 }
 

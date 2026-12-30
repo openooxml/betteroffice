@@ -61,20 +61,13 @@ fn structural_target(op: &Op) -> Option<SheetId> {
 pub fn refused_row_edits(wb: &Workbook) -> Option<(SheetId, CellRef)> {
     wb.sheets.iter().enumerate().find_map(|(index, sheet)| {
         let mut cells = sheet.iter_cells();
-        let refused = |cell: &Cell| cell.formula.as_deref().is_some_and(is_refused_formula);
+        let refused = |cell: &Cell| {
+            let formula = cell.formula.as_deref();
+            formula.is_some_and(|formula| formula.trim().is_empty() || names_a_table(formula))
+        };
         let (at, _) = cells.find(|(_, cell)| refused(cell))?;
         Some((SheetId(index as u32), at))
     })
-}
-
-/// Whether `op` writes a formula that made a workbook refuse every row and column edit.
-#[doc(hidden)]
-pub fn writes_refused_formula(op: &Op) -> bool {
-    matches!(op, Op::SetCell { cell, .. } if cell.formula.as_deref().is_some_and(is_refused_formula))
-}
-
-fn is_refused_formula(formula: &str) -> bool {
-    formula.trim().is_empty() || names_a_table(formula)
 }
 
 /// Parses only a formula in which the lexer finds a table, not every one with a bracket in a text

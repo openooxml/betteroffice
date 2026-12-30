@@ -121,6 +121,7 @@ struct RecoveryPreservedHistory {
     proposals_after: Option<Vec<Proposal>>,
     active_sheet: Option<ActiveSheetHistory>,
     closed: bool,
+    refused_before: bool,
 }
 
 struct RecoveryPreserved {
@@ -181,6 +182,7 @@ impl RecoveryPreservedHistory {
             proposals_after: history.proposals_after.clone(),
             active_sheet: history.active_sheet,
             closed: history.closed,
+            refused_before: history.refused_before,
         };
         pulse();
         Ok(history)
@@ -194,7 +196,7 @@ impl RecoveryPreservedHistory {
             proposals_after: self.proposals_after,
             active_sheet: self.active_sheet,
             closed: self.closed,
-            refused_before: None,
+            refused_before: self.refused_before,
         };
         pulse();
         Ok(history)
