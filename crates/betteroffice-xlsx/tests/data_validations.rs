@@ -630,6 +630,23 @@ fn a_rule_we_cannot_read_leaves_the_rows_of_other_sheets_alone() {
     assert_eq!(listed_and_saved(&workbook), left);
 }
 
+/// The cells after the first would go on reading the link as that one did, so nothing is taken from
+/// the rule before it, and a cell after it may go.
+#[test]
+fn a_link_to_another_workbook_is_not_read_from_another_cell() {
+    let (element, _) = custom("B1:B5", "[1]Data!A2>0");
+    let mut workbook = Workbook::open(&package(&element, "")).unwrap();
+    let opened = listed_and_saved(&workbook);
+    assert!(workbook.apply_ops(vec![clear("B1")], OPTIONS).is_err());
+    assert_eq!(listed_and_saved(&workbook), opened);
+    workbook.apply_ops(vec![clear("B5")], OPTIONS).unwrap();
+    let left = pairs(&[("B1:B4", "custom [1]Data!A2>0")]);
+    assert_eq!(listed_and_saved(&workbook), left);
+    let first = rows(0, 0, 1, false);
+    assert!(workbook.apply_ops(vec![first], OPTIONS).is_err());
+    assert_eq!(listed_and_saved(&workbook), left);
+}
+
 #[test]
 fn rules_outlive_the_file_they_were_opened_from() {
     let (element, _) = custom("B1:B5", "$D$1>0");

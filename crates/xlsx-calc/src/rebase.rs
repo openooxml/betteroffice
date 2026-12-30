@@ -9,7 +9,7 @@ use crate::{ColumnRange, RowRange};
 /// `formula` as written for `to` where it was written for `from`, and whether it still says all it
 /// said. A reference that leaves the sheet comes in again on the other side, as Excel reads it; an
 /// area whose ends part that way has no such form and becomes `#REF!`. `None` for a formula that
-/// does not parse.
+/// does not parse, or that links to another workbook: the parser hands a link over as a name.
 #[doc(hidden)]
 pub fn rebased_formula(formula: &str, from: CellRef, to: CellRef) -> Option<(String, bool)> {
     if (from.row, from.col) == (to.row, to.col) {
@@ -21,8 +21,12 @@ pub fn rebased_formula(formula: &str, from: CellRef, to: CellRef) -> Option<(Str
         cols: i64::from(to.col) - i64::from(from.col),
         changed: false,
         whole: true,
+        linked: false,
     };
     let rebased = shift.expr(&expr);
+    if shift.linked {
+        return None;
+    }
     let text = match shift.changed {
         true => rebased.to_formula(),
         false => formula.to_owned(),
@@ -35,6 +39,7 @@ struct Shift {
     cols: i64,
     changed: bool,
     whole: bool,
+    linked: bool,
 }
 
 fn index(index: u32, by: i64, absolute: bool, limit: u32) -> u32 {
@@ -143,6 +148,10 @@ impl Shift {
                 func: *func,
                 args: args.iter().map(|arg| self.expr(arg)).collect(),
             },
+            Expr::Name { name, .. } => {
+                self.linked |= name.starts_with('[') && !name.starts_with("[0]!");
+                expr.clone()
+            }
             _ => {
                 let shifted = self.reference(expr).unwrap_or_else(|| {
                     self.whole = false;
@@ -188,6 +197,8 @@ mod tests {
             let read = rebased_formula(formula, cell(from), cell(to));
             assert_eq!(read, Some((expected.to_owned(), whole)), "{formula}");
         }
-        assert_eq!(rebased_formula("A1+", cell("A1"), cell("A2")), None);
+        for formula in ["A1+", "[1]Data!A2>0", "SUM(A1,[1]!Rate)"] {
+            assert_eq!(rebased_formula(formula, cell("A1"), cell("A2")), None);
+        }
     }
 }

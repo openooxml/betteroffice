@@ -193,6 +193,12 @@ fn check_references(wb: &Workbook, expr: &Expr) -> Result<(), OpError> {
         let problem = match expr {
             Expr::TableRef { .. } => Some("a rule cannot name a table; name its cells".to_owned()),
             Expr::ArrayLiteral { .. } => Some("a rule cannot hold an array constant".to_owned()),
+            // the parser hands an unquoted link over as a name
+            Expr::Name { scope: None, name }
+                if name.starts_with('[') && !name.starts_with("[0]!") =>
+            {
+                Some("a rule cannot refer to another workbook".to_owned())
+            }
             Expr::Ref {
                 sheet: Some(name), ..
             }
