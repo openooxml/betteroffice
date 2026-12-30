@@ -139,12 +139,27 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
+  for (const [name, own, how, expected] of [
+    ['an insertion that ends with it is accepted', t('Before ') + ins(t('words ') + PAGE) + t('after'), 'acceptChange', 'Before words #after'],
+    ['an insertion that begins with it is accepted', t('Before ') + ins(PAGE + t('words ')) + t('after'), 'acceptChange', 'Before #words after'],
+    ['a deletion that ends with it is rejected', t('Before ') + del(dt('words ') + PAGE) + t('after'), 'rejectChange', 'Before words #after'],
+    ['a deletion that begins with it is rejected', t('Before ') + del(PAGE + dt('words ')) + t('after'), 'rejectChange', 'Before #words after'],
+  ] as const) {
+    it(`is an ordinary break in its place when ${name}`, async () => {
+      const session = await opened(docx(own));
+      resolveAll(session, how);
+      expect((await saved(session)).slice(1)).toEqual([expected, 'Next']);
+      type(session, NEXT, 'x', 5);
+      expect((await saved(session)).slice(1)).toEqual([expected, 'Nextx']);
+    });
+  }
+
   it('is back in its change after an undo of accepting it', async () => {
     const session = await opened(docx(ins(PAGE + t('Own'))));
     session.beginUndoCapture();
     session.addUndoBoundary();
     resolveAll(session, 'acceptChange');
-    await saved(session);
+    expect((await saved(session))[1]).toBe('#Own');
     while (session.canUndo()) session.undo();
     type(session, OWN, 'x', 3);
     expect((await saved(session))[1]).toBe('i(#Own)x');
@@ -230,7 +245,7 @@ describe('a page break inside a tracked change', () => {
   it('is not struck again between letters whose deletion was rejected', async () => {
     const session = await opened(docx(del(dt('A') + PAGE + dt('BC'))));
     session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: OWN, offset: 2 } });
-    expect((await saved(session))[1]).toBe('ABd(C)');
+    expect((await saved(session)).slice(1)).toEqual(['A#Bd(C)', 'Next']);
   });
 
   it('does not take the break of a paragraph joined to its own', async () => {
@@ -318,7 +333,7 @@ describe('a page break inside a tracked change over several saves of one editor'
     const { client, resolve, save, undo } = await inEditor(ins(t('new') + PAGE) + t(' kept'));
     try {
       resolve('acceptChange');
-      await save();
+      expect((await save()).slice(1)).toEqual(['new# kept', 'Next']);
       undo();
       resolve('rejectChange');
       expect((await save()).slice(1)).toEqual([' kept', 'Next']);

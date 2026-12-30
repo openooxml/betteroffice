@@ -1639,7 +1639,9 @@ fn keeps_ranges(source: &str, written: &str) -> Option<bool> {
     Some(unwrapped(source)? && unwrapped(written)? && crossing(source)? == crossing(written)?)
 }
 
-fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
+/// `xml` without its field characters. `None` with one that holds data, unless `data` allows it:
+/// the data stays then. `local_only` asks for fields that begin and end in `xml`.
+fn without_field_characters(xml: &str, local_only: bool, data: bool) -> Option<String> {
     let mut depth = 0usize;
     let mut cursor = 0;
     let mut output = String::new();
@@ -1647,10 +1649,10 @@ fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
         if tag.name != "w:fldChar" {
             continue;
         }
-        if !tag.empty || tag.end {
+        if (!tag.empty || tag.end) && !data {
             return None;
         }
-        if local_only {
+        if local_only && !tag.end {
             match unescaped(xml, attribute(&tag, "w:fldCharType")?)?.as_str() {
                 "begin" => depth += 1,
                 "end" => depth = depth.checked_sub(1)?,
@@ -1665,10 +1667,10 @@ fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
     (depth == 0).then_some(output)
 }
 
-fn keeps_local_field_ranges(source: &str, written: &str) -> Option<bool> {
+fn keeps_local_field_ranges(source: &str, written: &str, data: bool) -> Option<bool> {
     keeps_ranges(
-        &without_field_characters(source, true)?,
-        &without_field_characters(written, true)?,
+        &without_field_characters(source, true, data)?,
+        &without_field_characters(written, true, data)?,
     )
 }
 
@@ -3074,6 +3076,8 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 
 struct SpliceOptions<'a> {
     sections: bool,
+    /// Whether a paragraph written from the model may hold fields with data in its source.
+    field_data: bool,
     replace_reasons: &'a mut Vec<String>,
     comments: SavedComments<'a>,
 }
@@ -3110,10 +3114,119 @@ pub(crate) fn splice_story_part(
         patched,
         SpliceOptions {
             sections: false,
+            field_data: false,
             replace_reasons,
             comments,
         },
     )
+}
+
+/// How often `xml` holds each comment marker, note reference, and page and column break behind
+/// how much text. The end of a paragraph and the start of the next one are the same place, and
+/// spaces do not count, as a source may not keep the ones it holds. Everything else a reader sees,
+/// such as a break, a note reference, a picture or a table, counts as one letter.
+fn placed_marks(xml: &str) -> Option<BTreeMap<(usize, &str, String), usize>> {
+    let mut held = BTreeMap::new();
+    let mut before = 0;
+    let mut text = None;
+    let mut fallback = false;
+    for tag in tags(xml)? {
+        if tag.name == "mc:Fallback" {
+            fallback = !tag.end && !tag.empty;
+        }
+        if fallback {
+            continue;
+        }
+        if let Some(start) = text.take() {
+            let text = unescaped(xml, start..tag.range.start)?;
+            before += text.chars().filter(|c| !c.is_whitespace()).count();
+        }
+        let value = match tag.name {
+            _ if tag.end => continue,
+            "w:t" | "w:delText" => {
+                text = (!tag.empty).then_some(tag.range.end);
+                continue;
+            }
+            "w:drawing" | "w:pict" | "w:object" | "w:tbl" | "m:oMath" | "w:sym" | "w:ptab"
+            | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
+                before += 1;
+                continue;
+            }
+            // One with attributes is a tab stop of a paragraph's properties.
+            "w:tab" => {
+                before += usize::from(tag.attributes.is_empty());
+                continue;
+            }
+            "w:br" => attribute(&tag, "w:type"),
+            "w:commentRangeStart"
+            | "w:commentRangeEnd"
+            | "w:commentReference"
+            | "w:footnoteReference"
+            | "w:endnoteReference" => attribute(&tag, "w:id"),
+            _ => continue,
+        };
+        let value = value.and_then(|range| unescaped(xml, range));
+        let value = canonical_id(value.unwrap_or_default());
+        if tag.name != "w:br" || matches!(value.as_str(), "page" | "column") {
+            *held.entry((before, tag.name, value)).or_insert(0) += 1;
+        }
+        before += usize::from(!tag.name.starts_with("w:comment"));
+    }
+    Some(held)
+}
+
+/// How many section ends, pictures, objects, tables and bookmarks of each name `xml` holds.
+fn placed_objects(xml: &str) -> Option<BTreeMap<(&str, String), usize>> {
+    let mut held = BTreeMap::new();
+    for tag in tags(xml)?.iter().filter(|tag| !tag.end) {
+        let name = match tag.name {
+            "w:bookmarkStart" => attribute(tag, "w:name"),
+            "w:sectPr" | "w:drawing" | "w:pict" | "w:object" | "w:tbl" | "w:bookmarkEnd" => None,
+            _ => continue,
+        };
+        let name = name.and_then(|range| unescaped(xml, range));
+        *held
+            .entry((tag.name, name.unwrap_or_default()))
+            .or_insert(0) += 1;
+    }
+    Some(held)
+}
+
+/// [`splice_story_part`] where every changed paragraph is written from the model: those of
+/// `part`'s legacy paragraphs may hold fields, with data too, that begin and end in them. `None`
+/// also where the result holds other marks than `serialized` or holds them elsewhere, as the
+/// source of an unchanged paragraph can hold a break that the model keeps with the next one, and
+/// where it holds fewer objects.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn splice_modeled_story_part(
+    source: &str,
+    serialized: &str,
+    recorded: &RecordedParagraphs,
+    part: &S13SplicedPart,
+    assignments: &BTreeMap<u32, String>,
+    replace_reasons: &mut Vec<String>,
+    comments: SavedComments<'_>,
+) -> Option<String> {
+    let short = splice_story_part_inner(
+        source,
+        serialized,
+        recorded,
+        part,
+        assignments,
+        &BTreeMap::new(),
+        SpliceOptions {
+            sections: false,
+            field_data: true,
+            replace_reasons,
+            comments,
+        },
+    )?;
+    let objects = placed_objects(&short)?;
+    let whole = placed_objects(serialized)?;
+    let kept = |(object, count): (&(&str, String), &usize)| {
+        objects.get(object).is_some_and(|held| held >= count)
+    };
+    (placed_marks(&short)? == placed_marks(serialized)? && whole.iter().all(kept)).then_some(short)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3138,6 +3251,7 @@ pub(crate) fn splice_section_story_part(
         patched,
         SpliceOptions {
             sections: true,
+            field_data: false,
             replace_reasons,
             comments,
         },
@@ -3386,38 +3500,32 @@ fn splice_story_part_inner(
             || (!removed.contains(ordinal)
                 && layout.parents.get(ordinal) == Some(&BLOCK_CONTROL_CONTENT))
     };
+    let refused: BTreeSet<u32> = (part.legacy_paragraphs.iter().map(|entry| entry.ordinal))
+        .chain(part.paragraph_patches.iter().map(|entry| entry.ordinal))
+        .collect();
     for ordinal in replaced.iter().chain(&removed) {
         let paragraph = &source[spans[ordinal].clone()];
         let admitted = match written.get(ordinal) {
             Some(xml) => {
-                let legacy = (!part.paragraph_patches.is_empty()
-                    || !part.legacy_paragraphs.is_empty())
+                let legacy = refused.contains(ordinal)
                     && changed.contains(ordinal)
-                    && !patched.contains_key(ordinal)
-                    && (part
-                        .legacy_paragraphs
-                        .iter()
-                        .any(|entry| entry.ordinal == *ordinal)
-                        || part
-                            .paragraph_patches
-                            .iter()
-                            .any(|entry| entry.ordinal == *ordinal));
+                    && !patched.contains_key(ordinal);
                 if recorded.carried_field_ends.contains(ordinal)
                     || (recorded.paired_fields.contains(ordinal)
                         && keeps_field_characters(paragraph, xml))
                 {
                     keeps_ranges(
-                        &without_field_characters(paragraph, false)?,
-                        &without_field_characters(xml, false)?,
+                        &without_field_characters(paragraph, false, false)?,
+                        &without_field_characters(xml, false, false)?,
                     )?
                 } else if legacy {
-                    keeps_local_field_ranges(paragraph, xml)?
+                    keeps_local_field_ranges(paragraph, xml, options.field_data)?
                 } else {
                     keeps_ranges(paragraph, xml)?
                 }
             }
             None if recorded.moved_field_ends.contains(ordinal) => {
-                simple(&without_field_characters(paragraph, false)?)?
+                simple(&without_field_characters(paragraph, false, false)?)?
             }
             None => simple(paragraph)?,
         };
