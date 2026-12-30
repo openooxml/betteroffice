@@ -1187,6 +1187,68 @@ fn diagonal_borders_keep_their_slope_across_a_page_break() {
 }
 
 #[test]
+fn a_diagonal_border_crosses_a_row_broken_inside_its_cells_once() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 1, "color": "#000000" });
+    let fragment = |height: u32, clips: [[u32; 2]; 2], edges: serde_json::Value| {
+        let mut table = serde_json::json!({
+            "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200, "height": height,
+            "rowStart": 0, "rowEnd": 1,
+            "cellClips": [
+                { "row": 0, "cell": 0, "top": clips[0][0], "bottom": clips[0][1] },
+                { "row": 0, "cell": 1, "top": clips[1][0], "bottom": clips[1][1] }
+            ]
+        });
+        table
+            .as_object_mut()
+            .unwrap()
+            .extend(edges.as_object().unwrap().clone());
+        serde_json::json!({ "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [table] })
+    };
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 7, "rows": [{ "cells": [
+                { "blocks": [] },
+                { "blocks": [], "borders": { "tl2br": diagonal, "tr2bl": diagonal } }
+            ] }] },
+            "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 100,
+                "rows": [{ "height": 100, "cells": [
+                    { "blocks": [], "height": 60 }, { "blocks": [], "height": 100 }
+                ] }] }
+        }],
+        "options": {},
+        "layout": { "pages": [
+            fragment(40, [[0, 40], [0, 30]], serde_json::json!({ "clipBottom": 40, "carriedToNext": true })),
+            fragment(40, [[40, 60], [30, 70]], serde_json::json!({
+                "clipTop": 40, "clipBottom": 80, "carriedFromPrev": true, "carriedToNext": true
+            })),
+            fragment(30, [[60, 60], [70, 100]], serde_json::json!({ "clipTop": 80, "carriedFromPrev": true }))
+        ] }
+    });
+    let json = build_display_list_json(&input.to_string()).expect("builds");
+    let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let slanted = |page: usize| -> Vec<[f64; 4]> {
+        display["pages"][page]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "line" && p["x1"] != p["x2"] && p["y1"] != p["y2"])
+            .map(|p| ["x1", "y1", "x2", "y2"].map(|key| p[key].as_f64().unwrap()))
+            .collect()
+    };
+    let pages = [slanted(0), slanted(1), slanted(2)];
+    for (line, (start, end)) in [(150.0, 250.0), (250.0, 150.0)].into_iter().enumerate() {
+        let parts = pages.each_ref().map(|page| page[line]);
+        assert_eq!((parts[0][0], parts[2][2]), (start, end), "{parts:?}");
+        assert_eq!(parts[0][2], parts[1][0], "{parts:?}");
+        assert_eq!(parts[1][2], parts[2][0], "{parts:?}");
+        assert_eq!(
+            parts.map(|part| (part[1], part[3])),
+            [(50.0, 90.0), (50.0, 90.0), (50.0, 80.0)]
+        );
+    }
+}
+
+#[test]
 fn diagonal_borders_are_clipped_to_a_cell_that_has_a_size() {
     let diagonal = serde_json::json!({ "style": "single", "width": 8, "color": "#000000" });
     let lines = |width: f64, height: f64| -> Vec<serde_json::Value> {

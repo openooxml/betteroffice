@@ -3654,6 +3654,42 @@ impl TableFragmentIn {
             cell_end > self.row_end || (cell_end == self.row_end && self.clip_bottom.is_some()),
         )
     }
+
+    /// Where this fragment's band of a row broken inside its cells starts and ends, as shares of
+    /// the whole row. The end on one page is the start on the next.
+    fn row_band(&self, g: &GridCell, measure: &TableExtentIn) -> (f64, f64) {
+        let clips = match &self.cell_clips {
+            Some(clips) if self.cell_window(g).is_some() => clips,
+            _ => return (0.0, 1.0),
+        };
+        let share = |painted: f64, edge: fn(&crate::types::CellClip) -> f64| {
+            let left = clips
+                .iter()
+                .filter(|clip| clip.row == g.row_index)
+                .filter_map(|clip| {
+                    let cell = measure.rows.get(clip.row)?.cells.get(clip.cell)?;
+                    Some(cell.height - edge(clip))
+                })
+                .fold(0.0, f64::max);
+            if left > 0.0 {
+                painted / (painted + left)
+            } else {
+                1.0
+            }
+        };
+        let (cut_above, cut_below) = self.cell_row_cuts(g);
+        let start = if cut_above {
+            share(self.clip_top.unwrap_or(0.0), |clip| clip.top)
+        } else {
+            0.0
+        };
+        let end = if cut_below {
+            share(self.clip_bottom.unwrap_or(0.0), |clip| clip.bottom)
+        } else {
+            1.0
+        };
+        (start, end)
+    }
 }
 
 #[derive(Deserialize)]
@@ -13703,10 +13739,12 @@ fn emit_table_fragment_inner(
             (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
             (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
         ];
+        let (from, to) = frag.row_band(p.g, measure);
         for (x1, x2, e) in diagonals {
+            let x_at = |share: f64| x1 + (x2 - x1) * share;
             // an unset diagonal gets no gridline, a cell without a size no line
-            if p.g.width > 0.0 && p.cell_h > 0.0 && e.is_some_and(border_visible) {
-                push_edge(x1, cy, x2, bottom, e);
+            if p.g.width > 0.0 && p.cell_h > 0.0 && from < to && e.is_some_and(border_visible) {
+                push_edge(x_at(from), cy, x_at(to), bottom, e);
             }
         }
 
