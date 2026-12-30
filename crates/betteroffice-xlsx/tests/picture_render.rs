@@ -1,7 +1,7 @@
 use betteroffice_xlsx::{
     CalculationOptions, CellInput, CellRange, CellRef, DisplayList, DrawCmd, EditHistory,
-    EditOperation, EditRequest, EditStep, GridGeometry, Op, PrintMetrics, RangeAddress,
-    RangeTarget, SheetId, Viewport, Workbook,
+    EditOperation, EditRequest, EditStep, GridGeometry, Op, PrintMetrics, ProposalEditInput,
+    ProposalRequest, RangeAddress, RangeTarget, SheetId, Viewport, Workbook,
 };
 use xlsx_model::PictureContent;
 
@@ -298,7 +298,7 @@ fn a_check_box_shows_the_cell_it_is_linked_to() {
 /// The link names a sheet of the file: that sheet under any name, and no other that takes the old one.
 #[test]
 fn a_check_box_keeps_its_cell_when_the_sheet_is_renamed() {
-    let mut parts = ooxml_opc::unzip_parts(&check_box_of("Other!$A$1")).unwrap();
+    let mut parts = ooxml_opc::unzip_parts(&check_box_of("'A&lt;B'!$A$1")).unwrap();
     let sheet = |value: u8| {
         format!(
             r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="b"><v>{value}</v></c></row></sheetData></worksheet>"#
@@ -308,7 +308,7 @@ fn a_check_box_keeps_its_cell_when_the_sheet_is_renamed() {
         (
             "xl/workbook.xml",
             format!(
-                r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/><sheet name="Third" sheetId="3" r:id="rId3"/></sheets></workbook>"#
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="A&lt;B" sheetId="2" r:id="rId2"/><sheet name="Third" sheetId="3" r:id="rId3"/></sheets></workbook>"#
             ),
         ),
         (
@@ -336,7 +336,7 @@ fn a_check_box_keeps_its_cell_when_the_sheet_is_renamed() {
             name: name.to_owned(),
         };
         assert_eq!(paths(&workbook).len(), 2);
-        for op in [rename(1, "First"), rename(2, "Other")] {
+        for op in [rename(1, "First"), rename(2, "A<B")] {
             workbook.apply_ops(vec![op], options).unwrap();
             assert_eq!(paths(&workbook).len(), 2);
         }
@@ -703,6 +703,46 @@ fn a_picture_in_a_cell_ends_when_its_cell_is_written() {
             .unwrap();
         assert_eq!(shown(&workbook), pictures);
     }
+}
+
+/// A picture gives way to the value a proposal puts in its cell, and to one an array fills in after
+/// it was cleared, though that be the error a picture has for its value.
+#[test]
+fn a_picture_in_a_cell_gives_way_to_a_proposal_and_a_spilled_error() {
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    let request = ProposalRequest {
+        agent_id: "agent".into(),
+        note: None,
+        edits: vec![ProposalEditInput {
+            sheet: SheetId(0),
+            cell: CellRef::parse_a1("B2").unwrap(),
+            input: "42".into(),
+            number_format: None,
+        }],
+    };
+    let id = workbook.propose(request, options).unwrap().id;
+    let shown = |workbook: &Workbook| images(&workbook.display_list(&VIEWPORT).unwrap()).len();
+    assert_eq!(shown(&workbook), 1);
+    #[cfg(feature = "raster")]
+    {
+        let render = betteroffice_xlsx::RenderOptions::default();
+        let sheet = SheetId(0);
+        let proposed = workbook.render_proposal(&id, sheet, &render, options);
+        let mut accepted = Workbook::open(&cell_pictures()).unwrap();
+        set(&mut accepted, "B2", "42");
+        let accepted = accepted.render_sheet(sheet, &render);
+        assert_eq!(proposed.unwrap(), accepted.unwrap());
+    }
+    assert!(workbook.reject_proposal(&id));
+    assert_eq!(shown(&workbook), 2);
+
+    for (cell, input) in [("D1", "1"), ("D2", "=VALUE(\"x\")"), ("B1", "=D1:D2")] {
+        set(&mut workbook, cell, input);
+    }
+    assert_eq!(shown(&workbook), 2);
+    set(&mut workbook, "B2", "");
+    assert_eq!(shown(&workbook), 1);
 }
 
 /// Two cells with pictures hold the same value. One put over the other leaves no old picture, on

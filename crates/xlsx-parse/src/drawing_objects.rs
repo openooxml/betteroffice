@@ -8,6 +8,7 @@ use xlsx_model::{BoxPlot, BoxPlotSeries, SheetControl};
 use crate::MAX_DEPTH;
 use crate::chart::{ChartNode, NS_CHART_EX, NS_RELATIONSHIPS};
 use crate::tree::Element;
+use crate::xml::resolve_entity;
 
 const MAX_BOX_SERIES: usize = 256;
 const MAX_CACHED_VALUES: usize = 100_000;
@@ -56,8 +57,8 @@ pub(crate) fn control_states(vml: &[u8]) -> HashMap<String, ControlState> {
             Some("2") => None,
             _ => Some(false),
         };
-        let mut link = between(shape, "<x:FmlaLink>", "</x:FmlaLink>")
-            .map(|link| link.trim().replace("&apos;", "'").replace("&amp;", "&"));
+        let mut link =
+            between(shape, "<x:FmlaLink>", "</x:FmlaLink>").map(|link| unescaped(link.trim()));
         let mut option = None;
         if radio {
             let first = shape.contains("<x:FirstButton")
@@ -91,6 +92,19 @@ fn share_link(states: &mut HashMap<String, ControlState>, group: &[String], link
             state.link.clone_from(link);
         }
     }
+}
+
+fn unescaped(text: &str) -> String {
+    let mut pieces = text.split('&');
+    let mut out = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let entity = piece.split_once(';');
+        match entity.and_then(|(name, rest)| Some((resolve_entity(name).ok()?, rest))) {
+            Some((decoded, rest)) => out.extend([decoded.as_str(), rest]),
+            None => out.extend(["&", piece]),
+        }
+    }
+    out
 }
 
 fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {

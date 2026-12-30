@@ -20,6 +20,8 @@ pub mod text_runs;
 pub mod wrap;
 
 pub use ooxml_drawingml::GeometryPathCommand;
+#[doc(hidden)]
+pub use picture::cell_of as picture_cell;
 use std::sync::Arc;
 pub use xlsx_model::{PatternType, RunUnderline};
 
@@ -1620,7 +1622,7 @@ where
     let mut charts = Vec::new();
     let mut pictures =
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
-    pictures.paint_cells(&mut commands);
+    pictures.paint_cells(&changed_ghost_cells, &mut commands);
     chart::render_charts(
         sheet_ref,
         geom,

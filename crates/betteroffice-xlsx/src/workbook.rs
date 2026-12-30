@@ -9229,6 +9229,17 @@ impl Workbook {
                     return None;
                 };
                 let at = CellRef::new(from.row, from.col);
+                // an array formula that has its room fills the cell with a value of its own
+                let blocked = CellValue::Error {
+                    value: ErrorValue::Spill,
+                };
+                let fills = |anchor| model.cell(anchor).is_some_and(|cell| cell.value != blocked);
+                if model
+                    .array_formulas()
+                    .any(|(anchor, filled)| filled.contains(at) && fills(anchor))
+                {
+                    return None;
+                }
                 model.cell(at).filter(|cell| {
                     cell.formula.is_none()
                         && matches!(

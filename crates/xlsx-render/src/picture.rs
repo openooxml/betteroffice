@@ -26,15 +26,17 @@ const EMU_PER_PX: f64 = 9_525.0;
 
 /// The cells that show a picture in place of their value.
 pub(crate) fn picture_cells(pictures: &[SheetPicture]) -> HashSet<CellRef> {
-    pictures
-        .iter()
-        .filter_map(|picture| match (&picture.content, picture.anchor) {
-            (PictureContent::CellImage { .. }, ChartAnchor::TwoCell { from, .. }) => {
-                Some(CellRef::new(from.row, from.col))
-            }
-            _ => None,
-        })
-        .collect()
+    pictures.iter().filter_map(cell_of).collect()
+}
+
+/// The cell whose value `picture` is.
+pub fn cell_of(picture: &SheetPicture) -> Option<CellRef> {
+    match (&picture.content, picture.anchor) {
+        (PictureContent::CellImage { .. }, ChartAnchor::TwoCell { from, .. }) => {
+            Some(CellRef::new(from.row, from.col))
+        }
+        _ => None,
+    }
 }
 
 /// The pictures one frame shows, each painted once, in anchor order.
@@ -68,11 +70,17 @@ impl<'a> PictureLayer<'a> {
         Self { pending }
     }
 
-    /// Paints the pictures that are cell values, which every drawing covers.
-    pub(crate) fn paint_cells(&mut self, commands: &mut Vec<DrawCmd>) {
+    /// Paints the pictures that are cell values, which every drawing covers. A cell in `replaced`
+    /// shows what a proposal puts there.
+    pub(crate) fn paint_cells(
+        &mut self,
+        replaced: &std::collections::HashSet<(u32, u32)>,
+        commands: &mut Vec<DrawCmd>,
+    ) {
         for slot in &mut self.pending {
-            if let Some((_, own)) = slot
+            if let Some((picture, own)) = slot
                 .take_if(|(picture, _)| matches!(picture.content, PictureContent::CellImage { .. }))
+                && !cell_of(picture).is_some_and(|at| replaced.contains(&(at.row, at.col)))
             {
                 commands.extend(own);
             }
