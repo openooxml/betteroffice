@@ -745,6 +745,7 @@
     "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
     "failedToSave": "Nie udało się zapisać dokumentu. Zmiany nadal tu są.",
     "documentInput": "Dane wejściowe dokumentu",
+    "leaveDocument": "Aby przenieść fokus poza dokument, naciśnij i zwolnij klawisz Esc, a następnie naciśnij Tab, lub jednocześnie Shift i Tab, aby wrócić.",
     "documentPreview": "Podgląd dokumentu",
     "closeNote": "Zamknij przypis",
     "recoverableText": "Tekst dokumentu do odzyskania",

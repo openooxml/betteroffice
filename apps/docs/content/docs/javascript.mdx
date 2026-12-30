@@ -30,7 +30,8 @@ The deprecated `legacySyncApi` prop enables the synchronous API. It stays availa
 through 0.x and is planned for removal in 1.0.0. See [Migrating to 0.5](./migrating-to-0-5).
 Without `onSave`, File > Save downloads the edited bytes. Configure
 [fonts](./packages#fonts) before mounting the DOCX editor for consistent text
-measurement and pagination.
+measurement and pagination. In the default editor, Tab and Shift+Tab stay in the
+document while it is being edited; Escape, then Tab or Shift+Tab, moves the focus out.
 
 The spreadsheet and presentation editors take a `Uint8Array` or an `ArrayBuffer`:
 
