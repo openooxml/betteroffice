@@ -20,6 +20,7 @@ import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { withoutMissingHeadersFooters } from './headerFooterSave';
+import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
@@ -753,10 +754,14 @@ async function writeSessionSaveInternal(
       )
       : undefined;
     const lists = listPlan?.definitions ?? [];
-    const modelled = withSourceOrdinals(output, spliced);
-    const bodyOrdinals = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart)
+    const planned = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart);
+    const written = !planned && !sectionEdits && workerSavedSessions.has(session)
+      ? withoutInheritedReferences(output, () => sessionMaterializedSource(session), capture.identities)
+      : output;
+    const modelled = withSourceOrdinals(written, spliced);
+    const bodyOrdinals = planned
       ? undefined
-      : wholeBodySourceOrdinals(output, capture.identities);
+      : wholeBodySourceOrdinals(written, capture.identities);
     const numIds = new Map(lists.map(definition => [definition.key, definition.numId]));
     const { buffer, warnings } = await writeDocumentWithRustOrdinals(
       lists.length ? withCreatedListIds(modelled, numIds) : modelled,
