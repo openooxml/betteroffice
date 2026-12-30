@@ -530,7 +530,8 @@ fn rules_that_lost_a_reference_do_not_join() {
     assert_eq!(listed_and_saved(&workbook), apart);
 }
 
-/// A reference left of the first column reads the last one, as Excel does.
+/// The cells of a rule share one formula. So a reference that leaves the sheet for the first of them
+/// comes in again on the other side: `#REF!` would take it from the others too.
 #[test]
 fn a_rule_without_its_first_cell_keeps_what_the_others_read() {
     let (rules, _) = custom("C1 A2:C2", "B1>0");
@@ -540,6 +541,18 @@ fn a_rule_without_its_first_cell_keeps_what_the_others_read() {
         listed_and_saved(&workbook),
         pairs(&[("A2:C2", "custom XFD2>0")])
     );
+
+    // the cell on the left, which column A has not
+    let (rule, _) = custom("A1:C3", "XFD1>0");
+    let mut workbook = Workbook::open(&package(&rule, "")).unwrap();
+    for (taken, left) in [
+        ("A1:C1", ("A2:C3", "custom XFD2>0")),
+        ("A2:A3", ("B2:C3", "custom A2>0")),
+        ("B2:B3", ("C2:C3", "custom B2>0")),
+    ] {
+        workbook.apply_ops(vec![clear(taken)], OPTIONS).unwrap();
+        assert_eq!(listed_and_saved(&workbook), pairs(&[left]));
+    }
 }
 
 /// New rules in place of all of the file's stay in its element, also once a row was put in.
