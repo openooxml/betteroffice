@@ -136,12 +136,12 @@ export function changesStillInTurn(now: readonly string[], { revisionId, order }
   return now.every(id => known.has(id)) ? changesInTurn(order, revisionId, direction).filter(id => listed.has(id)) : [];
 }
 
-/** The tracked change behind or before a selection somebody made, round at the ends: behind a caret also the one that begins there. */
-export function changeBeside<C extends { position: number }>(changes: readonly C[], selected: { from: number; to: number } | null, direction: 'next' | 'previous'): C | undefined {
+/** The tracked change behind or before a selection somebody made, round at the ends: behind a caret also the one that begins there, unless it has no length, as nothing would tell that it was reached. */
+export function changeBeside<C extends { position: number }>(changes: readonly C[], selected: { from: number; to: number } | null, direction: 'next' | 'previous', hasLength: (change: C) => boolean): C | undefined {
   const last = changes[changes.length - 1];
   if (!selected) return direction === 'next' ? changes[0] : last;
   const { from, to } = selected;
-  if (direction === 'next') return changes.find(({ position }) => position > from || (from === to && position === from)) ?? changes[0];
+  if (direction === 'next') return changes.find(change => change.position > from || (from === to && change.position === from && hasLength(change))) ?? changes[0];
   const before = changes.filter(({ position }) => position < from);
   return before[before.length - 1] ?? last;
 }

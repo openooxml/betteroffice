@@ -379,6 +379,24 @@ describe('editor command binding', () => {
     }
   });
 
+  test('a program that goes to one of two changes in the same place says which one the toolbar means', async () => {
+    const { session, paraId } = await newSession();
+    const range = { story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: 4 } };
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.formatRange(range, { bold: true }, { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const ids = session.listRevisions().map(({ revisionId }) => revisionId);
+    expect(ids).toHaveLength(2);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    const { stopAtRevision, markedRevision } = editor.hook.result.current.commands;
+    session.setSelection({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+    for (const id of [...ids, ids[0]!]) {
+      stopAtRevision(id);
+      expect(markedRevision()).toBe(id);
+    }
+    expect(code(await editor.store.execute('reviewReject', null))).toBe('executed');
+    expect(session.listRevisions().some(({ revisionId }) => revisionId === ids[0])).toBe(false);
+  });
+
   test('a change the toolbar stopped at is meant until the selection moves, also when it comes back', async () => {
     const { session, paraId } = await newSession();
     session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });

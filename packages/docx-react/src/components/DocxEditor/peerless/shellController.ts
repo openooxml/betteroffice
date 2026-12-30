@@ -1129,12 +1129,12 @@ export function createPeerlessShellController(initial: Options) {
   /** Selects a comment's or revision's first anchored range and scrolls it into view; false when it does not exist. */
   const revealReviewTarget = (target: DocxReviewTarget, found?: YrsStoryRange): Promise<boolean> =>
     (found ? options.scrollToReviewTarget?.(target, found) : options.scrollToReviewTarget?.(target)) ?? Promise.resolve(false);
-  /** Goes to a tracked change with `reveal`, which selects it in `selects` steps at most, and remembers it as the one the person is at unless they go elsewhere meanwhile. */
-  const stopAt = async (revisionId: string, selects: number, reveal: () => Promise<boolean>) => {
+  /** Goes to a tracked change with `reveal`, which selects it in one step, and remembers it as the one the person is at unless they go elsewhere meanwhile. */
+  const stopAt = async (revisionId: string, reveal: () => Promise<boolean>) => {
     const admission = binding?.admission;
     if (!admission) return { reached: await reveal(), elsewhere: false };
     const [from, before] = [atChange, caretInputsOf(admission)];
-    const here = atRevision(admission, before + selects, revisionId);
+    const here = atRevision(admission, before + 1, revisionId);
     atChange = here;
     let reached = false;
     try {
@@ -1147,8 +1147,6 @@ export function createPeerlessShellController(initial: Options) {
     if (reached) publish();
     return { reached, elsewhere: caretInputsOf(admission) > here.inputs };
   };
-  const goToChange = (revisionId: string): Promise<boolean> =>
-    onTheWay(stopAt(revisionId, 2, () => revealReviewTarget({ kind: 'revision', revisionId })), ({ reached }) => reached).then(({ reached }) => reached);
   /** Where a comment or revision stands, with sticky positions that follow what others edit until it is selected; null when it is gone or cannot be held. */
   const heldPlace = async (target: DocxReviewTarget, until: number): Promise<YrsStoryRange | null> => {
     const held = (at: YrsStoryRange['start'], sticky: Uint8Array) => ({ ...at, sticky });
@@ -1163,6 +1161,15 @@ export function createPeerlessShellController(initial: Options) {
       if (anchors.status === 'ok' || Date.now() >= until) return null;
     }
   };
+  /** Goes to a tracked change that a program or its dot names. */
+  const goToChange = (revisionId: string): Promise<boolean> => onTheWay((async () => {
+    const target = { kind: 'revision', revisionId } as const;
+    const inputs = binding ? caretInputsOf(binding.admission) : 0;
+    const place = await heldPlace(target, Date.now() + REVIEW_WALK_MS).catch(() => null);
+    if (!place) return revealReviewTarget(target);
+    if (binding && caretInputsOf(binding.admission) !== inputs) return false;
+    return (await stopAt(revisionId, () => revealReviewTarget(target, place))).reached;
+  })(), Boolean);
   /**
    * Selects the tracked change behind or before the one the toolbar stopped at, or before or behind the selection. An edit of somebody else can overtake that; then the way to the same
    * change is taken again, or to the one that takes its place. The person's next input ends it.
@@ -1190,7 +1197,7 @@ export function createPeerlessShellController(initial: Options) {
       if (target && found) {
         // A letter somebody types right behind the change would join the selection, so the last try only places the caret.
         const place = last ? { ...found, end: found.start } : found;
-        const { reached, elsewhere } = await stopAt(target.revisionId, 1, () => revealReviewTarget(target, place));
+        const { reached, elsewhere } = await stopAt(target.revisionId, () => revealReviewTarget(target, place));
         inputs = caretInputsOf(admission);
         if (reached) return { ok: true, status: 'executed' };
         if (elsewhere) return { ok: true, status: 'noop' };

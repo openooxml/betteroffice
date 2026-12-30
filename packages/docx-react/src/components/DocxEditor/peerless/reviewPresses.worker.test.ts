@@ -434,6 +434,25 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     } finally { await review.close(); }
   }, 20_000);
 
+  test('a change that a program or a dot leads to is meant until the person moves, however little', async () => {
+    for (const moves of [false, true]) {
+      const review = await openReview(two, () => {});
+      try {
+        review.reveal(async (_target, found) => {
+          const { story, start, end } = found!;
+          const { ok } = await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...end }, focus: { story, ...start } } } });
+          if (moves) await review.caret(1, 8);
+          return ok;
+        });
+        await review.controller.ref.scrollToChange('2');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(review.controller.markedRevision()).toBe(moves ? undefined : '2');
+        expect(await review.controller.commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        expect(await names(review)).toEqual([moves ? '2' : '1']);
+      } finally { await review.close(); }
+    }
+  }, 20_000);
+
   test('next does not pass over a change that somebody suggests right behind the one that was decided', async () => {
     const review = await openReview(line(added(1, 'one') + run(' and more ') + added(2, 'two', 'Bob')), () => {});
     const { store } = review.controller.commands;

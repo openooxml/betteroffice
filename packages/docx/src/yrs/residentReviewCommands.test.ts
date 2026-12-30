@@ -219,6 +219,15 @@ test('a selection by hand over two changes means the one at its focus, and a car
   expect([current(6, 12), current(12, 6), current(7, 11), current(9, 9), current(0, 5)]).toEqual(['2', '1', '2', '1', undefined]);
 }, TIMEOUT);
 
+test('stepping by place goes on from a change without a length', async () => {
+  const arm = await openCommandEngine([], { bodyXml: [line(text('Plain '), added(1, 'one')), `<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange ${by(2, 'Bob')}><w:pPr/></w:pPrChange></w:pPr></w:p>`].join('') });
+  const reader = arm.resident.geometryReader;
+  const { story, range } = reader.listRevisions().find(({ revisionId }) => revisionId === '2')!;
+  const at = { story, ...range.start };
+  expect(range.end).toEqual(range.start);
+  expect(readAdjacentRevision(reader, { anchor: at, focus: at }, 'next', new Set())?.revisionId).toBe('1');
+}, TIMEOUT);
+
 test('a selection by hand between two places of one change means the change it holds', async () => {
   const arm = await openCommandEngine([], { bodyXml: line(text('Plain '), added(1, 'a'), text('x'), added(2, 'b', 'Bob'), added(1, 'c'), text(' end')) });
   expect(arm.resident.geometryReader.listRevisions().filter(({ revisionId }) => revisionId === '1')).toHaveLength(2);

@@ -31,8 +31,8 @@ test('behind a change that is gone the old order counts for those that still sta
 
 test('a caret leads to the change it stands in front of, and a selection by hand to the next one behind its start', () => {
   const changes = [{ id: 'a', position: 0 }, { id: 'b', position: 3 }, { id: 'c', position: 10 }];
-  const beside = (from: number, to: number, direction: 'next' | 'previous') => changeBeside(changes, { from, to }, direction)?.id;
-  expect([beside(0, 0, 'next'), beside(3, 3, 'next'), beside(4, 4, 'next'), beside(11, 11, 'next'), beside(0, 3, 'next'), beside(1, 11, 'next')]).toEqual(['a', 'b', 'c', 'a', 'b', 'b']);
+  const beside = (from: number, to: number, direction: 'next' | 'previous') => changeBeside(changes, { from, to }, direction, ({ id }) => id !== 'c')?.id;
+  expect([beside(0, 0, 'next'), beside(3, 3, 'next'), beside(4, 4, 'next'), beside(11, 11, 'next'), beside(0, 3, 'next'), beside(1, 11, 'next'), beside(10, 10, 'next')]).toEqual(['a', 'b', 'c', 'a', 'b', 'b', 'a']);
   expect([beside(3, 3, 'previous'), beside(4, 4, 'previous'), beside(0, 0, 'previous'), beside(4, 11, 'previous')]).toEqual(['a', 'b', 'c', 'b']);
-  expect([changeBeside(changes, null, 'next')?.id, changeBeside(changes, null, 'previous')?.id, changeBeside([], null, 'next')]).toEqual(['a', 'c', undefined]);
+  expect([changeBeside(changes, null, 'next', () => true)?.id, changeBeside(changes, null, 'previous', () => true)?.id, changeBeside([], null, 'next', () => true)]).toEqual(['a', 'c', undefined]);
 });

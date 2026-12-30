@@ -2271,6 +2271,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     historyStateRef,
     pagedEditorRef,
     handleSave,
+    stopAtRevision: commands.stopAtRevision,
     zoom: state.zoom,
     setZoom: (zoom: number) => setState((prev) => ({ ...prev, zoom })),
     scrollPageInfo,

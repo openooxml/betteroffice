@@ -426,6 +426,8 @@ export interface DocxCommandsHandle {
 interface DocxCommandBindingHandle extends DocxCommandsHandle {
   /** The tracked change the toolbar stopped at, for the card that opens. */
   markedRevision(): string | undefined;
+  /** A program went to a tracked change: the toolbar means it, also when another one has the same place. */
+  stopAtRevision(revisionId: string | number): void;
   acceptReviewChanges(revisionIds: readonly number[]): Promise<void>;
 }
 
@@ -810,7 +812,10 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const listed = navigation.map((revision) => revision.revisionId);
           const at = stoppedAt(session);
           const next = (at ? changesStillInTurn(listed, at, direction)[0] : undefined) ??
-            changeBeside(navigation, selection ?? null, direction)!.revisionId;
+            changeBeside(navigation, selection ?? null, direction, ({ revisionId }) => {
+              const range = session.listRevisions().find((candidate) => candidate.revisionId === revisionId)?.range;
+              return !!range && (range.start.paraId !== range.end.paraId || range.start.offset !== range.end.offset);
+            })!.revisionId;
           const revision = session.listRevisions().find((candidate) => candidate.revisionId === next);
           if (!revision) return executed(false);
           const story = revision.range.story;
@@ -1182,6 +1187,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
       if (stop.current && ![null, JSON.stringify(session.selection())].includes(stop.current.selection)) stop.current = null;
       return stop.current?.session === session && !stop.current.decided ? stop.current.revisionId : undefined;
     };
-    return { controller, open: openDialog, complete, acceptReviewChanges, markedRevision };
+    const stopAtRevision = (id: string | number) => {
+      const session = current();
+      const revisionId = session?.listRevisions().find((revision) => revision.revisionId === String(id) || yrsIdToNumericId(revision.revisionId) === Number(id))?.revisionId;
+      stop.current = session && revisionId ? { session, selection: JSON.stringify(session.selection()), revisionId, order: binding.environment(false).revisions.map((revision) => revision.revisionId), decided: false } : null;
+      controller.refresh();
+    };
+    return { controller, open: openDialog, complete, acceptReviewChanges, markedRevision, stopAtRevision };
   }, [binding, controller, openDialog]);
 }
