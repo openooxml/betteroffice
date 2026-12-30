@@ -71,7 +71,7 @@ test('worker review commands target the tracked change the worker reports at the
 });
 
 test('a decision names the list it was pressed on, and a program the one it read last', async () => {
-  const { controller, read, submit, viewStore, feed, readAt } = reviewFixture();
+  const { controller, binding, read, submit, viewStore, feed, readAt } = reviewFixture();
   let version = 'first';
   const { revisions } = (await readAt({ kind: 'reviewSnapshot' })).value as unknown as { revisions: ReturnType<typeof site>[] };
   read.mockImplementation((async (request: { kind: string }) => ({ version,
@@ -95,6 +95,8 @@ test('a decision names the list it was pressed on, and a program the one it read
   expect(await sent({ revisionId: '9' })).toEqual({ revisionId: '9', expectVersion: 'second' });
   await feed();
   expect(await sent({ revisionId: '9' })).toEqual({ revisionId: '9', expectVersion: 'third' });
+  // Somebody who pressed at the caret before puts it down again: one press decides one change.
+  Object.assign(binding, { admission: {} });
   expect(await sent(null)).toEqual({ expectVersion: 'third' });
   expect(await sent({ revisionId: '9' }, asPressed)).toEqual({ revisionId: '9', expectVersion: 'second' });
   move('fourth');
