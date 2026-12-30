@@ -324,6 +324,18 @@ fn a_text_edit_and_a_break_swap_cannot_skip_to_the_old_page_size() {
     check_request(&engine, &request_with(&mut blocks, json!({})));
 }
 
+fn check_last_edit(mut blocks: Vec<Value>, options: Value, text: &str) {
+    let engine = EngineSession::new(72);
+    engine
+        .layout_document_json(&request_with(&mut blocks, options.clone()))
+        .unwrap();
+    let before = engine.stats().pagination_blocks_placed;
+    blocks.last_mut().unwrap()["block"]["runs"][0]["text"] = json!(text);
+    check_request(&engine, &request_with(&mut blocks, options));
+    let placed = engine.stats().pagination_blocks_placed - before;
+    assert!(placed <= 5, "placed {placed} blocks");
+}
+
 #[test]
 fn editing_after_a_hundred_two_column_pages_reuses_their_checkpoints() {
     let mut blocks: Vec<_> = (0..100)
@@ -336,17 +348,33 @@ fn editing_after_a_hundred_two_column_pages_reuses_their_checkpoints() {
         json!({"sectionPageFloatBands": [{"default": [{"top": 10, "bottom": 30}]}]}),
         json!({"sectionPageFloatBands": [{"default": [{"top": 15, "bottom": 30}]}]}),
     ] {
-        let mut blocks = blocks.clone();
-        let engine = EngineSession::new(72);
-        engine
-            .layout_document_json(&request_with(&mut blocks, options.clone()))
-            .unwrap();
-        let before = engine.stats().pagination_blocks_placed;
-        blocks.last_mut().unwrap()["block"]["runs"][0]["text"] = json!("y");
-        check_request(&engine, &request_with(&mut blocks, options));
-        let placed = engine.stats().pagination_blocks_placed - before;
-        assert!(placed <= 5, "placed {placed} blocks");
+        check_last_edit(blocks.clone(), options, "y");
     }
+}
+
+#[test]
+fn editing_after_columns_reuses_checkpoints_when_the_opening_break_skips_balancing() {
+    for start in ["nextPage", "nextColumn"] {
+        let mut blocks = vec![paragraph(0, 1, json!({}))];
+        blocks[0]["block"]["id"] = json!("A");
+        if start == "nextPage" {
+            blocks.push(page_break("page"));
+        }
+        blocks.push(section("sect:A", 2));
+        blocks.extend((1..=100).map(|id| paragraph(id, 1, json!({"pageBreakBefore": true}))));
+        let mut columns = section("columns", 2);
+        columns["block"]["type"] = json!(start);
+        blocks.push(columns);
+        blocks.push(paragraph(101, 1, json!({})));
+        check_last_edit(blocks, json!({"bodyBreakType": "continuous"}), "y");
+    }
+}
+
+#[test]
+fn editing_after_a_hundred_widow_controlled_page_starts_reuses_their_checkpoints() {
+    let blocks = (0..100).map(|id| paragraph(id, 5, json!({}))).collect();
+    let options = json!({"sectionPageFloatBands": [{"default": [{"top": 25, "bottom": 45}]}]});
+    check_last_edit(blocks, options, "xxxxy");
 }
 
 #[test]

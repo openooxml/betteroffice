@@ -628,6 +628,7 @@ fn origin_paginator(
         options.footnote_reserved_heights.clone(),
     )?;
     paginator.has_note_refs = plan.has_note_refs;
+    paginator.balanced_section = section_balances_columns(plan, 0);
     paginator.document_has_notes = options.document_has_notes;
     if let Some(indices) = &plan.region_section_indices {
         paginator.set_region_section_indices(indices.clone());
@@ -1272,7 +1273,7 @@ fn keep_page_capacity(paginator: &mut Paginator) -> (f64, bool, bool) {
 // A keep or spacing carried over the break can push the paragraph past
 // a gap it would use if placement started on this page.
 fn starts_in_first_gap(
-    paginator: &Paginator,
+    paginator: &mut Paginator,
     page_index: usize,
     mb: &MeasuredBlock,
     flow: &PageFlowGeometry,
@@ -1286,13 +1287,23 @@ fn starts_in_first_gap(
     };
     let top = paginator.state(page_index).content_top;
     let before = (get_spacing_before(block) - flow.leading_spacing_spent).max(0.0);
-    if fragment.y <= top + before {
+    let start = fragment.y;
+    if start <= top + before {
         return true;
     }
     let (height, last) = if paragraph_can_split(block, measure) {
         let line = &measure.lines[0];
         let height = line.line_height + line.float_skip_before.unwrap_or(0.0);
-        (height, line)
+        let mut slice = (height, line);
+        if paragraph_widow_control(block, measure) {
+            let second = &measure.lines[1];
+            let trailing = trailing_leading(block, second);
+            let pair = paragraph_min_leading_slice(block, measure) + trailing;
+            if before + pair <= paginator.get_column_capacity_with_trailing(trailing) {
+                slice = (pair, second);
+            }
+        }
+        slice
     } else if let Some(last) = measure.lines.last() {
         (fragment.height, last)
     } else {
@@ -1304,7 +1315,7 @@ fn starts_in_first_gap(
         before + height,
         trailing_leading(block, last),
     );
-    fits && fragment.y <= y + before
+    fits && start <= y + before
 }
 
 /// The block walk itself, per the module's ordering rules. Returns early once
@@ -1328,7 +1339,7 @@ fn place<F: PartialEq>(
     // pass from the document start balances the first section, and a resumed
     // pass rebalances only when its checkpoint's page is that page.
     let balances = if start_index == 0 {
-        section_balances_columns(plan, 0)
+        paginator.balanced_section
     } else {
         paginator.balances_region()
     };
@@ -1698,6 +1709,7 @@ fn place<F: PartialEq>(
                     parity_restart,
                 )?;
                 paginator.set_section_index(section_idx + 1);
+                paginator.balanced_section = section_balances_columns(plan, section_idx + 1);
                 if let Some(restart) = restart
                     && restart_starts_page
                 {
@@ -1706,7 +1718,7 @@ fn place<F: PartialEq>(
 
                 let next_break_index = plan.break_indices.get(section_idx + 1).copied();
                 if opened_column_region
-                    && section_balances_columns(plan, section_idx + 1)
+                    && paginator.balanced_section
                     && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
