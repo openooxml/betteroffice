@@ -71,7 +71,7 @@ async function saveEdited(drawing: string): Promise<string> {
   try {
     session.openDocx(file(drawing), true);
     session.insertColumn(CELL, 'right');
-    const document = yrsToDocument(session, session.materializeDocx()), seen = new Set<unknown>();
+    const document = yrsToDocument(session, session.materializeDocx()!), seen = new Set<unknown>();
     const edit = (value: unknown): void => {
       if (!value || typeof value !== 'object' || ArrayBuffer.isView(value) || seen.has(value)) return;
       seen.add(value);
