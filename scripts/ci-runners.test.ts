@@ -778,25 +778,29 @@ function outcome(file: string, github: object, superseded: boolean) {
   return results;
 }
 
-// A day on main: GitHub starts the waiting runs of a group one at a time, first in, first out.
-function merges(file: string, commits: { at: number; message: string }[], minutes = 60) {
+// A day on main: GitHub starts the waiting runs of a group one at a time, in the order in which they joined it.
+function merges(file: string, commits: { at: number; message: string; joined?: number }[], minutes = 60) {
   const { concurrency, jobs: all } = workflowOf(file);
   const looks = all[TESTED_ON_MAIN[file]].steps.find((step: any) => step.id === 'newest');
   const free = new Map<string, number>();
-  return commits.map(({ at, message }, index) => {
+  const shown: { at: number; start: number; shown: string }[] = [];
+  const joined = (index: number) => commits[index].joined ?? commits[index].at;
+  for (const index of [...commits.keys()].sort((a, b) => joined(a) - joined(b))) {
+    const { at, message } = commits[index];
     const github = {
       event_name: 'push', ref: 'refs/heads/main', repository: REPOSITORY, run_id: 100 + index, run_attempt: '1',
       event: { head_commit: { message } },
     };
     const group = fill(concurrency.group, { github });
-    const start = Math.max(at, free.get(group) ?? 0);
+    const start = Math.max(joined(index), free.get(group) ?? 0);
     const newer = commits.some((other, later) => later > index && other.at <= start);
     const results = outcome(file, github, newer && Boolean(evaluate(looks.if, { github })));
     delete results[TESTED_ON_MAIN[file]];
     const kinds = [...new Set(Object.values(results))];
     free.set(group, start + (kinds.includes('success') ? minutes : 1));
-    return { at, start, shown: kinds.length === 1 ? (kinds[0] === 'success' ? 'tested' : 'skipped') : 'mixed' };
-  });
+    shown[index] = { at, start, shown: kinds.length === 1 ? (kinds[0] === 'success' ? 'tested' : 'skipped') : 'mixed' };
+  }
+  return shown;
 }
 
 describe('main tests only its newest commit', () => {
@@ -808,6 +812,16 @@ describe('main tests only its newest commit', () => {
         { at: 0, start: 0, shown: 'tested' },
         { at: 2, start: 60, shown: 'skipped' },
         { at: 4, start: 61, shown: 'tested' },
+      ]);
+    }
+  });
+
+  test('the newest commit is tested when its run joins the line before an older one', () => {
+    for (const file of files) {
+      expect(merges(file, [{ at: 0, message: 'a' }, { at: 2, message: 'b', joined: 5 }, { at: 4, message: 'c' }]), file).toEqual([
+        { at: 0, start: 0, shown: 'tested' },
+        { at: 2, start: 120, shown: 'skipped' },
+        { at: 4, start: 60, shown: 'tested' },
       ]);
     }
   });
@@ -841,6 +855,14 @@ describe('main tests only its newest commit', () => {
       expect(evaluate(looks.if, { github: push }), file).toBe(false);
       expect(looks['continue-on-error'], file).toBe(true);
     }
+  });
+
+  test('a dispatched run never shares the group of the pushes to main', () => {
+    const dispatched = (file: string, ref: string) =>
+      fill(workflowOf(file).concurrency.group, { github: { ...EVENTS.dispatch, ref, run_id: 7 } });
+    expect(dispatched('e2e.yml', 'refs/heads/main')).toBe('e2e-7');
+    expect(dispatched('native-packages.yml', 'refs/heads/main')).toBe('native-packages-refs/heads/main');
+    expect(dispatched('native-packages.yml', 'refs/heads/feature')).toBe('native-packages-refs/heads/feature');
   });
 
   test('pull requests keep one group each and cancel their own older run', () => {

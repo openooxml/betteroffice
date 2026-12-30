@@ -33,7 +33,7 @@ permissions:
 
 concurrency:
   # As in ci.yml: on main only the newest commit is tested.
-  group: "native-packages-${{ github.event.pull_request.number || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: release') && 'main' || github.run_id }}"
+  group: "native-packages-${{ github.event.pull_request.number || github.event_name != 'push' && github.ref || startsWith(github.event.head_commit.message, 'chore: release') && github.run_id || 'main' }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
 
@@ -53,6 +53,7 @@ jobs:
       superseded: ${{ steps.newest.outputs.superseded }}
     steps:
       - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push'
         continue-on-error: true
         with:
           sparse-checkout: scripts/ci-superseded.mjs

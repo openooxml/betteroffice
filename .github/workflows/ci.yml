@@ -319,7 +319,7 @@ jobs:
           (cd "$tools" && sha256sum -c SHA256SUMS)
           tar -xzf "$tools/$actionlint_archive" -C "$tools" actionlint
           tar -xJf "$tools/$shellcheck_archive" -C "$tools" --strip-components=1 "shellcheck-$shellcheck_version/shellcheck"
-          # actionlint does not know the concurrency queue yet: https://github.com/rhysd/actionlint/issues/657
+          # The concurrency queue is newer than this actionlint: https://github.com/rhysd/actionlint/issues/657
           "$tools/actionlint" -shellcheck="$tools/shellcheck" -pyflakes= \
             -ignore 'unexpected key "queue" for "concurrency" section'
 

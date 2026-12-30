@@ -929,10 +929,11 @@ describe('canary release gates', () => {
   const planned = [docx, fonts];
   const beforeNative = { nativesPublished: false, view: () => ({}), sleep: () => {} };
 
-  function github({ head = sha, compare = { status: 'identical' }, ci = 'success', parentRun = parent, releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], recentRuns = [] }: {
+  function github({ head = sha, compare = { status: 'identical' }, ci = 'success', gate = 'success', parentRun = parent, releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], recentRuns = [] }: {
     head?: string;
     compare?: { status?: string; behind_by?: number };
     ci?: string | null;
+    gate?: string;
     parentRun?: typeof parent;
     releaseRuns?: typeof parent[];
     nativeRuns?: ({ id: number } & Partial<typeof sibling>)[];
@@ -943,7 +944,10 @@ describe('canary release gates', () => {
       if (path === 'git/ref/heads/main') return { object: { sha: head } };
       if (path === comparePath) return compare;
       if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
-        return { workflow_runs: [{ conclusion: ci }] };
+        return { workflow_runs: [{ id: 5, conclusion: ci }] };
+      }
+      if (path === 'actions/runs/5/jobs?filter=all&per_page=100') {
+        return { jobs: [{ name: 'Route runners', conclusion: 'success' }, { name: 'Rust gate', conclusion: gate }] };
       }
       if (path === parentPath) return parentRun;
       if (path === `${parentPath}/jobs?per_page=100`) return { jobs };
@@ -981,6 +985,12 @@ describe('canary release gates', () => {
       expect(path).toBe('git/ref/heads/main');
       return api(path);
     })).toContain('main has moved on');
+  });
+
+  test('a commit whose CI jobs were skipped for a later one gets no canary, before the build and before publishing', () => {
+    expect(commitBlocker(sha, github({ gate: 'skipped' }))).toBe(`CI on ${sha} was skipped`);
+    const api = github({ gate: 'skipped', head: moved, compare: { status: 'behind', behind_by: 2 }, nativeRuns: [] });
+    expect(checkPublish(sha, '98', planned, api, beforeNative)).toBe(`CI on ${sha} was skipped`);
   });
 
   test('allows publishing when main is two commits ahead', () => {
@@ -1553,7 +1563,10 @@ describe('canary path with main moving', () => {
         }
         if (path === 'git/ref/heads/main') return { object: { sha: main.at(-1) } };
         if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
-          return { workflow_runs: [{ conclusion: 'success' }] };
+          return { workflow_runs: [{ id: 5, conclusion: 'success' }] };
+        }
+        if (path === 'actions/runs/5/jobs?filter=all&per_page=100') {
+          return { jobs: [{ name: 'Rust gate', conclusion: 'success' }] };
         }
         if (path === parentPath) return parent;
         if (path === `${parentPath}/jobs?per_page=100`) return { jobs: [{

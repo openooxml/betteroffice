@@ -1622,7 +1622,7 @@ describe('native packages retry', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.posted).toBe(false);
     expect(result.summary).toBe(
-      `Not re-run: another Native packages run on main is ${state}, and a re-run would take its place in the queue.`
+      `Not re-run: another Native packages run on main is ${state}.`
     );
   });
 
