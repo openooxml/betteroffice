@@ -2945,7 +2945,13 @@ fn a_page_number_before_an_unknown_total_stands_where_the_known_one_leaves_it() 
                 { "kind": "text", "text": " of ", "pmStart": 4 },
                 { "kind": "field", "fieldType": "NUMPAGES", "fallback": "2", "pmStart": 8 }
             ]),
-            &[(0, 1, 10.0), (1, 1, 150.0), (2, 1, 10.0), (3, 4, 20.0), (4, 1, 10.0)],
+            &[
+                (0, 1, 10.0),
+                (1, 1, 150.0),
+                (2, 1, 10.0),
+                (3, 4, 20.0),
+                (4, 1, 10.0),
+            ],
             serde_json::json!([
                 { "pmStart": 3, "fallbackWidth": 10.0, "perPage": [20.0] },
                 { "pmStart": 8, "fallbackWidth": 10.0, "perPage": [total] }
