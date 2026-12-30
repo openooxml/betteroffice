@@ -2155,10 +2155,22 @@ fn parse_text_paragraph(
 }
 
 pub fn text_paragraph_properties(xml: &str) -> Result<ParagraphProperties, PptxError> {
+    Ok(paragraph_without_runs(xml)?.properties)
+}
+
+/// Reads a stored `a:p` without its runs.
+#[doc(hidden)]
+pub fn paragraph_without_runs(xml: &str) -> Result<TextParagraph, PptxError> {
     let limits = crate::xml::ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
     let paragraph = crate::xml::parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
-    Ok(parse_paragraph_properties(paragraph.child("pPr")))
+    Ok(TextParagraph {
+        properties: parse_paragraph_properties(paragraph.child("pPr")),
+        runs: Vec::new(),
+        end_properties: paragraph
+            .child("endParaRPr")
+            .map(|value| parse_run_properties(Some(value))),
+    })
 }
 
 pub(crate) fn parse_paragraph_properties(element: Option<&XmlElement>) -> ParagraphProperties {
