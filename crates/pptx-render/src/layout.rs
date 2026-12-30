@@ -657,14 +657,15 @@ impl SlideRenderer {
             .slides
             .get(slide_index)
             .ok_or(RenderError::SlideNotFound(slide_index))?;
+        let slides: Vec<_> = deck
+            .slides
+            .iter()
+            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
+            .collect();
         self.layout_resolved(
             package,
             deck_slide,
-            &deck
-                .slides
-                .iter()
-                .map(|slide| slide.source_part_path.clone())
-                .collect::<Vec<_>>(),
+            &SlideScope::link_part_paths(package, &slides),
             deck.width_emu,
             deck.height_emu,
             slide_index,
