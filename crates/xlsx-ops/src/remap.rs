@@ -55,31 +55,34 @@ fn structural_target(op: &Op) -> Option<SheetId> {
 }
 
 /// The first cell of `wb` that has an empty formula, as Excel writes them into the cells an array
-/// formula fills, or one that names a table. Such a workbook used to refuse every row and column
-/// edit.
+/// formula fills, or one that names a table or links to another workbook without quotes. Such a
+/// workbook used to refuse every row and column edit.
 #[doc(hidden)]
 pub fn refused_row_edits(wb: &Workbook) -> Option<(SheetId, CellRef)> {
     wb.sheets.iter().enumerate().find_map(|(index, sheet)| {
         let mut cells = sheet.iter_cells();
         let refused = |cell: &Cell| {
             let formula = cell.formula.as_deref();
-            formula.is_some_and(|formula| formula.trim().is_empty() || names_a_table(formula))
+            formula.is_some_and(|formula| formula.trim().is_empty() || was_refused(formula))
         };
         let (at, _) = cells.find(|(_, cell)| refused(cell))?;
         Some((SheetId(index as u32), at))
     })
 }
 
-/// Reads only a formula with a bracket outside its texts and quoted names, and parses only one in
-/// which the lexer finds a table.
-fn names_a_table(formula: &str) -> bool {
-    let table = |tokens: Vec<Token>| {
-        let mut tokens = tokens.iter();
-        tokens.any(|token| matches!(token.kind, TokKind::TableRef { .. }))
+/// Whether a formula names a table or an unquoted link. Reads only one with a bracket outside its
+/// texts and quoted names, and parses only one in which the lexer finds either.
+fn was_refused(formula: &str) -> bool {
+    let bracketed = |tokens: Vec<Token>| {
+        tokens.iter().any(|token| {
+            matches!(token.kind, TokKind::TableRef { .. })
+                || formula[token.start..].starts_with('[')
+        })
     };
     opens_a_bracket(formula)
-        && lex_for_rewrite(formula).is_ok_and(table)
-        && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
+        && lex_for_rewrite(formula).is_ok_and(bracketed)
+        && parse_formula_for_rewrite(formula)
+            .is_ok_and(|expr| contains_table_reference(&expr) || contains_link(&expr))
 }
 
 fn opens_a_bracket(formula: &str) -> bool {
@@ -1505,12 +1508,30 @@ fn contains_table_reference(expr: &Expr) -> bool {
     }
 }
 
+/// Whether the parser handed over an unquoted link to another workbook as a name.
+fn contains_link(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name { name, .. } => name.starts_with('[') && !name.starts_with("[0]!"),
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => contains_link(expr),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::RangeJoin {
+            start: lhs,
+            end: rhs,
+        } => contains_link(lhs) || contains_link(rhs),
+        Expr::FuncCall { args, .. } => args.iter().any(contains_link),
+        _ => false,
+    }
+}
+
 /// A name written with the range operator keeps the token rewriter, whose
 /// ambiguity checks the ast path does not reproduce — an unqualified end of a
-/// workbook name binds to whichever sheet is active, so it cannot be moved.
+/// workbook name binds to whichever sheet is active, so it cannot be moved. So
+/// does one with an unquoted link, which the parser hands over as a name, but not
+/// `[0]!Name`, a name of this workbook.
 fn contains_range_join(expr: &Expr) -> bool {
     match expr {
         Expr::RangeJoin { .. } => true,
+        Expr::Name { name, .. } => name.starts_with('[') && !name.starts_with("[0]!"),
         Expr::Unary { expr, .. } | Expr::Percent(expr) => contains_range_join(expr),
         Expr::Binary { lhs, rhs, .. } => contains_range_join(lhs) || contains_range_join(rhs),
         Expr::FuncCall { args, .. } => args.iter().any(contains_range_join),
@@ -4411,12 +4432,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bracket_in_a_text_or_a_quoted_name_is_no_table() {
+    fn a_bracket_in_a_text_or_a_quoted_name_is_no_table_and_no_link() {
         for (source, refused) in [
             (r#"TEXT(A1,"[h]:mm")"#, false),
             ("'[1]Data'!B1", false),
             (r#""a ""[b]"" c"&'It''s [1]'!A1"#, false),
-            ("[1]Data!B1", false),
+            ("[1]Data!B1", true),
+            ("SUM([1]!Rate,-A1)", true),
+            ("[0]!Rate", false),
             ("SUM(Sales[Amt])", true),
             (r#""it's"&Sales[Amt]"#, true),
             (r#"TEXT(A1,"[h]")&'It''s'!A1&Sales[Col'#]"#, true),
