@@ -122,6 +122,23 @@ fn attach_work(count: usize) -> (usize, AttachWork) {
 }
 
 #[test]
+fn splitting_and_joining_a_paragraph_reads_only_its_slide() {
+    let context = EditCtx::local("fixture");
+    let session = DeckSession::open(&strikethrough::deck(), 44512).unwrap();
+    let first = session.snapshot().unwrap().slides[0].id.clone();
+    for index in 1..4 {
+        session.duplicate_slide(&context, &first, index).unwrap();
+    }
+    let before = session.snapshot().unwrap();
+    let story = &before.slides[2].shapes[0].text_stories[0].id;
+    test_counters::take_slides_read();
+    session.insert_paragraph_break(&context, story, 1).unwrap();
+    assert_eq!(test_counters::take_slides_read(), 1);
+    session.delete_paragraph_break(&context, story, 1).unwrap();
+    assert_eq!(test_counters::take_slides_read(), 1);
+}
+
+#[test]
 fn migrating_and_attaching_reads_each_story_once_and_builds_snapshots_once() {
     let runs: Vec<_> = STORY_COUNTS.into_iter().map(attach_work).collect();
     println!("{runs:?}");
