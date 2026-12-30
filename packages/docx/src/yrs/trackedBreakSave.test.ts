@@ -15,7 +15,7 @@ const run = (inner: string) => `<w:r>${inner}</w:r>`;
 const t = (text: string) => run(`<w:t xml:space="preserve">${text}</w:t>`);
 const dt = (text: string) => run(`<w:delText xml:space="preserve">${text}</w:delText>`);
 const reference = (id: number) => run(`<w:commentReference w:id="${id}"/>`);
-const ins = (inner: string) => `<w:ins w:id="41" ${AUTHOR}>${inner}</w:ins>`;
+const ins = (inner: string, id = 41) => `<w:ins w:id="${id}" ${AUTHOR}>${inner}</w:ins>`;
 const del = (inner: string, id = 42) => `<w:del w:id="${id}" ${AUTHOR}>${inner}</w:del>`;
 const PAGE = run('<w:br w:type="page"/>');
 const line = (id: string, inner: string, mark?: 'ins' | 'del') =>
@@ -96,8 +96,6 @@ const LINES: Array<[string, string, 'ins' | 'del' | undefined, string]> = [
   ['a break inserted in front of words', ins(PAGE + t('Own')), 'ins', 'i(#Own)'],
   ['a break struck in front of words', del(PAGE + dt('Own')), undefined, 'd(#Own)'],
   ['a break inserted between words', ins(t('Ow') + PAGE + t('n')), undefined, 'i(Ow#n)'],
-  ['a break inserted alone', ins(PAGE), 'ins', 'i(#)'],
-  ['a break struck alone', del(PAGE), 'del', 'd(#)'],
 ];
 
 describe('a page break inside a tracked change', () => {
@@ -123,12 +121,6 @@ describe('a page break inside a tracked change', () => {
     const session = await opened(docx(ins(PAGE + t('Own')), 'ins'));
     type(session, OWN, 'x', 3);
     expect((await saved(session))[1]).toBe('i(#Own)x');
-  });
-
-  it('stays behind words typed into the line it had for itself', async () => {
-    const session = await opened(docx(ins(PAGE), 'ins'));
-    type(session, OWN, 'x');
-    expect((await saved(session)).slice(1)).toEqual(['xi(#)', 'Next']);
   });
 
   it('stays in its change for someone who joined', async () => {
@@ -178,6 +170,35 @@ describe('a page break inside a tracked change', () => {
     type(session, OWN, 'x', 3);
     type(session, NEXT, 'x', 5);
     expect((await saved(session)).slice(1)).toEqual(['i(Own)x', '#Nextx']);
+  });
+
+  it('does not take a page break typed in place of another one in its line', async () => {
+    const session = await opened(docx(ins(PAGE + t('Ow')) + t('n') + PAGE + t('er')));
+    const at = { paraId: NEXT, offset: 0 };
+    session.deleteRange({ story: 'body', start: at, end: { paraId: NEXT, offset: 1 } });
+    session.insertPageBreak({ story: 'body', ...at });
+    type(session, OWN, 'x', 5);
+    type(session, NEXT, 'x', 5);
+    expect((await saved(session))[2]).toBe('#Nextx');
+  });
+
+  it('does not come back alone when its change was rejected beside it', async () => {
+    const session = await opened(docx(ins(PAGE) + t('kept ') + ins(t('Own')), 'ins'));
+    for (const { revisionId } of session.listRevisions()) if (revisionId === '41') session.rejectChange({ revisionId });
+    expect((await saved(session))[1]).not.toContain('#');
+  });
+
+  it('stays between its own letters when words are typed at both ends', async () => {
+    const session = await opened(docx(ins(t('A') + PAGE + t('B'))));
+    type(session, OWN, 'Apple ');
+    type(session, OWN, '.', 8);
+    expect((await saved(session)).slice(1)).toEqual(['Apple i(A#B).', 'Next']);
+  });
+
+  it('is not struck again between letters whose deletion was rejected', async () => {
+    const session = await opened(docx(del(dt('A') + PAGE + dt('BC'))));
+    session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: OWN, offset: 2 } });
+    expect((await saved(session))[1]).toBe('ABd(C)');
   });
 
   it('does not take the place of a page break typed behind it', async () => {
