@@ -2522,7 +2522,7 @@ describe('XlsxEditor host integration', () => {
           await act(async () => { fireEvent.keyDown(surface, { key: 'v', ctrlKey: true }); });
           const expected = source.map((value, i) => {
             if (value.kind === 'empty') return value;
-            if (target === 'Text format' || value.kind === 'error' || (cut && value.kind === 'number' && value.value < 0)) {
+            if (target === 'Text format' || (cut && value.kind === 'number' && value.value < 0)) {
               return text(inputs[i].replace(/^'/, ''));
             }
             return value;
