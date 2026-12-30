@@ -2298,7 +2298,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     hostSearch: hostSearch.api,
   });
 
-  const pageSection = (pageIndex: number) => pagedEditorRef.current?.getLayout()?.pages[pageIndex]?.sectionIndex;
+  const pageSection = (pageIndex: number) => pagedEditorRef.current?.getLayout()?.pages.at(pageIndex)?.sectionIndex;
   const initialSectionProperties = useMemo(
     () => getInitialSectionProperties(history.state),
     [history.state]
@@ -2885,8 +2885,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
           zoom: state.zoom,
           unit: rulerUnit,
           // Margin changes reach only the last section in this editor.
-          editable: (pageIndex) => !readOnly && yrsCore.replicaReady &&
-            (pageSection(pageIndex) ?? 0) === Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1),
+          editable: (pageIndex) => !readOnly && yrsCore.replicaReady && pageSection(pageIndex) === pageSection(-1),
           onTopMarginChange: handleTopMarginChange,
           onBottomMarginChange: handleBottomMarginChange,
         }}

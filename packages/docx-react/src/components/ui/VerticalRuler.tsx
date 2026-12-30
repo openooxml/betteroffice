@@ -189,6 +189,8 @@ export function VerticalRuler({
     position: 'relative',
     width: RULER_WIDTH,
     height: formatPx(pageHeightPx),
+    // Set here and not in the drawing, where forced colors would not replace it.
+    color: RULER_TEXT_COLOR,
     backgroundColor: 'transparent',
     overflow: 'visible',
     userSelect: 'none',
@@ -293,7 +295,7 @@ function VerticalScale({ ticks }: { ticks: VerticalTickData[] }): React.ReactEle
         d={ticks.map(({ position, width }) => `M${RULER_WIDTH - width} ${Math.round(position)}h${width}v1h-${width}z`).join('')}
         style={{ fill: RULER_TICK_COLOR }}
       />
-      <g style={{ fill: RULER_TEXT_COLOR, fontSize: '9px', fontFamily: 'sans-serif' }}>
+      <g style={{ fill: 'currentColor', fontSize: '9px', fontFamily: 'sans-serif' }}>
         {ticks.map(({ position, label }) => label && (
           <text key={label} x={2} y={Math.round(position)} dominantBaseline="central">{label}</text>
         ))}
