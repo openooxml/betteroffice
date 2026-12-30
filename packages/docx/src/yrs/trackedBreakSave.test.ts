@@ -291,7 +291,7 @@ describe('a page break inside a tracked change', () => {
 
   it('does not take a break of the line in front', async () => {
     const session = openedAsSet(await opened(docx(ins(t('Own') + field + PAGE), undefined, line(NEXT, ins(t('Next') + PAGE)) + line('1A2B3C04', t('Last')))));
-    type(session, '1A2B3C04', 'x', 4);
+    type(session, '1A2B3C04', 'x', 5);
     expect((await saved(session)).slice(1)).toEqual(['i(Own7#)', 'i(Next#)', 'Lastx']);
   });
 });
