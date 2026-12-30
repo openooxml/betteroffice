@@ -521,7 +521,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       <div style={compact ? styles.workspaceRow : styles.contents}>
       {plugins.managed && <PluginDock host={plugins.host} placement="left" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'left')} available={available} />}
       <div ref={stage} role="application" aria-label={t('editor.appLabel')} tabIndex={0}
-        aria-readonly={Boolean(props.readOnly || failure)} style={styles.stage}
+        aria-description={props.readOnly || failure ? t('commands.reasons.readOnly') : undefined} style={styles.stage}
         onScroll={() => clearLinkCursor()}
         onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('[role="menu"], [data-testid="pptx-slide-mirror"]')) return;

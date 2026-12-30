@@ -622,7 +622,7 @@ describe('PPTX toolbar overflow', () => {
     const view = render(ui());
     const rail = view.getByTestId('pptx-formatting-toolbar');
     expect(view.queryByTestId('pptx-toolbar-more')).toBeNull();
-    const trigger = view.getByRole('button', { name });
+    const trigger = view.getByRole('button', { name: new RegExp(`^${name}`) });
     act(() => trigger.focus());
     key(trigger, 'ArrowDown');
     const popup = screen().getByRole('menu', { name });

@@ -261,7 +261,7 @@ test('suspended_readonly_render_does_not_change_committed_admission', async () =
   await api.selectText({ slide: 1, shapeId: text.shapeId, storyId: text.storyId, start: 2, end: 2 });
   act(() => { startTransition(() => view.rerender(ui(true, true))); });
   await waitFor(() => expect(suspensions).toBeGreaterThan(0));
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
   act(() => { type(view.getByRole('textbox', { name: 'Slide text' }), '!'); });
   expect((await story(api)).text).toContain('al!pha');
 });

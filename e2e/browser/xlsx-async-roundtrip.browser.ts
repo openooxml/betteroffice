@@ -273,7 +273,7 @@ test('xlsx roundtrip: cleared content stays empty while its date style survives 
 test('xlsx roundtrip: currency formatting survives menu selection, undo, redo, and reopen', async ({ page }, info) => {
   await open(page);
   await select(page, 'B1');
-  const formats = page.getByRole('button', { name: 'More number formats', exact: true });
+  const formats = page.getByRole('button', { name: 'More number formats: 123', exact: true });
   await formats.click();
   const menu = page.getByRole('menu', { name: 'More number formats', exact: true });
   await expect(menu).toBeVisible();

@@ -30,7 +30,8 @@ type Saved = {
 };
 
 const rail = (page: Page) => page.getByTestId('xlsx-formatting-toolbar');
-const button = (page: Page, name: string) => rail(page).getByRole('button', { name, exact: true });
+const button = (page: Page, name: string) => rail(page).getByRole('button',
+  ['Font family', 'More number formats'].includes(name) ? { name: new RegExp(`^${name}: `) } : { name, exact: true });
 
 async function fixture() {
   const zip = new JSZip();

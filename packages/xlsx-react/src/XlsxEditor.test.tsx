@@ -4446,7 +4446,7 @@ describe('XlsxEditor commands', () => {
 
   it('allows host proposal review in a read-only editor only when opted in', async () => {
     const editor = await mountCommands({ file: await hostProposalWorkbook(), readOnly: true, allowHostProposals: true });
-    expect(editor.view.getByTestId('xlsx-proposals-button')).toBeDefined();
+    expect(editor.view.getByTestId('xlsx-proposals-button').getAttribute('aria-label')).toBe('Agent proposals');
     const api = editor.api();
     let result!: Awaited<ReturnType<NonNullable<XlsxEditorApi['proposeChanges']>>>;
     await act(async () => {
@@ -4483,6 +4483,7 @@ describe('XlsxEditor commands', () => {
     };
     const first = await stage('12');
     expect(editor.api().commands.getState('proposalsPanel').value).toBe(1);
+    expect(editor.view.getByTestId('xlsx-proposals-button').getAttribute('aria-label')).toBe('Agent proposals: 1');
     expect(await editor.execute('proposalAccept', { proposalId: first })).toEqual({
       ok: true,
       status: 'executed',

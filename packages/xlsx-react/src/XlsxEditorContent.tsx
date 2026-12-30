@@ -3521,6 +3521,7 @@ function ProposalsButton() {
       toggle
       ariaExpanded={command.state.active === true}
       title={command.label}
+      value={count}
       style={{ width: count > 0 ? 42 : 28 }}
     >
       <ToolbarIcon name="proposals" size={18} />

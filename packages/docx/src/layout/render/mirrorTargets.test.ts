@@ -281,6 +281,19 @@ test("a page's header cells stay in its links-only mirror, with their whole text
   expect(mirrorPageHasHeaderCells(pages[2]!)).toBe(false);
 });
 
+test('a locked content control is read-only only on a role that allows it', () => {
+  const sdt = { groupId: 'control', sdtType: 'text', lock: 'contentLocked' };
+  const mirror = buildMirrorPage({
+    pageIndex: 0, width: 200, height: 200,
+    primitives: [
+      text({ blockKey: 'first', docStart: 1, docEnd: 2, sdt }),
+      text({ blockKey: 'second', docStart: 4, docEnd: 5, sdt, inlineSdtWidget: { kind: 'checkbox', groupId: 'box', pos: 4 } }),
+    ],
+  });
+  expect(mirror.querySelectorAll('[data-sdt-lock="contentLocked"]').length).toBeGreaterThan(1);
+  expect(Array.from(mirror.querySelectorAll('[aria-readonly]'), (element) => element.getAttribute('role'))).toEqual(['checkbox']);
+});
+
 test('a text-only mirror reads every paragraph in order without run elements or painter data', () => {
   const page: DisplayPage = {
     pageIndex: 0,

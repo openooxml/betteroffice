@@ -239,10 +239,14 @@ function placePopup(anchor: DOMRect, popup: HTMLElement, width: number) {
 }
 
 /** A button with a popup, without an overflow entry, for composite controls. */
-export const ToolbarDropdownBase = forwardRef<DropdownHandle, ToolbarDropdownProps>(
+export const ToolbarDropdownBase = forwardRef<
+  DropdownHandle,
+  ToolbarDropdownProps & { /** The value the button shows, added to its name. */ value?: string }
+>(
   function ToolbarDropdownBase(
     {
       title,
+      value,
       trigger,
       children,
       disabled = false,
@@ -377,7 +381,7 @@ export const ToolbarDropdownBase = forwardRef<DropdownHandle, ToolbarDropdownPro
           type="button"
           data-testid={testId}
           {...described.props}
-          aria-label={title}
+          aria-label={value ? `${title}: ${value}` : title}
           aria-haspopup={kind}
           aria-expanded={open !== null}
           aria-controls={open ? popupId : undefined}

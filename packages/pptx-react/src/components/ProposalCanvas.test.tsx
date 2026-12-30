@@ -132,6 +132,19 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('canvas and strip p
   } finally { cleanup(); context.mockRestore(); handle.dispose(); }
 });
 
+test('a slide button of the review strip names the change it shows', () => {
+  const entry = { liveIndex: 1, previewIndex: 0 };
+  const view = render(<ProposalSlideStrip load={() => new Promise(() => {})} onSelect={() => {}} entries={[
+    { ...entry, slideId: 'a', status: 'changed' }, { ...entry, slideId: 'b', status: 'inserted' },
+    { ...entry, slideId: 'c', status: 'deleted' }, { ...entry, slideId: 'd', status: 'moved' },
+  ]} />);
+  expect(view.getAllByRole('button').map(button => [button.getAttribute('aria-label'), button.textContent])).toEqual([
+    ['Preview slide 1', '1'], ['Preview slide 2, Inserted slide', '2+'],
+    ['Preview slide 3, Deleted slide', '3-'], ['Preview slide 4, from 2', '4from 2'],
+  ]);
+  cleanup();
+});
+
 test('slide review labels resolve created slide refs and keep both property changes', () => {
   const change: import('@betteroffice/pptx').ProposalChange = {
     slideId: 'created-slide', shapeId: null, kind: 'content', before: null, after: null, oldText: '', newText: '',
@@ -255,6 +268,7 @@ test.each([
     expect(view.getByText('Stacking order changed')).toBeTruthy();
     const target = view.getByTestId('pptx-proposal-canvas-target');
     expect(target.getAttribute('data-shape-change')).toBe('reordered');
+    expect(target.getAttribute('aria-label')).toBe(`agent: ${shape.name}, Stacking order changed`);
     fireEvent.click(target);
     expect(onTarget).toHaveBeenCalledWith(slide.id, shape.id);
     expect(handle.snapshot()).toEqual(before);

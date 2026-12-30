@@ -338,7 +338,7 @@ describe('host-composed xlsx toolbar', () => {
       </XlsxCommandProvider>
     );
     const toolbar = screen().getByRole('toolbar');
-    const formats = within(toolbar).getByRole('button', { name: 'More number formats' });
+    const formats = within(toolbar).getByRole('button', { name: 'More number formats: 123' });
     const bold = within(toolbar).getByRole('button', { name: 'Bold' });
     const undo = within(toolbar).getByRole('button', { name: 'Undo' });
     const host = within(toolbar).getByRole('button', { name: 'Host action' });
@@ -383,6 +383,26 @@ describe('host-composed xlsx toolbar', () => {
     });
     expect(bold.getAttribute('aria-pressed')).toBe('mixed');
     expect(harness.calls).toEqual([]);
+  });
+
+  test('adds the font of the selection to the name, and nothing when it is mixed', async () => {
+    const { harness, controller } = editor();
+    render(
+      <XlsxCommandProvider commands={controller.store}>
+        <ToolbarCommandSelect id="fontFamily" />
+      </XlsxCommandProvider>
+    );
+    const font = screen().getByRole('button', { name: /^Font family: \S/ });
+    const selection = testEnvironment().selection as Exclude<
+      ReturnType<typeof testEnvironment>['selection'],
+      'chart' | null
+    >;
+    await act(async () => {
+      harness.update({ selection: { ...selection, formatting: { ...PLAIN_FORMATTING, fontFamily: undefined } } });
+      controller.refresh();
+    });
+    expect(font.getAttribute('aria-label')).toBe('Font family');
+    expect(font.textContent).toBe('');
   });
 
   test('stays unavailable until the host passes an editor', () => {
@@ -506,9 +526,7 @@ describe('legacy prop-configured toolbar', () => {
     expect(within(toolbar).getByRole('button', { name: 'Italic' }).getAttribute('aria-pressed')).toBe(
       'false'
     );
-    expect(within(toolbar).getByRole('button', { name: 'Font family' }).textContent).toContain(
-      'Georgia'
-    );
+    expect(within(toolbar).getByRole('button', { name: 'Font family: Georgia' }).textContent).toBe('Georgia');
     expect(screen().getByTestId('probe').textContent).toBe('true');
     const appended = within(toolbar).getByRole('button', { name: 'Appended' });
     expect(precedes(within(toolbar).getByRole('group', { name: 'Alignment' }), appended)).toBe(true);
@@ -516,7 +534,9 @@ describe('legacy prop-configured toolbar', () => {
     fireEvent.click(bold);
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Format as currency' }));
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Format as percent' }));
-    fireEvent.click(within(toolbar).getByRole('button', { name: 'More number formats' }));
+    const formats = within(toolbar).getByRole('button', { name: 'More number formats: 123' });
+    expect(formats.textContent).toBe('123');
+    fireEvent.click(formats);
     fireEvent.click(screen().getByRole('menuitemradio', { name: 'Currency' }));
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Increase decimal places' }));
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Increase font size' }));

@@ -202,6 +202,16 @@ describe('host-composed toolbar', () => {
     expect(harness.calls).toEqual([{ id: 'bold', args: null, ordered: true }]);
   });
 
+  test('the font size button is named by the size it shows', () => {
+    const { controller } = editor();
+    render(
+      <DocxCommandProvider commands={controller.store}>
+        <EditorToolbar><EditorToolbar.Toolbar><ToolbarCommandSelect id="fontSize" /></EditorToolbar.Toolbar></EditorToolbar>
+      </DocxCommandProvider>
+    );
+    expect(screen().getByRole('button', { name: 'Select font size: 11' }).textContent).toBe('11');
+  });
+
   test('reflects mixed marks, history and review availability with reasons', async () => {
     const { harness, controller } = editor({ currentRevisionId: null, canUndo: false });
     render(

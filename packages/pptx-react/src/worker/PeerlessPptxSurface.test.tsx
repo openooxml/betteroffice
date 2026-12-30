@@ -719,7 +719,7 @@ test('p2_refused_api_proposal_rejects_to_caller_without_onError', async () => {
     await expect(access.propose('Writer', null, [edit])).rejects.toMatchObject({ code: 'invalid-arguments' });
   });
   expect(errors).not.toHaveBeenCalled();
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
   expect(view.queryByRole('alert')).toBe(null);
   await act(async () => { await access.setSlideNotes('slide', 'notes'); });
   expect(value.client.outcomes.get(value.client.sent.length)).toMatchObject({ status: 'applied' });
@@ -846,7 +846,8 @@ test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
   expect(alert.querySelector('strong')?.textContent).toBe('The editor ran into a problem');
   expect(alert.querySelector('details')?.textContent).toContain(errors.mock.calls[0][0].message);
   expect(view.getByRole('button', { name: 'Download recovered presentation' })).toBeDefined();
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('true');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBe('The presentation is read-only.');
+  expect(view.getByRole('application').hasAttribute('aria-readonly')).toBe(false);
   expect(view.getByTestId('pptx-slide-canvas') !== undefined).toBe(true);
   expect(paints[paints.length - 1].frame).toBe(lastFrame.frame);
   expectIntact(canvas, raster.canvas, intactSince);
@@ -1246,7 +1247,7 @@ test('p2_read_only_false_true_false_enqueues_both_transitions', async () => {
   expect(value.client.sent.every((intent) => intent.afterSeq === undefined)).toBe(true);
   await act(async () => { value.client.ack(1); value.client.ack(2); });
   expect(value.client.state.editState.readOnly).toBe(false);
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
 });
 
 async function thumbnailMediaTyping() {
@@ -2456,7 +2457,7 @@ test('rec_shared_unknown_outcome_keeps_typed_seq_and_last_painted_frame', async 
     expect(error).toMatchObject({ cause: { name: 'CommandOutcomeUnknown', seq: value.baseSeq + 1,
       message: 'Edit outcome is unknown', refusal: { seq: value.baseSeq + 1 } } });
     if (error instanceof pptxWorker.PptxWorkerEditorFailedError) expect(error.cause).toBeInstanceOf(pptxWorker.CommandOutcomeUnknown);
-    expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('true');
+    expect(view.getByRole('application').getAttribute('aria-description')).toBe('The presentation is read-only.');
     expect(paints[paints.length - 1]).toBe(painted);
     const api = ready.mock.calls[0][0];
     await expect(api.saveAsync()).rejects.toBe(error);
@@ -3558,7 +3559,7 @@ describe('peerless stage fit', () => {
       expect(error).not.toBeInstanceOf(pptxWorker.PptxWorkerEditorFailedError);
       expect(error).toMatchObject({ code: 'command-refused', operation: 'selectAtPoint',
         outcome: { status: 'refused', reason: 'invalid-payload' } });
-      expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+      expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
       expect(view.queryByTestId('pptx-error')).toBeNull();
     } finally { view.unmount(); }
   });

@@ -381,6 +381,7 @@ test('shape review shows insertion outlines, deletion strikes, and shape details
   const targets = value.view.getAllByTestId('pptx-proposal-canvas-target');
   const inserted = targets.find(element => element.getAttribute('data-shape-change') === 'inserted')!;
   expect(inserted.style.borderStyle).toBe('dashed');
+  expect(inserted.getAttribute('aria-label')).toBe('reviewer: Inserted box, Inserted shape');
   expect(targets.some(element => element.getAttribute('data-shape-change') === 'deleted')).toBe(true);
   expect(value.view.getAllByText('Inserted shape').length).toBeGreaterThan(0);
   expect(value.view.getAllByText('Deleted shape').length).toBeGreaterThan(0);
@@ -419,7 +420,7 @@ for (const geometry of ['rotated', 'group', 'grouped child'] as const) {
     });
     const diff = await access.layoutProposalDiffSlide(proposalId, 0);
     const after = renderedShapeBounds(diff.frame, diff.proposal.changes.find(change => change.shapeId === target.id)!.after!)!;
-    const proposed = await waitFor(() => value.view.getByRole('button', { name: `reviewer: ${target.name}` }));
+    const proposed = await waitFor(() => value.view.getByRole('button', { name: `reviewer: ${target.name}, Proposed` }));
     const old = proposed.parentElement!.querySelector<HTMLElement>('[data-testid="pptx-proposal-old-bounds"]')!;
     expect(old).not.toBeNull();
     const scale = parseFloat(proposed.style.width) / after.width;
