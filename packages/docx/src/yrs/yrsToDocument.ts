@@ -5028,13 +5028,17 @@ class SaveContext {
     const places: BreakPlace[] = [];
     for (const [index, { offset, type, change, from, to }] of breaks.entries()) {
       const first = index === 0 && leading === 1;
-      const [low, high] = change ? [from, to] : [0, text.length];
-      const before = offset > low && !first ? unit(offset - 1) : undefined;
-      const after = offset < high ? unit(offset) : undefined;
-      const beside = [before, after].filter((at) => at !== undefined);
-      const wanted = Number(offset > low && !first) + Number(offset < high);
-      if (wanted === 0 || beside.length < wanted || (beside.length === 2 && after !== before! + 1)) return undefined;
-      places.push({ at: first ? 0 : before === undefined ? after! : before + 1, type, change, beside });
+      const closing = offset === text.length;
+      // A break alone in its change has no unit that tells whether the change was resolved.
+      if (text === '' || (change && from === to)) return undefined;
+      const before = offset > 0 ? unit(offset - 1) : undefined;
+      const after = closing ? undefined : unit(offset);
+      if ((offset > 0 && before === undefined) || (!closing && after === undefined)) return undefined;
+      if (!closing && !first && after !== (before ?? -1) + 1) return undefined;
+      // The story holds a break that closed its paragraph behind it: words typed at the end stand in front.
+      const at = first ? 0 : closing ? now.length : after!;
+      const beside = [offset > from ? before : undefined, offset < to ? after : undefined];
+      places.push({ at, type, change, beside: beside.filter((found) => found !== undefined) });
     }
     return { units: now.length, breaks: places };
   }

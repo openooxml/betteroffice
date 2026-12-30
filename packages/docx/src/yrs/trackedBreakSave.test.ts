@@ -198,6 +198,29 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session)).slice(1)).toEqual(['Apple i(A#B).', 'Next']);
   });
 
+  for (const [name, own, expected] of [
+    ['inserted', ins(t('Own') + PAGE), 'i(Own) morei(#)'],
+    ['struck', del(dt('Own') + PAGE), 'd(Own) mored(#)'],
+  ] as const) {
+    it(`stays behind words typed at the end of a line that closes with it, ${name}`, async () => {
+      const session = await opened(docx(own));
+      type(session, OWN, ' more', 3);
+      expect((await saved(session)).slice(1)).toEqual([expected, 'Next']);
+    });
+  }
+
+  it('stays in front of words typed at the start of a line that opens with it', async () => {
+    const session = await opened(docx(ins(PAGE + t('Own'))));
+    type(session, OWN, 'More ');
+    expect((await saved(session)).slice(1)).toEqual(['i(#)More i(Own)', 'Next']);
+  });
+
+  it('is not put on one side of words typed between its letters', async () => {
+    const session = await opened(docx(t('Before ') + ins(t('new') + PAGE) + t(' after')));
+    type(session, OWN, 'x', 10);
+    expect((await saved(session))[1]).toBe('Before i(new)x after');
+  });
+
   it('is not struck again between letters whose deletion was rejected', async () => {
     const session = await opened(docx(del(dt('A') + PAGE + dt('BC'))));
     session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: OWN, offset: 2 } });
