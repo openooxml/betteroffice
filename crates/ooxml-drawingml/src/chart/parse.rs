@@ -780,6 +780,9 @@ fn parse_series<E: ChartXml>(
             // itself lends that fill to every point without its own.
             let series_fill = explicit_fill(chart, series);
             let varied = varies && series_fill.is_none();
+            let outline_color = draws_shapes(chart)
+                .then(|| first_solid_color(series))
+                .flatten();
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
@@ -791,7 +794,7 @@ fn parse_series<E: ChartXml>(
                     line: parse_shape_line(chart, point),
                     color: explicit_fill(chart, point)
                         .or_else(|| series_fill.clone())
-                        .or_else(|| first_solid_color(series).filter(|_| is_unfilled(point)))
+                        .or_else(|| outline_color.clone().filter(|_| is_unfilled(point)))
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {
                                 accent_color(point, point_index as usize)
