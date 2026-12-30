@@ -24,6 +24,8 @@
 //! - When the resolved span shrinks below a pixel — following content wider
 //!   than an `end` stop's room — the tab gives up on the stop and takes plain
 //!   default-grid spacing instead.
+//! - Text after an `end`, `center` or `decimal` stop at or past the line's edge
+//!   ends at that edge and stays on the line, as in Word, when it fits there.
 //! - A `start` stop reserves nothing for what follows, so the caller checks
 //!   the following word itself; `end`, `center` and `bar` stops already
 //!   account for it, which [`TabAdvance::reserves_following`] reports.
@@ -35,7 +37,6 @@ pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
 /// Maximum coincidence tolerance: two positions closer than
 /// `min(STOP_COINCIDENCE_TWIPS, interval / 2)` count as the same stop.
 const STOP_COINCIDENCE_TWIPS: f32 = 20.0;
-const NEAR_EDGE_OVERSHOOT_TWIPS: f32 = 20.0;
 /// A pen this close to a stop rests *on* it: an `end` stop parks the pen exactly
 /// on itself, and the twips-px-twips round trip in f32 reads a whisker short.
 /// The observed error is 1e-4 twips and authored stops are whole twips apart,
@@ -271,17 +272,13 @@ pub(super) fn calculate_line_tab_width(
         return TabAdvance::start(default_grid_advance(current_x_px, interval));
     };
 
-    let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
+    let line_edge_twips = px_to_twips(current_x_px + available_width_px);
     let clamped_width = available_width_px - following_width_px;
     if line_edge_is_paragraph_edge
-        && matches!(kind, StopKind::End | StopKind::Decimal)
+        && matches!(kind, StopKind::End | StopKind::Center | StopKind::Decimal)
         && clamped_width >= 1.0
         && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
-        && overshoot_twips > PEN_ON_STOP_TWIPS
-        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
-        && !declared
-            .iter()
-            .any(|stop| stop.pos > pos && stop.val != "clear")
+        && pos >= line_edge_twips - PEN_ON_STOP_TWIPS
     {
         return TabAdvance {
             width: clamped_width,
