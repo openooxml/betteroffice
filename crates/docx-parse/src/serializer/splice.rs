@@ -3076,7 +3076,8 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 
 struct SpliceOptions<'a> {
     sections: bool,
-    /// Whether a paragraph written from the model may hold fields with data in its source.
+    /// Whether a paragraph written from the model may hold fields with data in its source, and a
+    /// removed one whole fields.
     field_data: bool,
     replace_reasons: &'a mut Vec<String>,
     comments: SavedComments<'a>,
@@ -3121,40 +3122,56 @@ pub(crate) fn splice_story_part(
     )
 }
 
-/// How often `xml` holds each comment marker, note reference, and page and column break behind
-/// how much text. The end of a paragraph and the start of the next one are the same place, and
-/// spaces do not count, as a source may not keep the ones it holds. Everything else a reader sees,
-/// such as a break, a note reference, a picture or a table, counts as one letter.
-fn placed_marks(xml: &str) -> Option<BTreeMap<(usize, &str, String), usize>> {
-    let mut held = BTreeMap::new();
-    let mut before = 0;
-    let mut text = None;
+/// The tags of `xml` without what `mc:Fallback` holds, which is there a second time.
+fn read_tags(xml: &str) -> Option<Vec<Tag<'_>>> {
     let mut fallback = false;
-    for tag in tags(xml)? {
-        if tag.name == "mc:Fallback" {
+    let mut read = tags(xml)?;
+    read.retain(|tag| {
+        let own = tag.name == "mc:Fallback";
+        if own {
             fallback = !tag.end && !tag.empty;
         }
-        if fallback {
-            continue;
-        }
+        !own && !fallback
+    });
+    Some(read)
+}
+
+/// How often `xml` holds each comment marker, note reference, and page and column break behind
+/// how much text. The end of a paragraph and the start of the next one are the same place.
+/// Everything a reader sees besides letters, such as a break, a note reference, a picture or a
+/// table, counts as one letter. Spaces do not count, but those that stand alone in a line, or
+/// between two such things, count as one together. Not for a comment marker, which can stand
+/// before or behind them. Leaves out the comment markers `unloaded` holds.
+fn placed_marks<'x>(
+    xml: &'x str,
+    unloaded: &CommentKeys,
+) -> Option<BTreeMap<((usize, usize), &'x str, String), usize>> {
+    let mut held = BTreeMap::new();
+    let mut letters = 0;
+    let mut lone = 0;
+    let mut text = None;
+    // Whether spaces stand behind the last line start or thing a reader sees. `None` behind
+    // letters.
+    let mut spaces = Some(false);
+    for tag in read_tags(xml)? {
         if let Some(start) = text.take() {
             let text = unescaped(xml, start..tag.range.start)?;
-            before += text.chars().filter(|c| !c.is_whitespace()).count();
+            let count = text.chars().filter(|c| !" \t\r\n".contains(*c)).count();
+            letters += count;
+            spaces = match spaces {
+                Some(held) if count == 0 => Some(held || !text.is_empty()),
+                _ => None,
+            };
+        }
+        let seen = is_seen(&tag);
+        if tag.name == "w:p" || seen {
+            lone += usize::from(spaces == Some(true));
+            spaces = Some(false);
         }
         let value = match tag.name {
             _ if tag.end => continue,
             "w:t" | "w:delText" => {
                 text = (!tag.empty).then_some(tag.range.end);
-                continue;
-            }
-            "w:drawing" | "w:pict" | "w:object" | "w:tbl" | "m:oMath" | "w:sym" | "w:ptab"
-            | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" => {
-                before += 1;
-                continue;
-            }
-            // One with attributes is a tab stop of a paragraph's properties.
-            "w:tab" => {
-                before += usize::from(tag.attributes.is_empty());
                 continue;
             }
             "w:br" => attribute(&tag, "w:type"),
@@ -3163,40 +3180,62 @@ fn placed_marks(xml: &str) -> Option<BTreeMap<(usize, &str, String), usize>> {
             | "w:commentReference"
             | "w:footnoteReference"
             | "w:endnoteReference" => attribute(&tag, "w:id"),
-            _ => continue,
+            _ => {
+                letters += usize::from(seen);
+                continue;
+            }
         };
         let value = value.and_then(|range| unescaped(xml, range));
         let value = canonical_id(value.unwrap_or_default());
-        if tag.name != "w:br" || matches!(value.as_str(), "page" | "column") {
-            *held.entry((before, tag.name, value)).or_insert(0) += 1;
+        if unloaded.contains(&(tag.name.to_owned(), value.clone())) {
+            continue;
         }
-        before += usize::from(!tag.name.starts_with("w:comment"));
+        if tag.name != "w:br" || matches!(value.as_str(), "page" | "column") {
+            let place = (letters, if seen { lone } else { 0 });
+            *held.entry((place, tag.name, value)).or_insert(0) += 1;
+        }
+        letters += usize::from(seen);
     }
     Some(held)
 }
 
-/// How many section ends, pictures, objects, tables and bookmarks of each name `xml` holds.
+/// Whether a reader sees `tag`, besides the letters it may hold. Not `w:ptab`, which the model
+/// does not hold.
+fn is_seen(tag: &Tag) -> bool {
+    match tag.name {
+        _ if tag.end => false,
+        "w:br" | "w:cr" | "w:drawing" | "w:pict" | "w:object" | "w:tbl" | "m:oMath" | "w:sym" => {
+            true
+        }
+        "w:noBreakHyphen" | "w:softHyphen" | "w:footnoteReference" | "w:endnoteReference" => true,
+        // One with attributes is a tab stop of a paragraph's properties.
+        "w:tab" => tag.attributes.is_empty(),
+        _ => false,
+    }
+}
+
+/// How many section ends, pictures, objects, tables and bookmarks of each name `xml` holds. The
+/// model writes a `w:pict` as a `w:drawing`.
 fn placed_objects(xml: &str) -> Option<BTreeMap<(&str, String), usize>> {
     let mut held = BTreeMap::new();
-    for tag in tags(xml)?.iter().filter(|tag| !tag.end) {
-        let name = match tag.name {
-            "w:bookmarkStart" => attribute(tag, "w:name"),
-            "w:sectPr" | "w:drawing" | "w:pict" | "w:object" | "w:tbl" | "w:bookmarkEnd" => None,
+    for tag in read_tags(xml)?.iter().filter(|tag| !tag.end) {
+        let (name, value) = match tag.name {
+            "w:bookmarkStart" => (tag.name, attribute(tag, "w:name")),
+            "w:drawing" | "w:pict" => ("w:drawing", None),
+            "w:sectPr" | "w:object" | "w:tbl" | "w:bookmarkEnd" => (tag.name, None),
             _ => continue,
         };
-        let name = name.and_then(|range| unescaped(xml, range));
-        *held
-            .entry((tag.name, name.unwrap_or_default()))
-            .or_insert(0) += 1;
+        let value = value.and_then(|range| unescaped(xml, range));
+        *held.entry((name, value.unwrap_or_default())).or_insert(0) += 1;
     }
     Some(held)
 }
 
 /// [`splice_story_part`] where every changed paragraph is written from the model: those of
-/// `part`'s legacy paragraphs may hold fields, with data too, that begin and end in them. `None`
-/// also where the result holds other marks than `serialized` or holds them elsewhere, as the
-/// source of an unchanged paragraph can hold a break that the model keeps with the next one, and
-/// where it holds fewer objects.
+/// `part`'s legacy paragraphs, and the removed ones, may hold fields, with data too, that begin
+/// and end in them. `None` also where the result holds other marks than `serialized` or holds
+/// them elsewhere, as the source of an unchanged paragraph can hold a break that the model keeps
+/// with the next one, and where it holds fewer objects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_modeled_story_part(
     source: &str,
@@ -3226,7 +3265,10 @@ pub(crate) fn splice_modeled_story_part(
     let kept = |(object, count): (&(&str, String), &usize)| {
         objects.get(object).is_some_and(|held| held >= count)
     };
-    (placed_marks(&short)? == placed_marks(serialized)? && whole.iter().all(kept)).then_some(short)
+    // The model never held these, so no edit took them away.
+    let unloaded = unloaded_comment_markers(source, std::iter::once(serialized), comments);
+    let same = placed_marks(&short, &unloaded)? == placed_marks(serialized, &unloaded)?;
+    (same && whole.iter().all(kept)).then_some(short)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3527,6 +3569,9 @@ fn splice_story_part_inner(
             }
             None if recorded.moved_field_ends.contains(ordinal) => {
                 simple(&without_field_characters(paragraph, false, false)?)?
+            }
+            None if options.field_data => {
+                simple(&without_field_characters(paragraph, true, true)?)?
             }
             None => simple(paragraph)?,
         };
