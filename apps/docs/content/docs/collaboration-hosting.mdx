@@ -88,6 +88,13 @@ async function fullState(replica: OpeningReplica): Promise<Uint8Array> {
 Call the helper with the replica for the current claim. Omitting the remote state vector encodes
 the whole state for the seed. For VSDX from source, call `encodeStateAsUpdate()` on its replica.
 
+Take the opening state of a workbook before anybody edits it. In a workbook opened on its own, the
+state is refused when inserted or deleted rows or columns have moved or resized a table that a
+formula calculates with: `encodeStateAsUpdate()` throws, and `state_as_update()` in Python raises
+`OperationError`. In Rust, use `try_encode_state_as_update_v1()`, which returns the error;
+`encode_state_as_update_v1()` panics. Save the workbook, open the saved file, and take the opening
+state from that.
+
 ## Presence is spelled differently per package
 
 The provider carries awareness such as names, colours, and carets. Each editor's collaboration type
