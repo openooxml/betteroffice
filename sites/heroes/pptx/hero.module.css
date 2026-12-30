@@ -1,0 +1,460 @@
+.hero {
+  padding-block: var(--spacing-open) var(--spacing-section);
+}
+
+.hero .link,
+.compare button,
+.bar button,
+.hero :global(.live-editor),
+.hero :global(.live-poster) {
+  transition-duration: 180ms;
+  transition-timing-function: var(--bo-ease);
+}
+
+.studio {
+  --visitor: #2563eb;
+  --speaker: var(--bo-acc);
+  --bo-toolbar-ink: var(--bo-fg);
+  --bo-toolbar-ink-muted: var(--bo-ink);
+  --bo-toolbar-rail: var(--bo-surface);
+  --bo-toolbar-surface: var(--bo-bg);
+  --bo-toolbar-hover: var(--bo-line-soft);
+  --bo-toolbar-selected: var(--bo-line);
+  --bo-toolbar-line: var(--bo-line);
+  --bo-toolbar-accent: var(--bo-fg);
+  --bo-toolbar-accent-ink: var(--bo-bg);
+}
+
+
+.desk {
+  display: flex;
+  align-items: center;
+  height: 46px;
+  background: var(--bo-surface);
+  border: 1px solid var(--bo-line);
+  margin-inline: -1px;
+  font: 500 0.75rem/1.3 var(--font-mono, "Geist Mono Variable", monospace);
+}
+
+.filename {
+  padding-inline: 1rem;
+  border-right: 1px solid var(--bo-line);
+}
+
+.tools {
+  flex: 1;
+  min-width: 0;
+}
+
+.tools[inert] {
+  opacity: 0.72;
+}
+
+.tools button {
+  border-radius: 0 !important;
+}
+
+.tools button:focus-visible {
+  outline-offset: -2px !important;
+}
+
+.count,
+.compare {
+  margin-left: auto;
+  flex: none;
+}
+
+
+.frame {
+  --rail: 192px;
+  --slide: 8 / 3;
+  position: relative;
+  container-type: inline-size;
+  margin-inline: -1px;
+  isolation: isolate;
+  overflow: hidden;
+  background: #fff5ef;
+  color: #100d0b;
+  color-scheme: light;
+  outline: 1px solid var(--bo-line);
+  outline-offset: -1px;
+}
+
+.size {
+  width: calc(100% - var(--rail));
+  aspect-ratio: var(--slide);
+}
+
+.studio:has(.frame[data-deck="square"]) {
+  max-width: 35rem;
+  margin-inline: auto;
+}
+
+.frame[data-deck="square"] {
+  --slide: 1;
+  margin-inline: 0;
+}
+
+.preview {
+  position: absolute;
+  inset: 0 0 0 var(--rail);
+}
+
+.frame:has(:focus-visible) {
+  outline: 2px solid var(--bo-fg);
+  outline-offset: 0;
+}
+
+.editor {
+  --visitor: #2563eb;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.editor [data-pptx-slide-strip] {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  min-height: 0;
+  width: var(--rail) !important;
+  padding: 8px !important;
+  border-color: #e4d7cf !important;
+  background: #fff !important;
+}
+
+.editor [data-pptx-slide-strip] aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(50px, 1fr);
+  gap: 4px;
+}
+
+.editor [data-slide-id] {
+  align-items: center !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+
+.editor [data-slide-id][aria-current] {
+  border-color: #c93a06 !important;
+  background: #fff5ef !important;
+}
+
+.editor [data-slide-id]:focus-visible {
+  outline: 2px solid #100d0b;
+  outline-offset: -2px;
+}
+
+.editor [data-slide-id] > span:first-child {
+  color: #5a4d46 !important;
+  padding: 0 !important;
+  font: 500 11px/1 var(--font-mono, monospace);
+}
+
+.editor [data-slide-id] > span:last-child {
+  flex: 1;
+  height: 100%;
+  box-shadow: none !important;
+}
+
+.editor [data-slide-id] canvas {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain;
+}
+
+.editor [data-pptx-slide-strip] > aside + div,
+.editor label:has([data-testid="pptx-notes-textarea"]),
+.editor div:has(> [data-testid="pptx-notes-textarea"]) {
+  display: none !important;
+}
+
+/* The editor reserves 20px on each side when fitting the slide. */
+.editor [role="application"] {
+  margin: -20px;
+  background: #fff5ef !important;
+}
+
+@container (width < 600px) {
+  .size {
+    width: 100%;
+    margin-bottom: 88px;
+  }
+
+  .preview {
+    inset: 0 0 88px;
+  }
+
+  .editor [data-pptx-slide-strip] {
+    width: 100% !important;
+    height: 88px;
+    padding: 6px !important;
+  }
+
+  .editor [data-pptx-slide-strip] aside {
+    grid-template-columns: none;
+    grid-template-rows: 1fr;
+    grid-auto-columns: calc((100% - 12px) / 4) !important;
+    gap: 4px !important;
+  }
+
+  .editor [data-slide-id] {
+    height: 100%;
+    gap: 3px !important;
+    padding: 2px !important;
+  }
+
+  .editor [data-slide-id] > span:first-child {
+    width: 10px !important;
+  }
+
+  .editor [data-slide-id] > span:last-child {
+    max-width: 64px;
+  }
+}
+
+.editor [data-testid="pptx-shape-selection"],
+.editor [data-testid="pptx-text-edit-outline"],
+.editor [data-pptx-resize] {
+  border-color: var(--selection, var(--visitor)) !important;
+}
+
+.studio[data-view="waiting"] .editor {
+  --selection: #c93a06;
+}
+
+.editor [data-testid="pptx-caret"] {
+  background: var(--visitor) !important;
+  width: 4px !important;
+  outline: 1px solid white;
+}
+
+.editor [data-testid="pptx-slide-canvas"] {
+  box-shadow: none !important;
+}
+
+.bar,
+.source,
+.actions,
+.compare {
+  display: flex;
+  align-items: center;
+}
+
+.bar {
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 0 0.75rem 1rem;
+  border-left: 3px solid var(--speaker);
+  margin-block: 1.25rem;
+}
+
+.compare button,
+.bar button {
+  min-height: 44px;
+  border: 1px solid var(--bo-line);
+  padding-inline: 1.25rem;
+  cursor: pointer;
+  font-size: 0.9375rem;
+  font-weight: 560;
+  transition-property: color, background-color, border-color;
+}
+
+.compare button {
+  padding-inline: 0.75rem;
+  min-width: 6.5rem;
+  border-width: 0 0 0 1px;
+  font: 500 0.8125rem/1.3 var(--font-mono, "Geist Mono Variable", monospace);
+}
+
+.compare button[aria-pressed="true"]:enabled {
+  background: var(--bo-acc-soft);
+  box-shadow: inset 0 -2px var(--bo-acc);
+}
+
+.compare button:disabled {
+  cursor: default;
+  color: var(--bo-dim);
+}
+
+.actions {
+  flex: none;
+  gap: 0.5rem;
+}
+
+.proposal {
+  width: 14rem;
+}
+
+.proposal button {
+  flex: 1;
+}
+
+.actions .primary {
+  color: #100d0b;
+  background: var(--site-stage);
+  border-color: var(--site-stage);
+}
+
+.bar button:disabled {
+  cursor: default;
+  background: var(--bo-bg);
+  border-color: var(--bo-line-soft);
+  color: var(--bo-dim);
+}
+
+.compare button:enabled:hover,
+.compare button:focus-visible,
+.bar button:enabled:hover,
+.bar button:focus-visible {
+  background: var(--bo-fg);
+  color: var(--bo-bg);
+  border-color: var(--bo-fg);
+}
+
+.status {
+  flex: 1;
+  color: var(--bo-fg);
+  font-size: 1.1875rem;
+  font-weight: 530;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.status strong {
+  display: inline-block;
+  color: var(--speaker);
+  margin-right: 0.35em;
+  font-weight: 600;
+}
+
+.status span + span {
+  margin-left: 0.5em;
+}
+
+.source {
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  flex-wrap: wrap;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bo-line-soft);
+  color: var(--bo-ink);
+  font-size: 0.8125rem;
+}
+
+.source details {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.source summary {
+  cursor: pointer;
+  color: var(--bo-fg);
+  overflow-wrap: anywhere;
+}
+
+.source summary::marker {
+  color: var(--bo-acc);
+}
+
+.source pre {
+  margin-block: 0.5rem;
+  padding: 1rem;
+  max-height: 18rem;
+  overflow: auto;
+  background: var(--bo-surface);
+  color: var(--bo-fg);
+}
+
+@media (prefers-color-scheme: dark) {
+  .studio {
+    --visitor: #88b4ff;
+  }
+}
+
+@media (max-width: 60rem) {
+  .bar {
+    flex-wrap: wrap;
+    padding-block: 0;
+  }
+
+  .status {
+    flex: 0 0 100%;
+    min-height: 2.6em;
+  }
+
+  .actions {
+    flex: 1;
+  }
+
+  .actions button {
+    flex: 1 0 auto;
+  }
+}
+
+@media (min-width: 48rem) and (max-width: 60rem) {
+  .status { min-height: 0; }
+  .bar { row-gap: 1rem; }
+}
+
+@media (max-width: 47.99rem) {
+  .studio:has(.frame:not([data-deck="wide"])) {
+    max-width: 35rem;
+    margin-inline: auto;
+  }
+
+  .desk {
+    margin-inline: 0;
+  }
+
+  .desk:has(.tools) .filename {
+    display: none;
+  }
+
+  .count,
+  .filename {
+    padding-inline: 0.5rem;
+    font-size: 0.6875rem;
+  }
+
+  .frame:not([data-deck="wide"]) {
+    --slide: 1;
+    max-width: 35rem;
+    margin-inline: auto;
+  }
+
+  .hero .link {
+    justify-content: center;
+    padding-inline: 0.5rem;
+    flex: 1;
+    white-space: nowrap;
+    font-size: clamp(0.6875rem, 3.1vw, 0.75rem);
+  }
+
+  .bar button {
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .compare button {
+    min-width: 4.875rem;
+    padding-inline: 0.375rem;
+    font-size: 0.75rem;
+  }
+
+  .source summary {
+    font-size: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero .link,
+  .compare button,
+  .bar button,
+  .hero :global(.live-editor),
+  .hero :global(.live-poster) {
+    transition: none;
+  }
+}
