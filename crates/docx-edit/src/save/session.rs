@@ -752,11 +752,13 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
-        set_model_boxes(
-            &mut output.document.package.document.content,
-            &source_body.content,
-            &written.boxes,
-        );
+        if !cfg!(target_family = "wasm") {
+            set_model_boxes(
+                &mut output.document.package.document.content,
+                &source_body.content,
+                &written.boxes,
+            );
+        }
         let closers: Vec<_> = output
             .deferred
             .iter()
@@ -2464,7 +2466,9 @@ fn written_body_paragraphs(
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
         for patch in &part.paragraph_patches {
-            if let Some(boxes) = set_boxes(patch) {
+            if !cfg!(target_family = "wasm")
+                && let Some(boxes) = set_boxes(patch)
+            {
                 let boxes = (patch.ordinal, boxes);
                 written.boxes.insert(patch.session_key.clone(), boxes);
             }

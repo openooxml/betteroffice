@@ -5101,7 +5101,8 @@ impl EditingDoc {
                             ),
                         };
                         let patch = patch.and_then(|patch| {
-                            let written = !checkboxes
+                            let written = cfg!(target_family = "wasm")
+                                || !checkboxes
                                 || patch.control_text.is_none()
                                 || source_at(ordinal).is_some_and(|(source, start)| {
                                     let depth = self.package_depth.get();

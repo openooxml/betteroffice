@@ -260,8 +260,10 @@ pub(super) fn write(
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     if let Some(text) = &patch.control_text {
-        if (patch.seed.units.iter())
-            .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
+        // Only the native save plans checkboxes.
+        if !cfg!(target_family = "wasm")
+            && (patch.seed.units.iter())
+                .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
         {
             return set_boxes(source, lowered, patch, text);
         }

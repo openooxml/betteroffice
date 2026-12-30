@@ -1776,7 +1776,9 @@ fn plan_paragraph_inner(
             after.properties.remove(key);
         }
     }
-    let settled = context.checkboxes && settle_checkboxes(&before.units, &mut after.units);
+    let settled = !cfg!(target_family = "wasm")
+        && context.checkboxes
+        && settle_checkboxes(&before.units, &mut after.units);
     fn original_numpr(snapshot: &Snapshot) -> Option<&Value> {
         snapshot
             .carriers
