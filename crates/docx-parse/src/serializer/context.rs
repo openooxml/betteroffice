@@ -234,8 +234,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
-    /// The empty paragraph written for each table cell without content, as the number of
-    /// `order` entries written before it.
+    /// The empty paragraph written for each table cell without content and every paragraph of a
+    /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
 }
 
@@ -507,7 +507,10 @@ impl SerializerContext {
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }
-            Some(_) if self.vmerge_continuation > 0 => return None,
+            Some(_) if self.vmerge_continuation > 0 => {
+                recorded.placeholders.push(recorded.order.len());
+                return None;
+            }
             Some(_) => {
                 recorder.conflict = true;
                 return None;

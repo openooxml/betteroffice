@@ -122,6 +122,7 @@
     "./pptxDefaultFonts": "./pptxDefaultFonts.ts",
     "./pptxEditableHit": "./pptxEditableHit.ts",
     "./pptxMissingFontPack": "./pptxMissingFontPack.ts",
+    "./pptxLineBreaks": "./pptxLineBreaks.ts",
     "./pptxPlaceholders": "./pptxPlaceholders.ts",
     "./react-toolbar/ContextMenu.": "./react-toolbar/ContextMenu.tsx",
     "./react-toolbar/MenuList.": "./react-toolbar/MenuList.tsx",

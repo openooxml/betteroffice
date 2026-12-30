@@ -42,7 +42,9 @@ function bounded<T>(promise: Promise<T>): Promise<T> {
   })]).finally(() => clearTimeout(timer));
 }
 
-async function deck(small = false, table: boolean | 'empty' | 'mixed' | 'stacked' = false): Promise<Uint8Array> {
+type Table = boolean | 'empty' | 'mixed' | 'stacked' | { stored: string; shown: number };
+
+async function deck(small = false, table: Table = false): Promise<Uint8Array> {
   const zip = new JSZip();
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const ns = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${rel}"`;
@@ -53,10 +55,17 @@ async function deck(small = false, table: boolean | 'empty' | 'mixed' | 'stacked
   zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="2400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${['alpha beta', 'x', 'alpha beta'].map((text) => `<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
   if (table) {
     const slide = await zip.file('ppt/slides/slide1.xml')!.async('string');
+    const run = (text: string) => text === 'B1' && typeof table === 'object'
+      ? `<a:fld id="{11111111-1111-1111-1111-111111111111}" type="slidenum"><a:t>${table.stored}</a:t></a:fld>`
+      : `<a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t></a:r>`;
     const rows = [['A1', 'B1'], ['A2', table === 'empty' ? '' : 'B2']].map((row) => `<a:tr h="857250">${row.map((text) =>
-      `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="2400"><a:latin typeface="Liberation Sans"/></a:defRPr></a:pPr><a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`).join('')}</a:tr>`).join('');
+      `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="2400"><a:latin typeface="Liberation Sans"/></a:defRPr></a:pPr>${run(text)}</a:p></a:txBody><a:tcPr/></a:tc>`).join('')}</a:tr>`).join('');
     zip.file('ppt/slides/slide1.xml', slide.replace(table === 'mixed' ? /(?=<\/p:spTree>)/ : /<p:sp>.*?<\/p:sp>/,
       `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${table === 'mixed' ? 3 : 2}" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="952500" y="952500"/><a:ext cx="5715000" cy="1714500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="2857500"/><a:gridCol w="2857500"/></a:tblGrid>${rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  }
+  if (typeof table === 'object') {
+    const presentation = await zip.file('ppt/presentation.xml')!.async('string');
+    zip.file('ppt/presentation.xml', presentation.replace('<p:presentation ', `<p:presentation firstSlideNum="${table.shown}" `));
   }
   if (table === 'stacked') {
     const slide = await zip.file('ppt/slides/slide1.xml')!.async('string');
@@ -152,7 +161,7 @@ afterEach(async () => {
 });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-async function open(small = false, table: boolean | 'empty' | 'mixed' | 'stacked' = false) {
+async function open(small = false, table: Table = false) {
   const ready = mock(() => {});
   const view = render(<PptxEditor fonts={[]} file={await bounded(deck(small, table))} onReady={ready} />);
   await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
@@ -740,6 +749,56 @@ test('Tab and Shift+Tab move between table cells and stay in the last cell', asy
   const xml = await zip.file('ppt/slides/slide1.xml')!.async('string');
   expect([...xml.matchAll(/<a:tc>(.*?)<\/a:tc>/gs)].map((match) =>
     [...match[1]!.matchAll(/<a:t>(.*?)<\/a:t>/gs)].map((text) => text[1]).join(''))).toEqual(['A1', 'B1', 'A2', 'x']);
+});
+
+for (const quick of [false, true]) {
+  for (const shiftKey of [false, true]) {
+    const number = quick && shiftKey ? { stored: '10', shown: 9 } : { stored: '9', shown: 10 };
+    test(`${quick ? 'quick' : 'settled'} ${shiftKey ? 'Shift+Tab' : 'Tab'} replaces the whole slide number in one undo`, async () => {
+      const { view, stage, canvas, point, list } = await open(false, number);
+      const table = list.primitives.find((primitive) => primitive.kind === 'table');
+      if (table?.kind !== 'table') throw new Error('Expected table');
+      const cells = table.primitives.filter((primitive): primitive is TextBoxPrimitive => primitive.kind === 'textBox');
+      expect(cells[1]!.lines[0]!.runs.map((run) => run.text).join('')).toBe(String(number.shown));
+      const line = cells[shiftKey ? 2 : 0]!.lines[0]!;
+      const at = point(line.caretStops[1]!.x, line.y + line.height / 2);
+      const input = view.getByRole('textbox', { name: 'Slide text' });
+      act(() => { fireEvent.pointerDown(canvas, at); fireEvent.pointerUp(stage, at); });
+      if (!quick) await bounded(client.flush());
+      act(() => { expect(fireEvent.keyDown(input, { key: 'Tab', shiftKey })).toBe(false); });
+      if (!quick) await waitFor(() => expect(commands.some((command) => command.kind === 'moveSelection')).toBe(true));
+      act(() => { input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x',
+        bubbles: true, cancelable: true })); });
+      await bounded(client.flush());
+      expect(commands.find((command) => command.kind === 'moveSelection')).toMatchObject({
+        payload: { motion: shiftKey ? 'previousCell' : 'nextCell', at: { source: quick ? 'afterSeq' : 'confirmed' } },
+      });
+      const texts = async () => {
+        const { result } = await client.read();
+        if (!result.ok) throw new Error(result.failure.message);
+        return result.stories.map((story) => story.text);
+      };
+      expect(await texts()).toEqual(['A1', 'x', 'A2', 'B2']);
+      await bounded(client.dispatch({ kind: 'undo', payload: { inputTime: 1, undoGroup: 'undo' } }));
+      expect(await texts()).toEqual(['A1', number.stored, 'A2', 'B2']);
+    });
+  }
+}
+
+test('a key behind a settled Tab into a longer slide number is not moved afterwards', async () => {
+  const { view, stage, canvas, point, list } = await open(false, { stored: '9', shown: 10 });
+  const table = list.primitives.find((primitive) => primitive.kind === 'table');
+  if (table?.kind !== 'table') throw new Error('Expected table');
+  const cells = table.primitives.filter((primitive): primitive is TextBoxPrimitive => primitive.kind === 'textBox');
+  const line = cells[0]!.lines[0]!;
+  const at = point(line.caretStops[1]!.x, line.y + line.height / 2);
+  const input = view.getByRole('textbox', { name: 'Slide text' });
+  act(() => { fireEvent.pointerDown(canvas, at); fireEvent.pointerUp(stage, at); });
+  await bounded(client.flush());
+  act(() => { fireEvent.keyDown(input, { key: 'Tab' }); fireEvent.keyDown(input, { key: 'Home' }); });
+  await bounded(client.flush());
+  expect(client.state.selection).toMatchObject({ storyId: cells[1]!.storyId, anchor: 0, focus: 0 });
+  expect(commands.some((command) => command.kind === 'moveSelection')).toBe(false);
 });
 
 test('Tab outside a table cell is left to the browser', async () => {
