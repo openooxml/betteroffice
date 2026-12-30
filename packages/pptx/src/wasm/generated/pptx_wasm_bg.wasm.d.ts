@@ -34,6 +34,7 @@ export const pptxdocument_bringShapeForwardJson: (a: number, b: number, c: numbe
 export const pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_canRedo: (a: number) => number;
 export const pptxdocument_canUndo: (a: number) => number;
+export const pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
 export const pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
 export const pptxdocument_clearUpdateObservation: (a: number) => void;
 export const pptxdocument_clientId: (a: number) => number;
@@ -99,6 +100,7 @@ export const pptxdocument_setParagraphAlignmentJson: (a: number, b: number, c: n
 export const pptxdocument_setShapeAdjustJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeFillJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];

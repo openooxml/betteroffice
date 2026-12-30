@@ -50,6 +50,7 @@ use serde::Serialize;
 use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
+mod refresh;
 mod retain;
 
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
@@ -3433,6 +3434,7 @@ struct FontDependencyWork {
 /// different document generation.
 pub struct EngineSession {
     doc: EditingDoc,
+    contents: RefCell<Option<crate::page_references::Contents>>,
     doc_epoch: Rc<Cell<u64>>,
     typing_epoch: Cell<Option<u64>>,
     /// The document epoch a plain paragraph split through
@@ -3496,11 +3498,15 @@ impl Drop for RelayoutTriggerReset<'_> {
     }
 }
 
+/// The styles `blocks` need that `measurement` has no chain for, or only a stand-in for.
 fn missing_font_chains<'a>(
     measurement: &serde_json::Value,
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
 ) -> Vec<String> {
     let chains = measurement.get("fontChains");
+    let stand_ins = measurement
+        .get("standInFonts")
+        .and_then(serde_json::Value::as_array);
     let defaults = measurement.get("defaults").cloned().unwrap_or_default();
     docx_layout::measure_blocks::collect_measured_font_requirements(
         blocks,
@@ -3509,6 +3515,9 @@ fn missing_font_chains<'a>(
     .into_iter()
     .filter(|requirement| {
         !chains
+            .filter(|_| {
+                !stand_ins.is_some_and(|keys| keys.iter().any(|key| *key == requirement.key))
+            })
             .and_then(|chains| chains.get(&requirement.key))
             .and_then(serde_json::Value::as_array)
             .is_some_and(|ids| {
@@ -5920,14 +5929,38 @@ fn position_deltas(previous: &LayoutInput, next: &LayoutInput) -> HashMap<String
         .collect()
 }
 
+/// Whether every block before `index` is where it was, and the text in its cells
+/// too. Their pages are kept as they are, and typing in hidden text moves what
+/// follows without changing a block.
+fn blocks_before_stay(previous: &LayoutInput, next: &LayoutInput, index: usize) -> bool {
+    fn cell_blocks(table: &docx_layout::types::TableBlock) -> impl Iterator<Item = &LayoutBlock> {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        cells.flat_map(|cell| &cell.blocks)
+    }
+    fn stays(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+        let starts = previous.pm_start().zip(next.pm_start());
+        starts.is_none_or(|(previous, next)| previous == next)
+            && match (previous, next) {
+                (LayoutBlock::Table(previous), LayoutBlock::Table(next)) => cell_blocks(previous)
+                    .zip(cell_blocks(next))
+                    .all(|(previous, next)| stays(previous, next)),
+                _ => true,
+            }
+    }
+    previous.measured[..index]
+        .iter()
+        .zip(&next.measured[..index])
+        .all(|(previous, next)| stays(&previous.block, &next.block))
+}
+
 fn incremental_eligible_plain(
     previous: &PaginationState,
     next: &LayoutInput,
     next_options_fingerprint: u64,
-    next_fingerprints: Option<&[Fingerprint]>,
+    next_fingerprints: &[Fingerprint],
 ) -> bool {
     previous.options_fingerprint == next_options_fingerprint
-        && incremental_structure_eligible(previous, next, next_fingerprints)
+        && incremental_structure_eligible(previous, next, Some(next_fingerprints))
 }
 
 fn incremental_eligible(
@@ -6969,7 +7002,10 @@ struct PreviewLocality {
 
 impl EngineSession {
     pub fn new(client_id: u64) -> Self {
-        let doc = EditingDoc::new(client_id);
+        Self::from_doc(EditingDoc::new(client_id))
+    }
+
+    fn from_doc(doc: EditingDoc) -> Self {
         let doc_epoch = Rc::new(Cell::new(0_u64));
         let measurement_patch_invalidated = Rc::new(Cell::new(false));
         let relayout_trigger = Rc::new(Cell::new(RelayoutTrigger::Open));
@@ -7010,6 +7046,7 @@ impl EngineSession {
         });
         Self {
             doc,
+            contents: RefCell::default(),
             doc_epoch,
             typing_epoch: Cell::new(None),
             split_epoch: Cell::new(None),
@@ -9472,12 +9509,7 @@ impl EngineSession {
     }
 
     fn has_note_stories(&self) -> bool {
-        use yrs::ReadTxn;
-        let txn = self.doc.yrs_doc().transact();
-        txn.get_map(crate::STORIES).is_some_and(|stories| {
-            crate::live_stories(&stories, &txn)
-                .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-        })
+        self.doc.has_notes()
     }
 
     /// Whether nothing outside the body can make a prefix's pages differ from
@@ -9859,6 +9891,8 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        input.options.document_has_notes =
+            Some(self.has_note_stories() || !notes.contents.is_empty());
         let partial = self.partial_document.get();
         if partial && self.has_note_stories() {
             reserve_preview_notes(&mut input.options);
@@ -12393,9 +12427,10 @@ impl EngineSession {
 
     fn layout_document_value_with_spacing(
         &self,
-        input: LayoutInput,
+        mut input: LayoutInput,
         measured_spacing: Vec<BlockSpacing>,
     ) -> Result<(), String> {
+        input.options.document_has_notes = Some(self.has_note_stories());
         let trigger = self.relayout_trigger.get();
         self.consume_relayout_trigger();
         let block_fingerprints = measured_fingerprints(&input)?;
@@ -12525,8 +12560,7 @@ impl EngineSession {
                 previous,
                 input,
                 input_options_fingerprint,
-                (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                    .then_some(&*block_fingerprints),
+                block_fingerprints,
             )
             && let moved = (resident && previous.doc_epoch == self.doc_epoch())
                 .then(|| self.preview_changed_paragraphs(&previous.revision_preview, preview))
@@ -12700,10 +12734,14 @@ impl EngineSession {
                         &previous,
                         &input,
                         input_options_fingerprint,
-                        (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                            .then_some(block_fingerprints.as_slice()),
+                        &block_fingerprints,
                     )
                 }
+                && blocks_before_stay(
+                    previous.input.as_ref().expect("eligibility checked input"),
+                    &input,
+                    dirty_index,
+                )
                 && (!trigger.uses_region_path()
                     || (previous.doc_epoch != self.doc_epoch()
                         && revision_preview
@@ -13026,6 +13064,7 @@ impl EngineSession {
             .input
             .as_mut()
             .ok_or_else(|| "resident pagination input is not built".to_owned())?;
+        let document_has_notes = Some(self.has_note_stories());
         let previous_fingerprints = &pagination.block_fingerprints;
         let paragraph_merge = blocks.len().checked_add(1) == Some(previous.measured.len());
         // Only the region path measures a paragraph without a retained template.
@@ -13151,7 +13190,10 @@ impl EngineSession {
         Ok(ResidentLayoutInput {
             input: LayoutInput {
                 measured,
-                options: previous.options.clone(),
+                options: docx_layout::types::LayoutOptions {
+                    document_has_notes,
+                    ..previous.options.clone()
+                },
             },
             block_fingerprints,
             measured_spacing: (0..blocks.len())
@@ -15941,14 +15983,21 @@ impl EngineSession {
 
     /// A fingerprint of the fonts, fallback order and measurement defaults of `request`, by font
     /// content rather than store ids. `None` when a font it names is not registered. The face
-    /// of the tracked paragraph mark is left out: it moves no text.
+    /// of the tracked paragraph mark is left out: it moves no text. So are stand-in styles, which
+    /// no exported text can use.
     fn font_set_fingerprint(&self, request: &serde_json::Value) -> Option<String> {
         let measurement = request.get("measurement").cloned().unwrap_or_default();
         let store = docx_layout::measure_store_id();
         let mut chains = BTreeMap::new();
         if let Some(serde_json::Value::Object(font_chains)) = measurement.get("fontChains") {
             let mark = docx_layout::display_list::PARAGRAPH_MARK_FACE;
-            for (key, ids) in font_chains.iter().filter(|(key, _)| key.as_str() != mark) {
+            let stand_ins = measurement
+                .get("standInFonts")
+                .and_then(serde_json::Value::as_array);
+            for (key, ids) in font_chains.iter().filter(|(key, _)| {
+                key.as_str() != mark
+                    && !stand_ins.is_some_and(|keys| keys.iter().any(|stand_in| stand_in == *key))
+            }) {
                 let mut faces = Vec::new();
                 for id in ids.as_array().into_iter().flatten() {
                     let id = u32::try_from(id.as_u64()?).ok()?;
@@ -16057,6 +16106,23 @@ mod tests {
 
         assert!(plain.is_some());
         assert_eq!(marked, plain);
+    }
+
+    #[test]
+    fn a_stand_in_style_leaves_the_font_set_fingerprint_alone() {
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = EngineSession::new(7);
+        let fingerprint = |measurement: serde_json::Value| {
+            engine.font_set_fingerprint(&json!({ "measurement": measurement }))
+        };
+        let one = fingerprint(json!({"fontChains": {"calibri|0|0": [font]}}));
+        let chains = json!({"calibri|0|0": [font], "calibri|1|0": [font]});
+        let stand_in = fingerprint(json!({"fontChains": chains, "standInFonts": ["calibri|1|0"]}));
+        let registered = fingerprint(json!({"fontChains": chains}));
+
+        assert!(one.is_some());
+        assert_eq!(stand_in, one);
+        assert_ne!(registered, one);
     }
 
     fn table_wrap_section(content_width: f64, columns: serde_json::Value) -> serde_json::Value {
@@ -20211,8 +20277,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &previous,
                         &next,
                         options_fingerprint(&next).unwrap(),
-                        (engine.certified_measurement_epoch.get() == Some(engine.doc_epoch()))
-                            .then_some(fingerprints.as_slice()),
+                        fingerprints,
                     ) {
                     docx_layout::place::layout_document_incremental_ranges(
                         &mut next,
@@ -25065,6 +25130,218 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 );
             }
         }
+    }
+
+    #[test]
+    fn unpatched_typing_before_neighbouring_shapes_updates_in_part() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let section = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
+        let left = INSIDE_SHAPE
+            .replace("relativeFrom=\"margin\"", "relativeFrom=\"column\"")
+            .replace("<wp:align>inside</wp:align>", "<wp:align>left</wp:align>");
+        let right = left
+            .replace("<wp:align>left</wp:align>", "<wp:align>right</wp:align>")
+            .replace("cx=\"1828800\"", "cx=\"914400\"")
+            .replace("id=\"1\"", "id=\"2\"");
+        for two_sections in [false, true] {
+            let mut body = String::new();
+            for index in 0..40 {
+                let mut content = String::new();
+                if two_sections && index == 31 {
+                    content.push_str(&format!("<w:pPr>{section}</w:pPr>"));
+                } else if index > 0 && index % 8 == 0 {
+                    content.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
+                }
+                content.push_str(&preview_fixture::run(&format!("Text {index}.")));
+                if index == 19 {
+                    content.push_str(&left);
+                    content.push_str(&right);
+                }
+                body.push_str(&preview_fixture::paragraph(index + 1, &content));
+            }
+            body.push_str(section);
+            let bytes = preview_fixture::document(&body);
+            let engine = EngineSession::new(9636);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(false);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            let cached = || {
+                let display = engine.display.borrow();
+                let input = format!("{:?}", display.resident_input.as_ref().unwrap());
+                input.split(',').next().unwrap().to_owned()
+            };
+            let names = || {
+                let pagination = engine.pagination.borrow();
+                let measured = &pagination.input.as_ref().unwrap().measured;
+                measured
+                    .iter()
+                    .filter_map(|measured| match &measured.block {
+                        LayoutBlock::Shape(shape) => Some(shape.id.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = cached();
+            for text in [Some("x"), Some("y"), Some("z"), None, None] {
+                let old = names();
+                let offset = certified_float_offset(&engine, 17);
+                engine
+                    .edit_resident_text(
+                        crate::StoryRange::new("body", offset, offset + u32::from(text.is_none())),
+                        text,
+                        true,
+                    )
+                    .unwrap();
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert!(engine.certified_measurement_epoch.get().is_none());
+                let new = names();
+                assert_eq!(new.len(), 2);
+                if text.is_some() {
+                    assert_eq!(new[0], old[1]);
+                } else {
+                    assert_eq!(new[1], old[0]);
+                }
+                assert!(
+                    engine.pagination.borrow().last_incremental,
+                    "two_sections={two_sections} {text:?}"
+                );
+                assert_certified_float_cold(&engine, &request, &mut retained);
+                assert_eq!(cached(), before, "two_sections={two_sections} {text:?}");
+            }
+
+            let mut offset = 0;
+            let mut stored = None;
+            for segment in engine.doc().story_segments("body").unwrap() {
+                match segment.content {
+                    crate::SegmentContent::Text(text) => {
+                        offset += text.encode_utf16().count() as u32;
+                    }
+                    crate::SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                        stored = Some(payload["shapeJson"].to_string());
+                        break;
+                    }
+                    _ => offset += 1,
+                }
+            }
+            let stored = stored.unwrap();
+            assert!(stored.contains("1828800"));
+            engine
+                .doc()
+                .set_embed_attrs(
+                    &crate::EditCtx::local("", "2030-01-02T03:04:05Z"),
+                    crate::Position::new("body", offset),
+                    vec![(
+                        "shapeJson".to_owned(),
+                        yrs::Any::from(stored.replace("1828800", "1371600")),
+                    )],
+                )
+                .unwrap();
+            let offset = certified_float_offset(&engine, 17);
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", offset, offset),
+                    Some("w"),
+                    true,
+                )
+                .unwrap();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            assert!(engine.pagination.borrow().last_incremental);
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            assert_eq!(cached(), before, "two_sections={two_sections} resized");
+        }
+    }
+
+    /// Runs `edits` (story, paragraph, typed text or a deletion) as one layout,
+    /// twice, in five pages with hidden paragraphs, one of them in a table cell.
+    fn assert_hidden_edits_match_cold(shape: bool, edits: &[(&str, u32, Option<&str>)]) {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let hidden = |id: u32| {
+            preview_fixture::paragraph(
+                id,
+                "<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden.</w:t></w:r>",
+            )
+        };
+        let visible = |id: u32, properties: &str, more: &str| {
+            let text = preview_fixture::run(&format!("Text {id}."));
+            preview_fixture::paragraph(id, &format!("{properties}{text}{more}"))
+        };
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}{}</w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            hidden(101),
+            visible(102, "", ""),
+            visible(103, "", ""),
+        );
+        let mut body = String::new();
+        for id in 1..=40 {
+            body.push_str(&match id {
+                3 | 21 => hidden(id),
+                9 | 17 | 25 | 33 => visible(id, "<w:pPr><w:pageBreakBefore/></w:pPr>", ""),
+                36 if shape => visible(id, "", INSIDE_SHAPE),
+                _ => visible(id, "", ""),
+            });
+            if id == 5 {
+                body.push_str(&table);
+                body.push_str(&hidden(41));
+            }
+        }
+        body.push_str(r#"<w:sectPr><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#);
+        let bytes = preview_fixture::document(&body);
+        for local in [false, true] {
+            let engine = EngineSession::new(9637);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(local);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            for _ in 0..2 {
+                for &(story, id, text) in edits {
+                    let index = engine.doc().paragraph_index(story).unwrap();
+                    let start = index.para_span(&format!("{id:08X}")).unwrap().0 + 1;
+                    let end = start + u32::from(text.is_none());
+                    engine
+                        .edit_resident_text(crate::StoryRange::new(story, start, end), text, true)
+                        .unwrap();
+                }
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert_certified_float_cold(&engine, &request, &mut retained);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_shape() {
+        assert_hidden_edits_match_cold(true, &[("body", 3, Some("x"))]);
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_later_edit() {
+        assert_hidden_edits_match_cold(false, &[("body", 3, Some("x")), ("body", 34, Some("y"))]);
+    }
+
+    #[test]
+    fn hidden_edits_that_cancel_out_move_the_pages_between_them() {
+        let edits = [
+            ("body", 3, Some("x")),
+            ("body", 21, None),
+            ("body", 34, Some("y")),
+        ];
+        assert_hidden_edits_match_cold(false, &edits);
+    }
+
+    #[test]
+    fn typing_in_hidden_text_of_a_cell_moves_the_other_cells() {
+        let cell = ("body:t0:r0c0", 101, Some("x"));
+        assert_hidden_edits_match_cold(true, &[cell]);
+        let edits = [cell, ("body", 41, None), ("body", 34, Some("y"))];
+        assert_hidden_edits_match_cold(false, &edits);
     }
 
     #[test]
@@ -32371,6 +32648,20 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(stats.pagination_calls, 3);
         assert_eq!(stats.incremental_pagination_calls, 2);
         assert_eq!(stats.display_builds, 3);
+
+        let has_notes = || {
+            let resident = engine.resident_layout_input("body").unwrap();
+            resident.input.options.document_has_notes
+        };
+        assert_eq!(has_notes(), Some(false));
+        for story in ["fn:1", "fn:1:t0:r0c0"] {
+            engine.doc().create_story(story, "Note", "", "").unwrap();
+            assert_eq!(has_notes(), Some(true));
+        }
+        engine.doc().delete_story("fn:1").unwrap();
+        assert_eq!(has_notes(), Some(true));
+        engine.doc().delete_story("fn:1:t0:r0c0").unwrap();
+        assert_eq!(has_notes(), Some(false));
         docx_layout::clear_measure_fonts();
     }
 

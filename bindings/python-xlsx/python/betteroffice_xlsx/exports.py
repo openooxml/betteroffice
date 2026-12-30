@@ -79,6 +79,8 @@ class Diagnostic(TypedDict):
 
 
 class ExportCell(TypedDict):
+    """For text in a symbol font, ``displayText`` gives the characters a reader sees."""
+
     id: str
     anchor: Anchor
     value: dict

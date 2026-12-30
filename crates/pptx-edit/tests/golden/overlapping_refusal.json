@@ -1,0 +1,1 @@
+{"failure":{"code":"overlapping-steps","conflictingStepIndex":0,"message":"step 1 conflicts with step 0","stepIndex":1,"target":{"end":0,"kind":"range","shapeId":"slide:0:256:shape:1","slideId":"slide:0:256","start":0,"storyId":"story:slide:0:256:shape:1:0"}},"ok":false,"version":"<version 0>"}

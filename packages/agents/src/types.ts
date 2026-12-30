@@ -157,7 +157,14 @@ export interface ExactTextEdit {
   start?: number;
 }
 
-export type TextEdit = ExactTextEdit | { match: string; newText: string };
+/** Text typed into an empty DOCX paragraph, which grep cannot match: its ref and revision from an outline or read. */
+export interface ParagraphTextEdit {
+  paragraph: string;
+  revision: number;
+  newText: string;
+}
+
+export type TextEdit = ExactTextEdit | { match: string; newText: string } | ParagraphTextEdit;
 
 export interface ProposalChange extends ParagraphRef {
   start: number;

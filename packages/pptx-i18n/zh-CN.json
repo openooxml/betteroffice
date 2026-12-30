@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "无法编辑。请下载恢复的演示文稿以保留更改。",
     "loadError": "编辑器无法加载",
     "loadErrorDescription": "请检查网络连接，然后重新加载页面。",
+    "failedToSave": "无法保存演示文稿。您的更改还在。",
     "reloadPage": "重新加载页面",
     "showDetails": "显示详细信息",
     "placeholders": {

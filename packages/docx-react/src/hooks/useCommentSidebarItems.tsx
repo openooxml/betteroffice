@@ -8,7 +8,7 @@ import { AddCommentCard } from '../components/sidebar/AddCommentCard';
 import { ResolvedCommentMarker } from '../components/sidebar/ResolvedCommentMarker';
 
 export interface CommentCallbacks {
-  onCommentReply?: (commentId: number, text: string) => void;
+  onCommentReply?: (commentId: number, text: string) => void | Promise<boolean>;
   onCommentResolve?: (commentId: number) => void;
   onCommentUnresolve?: (commentId: number) => void;
   onCommentDelete?: (commentId: number) => void;
@@ -25,7 +25,7 @@ export interface CommentCallbacks {
   onAcceptChangeById?: (revisionId: number) => void;
   /** See `onAcceptChangeById`. */
   onRejectChangeById?: (revisionId: number) => void;
-  onTrackedChangeReply?: (revisionId: number, text: string) => void;
+  onTrackedChangeReply?: (revisionId: number, text: string) => void | Promise<boolean>;
 }
 
 export interface UseCommentSidebarItemsProps {

@@ -40,7 +40,7 @@ interface DraftControllerOptions {
   generation(): number;
   identity(): string;
   valueRevision?(): string;
-  numberSeparators?(): InputDraft['numberSeparators'];
+  formatConventions?(): InputDraft['formatConventions'];
   navigation(): number;
   selection(): Selection | null;
   sheet(): number;
@@ -56,7 +56,12 @@ interface DraftControllerOptions {
   fail(error: unknown): void;
   report(error: unknown): void;
   focus(): void;
+  /** Whether the keyboard went where the sheet must not take it back from. */
+  leaves?(to: EventTarget): boolean;
 }
+
+/** Whether `input` has the keyboard, inside a shadow root too. */
+const focusedIn = (input: HTMLInputElement) => (input.getRootNode() as Document | ShadowRoot).activeElement === input;
 
 export class WorkerDraftController {
   private coordinator: PeerlessWorkerInputCoordinator | null = null;
@@ -74,7 +79,7 @@ export class WorkerDraftController {
   private trailing: { source: InputDraft['source']; input: HTMLInputElement; value: string;
     prefill?: boolean; data?: string; replay?: CellInputState } | null = null;
   private conversionEnter = false;
-  private heldSeparators: { value: InputDraft['numberSeparators'] } | null = null;
+  private heldSeparators: { value: InputDraft['formatConventions'] } | null = null;
   private disposed = false;
   private loading: CellPrefill | null = null;
   private cellSelection: { revision: number; anchor: number; focus: number } | null = null;
@@ -106,6 +111,19 @@ export class WorkerDraftController {
     for (const listener of this.listeners) listener();
   }
 
+  /** The sheet takes the keyboard over from the cell once the text is handed on, unless another cell or somebody else has it by then. */
+  private closeCell(): void {
+    const input = this.cellInput;
+    const root = input?.getRootNode() as Document | ShadowRoot | undefined;
+    const focused = root?.activeElement === input;
+    this.publish({ cell: null });
+    if (input && root && focused) queueMicrotask(() => {
+      if (this.disposed || this.snapshot.cell) return;
+      const active = root.activeElement ?? input.ownerDocument.activeElement;
+      if (!active || active === input || active === input.ownerDocument.body) this.options.focus();
+    });
+  }
+
   private setDraft(draft: WorkerNativeDraft | null): void {
     this.draft = draft;
     if (!draft) this.cellSelection = null;
@@ -113,8 +131,8 @@ export class WorkerDraftController {
     this.coordinator?.setDraft(draft);
   }
 
-  private separators(): InputDraft['numberSeparators'] {
-    return this.heldSeparators ? this.heldSeparators.value : this.options.numberSeparators?.();
+  private separators(): InputDraft['formatConventions'] {
+    return this.heldSeparators ? this.heldSeparators.value : this.options.formatConventions?.();
   }
 
   private defer(task: () => void, pendingOnly?: boolean): boolean {
@@ -127,8 +145,8 @@ export class WorkerDraftController {
   }
 
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
-    const numberSeparators = this.separators();
-    return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
+    const formatConventions = this.separators();
+    return { ...formatConventions && { formatConventions }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }
@@ -214,7 +232,7 @@ export class WorkerDraftController {
     else if (this.loading === loading) {
       this.loading = null;
       this.setDraft(null);
-      this.publish({ cell: null });
+      this.closeCell();
     }
     return { pendingInput: loading.input, restoreFocus: () => {
       if (!input || this.disposed || this.composing || this.draft || !this.options.editable()) return;
@@ -362,8 +380,9 @@ export class WorkerDraftController {
     if (!this.composing) this.publish(next.source === 'cell' ? { cell: next } : { formula: next.value });
   };
 
-  commit(source: InputDraft['source'], move?: Direction, queued = false): void {
-    if (!queued && this.options.defer?.(() => this.commit(source, move, true), true)) {
+  /** Hands the text on; `to` is the element that took the keyboard, if that was the reason. */
+  commit(source: InputDraft['source'], move?: Direction, queued = false, to: EventTarget | null = null): void {
+    if (!queued && this.options.defer?.(() => this.commit(source, move, true, to), true)) {
       if (source === 'formula' && move) this.options.focus();
       return;
     }
@@ -415,7 +434,7 @@ export class WorkerDraftController {
       const ticket = this.coordinator.submit(draft, { selection: this.options.selectionTarget(), after: draft.after });
       this.options.committed(ticket, draft);
     } else this.options.navigate();
-    if (move || source === 'cell') this.options.focus();
+    if (move || (source === 'cell' && !(to && to !== this.formulaInput && this.options.leaves?.(to)))) this.options.focus();
   }
 
   cancel = (): void => {
@@ -460,6 +479,20 @@ export class WorkerDraftController {
     if (result !== undefined) composition.result = result;
     if (queued && value !== undefined) composition.completedValue = value;
     queueMicrotask(() => { if (this.composing === composition) this.completeComposition(); });
+  }
+
+  /**
+   * Ends an open composition with the text it shows, then runs `act`. A press takes the keyboard from it as
+   * well, but the browser only ends it after the press. When a save takes the text along meanwhile, the press is
+   * over. False when nothing is composed.
+   */
+  afterComposition(act: () => void): boolean {
+    const composition = this.composing;
+    if (!composition) return false;
+    (composition.source === 'cell' ? this.cellInput : this.formulaInput)?.blur();
+    this.end();
+    void composition.done.then(() => { if (!this.disposed && !composition.sealed) act(); });
+    return true;
   }
 
   private completeComposition(): void {
@@ -509,6 +542,9 @@ export class WorkerDraftController {
         this.options.committed(ticket, draft);
       }
       this.publish(draft.source === 'cell' ? { cell: draft } : { formula: draft.value });
+    } else if (draft.source === 'cell' && !composition.sealed && input && focusedIn(input)) {
+      // Some input methods end empty and insert their text right after, so the cell stays open for it.
+      this.publish({ cell: { ...draft, modified: false } });
     } else this.publish({ cell: null, formula: null });
     composition.settle(draft.value !== '');
   }
@@ -532,7 +568,7 @@ export class WorkerDraftController {
   seal = (): PeerlessWorkerInputSeal => {
     if (this.loading && (this.loading.operations.length || this.composing?.loading === this.loading)) return this.sealPrefill(this.loading);
     if (!this.composing) {
-      if (!this.draft && this.snapshot.cell) this.publish({ cell: null });
+      if (!this.draft && this.snapshot.cell) this.closeCell();
       return {};
     }
     const composition = this.composing;
@@ -557,6 +593,15 @@ export class WorkerDraftController {
     const current = this.options.sheet() === sheet && selected?.row === draft.row && selected?.col === draft.col;
     if (!this.ownsFocus && this.options.editable() && (!(value as WorkerNativeDraft).reserved || current)) this.restore(record);
     else this.coordinator?.setDraft(this.draft);
+  }
+
+  /** Closes a finished composition whose text was dropped; newer input stays. */
+  dropped(value: InputDraft): void {
+    if (this.draft || this.composing || this.snapshot.cell?.revision !== (value as WorkerNativeDraft).revision) return;
+    this.trailing = null;
+    this.conversionEnter = false;
+    this.publish({ cell: null });
+    this.options.focus();
   }
 
   restore(record = this.snapshot.refused[0]): void {
@@ -625,7 +670,7 @@ export class WorkerDraftController {
       this.draft.revision === submitted.revision;
     if (matches) this.draft = null;
     if (value.source === 'cell') {
-      if (matches) this.publish({ cell: null });
+      if (matches) this.closeCell();
     } else if (matches || this.formulaTarget?.revision === submitted.revision) {
       this.formulaTarget = { ...submitted, modified: false };
       this.formulaThroughSeq = seq;

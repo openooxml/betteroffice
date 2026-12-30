@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -153,6 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
+    change_media: RefCell<crate::deck::ChangeMedia>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -204,6 +206,9 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -464,6 +469,14 @@ struct SetShapeAdjustArgs {
     adjustments: BTreeMap<String, f64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetShapeRotationArgs {
+    slide_id: String,
+    shape_id: String,
+    degrees: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryResult {
@@ -536,6 +549,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
+                change_media: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -644,6 +658,13 @@ impl Document {
 
     pub fn snapshot_json(&self) -> Result<String, EngineError> {
         json(self.session.snapshot().map_err(message_error)?)
+    }
+
+    #[doc(hidden)]
+    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
+        self.session
+            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
+            .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -1329,6 +1350,20 @@ impl Document {
         )
     }
 
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetShapeRotationArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_shape_rotation(
+                    &local_context(),
+                    &args.slide_id,
+                    &args.shape_id,
+                    args.degrees,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn undo_capture_mode(&self) -> String {
         match self.session.undo_capture_mode() {
             crate::UndoCaptureMode::Auto => "auto",
@@ -1409,6 +1444,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
+            change_media: RefCell::default(),
             update_observer: None,
             host,
         }
@@ -1419,6 +1455,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),

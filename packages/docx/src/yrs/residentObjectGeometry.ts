@@ -7,7 +7,7 @@ import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/dis
 import { deriveDisplayListSelectedCellRects, type DisplayListSelectedCellSpec, type DisplayListTableRegion } from '../layout/render/displayListTables';
 import { findImagePrimitiveByDocPos } from '../layout/render/displayListImages';
 import { rootOf } from './residentCommandTableSelection';
-import type { DisplayPrimitive } from '../layout/render/displayList';
+import type { DisplayList, DisplayPrimitive } from '../layout/render/displayList';
 import { cellStart } from './residentCommandTableSelection';
 
 export interface ResidentObjectRect {
@@ -239,6 +239,20 @@ function builtStoryRanges(frame: RetainedFrame): Map<string, Array<[number, numb
   return roots;
 }
 
+/** Where the tables of `root` are drawn; the primitives of a note stand in for those of its page. */
+function drawnTables(frame: RetainedFrame, root: string): { list: DisplayList; regions: DisplayListTableRegion[] } {
+  const [prefix, id] = root.split(':');
+  if (prefix === 'hf') return { list: frame.displayList, regions: [{ kind: 'header', rId: id }, { kind: 'footer', rId: id }] };
+  if (prefix !== 'fn' && prefix !== 'en') return { list: frame.displayList, regions: [{ kind: 'body' }] };
+  const noteKind = prefix === 'fn' ? 'footnote' : 'endnote';
+  return { list: { ...frame.displayList,
+    pages: frame.displayList.pages.map(page => ({ ...page,
+      primitives: (page.noteAreas ?? []).filter(area => (area.kind ?? 'footnote') === noteKind)
+        .flatMap(area => (area.primitives ?? []).filter(primitive => primitive.groupId === `${noteKind}-${id}`)),
+    })),
+  }, regions: [{ kind: 'body' }] };
+}
+
 /** Page-local boxes of a multi-cell range; null when no multi-cell range is active. */
 export function readResidentCellSelectionRects(
   engine: ResidentEngineSession, frame: RetainedFrame, range: YrsTableRange | null
@@ -246,22 +260,27 @@ export function readResidentCellSelectionRects(
   if (!range || range.anchor.story !== range.head.story || range.anchor.tableIndex !== range.head.tableIndex ||
     (range.anchor.row === range.head.row && range.anchor.column === range.head.column)) return null;
   const root = rootOf(range.anchor.story);
-  if (root !== 'body' || !engine.geometryReader.hasStory(root)) return [];
+  if (!engine.geometryReader.hasStory(root)) return [];
   const table = createYrsPositionProjection(engine.geometryReader, root)?.allTables()
     .find((entry) => entry.story === range.anchor.story && entry.tableIndex === range.anchor.tableIndex);
+  if (root !== 'body' && table?.cells.some((cell) => cell.gridColumn !== cell.column)) return [];
   const covering = (at: YrsCellLoc) => table?.cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
     cell.column <= at.column && at.column < cell.column + cell.colspan);
   const anchorCell = covering(range.anchor);
   const headCell = covering(range.head);
   if (!anchorCell || !headCell) return [];
+  const { list, regions } = drawnTables(frame, root);
   const ranges: Array<[number, number]> = [];
-  for (const page of frame.displayList.pages) {
+  for (const page of list.pages) {
     if (page.unbuilt) continue;
     let from = Infinity;
     let to = -Infinity;
-    for (const primitive of page.primitives) {
-      from = Math.min(from, primitive.fragmentDocStart ?? primitive.docStart ?? Infinity);
-      to = Math.max(to, primitive.fragmentDocEnd ?? primitive.docEnd ?? primitive.docStart ?? -Infinity);
+    for (const { kind, rId } of regions) {
+      const band = kind === 'header' || kind === 'footer' ? page[kind] : undefined;
+      for (const primitive of rId === undefined ? page.primitives : band?.rId === rId ? band.primitives : []) {
+        from = Math.min(from, primitive.fragmentDocStart ?? primitive.docStart ?? Infinity);
+        to = Math.max(to, primitive.fragmentDocEnd ?? primitive.docEnd ?? primitive.docStart ?? -Infinity);
+      }
     }
     if (Number.isFinite(from) && Number.isFinite(to)) ranges.push([from, to]);
   }
@@ -283,7 +302,7 @@ export function readResidentCellSelectionRects(
     }));
   const tableKeyOf = (position: number | undefined) => position === undefined ? null
     : projected.tables.find((entry) => entry.from <= position && position < entry.to)?.from.toString() ?? null;
-  return deriveDisplayListSelectedCellRects(frame.displayList, specs, tableKeyOf, { kind: 'body' })
+  return regions.flatMap((region) => deriveDisplayListSelectedCellRects(list, specs, tableKeyOf, region))
     .filter((box) => frame.pages[box.pageIndex] && !frame.pages[box.pageIndex]!.page.unbuilt)
     .map((box) => ({ pageIndex: box.pageIndex, x: box.x, y: box.y, width: box.w, height: box.h }));
 }
@@ -333,15 +352,7 @@ export async function readResidentFrameGeometry(
     })));
     const tableKeyOf = (position: number | undefined) => position === undefined ? null
       : tables.find(table => table.from <= position && position < table.to)?.from.toString() ?? null;
-    const noteKind = prefix === 'fn' ? 'footnote' : 'endnote';
-    const list = prefix === 'fn' || prefix === 'en' ? { ...frame.displayList,
-      pages: frame.displayList.pages.map(page => ({ ...page,
-        primitives: (page.noteAreas ?? []).filter(area => (area.kind ?? 'footnote') === noteKind)
-          .flatMap(area => (area.primitives ?? []).filter(primitive => primitive.groupId === `${noteKind}-${id}`)),
-      })),
-    } : frame.displayList;
-    const tableRegions: DisplayListTableRegion[] = prefix === 'hf'
-      ? [{ kind: 'header', rId: id }, { kind: 'footer', rId: id }] : [{ kind: 'body' }];
+    const { list, regions: tableRegions } = drawnTables(frame, root);
     const cellGeometry = new Map<string, ResidentObjectRect[]>();
     const estimated = new Set<string>();
     for (const region of tableRegions) for (const box of deriveDisplayListSelectedCellRects(list, cells, tableKeyOf, region)) {

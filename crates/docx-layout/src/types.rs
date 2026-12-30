@@ -2259,6 +2259,11 @@ pub struct LayoutOptions {
         deserialize_with = "mirror_margins"
     )]
     pub mirror_margins: Option<bool>,
+    /// Whether the whole document has a footnote or endnote, even outside these blocks.
+    /// When unset, empty paragraphs keep their full line height.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_has_notes: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,

@@ -779,6 +779,11 @@ export interface DocxEditorRef {
   openPrintPreview: () => void;
   /** Print the document directly */
   print: () => void;
+  /**
+   * Update the page numbers in the table of contents as one undoable edit. `skipped` holds the
+   * text of the lines with a number that was not updated.
+   */
+  refreshPageNumbers: () => Promise<{ ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
   /** Load a pre-parsed document programmatically */
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */
@@ -1618,8 +1623,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleDocxFileChange,
     handleInsertImageClick,
     handleImageFileChange,
+    clearFailedSave,
   } = useFileIO({
     pagedEditorRef,
+    shared: !!collaboration,
     experimentalWorkerOpen: workerOpen,
     viewerSession,
     resolveImage: canvasRenderer.resolveImage,
@@ -1637,6 +1644,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadBuffer,
     focusActiveEditor,
   });
+  useEffect(clearFailedSave, [clearFailedSave, yrsSeedGeneration]);
 
   const handleZoomChange = useCallback((zoom: number) => {
     setState((prev) => ({ ...prev, zoom }));

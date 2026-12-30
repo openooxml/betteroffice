@@ -28,7 +28,7 @@ async function open(browser: Browser, devicePixelRatio: number, worker: boolean)
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await a4Document(),
   });
-  await expect(page.locator(`.canvas-page[data-page-index="${PROBE_PAGE}"] canvas`)).toBeAttached({ timeout: 60_000 });
+  await expect(page.locator(`canvas[data-page-index="${PROBE_PAGE}"]`)).toBeAttached({ timeout: 60_000 });
   await expect(page.locator('.notice, [data-testid$="-error"]')).toHaveCount(0);
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');
   await page.addStyleTag({ content: '[data-docx-caret], .paged-editor__input { visibility: hidden !important; }' });
@@ -45,7 +45,7 @@ async function setZoom(page: Page, value: string) {
 /** Scrolls the probe page into view and waits until its canvas holds a settled raster at the zoom. */
 async function settle(page: Page, zoom: number) {
   await page.evaluate((index) => {
-    const canvas = document.querySelector(`.canvas-page[data-page-index="${index}"] canvas`)!;
+    const canvas = document.querySelector(`canvas[data-page-index="${index}"]`)!;
     let scroller = canvas.parentElement;
     while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
     const target = scroller ?? document.scrollingElement!;
@@ -54,7 +54,7 @@ async function settle(page: Page, zoom: number) {
   let previous = '';
   await expect.poll(async () => {
     const state = await page.evaluate(({ index, width }) => {
-      const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${index}"] canvas`);
+      const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`);
       if (!canvas || Math.abs(canvas.width - width * devicePixelRatio) > 1.01) return 'raster';
       const rect = canvas.getBoundingClientRect();
       return `${canvas.width}x${canvas.height}@${rect.left},${rect.top},${rect.width},${rect.height}`;
@@ -70,22 +70,25 @@ interface Probe {
   devicePixelRatio: number;
   backing: { width: number; height: number };
   box: { left: number; top: number; width: number; height: number };
+  pageOffset: number;
   pixels: { mismatched: number; total: number; ink: number; offset: [number, number] } | { unreadable: string };
 }
 
 /** The probe page's box in device pixels, and how its on-screen pixels compare with its canvas backing. */
 async function probe(page: Page): Promise<Probe> {
   const geometry = await page.evaluate((index) => {
-    const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${index}"] canvas`)!;
+    const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`)!;
     const rect = canvas.getBoundingClientRect();
+    const page = document.querySelector(`.canvas-page[data-page-index="${index}"]`)!.getBoundingClientRect();
     const ratio = devicePixelRatio;
-    return { devicePixelRatio: ratio, backing: { width: canvas.width, height: canvas.height },
+    const pageOffset = ratio * Math.max(...(['left', 'top', 'right', 'bottom'] as const).map((edge) => Math.abs(rect[edge] - page[edge])));
+    return { devicePixelRatio: ratio, pageOffset, backing: { width: canvas.width, height: canvas.height },
       box: { left: rect.left * ratio, top: rect.top * ratio, width: rect.width * ratio, height: rect.height * ratio },
       viewport: { width: innerWidth * ratio, height: innerHeight * ratio } };
   }, PROBE_PAGE);
   const shot = await page.screenshot({ scale: 'device' });
   const pixels = await pinnedEvaluate(page, async ({ base64, index, box, viewport, block }) => {
-    const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${index}"] canvas`)!;
+    const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`)!;
     let source: ImageData;
     try {
       source = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
@@ -123,7 +126,7 @@ async function probe(page: Page): Promise<Probe> {
     }
     return best!;
   }, { base64: shot.toString('base64'), index: PROBE_PAGE, box: geometry.box, viewport: geometry.viewport, block: BLOCK });
-  return { devicePixelRatio: geometry.devicePixelRatio, backing: geometry.backing, box: geometry.box, pixels };
+  return { devicePixelRatio: geometry.devicePixelRatio, backing: geometry.backing, box: geometry.box, pageOffset: geometry.pageOffset, pixels };
 }
 
 const fraction = (value: number) => Math.abs(value - Math.round(value));
@@ -182,6 +185,7 @@ function faults(result: Probe, zoom: number, pixelExact: boolean): string[] {
   if (fraction(result.box.left) > tolerance || fraction(result.box.top) > tolerance) {
     found.push(`box origin ${result.box.left.toFixed(3)},${result.box.top.toFixed(3)} off the device grid`);
   }
+  if (result.pageOffset > 0.1) found.push(`canvas ${result.pageOffset.toFixed(3)} device pixels off its page box`);
   if ('unreadable' in result.pixels) return [...found, `canvas unreadable: ${result.pixels.unreadable}`];
   if (!pixelExact) return found;
   if (result.pixels.ink < result.pixels.total * 0.01) found.push('probe block has no text');
@@ -189,6 +193,32 @@ function faults(result: Probe, zoom: number, pixelExact: boolean): string[] {
     found.push(`${result.pixels.mismatched}/${result.pixels.total} screen pixels differ from the canvas backing`);
   }
   return found;
+}
+
+for (const [name, css] of [
+  ['makes the editor right-to-left', '.oox-root { direction: rtl !important; }'],
+  ['resets the size of canvases', 'img, picture, video, canvas, svg { display: block; max-width: 100%; max-height: 100%; height: auto; }'],
+] as const) {
+  test(`page canvases stay on their pages when an app ${name}`, async ({ browser }) => {
+    const { context, page } = await open(browser, 2, true);
+    try {
+      await setZoom(page, '75%');
+      await settle(page, 0.75);
+      await page.addStyleTag({ content: css });
+      const offsets = await page.evaluate(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return Array.from(document.querySelectorAll<HTMLElement>('[data-docx-worker-editor] canvas[data-page-id]'), (canvas) => {
+          const box = canvas.getBoundingClientRect();
+          const target = document.querySelector(`.canvas-page[data-page-id="${canvas.dataset.pageId}"]`)!.getBoundingClientRect();
+          return devicePixelRatio * Math.max(...(['left', 'top', 'right', 'bottom'] as const).map((edge) => Math.abs(box[edge] - target[edge])));
+        });
+      });
+      expect(offsets.length).toBeGreaterThan(0);
+      expect(Math.max(...offsets)).toBeLessThan(0.1);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 const PROBE_IN_THREAD = process.env.PIXELSNAP_IN_THREAD === '1';

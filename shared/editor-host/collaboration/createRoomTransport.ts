@@ -1,3 +1,5 @@
+import { roomFullError } from "../../collaboration-errors";
+import { ROOM_FULL_REASON } from "../../collaboration-limits";
 import type {
   CollaborationTransport,
   CollaborationTransportEvent,
@@ -116,14 +118,18 @@ export function createRoomTransport(
       }
       emit({ type: "message", data: new Uint8Array(event.data) });
     };
-    next.onerror = (error) => {
-      if (socket === next) emit({ type: "error", error });
-    };
+    // A failed attempt fires "error" and then "close". Only "close" counts: providers give up on "error".
     next.onclose = (event) => {
       if (socket !== next) return;
       socket = null;
       clearDrain();
       emitPeerCount(null);
+      if (event.code === 1009 && event.reason === ROOM_FULL_REASON) {
+        wantsConnection = false;
+        clearReconnect();
+        emit({ type: "error", error: roomFullError() });
+        return;
+      }
       emit({ type: "close", reason: event.reason });
       scheduleReconnect();
     };

@@ -12,6 +12,7 @@ pub(super) struct Boxes {
     pending: HashMap<String, DrawingText>,
     pub(super) by_block: TextBoxes,
     pub(super) cost: (usize, usize),
+    pub(super) unknown_symbols: HashSet<String>,
     /// Blocks of every box read so far.
     pub(super) read: usize,
 }
@@ -205,6 +206,7 @@ fn has_inline_text(inlines: &[Inline], omit_hidden: bool) -> bool {
         }
         InlineKind::NoteReference { .. } => true,
         InlineKind::Unsupported { .. } => !inline.id.is_empty() || markdown::quotable(inline),
+        InlineKind::Equation { .. } => markdown::quotable(inline),
         InlineKind::Image { alt_text, .. } => !inline.id.is_empty() || alt_text.is_some(),
         _ => false,
     })

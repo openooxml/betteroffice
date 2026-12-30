@@ -8,6 +8,8 @@ import {
   closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT,
   type CommandArm,
 } from './residentCommandTestSupport';
+import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
+import { readResidentCellSelectionRects, readResidentFrameGeometry } from './residentObjectGeometry';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 
 type Arm = Awaited<ReturnType<typeof openCommandEngine>>;
@@ -311,11 +313,10 @@ test('readonly_refuses_multi_cell_delete_and_insert_text_keeps_its_present_resul
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 0 } });
 }, TIMEOUT);
 
-async function partTablesBytes(): Promise<Uint8Array> {
+async function partTablesBytes(partTable = bodyOf([[textCell('ABC'), textCell('DEF')]], 2)): Promise<Uint8Array> {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
     process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'
   ))));
-  const partTable = bodyOf([[textCell('ABC'), textCell('DEF')]], 2);
   const parts = new Map<string, Uint8Array>([
     ['[Content_Types].xml', toBytes(
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -370,6 +371,46 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
   }
 }, TIMEOUT);
 
+async function partTablesFrame(partTable?: string) {
+  const arm = await openCommandEngine([], { bytes: await partTablesBytes(partTable) });
+  arm.engine.layoutDocumentWithRegionsRetained(JSON.stringify({
+    bodyStory: 'body', notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] },
+    regions: { sections: [{ sectionId: 'main', headerFooterRefs: { headerDefault: 'rIdHeader', footerDefault: 'rIdFooter' } }] },
+    measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } }, renderEnv: {},
+  }));
+  const extras = JSON.stringify({ headersFooters: JSON.parse(arm.resident.retainedHeadersFootersJson()!) });
+  const frame = applyFrameDelta(null, decodeFrameDelta(arm.engine.buildDisplayListFrame(extras, 0)));
+  const { objects } = await readResidentFrameGeometry(arm.resident, frame, null, 1);
+  return { arm, frame, objects };
+}
+
+test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_every_cell', async () => {
+  const { arm, frame, objects } = await partTablesFrame();
+  for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) {
+    selectRect(arm, [0, 0], [0, 1], story);
+    const boxes = anchors(arm, story).flatMap(({ story: cellStory }) => objects
+      .filter((object) => object.kind === 'cell' && object.story === cellStory)
+      .flatMap(({ rects }) => rects.map(({ pageIndex, x, y, width, height }) => ({ pageIndex, x, y, width, height }))));
+    expect(boxes).toHaveLength(2);
+    expect(readResidentCellSelectionRects(arm.resident, frame, arm.engine.cellSelection())).toEqual(boxes);
+  }
+}, TIMEOUT);
+
+test('selected_cells_in_header_footer_and_footnote_tables_report_no_box_where_a_row_skips_a_column', async () => {
+  const row = (...texts: string[]) => texts.map((text) => textCell(text));
+  const late = (...texts: string[]) => ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', ...row(...texts)];
+  for (const rows of [[row('A1', 'B1', 'C1'), late('B2', 'C2'), row('A3', 'B3', 'C3')], [late('B1', 'C1'), late('B2', 'C2')]]) {
+    const { arm, frame } = await partTablesFrame(bodyOf(rows, 3));
+    for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) for (const [anchor, head] of [
+      [[0, 0], [2, 2]], [[0, 0], [1, 1]], [[1, 1], [1, 2]], [[0, 1], [1, 2]],
+    ] as Array<[[number, number], [number, number]]>) {
+      if (rows.length === 2 && anchor[1] === 0) continue;
+      selectRect(arm, anchor, head, story);
+      expect(readResidentCellSelectionRects(arm.resident, frame, arm.engine.cellSelection())).toEqual([]);
+    }
+  }
+}, TIMEOUT);
+
 test('single_cell_delete_asks_the_engine_for_the_cell_selection_once', async () => {
   const host = cell(paragraph('Host') + tableOf([[textCell('Inner'), textCell('Peer')]], 2) + paragraph(''));
   const bodyXml = bodyOf([
@@ -383,7 +424,7 @@ test('single_cell_delete_asks_the_engine_for_the_cell_selection_once', async () 
     { tableStory: 'body', index: 0, columnIndex: 0 },
     { tableStory: 'body', index: 1, columnIndex: 1 },
     { tableStory: hostStory, index: 0, columnIndex: 0 },
-    { tableStory: 'body', index: 8, columnIndex: 1 },
+    { tableStory: 'body', index: 8, columnIndex: 3 },
   ] as const;
 
   for (const { tableStory, index, columnIndex } of cases) {
@@ -456,7 +497,7 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     const arm = await openCommandEngine([], { bodyXml });
     selectRect(arm, [0, 0], [1, 2]);
     caretStory(arm, 3, kind === 'deleteBackward' ? 2 : 0);
-    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 2 } });
+    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 1, column: 1 }, head: { row: 1, column: 1 } });
     const result = execute(arm, command(arm, kind, {}));
     expect(result.status).toBe('applied');
     expect(cellTexts(arm)).toEqual(['A1', 'B1', 'C1', kind === 'deleteBackward' ? 'D' : '1', 'E1']);
@@ -467,8 +508,8 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     selectRect(nestedArm, [0, 0], [0, 1]);
     caretStory(nestedArm, 3, kind === 'deleteBackward' ? 2 : 0, hostStory);
     expect(nestedArm.engine.cellSelection()).toMatchObject({
-      anchor: { story: 'body', row: 0, column: 0 },
-      head: { story: 'body', row: 0, column: 1 },
+      anchor: { story: hostStory, row: 1, column: 1 },
+      head: { story: hostStory, row: 1, column: 1 },
     });
     const nestedResult = execute(nestedArm, command(nestedArm, kind, {}));
     expect(nestedResult.status).toBe('applied');

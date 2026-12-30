@@ -474,6 +474,16 @@ impl Writer {
         if notes.line_breaks && !self.notes.line_breaks {
             self.note_line_breaks();
         }
+        if !self.notes.symbols
+            && !line.is_ascii()
+            && line.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}'))
+        {
+            self.notes.symbols = true;
+            self.lossy(
+                None,
+                "Symbol characters without a known Unicode character are written as stored.",
+            );
+        }
         true
     }
 
@@ -841,6 +851,7 @@ fn formula_to_show(cell: &XlsxExportCell) -> Option<&str> {
 struct GridNotes {
     formula: bool,
     line_breaks: bool,
+    symbols: bool,
 }
 
 impl GridNotes {

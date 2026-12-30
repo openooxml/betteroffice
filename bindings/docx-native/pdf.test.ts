@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'bun:test';
 import { createYrsSession } from '@betteroffice/docx-native/yrs';
+import pageEnd from '../../crates/docx-edit/tests/fixtures/page-end.json';
 
 type Session = import('./index.js').EditSession;
 const KNOWN_WARNING_KINDS = [
@@ -43,7 +44,12 @@ function pdfDisplayList(session: Session): string {
   const materialized = JSON.parse(session.materialize_docx()!) as {
     document: { package: { theme: { colorScheme: Record<string, string> } } };
   };
-  const layout = session.layout_document_with_regions_json(JSON.stringify({
+  const layout = session.layout_document_with_regions_json(pdfLayoutRequest(fontChains, materialized.document.package.theme.colorScheme));
+  return session.build_display_list_json(JSON.stringify({ ...JSON.parse(layout), fontChains }));
+}
+
+function pdfLayoutRequest(fontChains: Record<string, number[]>, themeColors: Record<string, string>) {
+  return JSON.stringify({
     bodyStory: 'body',
     regions: { sections: [{
       sectionId: 'main',
@@ -57,9 +63,8 @@ function pdfDisplayList(session: Session): string {
       defaults: { fontSize: 11, fontFamily: 'Calibri' },
       authoritativeShaping: true,
     },
-    renderEnv: { themeColors: materialized.document.package.theme.colorScheme },
-  }));
-  return session.build_display_list_json(JSON.stringify({ ...JSON.parse(layout), fontChains }));
+    renderEnv: { themeColors },
+  });
 }
 
 function exportPdf(session: Session, list: string, options: object = {}): PdfResult {
@@ -81,6 +86,25 @@ function pageCount(bytes: Uint8Array): number {
   expect(text.trimEnd().endsWith('%%EOF')).toBe(true);
   return (text.match(/\/Type \/Page(?!s)/g) ?? []).length;
 }
+
+test('native package session and PDF paginate the final empty paragraph', async () => {
+  for (const { footnotes, pages } of pageEnd.cases) {
+    const parts = { ...pageEnd.parts, 'word/footnotes.xml': footnotes };
+    const bytes = raw.rezip_docx(Object.fromEntries(
+      Object.entries(parts).map(([name, xml]) => [name, encoder.encode(xml)])
+    ));
+    const session = await createYrsSession({ clientId: 510 });
+    try {
+      session.openDocx(bytes, true);
+      const fontChains = { 'calibri|0|0': [session.registerFont(fontBytes)] };
+      const result = JSON.parse(session.layoutDocumentWithRegionsJson(pdfLayoutRequest(fontChains, {})));
+      expect(result.layout.pages).toHaveLength(pages);
+      const list = session.buildDisplayListJson(JSON.stringify({ ...result, fontChains }));
+      const pdf = await session.exportPdf!(list, '{}');
+      expect(pageCount(pdf.bytes)).toBe(pages);
+    } finally { session.destroy(); }
+  }
+});
 
 test('native docx PDF warning kinds match the Python stub', () => {
   const stub = readFileSync(new URL('../python-docx/python/betteroffice_docx/_betteroffice_docx.pyi', import.meta.url), 'utf8');

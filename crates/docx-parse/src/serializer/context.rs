@@ -54,7 +54,8 @@ pub struct DroppedStructure {
 /// A save's diagnostics: the text warnings and the typed values the save reports.
 #[derive(Clone, Debug, Default)]
 pub struct S13SaveReport {
-    /// Every diagnostic as text, as [`super::write_docx_s13_with_warnings`] returns them.
+    /// Every diagnostic as text. [`super::write_docx_s13_with_warnings`] returns them without what
+    /// a save without paragraph identities drops.
     pub warnings: Vec<String>,
     /// Paragraphs kept as their source bytes, counted per part.
     pub kept_unchanged: BTreeMap<String, u32>,

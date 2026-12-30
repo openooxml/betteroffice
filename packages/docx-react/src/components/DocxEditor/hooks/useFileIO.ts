@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import type { Comment } from '@betteroffice/docx/types/content';
 import { readDocxFileFromInput, type DocxInput } from '@betteroffice/docx/utils';
 import {
@@ -16,6 +17,7 @@ import {
 } from '@betteroffice/docx/layout/render';
 import type { PagedEditorRef } from '../PagedEditor';
 import { flushedSession } from '../editorBatches';
+import { oversizedPicture } from '../internals/pictureSize';
 import {
   awaitWorkerOpenReplica,
   requestWorkerOpenReplica,
@@ -27,6 +29,8 @@ import { isWorkerViewer } from '../internals/workerViewer';
 import { registeredWorkerProposalAuthority, hasEditorWorkerProposalRounds } from '../internals/workerProposalAuthority';
 import type { DocxEditorProps, DocxEditorSaveInfo } from '../../DocxEditor';
 import { useTranslation } from '../../../i18n';
+import { useFailedSaveNotice } from '../internals/useFailedSaveNotice';
+import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
 import type { DocxImageInsert, DocxSaveOutcome } from './useDocxCommands';
 
 const INSERT_IMAGE_MAX_WIDTH_PX = 612;
@@ -158,6 +162,7 @@ export interface DocxPrintJob {
  */
 export function useFileIO({
   pagedEditorRef,
+  shared = false,
   experimentalWorkerOpen = false,
   viewerSession,
   resolveImage,
@@ -176,6 +181,7 @@ export function useFileIO({
   focusActiveEditor,
 }: {
   pagedEditorRef: React.RefObject<PagedEditorRef | null>;
+  shared?: boolean;
   experimentalWorkerOpen?: boolean;
   viewerSession?: boolean;
   resolveImage: ImageResolver;
@@ -196,6 +202,7 @@ export function useFileIO({
   focusActiveEditor: () => void;
 }) {
   const { t } = useTranslation();
+  const { show: showFailedSave, clear: clearFailedSave } = useFailedSaveNotice();
   const imageInputRef = useRef<HTMLInputElement>(null);
   const imageInsertRef = useRef<DocxImageInsert | null>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
@@ -204,7 +211,7 @@ export function useFileIO({
   viewerSessionRef.current = viewerSession;
 
   const handleSave = useCallback(
-    async (): Promise<ArrayBuffer | null> => {
+    async (command = false): Promise<ArrayBuffer | null> => {
       const initialSession = pagedEditorRef.current?.getYrsSession();
       try {
         if (!pagedEditorRef.current) return null;
@@ -267,10 +274,13 @@ export function useFileIO({
         onError?.(pagedEditorRef.current?.getYrsSession() !== initialSession
           ? new Error('The document changed while saving')
           : toFileIOError(error, t('editor.failedToSave')));
+        if (command && pagedEditorRef.current?.getYrsSession() === initialSession && !isWorkerEngineTrap(error)) {
+          showFailedSave(t('editor.failedToSave'));
+        }
         return null;
       }
     },
-    [pagedEditorRef, comments, onSave, onError, experimentalWorkerOpen, t]
+    [pagedEditorRef, comments, onSave, onError, experimentalWorkerOpen, t, showFailedSave]
   );
 
   const reservePrint = useCallback((): DocxPrintJob => {
@@ -306,14 +316,15 @@ export function useFileIO({
 
   const handleDownloadDocument = useCallback((): Promise<DocxSaveOutcome> => {
     if (saveRequestRef.current) return saveRequestRef.current;
+    const session = pagedEditorRef.current?.getYrsSession();
     const pending = Promise.resolve().then(async (): Promise<DocxSaveOutcome> => {
-      const session = pagedEditorRef.current?.getYrsSession();
       if (onSaveRequest && (await onSaveRequest()) !== true) return 'requested';
       if (session !== pagedEditorRef.current?.getYrsSession()) {
         throw new Error('The document changed during the save request');
       }
-      const buffer = await handleSave();
+      const buffer = await handleSave(true);
       if (!buffer) return 'failed';
+      clearFailedSave();
       if (!downloadOnSave) return 'saved';
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -327,6 +338,7 @@ export function useFileIO({
       return 'saved';
     }).catch((error): DocxSaveOutcome => {
       onError?.(toFileIOError(error, t('editor.failedToSave')));
+      if (pagedEditorRef.current?.getYrsSession() === session && !isWorkerEngineTrap(error)) showFailedSave(t('editor.failedToSave'));
       return 'failed';
     }).finally(() => {
       if (saveRequestRef.current === pending) saveRequestRef.current = null;
@@ -386,6 +398,10 @@ export function useFileIO({
       reader.onload = () => {
         const dataUrl = reader.result;
         if (typeof dataUrl !== 'string') return;
+        if (shared && oversizedPicture(dataUrl)) {
+          toast(t('commands.reasons.commandFailed'));
+          return;
+        }
         const image = new Image();
         image.onload = () => {
           let width = image.naturalWidth;
@@ -424,7 +440,7 @@ export function useFileIO({
       reader.onerror = () => onError?.(reader.error ?? new Error('Failed to read image'));
       reader.readAsDataURL(file);
     },
-    [focusActiveEditor, onError, pagedEditorRef]
+    [focusActiveEditor, onError, pagedEditorRef, shared, t]
   );
 
   return {
@@ -437,5 +453,6 @@ export function useFileIO({
     handleDocxFileChange,
     handleInsertImageClick,
     handleImageFileChange,
+    clearFailedSave,
   };
 }

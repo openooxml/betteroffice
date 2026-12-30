@@ -11,10 +11,14 @@ import type {
 } from '@betteroffice/pptx/worker';
 import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import { hitEditable } from '../../../../shared/pptxEditableHit';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
-import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
+import { PptxCommandRefusedError } from '../commands/createPptxCommandStore';
 
 export { PptxCommandRefusedError };
+
+/** An undo or redo that would have broken a shape, so that nothing of it is left. The version has moved. */
+export const takenBack = ({ status, reason }: PresentationCommandOutcome): boolean => status === 'noop' && reason !== undefined;
 
 export const PEERLESS_ACTIVE_CONTEXT_BYTES = 16 * 1024;
 export const PEERLESS_PENDING_INTENTS = 256;
@@ -358,7 +362,7 @@ export function createPeerlessViewStore(
     const remoteHistory = view.pending.some((record) => record.seq === ack.historyThroughSeq && (record.intent.kind === 'applyRemoteUpdate' || record.intent.kind === 'collabPipe'));
     const refusals = view.pending.flatMap((record) => {
       const outcome = ack.outcomes.find((entry) => entry.seq === record.seq);
-      return outcome?.reason && !quietSeqs.has(record.seq) && (outcome.status === 'refused' || outcome.status === 'cancelled')
+      return outcome?.reason && !quietSeqs.has(record.seq) && (outcome.status === 'refused' || outcome.status === 'cancelled' || takenBack(outcome))
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
@@ -810,7 +814,8 @@ export function createPeerlessViewStore(
       void operation.then(settle, settle);
       let target: PresentationCommandSelected | null | undefined;
       if (intent.kind === 'selectAtPoint' && !intent.payload.drag) {
-        const hit = hitGeometry(geometry, intent.payload);
+        const { payload } = intent;
+        const hit = hitEditable(geometry, (index) => hitGeometry(index, payload));
         target = hit?.kind === 'text' ? { slideId: intent.payload.frame.slideId,
           shapeId: hit.shapeId, storyId: hit.storyId, anchor: hit.position, focus: hit.position,
           affinity: hit.affinity ?? 'downstream' } : null;
@@ -932,7 +937,7 @@ export function createPeerlessViewStore(
 
   if (echoEnabled) peerlessEchoStores.add(store);
   controllers.set(store, {
-    install, known, reference, hit: (point, borderScale) => hitGeometry(geometry, point, undefined, borderScale),
+    install, known, reference, hit: (point, borderScale) => hitEditable(geometry, (index) => hitGeometry(index, point, undefined, borderScale)),
     navigate: (motion, extend) => allowsSelection() ? navigateGeometry(geometry, view.selection, motion, extend) : null,
     inTableCell: () => allowsSelection() && (pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false))),
     finishComposition() {

@@ -130,6 +130,7 @@ export type DocxDocumentRead =
   | { kind: 'collabDiffChunks'; stateVector: Uint8Array; maxChunkBytes: number }
   | { kind: 'collabPresence'; peers: DocxPresencePeer[]; pages: [number, number]; expectVersion: string; expectFrameEpoch: number; expectLayoutRevision: number }
   | { kind: 'validateEdits'; request: DocxEditRequest }
+  | { kind: 'isInContents'; story: string; paraId: string }
   | { kind: 'contentControlHandles' }
   | { kind: 'partSnapshot' }
   | { kind: 'fontOutlinesInstalled' }
@@ -195,6 +196,7 @@ export interface DocxDocumentReadValues {
   collabDiffChunks: Uint8Array[];
   collabPresence: DocxPresenceGeometry | null;
   validateEdits: DocxValidationResult;
+  isInContents: boolean;
   contentControlHandles: ResidentControlSnapshot;
   partSnapshot: { metadata: ResidentPartMetadata; geometry: ResidentPartGeometry[]; frameEpoch: number | null; layoutRevision: number };
   /** Settles once every outline requested so far is installed; counts installs that arrived after their frame painted. */

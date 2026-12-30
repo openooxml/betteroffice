@@ -288,3 +288,57 @@ fn created_lists_mark_and_count_their_own_paragraphs() {
         ]
     );
 }
+
+#[test]
+fn a_paragraph_of_another_cell_joins_the_list_of_the_first_at_its_own_level() {
+    let cell = |text: &str| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>");
+    let body = format!(
+        "<w:tbl><w:tr>{}{}</w:tr></w:tbl>{}",
+        cell("One"),
+        cell("Two"),
+        paragraph("After", None)
+    );
+    let doc = seeded(1, &docx(&body, LISTS_NUMBERING));
+    let ctx = EditCtx::local("", "");
+    let cells: Vec<(String, String)> = doc
+        .list_stories()
+        .stories
+        .into_iter()
+        .filter(|story| story.story != "body")
+        .map(|story| {
+            let id = doc.paragraphs(&story.story).unwrap()[0].para_id.clone();
+            (story.story, id)
+        })
+        .collect();
+    let [(first, lead), (second, own)] = cells.as_slice() else {
+        panic!("two cells: {cells:?}");
+    };
+    let put = |story: &str, id: &str, kind, lead| {
+        let attrs = doc
+            .ensure_list_definition_after(&ctx, story, id, kind, lead)
+            .unwrap();
+        for (key, value) in &attrs {
+            doc.set_paragraph_attr(id, key, value.clone()).unwrap();
+        }
+        attrs
+    };
+    put(second, own, ListKind::Numbered, None);
+    let Some(Any::Map(numbers)) = doc.paragraphs(second).unwrap()[0]
+        .properties
+        .get("numPr")
+        .cloned()
+    else {
+        panic!("a numbered paragraph");
+    };
+    let mut numbers = (*numbers).clone();
+    numbers.insert("ilvl".to_owned(), Any::Number(1.0));
+    doc.set_paragraph_attr(own, "numPr", Any::from(numbers))
+        .unwrap();
+    let led = put(first, lead, ListKind::Bullet, None);
+    let joined = put(second, own, ListKind::Bullet, Some(lead));
+    assert_eq!(joined.get("listDef"), led.get("listDef"));
+    let Some(Any::Map(level)) = joined.get("numPr") else {
+        panic!("a list paragraph");
+    };
+    assert_eq!(level.get("ilvl"), Some(&Any::Number(1.0)));
+}

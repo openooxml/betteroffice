@@ -135,6 +135,8 @@ export interface DocxCommandScope {
 export interface DocxCommandController {
   readonly store: DocxCommandStore;
   pasteEditor?: () => Pick<PagedEditorRef, 'hasPendingInput' | 'flushPendingInput' | 'getYrsSession' | 'pasteContent'> | null;
+  /** Pastes the clipboard with merged formatting; absent where the editor has no such paste. */
+  pasteMerged?: () => Promise<DocxCommandResult>;
   attach(binding: DocxCommandBinding): void;
   detach(binding: DocxCommandBinding): void;
   /** Re-evaluates cached snapshots and chrome, notifying the listeners of what changed. */
@@ -546,6 +548,7 @@ export function createDocxCommandController(): DocxCommandController {
       ...controller,
       store: scopedStore,
       pasteEditor: undefined,
+      pasteMerged: undefined,
       defer(id, args, target) {
         const origin = capture(target);
         return { complete: (write) => run(id, args, () => write(), origin, scope) };

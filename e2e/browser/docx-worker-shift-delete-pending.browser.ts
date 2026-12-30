@@ -53,7 +53,7 @@ async function openAtCaret(page: Page) {
   await page.locator('input[type=file]').last().setInputFiles({ name: 'shift-delete.docx',
     mimeType: DOCX, buffer: await documentBytes() });
   const editor = page.locator('[data-docx-worker-editor]');
-  await expect(editor.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(editor.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   const mirror = editor.locator('[data-page-index="0"] .canvas-page-mirror');
   await expect(mirror).toHaveText('ab');
   const input = editor.locator('.paged-editor__input');

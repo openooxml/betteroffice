@@ -7,8 +7,7 @@ use std::ops::ControlFlow;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use xlsx_model::numfmt::format_is_approximate;
+use xlsx_model::numfmt::{format_is_approximate, format_value};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ChartAnchor, DateSystem, Sheet, SheetId,
     Workbook as WorkbookModel,
@@ -18,11 +17,12 @@ use xlsx_parse::{
     SheetAxes, SheetInventory, SheetVisibility, SourceCellFacts, SourceObject, SourceSheetKind,
     display_formula,
 };
-use xlsx_render::{display_text, format_code_for_cell};
+use xlsx_render::format_code_for_cell;
 
 use super::markdown::{MarkdownLimits, Window};
 use super::*;
 use crate::CalculationResult;
+use crate::workbook::ExportText;
 use crate::workbook::target::{RangeAddress, parse_range};
 
 /// Records other than cells: hidden spans, merges, tables, hyperlinks, objects, names.
@@ -42,6 +42,7 @@ const MIN_EXPORT_BYTES: u32 = 1_024;
 pub(crate) struct ExportSource<'a> {
     pub(crate) model: &'a WorkbookModel,
     pub(crate) package: Option<&'a PreservedPackage>,
+    pub(crate) text: ExportText<'a>,
     /// The source sheet each current sheet came from.
     pub(crate) origins: &'a [Option<usize>],
     pub(crate) shared_string_cells: &'a [SharedStringCells],
@@ -138,7 +139,7 @@ impl ExportSource<'_> {
         Some(
             hashes
                 .entry(part.to_owned())
-                .or_insert_with(|| hex(&Sha256::digest(bytes)))
+                .or_insert_with(|| hex(&crate::sha256::digest(bytes)))
                 .clone(),
         )
     }
@@ -1411,6 +1412,14 @@ impl Walk<'_> {
         anchor: XlsxAnchor,
     ) -> XlsxExportCell {
         let model = self.source.model;
+        let sheet = SheetId(index as u32);
+        let number_format = format_code_for_cell(&model.styles, cell);
+        let formatted = format_value(&cell.value, &number_format, model.date_system);
+        let display_text = self
+            .source
+            .text
+            .symbol_text(sheet, at, cell, &formatted)
+            .unwrap_or(formatted.text);
         let value = match &cell.value {
             CellValue::Empty => XlsxExportValue::Empty,
             CellValue::Number { value } if value.is_finite() => {
@@ -1430,14 +1439,10 @@ impl Walk<'_> {
             anchor,
             value,
             formula: cell.formula.as_deref().map(|formula| {
-                display_formula(
-                    formula,
-                    self.names.visible_from(Some(SheetId(index as u32))),
-                )
-                .into_owned()
+                display_formula(formula, self.names.visible_from(Some(sheet))).into_owned()
             }),
-            display_text: display_text(&model.styles, model.date_system, cell),
-            number_format: format_code_for_cell(&model.styles, cell),
+            display_text,
+            number_format,
             formula_result,
             merge: merges.at(at).map(|range| XlsxCellMerge {
                 range: a1_range(range),

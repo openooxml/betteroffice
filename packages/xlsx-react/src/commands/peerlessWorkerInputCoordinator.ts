@@ -44,6 +44,13 @@ function deferred<T>() {
   };
 }
 
+function inputConventions({ formatConventions }: InputDraft, input: string) {
+  if (!formatConventions?.dates) return formatConventions ? { formatConventions } : {};
+  const { language, shortDate, longDate, time, months, monthsGenitive, monthsShort } = formatConventions.dates;
+  const names = /\p{L}/u.test(input) && /\d/.test(input) ? { months, monthsGenitive, monthsShort } : {};
+  return { formatConventions: { ...formatConventions, dates: { language, shortDate, longDate, time, ...names } } };
+}
+
 function sameCell(a: InputDraft, b: InputDraft): boolean {
   return (
     a.generation === b.generation &&
@@ -212,11 +219,22 @@ interface PeerlessEntry {
 
 interface PeerlessGate {
   preservesMerges?: boolean;
+  /** The entries its operation sent. */
+  sent: PeerlessEntry[];
   settled: Promise<unknown>;
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
 }
+
+type PeerlessSent = Pick<PeerlessEntry, 'ticket'> & Partial<Pick<PeerlessEntry, 'input'>>;
+
+/** A change of cell or sheet: it carries nothing of the user's own. */
+const isMove = (input?: PeerlessWorkerCommandInput | null) => input?.kind === 'select' || input?.kind === 'setActiveSheet';
+
+/** Whether the worker refused this very entry, rather than cancelling it with another. */
+const refusedItself = ({ ticket }: PeerlessSent, error: PeerlessWorkerCommandRefusal) =>
+  error.status.status === 'refused' && error.status.seq === ticket.seq;
 
 interface PeerlessInputBarrier {
   ticket?: PeerlessWorkerCommandTicket;
@@ -263,7 +281,8 @@ export function createPeerlessWorkerInputCoordinator(
   let suspended = false;
   let nextSeq = 1;
   let throughSeq = 0;
-  let presentationSeq = 0;
+  /** The last command that was applied and those not answered yet: a print waits for the newest to be drawn. */
+  let presentationSeqs = [0];
   let calculationContextSeq = 0;
   let inputBarrier: PeerlessInputBarrier | undefined;
   let boundary: PeerlessWorkerCommandTicket | undefined;
@@ -280,9 +299,12 @@ export function createPeerlessWorkerInputCoordinator(
   let wasPending = false;
   let pendingDrain: object | undefined;
   let insertion: number | null = null;
+  let sending: PeerlessEntry[] | undefined;
+  let preceding: PeerlessSent[] = [];
   let admittedReadOnly: boolean | null = null;
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
+  let nestedAfter: (() => NonNullable<typeof admittedAfter>) | undefined;
 
   const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
   const sessionKey = (value: PeerlessWorkerCommandSession | null) => value
@@ -323,6 +345,10 @@ export function createPeerlessWorkerInputCoordinator(
   };
   const cancel = (entry: PeerlessEntry, error: unknown) => {
     if (entry.ticket.outcome || entry.ticket.failure) return;
+    if (error instanceof PeerlessWorkerCommandRefusal && error.code === 'sheet-protected') {
+      error = new PeerlessWorkerCommandRefusal({ ...error.status, status: 'cancelled', reason: 'dependency-refused' },
+        entry.target, entry.draft, entry.input);
+    }
     entry.ticket.failure = { error };
     if (boundary === entry.ticket) boundary = undefined;
     if (last === entry.ticket) last = undefined;
@@ -383,7 +409,7 @@ export function createPeerlessWorkerInputCoordinator(
     failure = null;
     localReadOnly = hooks.readOnly?.() ?? false;
     throughSeq = session?.throughSeq ?? 0;
-    presentationSeq = throughSeq;
+    presentationSeqs = [throughSeq];
     nextSeq = throughSeq + 1;
     const lease = cycle;
     offAck = session?.onAck((ack) => {
@@ -440,19 +466,25 @@ export function createPeerlessWorkerInputCoordinator(
     if (!entry) return;
     outstanding.delete(status.seq);
     entry.ticket.outcome = status;
+    const presentation = presentationSeqs.indexOf(status.seq);
     if (status.status === 'applied' || status.status === 'noop') {
+      if (presentation > 0) presentationSeqs.splice(0, presentation);
       if (entry.draft) rejected = rejected.filter((value) => !sameCell(value, entry.draft!));
       entry.result.resolve(status);
       emit({ type: 'accepted', seq: status.seq, target: entry.target, draft: entry.draft, status });
     } else {
+      if (presentation > 0) presentationSeqs.splice(presentation, 1);
       const error = new PeerlessWorkerCommandRefusal(status, entry.target, entry.draft, entry.input);
       entry.ticket.failure = { error };
       if (boundary === entry.ticket) boundary = undefined;
       if (last === entry.ticket) last = undefined;
       if (status.status === 'refused' && entry.draft) {
-        if (error.code === 'sheet-protected') refusals.set(entry.draft, error);
-        rejected = [...rejected.filter((value) => !sameCell(value, entry.draft!)), entry.draft].slice(-maxQueued);
-        if (!draft) draft = entry.draft;
+        rejected = rejected.filter((value) => !sameCell(value, entry.draft!));
+        // Text refused by sheet protection can never be written: it is dropped, so it does not block saves.
+        if (error.code !== 'sheet-protected') {
+          rejected = [...rejected, entry.draft].slice(-maxQueued);
+          if (!draft) draft = entry.draft;
+        }
       }
       entry.result.reject(error);
       emit({ type: status.status, seq: status.seq, target: entry.target, draft: entry.draft, status });
@@ -548,7 +580,7 @@ export function createPeerlessWorkerInputCoordinator(
             if (setsCalculationContext) calculationContextSeq = seq;
             if (entry.frame || !setsCalculationContext &&
               !(entry.input?.kind === 'applyOps' && 'toolbar' in entry.input.payload &&
-                entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeq = seq;
+                entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeqs.push(seq);
             Object.defineProperty(entry.ticket, 'seq', { value: seq, configurable: true });
             const command = { ...structuredClone(entry.input!), ...session!.commandIdentity, seq,
               basis: { ...session!.confirmedBasis }, ...(afterSeq ? { afterSeq } : {}),
@@ -649,6 +681,7 @@ export function createPeerlessWorkerInputCoordinator(
         return previous.ticket;
       }
       enqueue(entry);
+      sending?.push(entry);
       last = ticket;
       if (fence) boundary = ticket;
       pump();
@@ -681,7 +714,7 @@ export function createPeerlessWorkerInputCoordinator(
       try {
         const target = options.target ?? hooks.draftTarget?.(value) ?? hooks.target(value.sheet, value.row, value.col);
         const edit = (input: string): PeerlessWorkerCommandInput => ({ kind: 'editCell', payload: {
-          ...value.numberSeparators && { numberSeparators: value.numberSeparators },
+          ...inputConventions(value, input),
           args: [value.sheet, value.row, value.col, input], target,
         } });
         const gated = hooks.gateCommit?.(value, target) ?? null;
@@ -716,15 +749,17 @@ export function createPeerlessWorkerInputCoordinator(
       void result.promise.then(() => pendingGates.delete(result), () => pendingGates.delete(result));
       const lease = cycle;
       const readOnly = localReadOnly;
-      const after = { last: last ?? null, boundary: boundary ?? null };
-      const seal = reservedInput ? { pendingInput: reservedInput } as PeerlessWorkerInputSeal : hooks.seal();
+      // Started by an operation of the queue: input that came after that operation stands behind it.
+      const nested = sending !== undefined && !reservedInput;
+      const after = nested && nestedAfter ? nestedAfter() : { last: last ?? null, boundary: boundary ?? null };
+      const seal: PeerlessWorkerInputSeal = reservedInput ? { pendingInput: reservedInput } : nested ? {} : hooks.seal();
       if (seal.refused) throw new XlsxCommandAdmissionError(seal.refused);
-      const previousInput = inputBarrier;
+      const previousInput = nested ? undefined : inputBarrier;
       const waiting = seal.pendingInput?.ready ?? seal.composition;
       const snapshot = seal.pendingInput?.draft ?? seal.compositionDraft;
       const existing = seal.pendingInput?.ticket;
       const composition = !existing && waiting !== previousInput?.composition ? waiting : undefined;
-      if (!waiting) hooks.sync();
+      if (!waiting && !nested) hooks.sync();
       const completed = previousInput?.compositionDraft?.() ?? previousInput?.pendingTarget;
       const changed = completed && draft && !sameDraft(completed, draft);
       const input: PeerlessInputBarrier = !composition && previousInput?.composition && !changed ? previousInput :
@@ -763,24 +798,41 @@ export function createPeerlessWorkerInputCoordinator(
         if (seal.pendingInput) { seal.pendingInput.ticket = ticket; last = boundary = ticket; }
       } else if (!input.composition) {
         if (waiting && !existing) hooks.sync();
-        if (draft && (!existing || !sameDraft(draft, seal.pendingInput!.target))) {
+        if (draft && !nested && (!existing || !sameDraft(draft, seal.pendingInput!.target))) {
           inputBarrier = input;
           sealed = submit(draft, { after: previousInput?.ticket ?? existing });
           retainInput(sealed);
         }
       }
-      const ahead = [...outstanding.values(), ...queue.slice(0, insertion ?? queue.length)
-        .filter((entry): entry is PeerlessEntry => 'ticket' in entry)]
-        .map((entry) => entry.ticket.result);
-      if (input.ticket) ahead.push(input.ticket.result);
+      const sent: PeerlessEntry[] = [];
+      const queued = queue.slice(0, insertion ?? queue.length);
+      // What the operation that starts this entry sends afterwards stands behind it.
+      const running = nested && blocked && !('ticket' in blocked) ? { ...blocked, sent: [...blocked.sent] } : blocked;
+      const gates = [running, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
+      const ahead: PeerlessSent[] =
+        [...outstanding.values(), ...queued.filter((entry): entry is PeerlessEntry => 'ticket' in entry)];
+      if (input.ticket) ahead.push({ ticket: input.ticket });
+      const inherited = preceding;
+      const before = () => [...inherited, ...ahead, ...gates.flatMap((gate) => gate.sent)];
       const invoke = () => {
         if (lease !== cycle) throw new XlsxCommandAdmissionError('document-replaced');
         check();
         const previous = admittedReadOnly;
         const previousAfter = admittedAfter;
+        const previousNested = nestedAfter;
+        const previousSending = sending;
+        const previousPreceding = preceding;
         admittedReadOnly = readOnly;
+        sending = sent;
+        preceding = before();
         const dependency = sealed ?? input.ticket ?? previousInput?.ticket;
-        admittedAfter = dependency ? { last: dependency, boundary: dependency } : after;
+        const own = dependency ? { last: dependency, boundary: dependency } : after;
+        admittedAfter = own;
+        nestedAfter = () => {
+          const earlier = [...(dependency ? [] : gates.flatMap((gate) => gate.sent)), ...sent].filter(({ ticket }) => !ticket.failure);
+          return { last: earlier[earlier.length - 1]?.ticket ?? own.last,
+            boundary: earlier.filter((entry) => entry.fence).pop()?.ticket ?? own.boundary };
+        };
         try {
           const value = operation();
           void lease.wait(value).then((value) => {
@@ -788,13 +840,23 @@ export function createPeerlessWorkerInputCoordinator(
             result.resolve(value);
           }, result.reject);
           return fence === true || fence === 'settled' || fence === 'read' ? Promise.resolve(value).then(() => {}) : undefined;
-        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; }
+        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; nestedAfter = previousNested; sending = previousSending; preceding = previousPreceding; }
       };
       const fencedInvoke = async () => {
-        const earlier = [...ahead, ...[...outstanding.values()].map((entry) => entry.ticket.result)];
-        if (fence === 'settled' || fence === 'read') await lease.wait(Promise.allSettled(earlier));
+        const earlier = [...ahead, ...outstanding.values()];
+        if (fence === 'settled' || fence === 'read') await lease.wait(Promise.allSettled(earlier.map(({ ticket }) => ticket.result)));
         else {
-          await lease.wait(Promise.all(earlier));
+          // Text sheet protection refused, and a move cancelled with the entry before it, hold nothing back.
+          await lease.wait(Promise.all(earlier.map((entry) => entry.ticket.result.catch((error) => {
+            const passes = error instanceof PeerlessWorkerCommandRefusal && (refusedItself(entry, error)
+              ? error.code === 'sheet-protected' && (entry.input?.kind ?? 'editCell') === 'editCell' : isMove(entry.input));
+            if (!passes) throw error;
+          }))));
+          // An entry cancelled with the one before it may never have been outstanding.
+          for (const entry of before()) {
+            const error = entry.ticket.failure?.error;
+            if (error instanceof PeerlessWorkerCommandRefusal && !refusedItself(entry, error) && !isMove(entry.input)) throw error;
+          }
           if (rejected.length) throw refusals.get(rejected[0]) ?? new XlsxCommandAdmissionError('input-failed');
         }
         const previousPumping = pumping;
@@ -806,7 +868,7 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges, settled: result.promise, reject: result.reject, recoveryInput: () => {
+      enqueue({ preservesMerges, sent, settled: result.promise, reject: result.reject, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -816,7 +878,7 @@ export function createPeerlessWorkerInputCoordinator(
         const captured = captureComposition(finished);
         const target = hooks.draftTarget?.(captured) ?? hooks.target(captured.sheet, captured.row, captured.col);
         return { kind: 'editCell', payload: {
-          ...captured.numberSeparators && { numberSeparators: captured.numberSeparators },
+          ...inputConventions(captured, captured.value),
           args: [captured.sheet, captured.row, captured.col, captured.value], target,
         } };
       }, run: () => {
@@ -844,7 +906,7 @@ export function createPeerlessWorkerInputCoordinator(
               sealed ??= previousInput?.ticket;
               reserved!.resolve(sealed?.result ?? { seq: 0, status: 'noop', committed: false });
               input.composition = undefined;
-              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput),
+              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), sent,
                 settled: result.promise, run: fencedInvoke, reject: result.reject });
               else invoke();
             } finally {
@@ -998,7 +1060,7 @@ export function createPeerlessWorkerInputCoordinator(
       } catch (error) { return Promise.reject(error); }
     },
     save: () => runAfterPendingInput(() => session!.save(), true),
-    whenPresented: (seq) => runAfterPendingInput(() => session!.whenPresented(seq ?? presentationSeq), true),
+    whenPresented: (seq) => runAfterPendingInput(() => session!.whenPresented(seq ?? presentationSeqs[presentationSeqs.length - 1]), true),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     fail,
     reset() { current(); invalidate(new XlsxCommandAdmissionError('document-replaced')); suspended = true; },

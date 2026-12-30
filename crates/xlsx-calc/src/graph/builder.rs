@@ -213,6 +213,9 @@ mod tests {
             defined("CycleLeft", "CycleRight", None),
             defined("CycleRight", "CycleLeft", None),
             defined("Broken", "(", None),
+            defined("Pick", "INDEX(Data!$A$1:$B$3,Main!$B$1)", None),
+            defined("Placed", "$A$1:OFFSET(Pick,Main!$C$1,0)", None),
+            defined("Either", "IF(Main!$B$1>1,Pick,-Placed%)*2", None),
         ]);
         model.defined_names[1].hidden = true;
         model.defined_names[3].hidden = true;
@@ -240,6 +243,8 @@ mod tests {
             ("A1", "SUM(Inputs)+Data!A1+$C$1+Main!C1"),
             ("A3", "CycleLeft+Broken"),
             ("B5", "NOW()"),
+            ("B6", "ROW(Placed)+COLUMNS(Inputs)+ROWS(Either)"),
+            ("B7", "ROWS(Pick)+Pick+OFFSET(Placed,1,0)"),
         ] {
             main.set_cell(a1(at), formula(source));
         }
@@ -335,7 +340,7 @@ mod tests {
                     );
                     assert_eq!(actual.spills.len(), 3);
                     assert_eq!(
-                        actual.spills_by_sheet[&SheetId(0)],
+                        actual.spills_by_sheet[&SheetId(0)].edges,
                         vec![
                             (NodeKey::new(SheetId(0), a1("D2")), range("$D$2:$E$3")),
                             (NodeKey::new(SheetId(0), a1("F10")), range("F10:G12")),

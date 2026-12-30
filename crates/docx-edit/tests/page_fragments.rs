@@ -939,6 +939,19 @@ fn markdown_page_markers_are_optional_and_checked() {
             .contains("<!-- docx-pages: 1=ii 2=iii 3=iv 6=C 7=4 -->")
     );
     assert_eq!(marked.anchors, plain.anchors);
+    let pages_only = render_docx_markdown_with_pages(
+        &paged.structured,
+        PageAnnotations::from(&paged.layout),
+        &PageMarkdownOptions {
+            page_markers: Some(true),
+            block_markers: Some(false),
+            ..PageMarkdownOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(pages_only.anchors.is_empty() && !pages_only.markdown.contains("docx-export:"));
+    let count = |markdown: &str| markdown.matches("<!-- docx-pages:").count();
+    assert_eq!(count(&pages_only.markdown), count(&marked.markdown));
     let placed: HashSet<_> = paged
         .layout
         .fragments

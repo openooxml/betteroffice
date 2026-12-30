@@ -1,5 +1,8 @@
+#[path = "../../pptx-parse/tests/common/strikethrough.rs"]
+mod strikethrough;
+
 use pptx_edit::test_counters::{self, AttachWork};
-use pptx_edit::{DeckSession, EditCtx};
+use pptx_edit::{DeckSession, EditCtx, SlideSnapshot, TextRunSnapshot, TextStyle, TextStylePatch};
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, Map, ReadTxn, StateVector, Transact, Update};
 
@@ -119,6 +122,23 @@ fn attach_work(count: usize) -> (usize, AttachWork) {
 }
 
 #[test]
+fn splitting_and_joining_a_paragraph_reads_only_its_slide() {
+    let context = EditCtx::local("fixture");
+    let session = DeckSession::open(&strikethrough::deck(), 44512).unwrap();
+    let first = session.snapshot().unwrap().slides[0].id.clone();
+    for index in 1..4 {
+        session.duplicate_slide(&context, &first, index).unwrap();
+    }
+    let before = session.snapshot().unwrap();
+    let story = &before.slides[2].shapes[0].text_stories[0].id;
+    test_counters::take_slides_read();
+    session.insert_paragraph_break(&context, story, 1).unwrap();
+    assert_eq!(test_counters::take_slides_read(), 1);
+    session.delete_paragraph_break(&context, story, 1).unwrap();
+    assert_eq!(test_counters::take_slides_read(), 1);
+}
+
+#[test]
 fn migrating_and_attaching_reads_each_story_once_and_builds_snapshots_once() {
     let runs: Vec<_> = STORY_COUNTS.into_iter().map(attach_work).collect();
     println!("{runs:?}");
@@ -146,4 +166,61 @@ fn migrating_and_attaching_reads_each_story_once_and_builds_snapshots_once() {
             "{runs:?}"
         );
     }
+}
+
+#[test]
+fn clearing_a_strike_reads_only_the_slide_of_its_text() {
+    let context = EditCtx::local("fixture");
+    let session = DeckSession::open(&strikethrough::deck(), 44510).unwrap();
+    let first = session.snapshot().unwrap().slides[0].id.clone();
+    for index in 1..4 {
+        session.duplicate_slide(&context, &first, index).unwrap();
+    }
+    let slides = session.snapshot().unwrap().slides;
+    let strike = Some("noStrike".to_owned());
+    let typed = TextStyle {
+        strike: strike.clone(),
+        ..TextStyle::default()
+    };
+    let patch = TextStylePatch {
+        strike,
+        ..TextStylePatch::default()
+    };
+    test_counters::take_slides_read();
+    let mut edits = 0;
+    for shape in slides.iter().flat_map(|slide| &slide.shapes) {
+        let story = &shape.text_stories[0].id;
+        session
+            .insert_text(&context, story, 1, "X", &typed)
+            .unwrap();
+        session.format_text(&context, story, 0, 1, &patch).unwrap();
+        edits += 2;
+    }
+    let read = test_counters::take_slides_read();
+    let edited = session.snapshot().unwrap().slides;
+    let runs = |slide: &SlideSnapshot| -> Vec<Vec<TextRunSnapshot>> {
+        let shapes = slide.shapes.iter();
+        shapes
+            .map(|shape| shape.text_stories[0].paragraphs[0].runs.clone())
+            .collect()
+    };
+    for slide in &edited {
+        assert_eq!(runs(slide), runs(&edited[0]));
+        let struck = |shape: usize| {
+            let shapes = runs(slide);
+            let typed = shapes[shape].iter().find(|run| run.text.contains('X'));
+            typed.unwrap().style.strike.clone()
+        };
+        assert_eq!(struck(1).as_deref(), Some("noStrike"));
+        assert_eq!(struck(3), None);
+    }
+    assert_eq!((edited.len(), read), (4, edits));
+}
+
+#[test]
+fn listing_no_proposals_reads_no_slide() {
+    let session = DeckSession::open(&strikethrough::deck(), 44511).unwrap();
+    test_counters::take_slides_read();
+    assert!(session.proposals().unwrap().is_empty());
+    assert_eq!(test_counters::take_slides_read(), 0);
 }

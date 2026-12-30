@@ -139,7 +139,7 @@ explicit null indices.
 
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
-`setShapeAdjust`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
+`setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
 `addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
@@ -218,11 +218,13 @@ markdown = deck.export_markdown()["content"]["markdown"]
 The dictionaries are the
 [TypeScript export contract](../../packages/pptx/src/structuredExport.ts):
 slides in deck order, shapes in shape-tree order, paragraphs with levels,
-resolved list markers, runs, fields and links, tables with merges, and
+resolved list markers, runs, fields and links, equations as LaTeX, tables with merges, and
 placeholders with alternative text for pictures, media, charts, SmartArt and
 embedded objects. Every record carries an anchor and, when it was read from the
 file, its source part, SHA-256 and element path. A `range` anchor is a batch
 text target: pass it as a step's `"target"` at the version it was read at.
+When a symbol font changes what a reader sees in a text or field run, Markdown
+uses `displayText` while offsets and edit guards use the stored `text`.
 Hidden slides and shapes, notes and comments are keyword options, and every
 omission is listed in `diagnostics`; a slide whose visibility an older collaboration update does not
 record is exported with `hidden: None` and a `visibility-unknown` diagnostic. Unusable limits come back with `"ok": False`.
@@ -376,7 +378,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.media()` | embedded images and other binary parts |
 | `insert_slide` / `delete_slide` / `move_slide` | slide order |
 | `add_text_box` / `add_shape` / `remove_shape` | shape lifecycle |
-| `move_shape` / `resize_shape` / `set_shape_rect` | shape geometry |
+| `move_shape` / `resize_shape` / `set_shape_rect` / `set_shape_rotation` | shape geometry |
 | `set_shape_fill` / `set_shape_stroke` / `set_shape_adjust` | shape styling |
 | `insert_text` / `delete_text` / `format_text` | text editing |
 | `insert_paragraph_break` | split a paragraph |

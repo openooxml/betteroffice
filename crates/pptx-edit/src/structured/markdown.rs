@@ -6,6 +6,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use ooxml_text::math::{math_delimiter, math_neighbours};
+
 use super::*;
 
 /// Renders Markdown within `options.max_bytes`, stopping between blocks or table rows.
@@ -414,7 +416,7 @@ impl Validator {
                 for run in &paragraph.runs {
                     previous_run =
                         self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
-                    validate_marks(run, paragraph)?;
+                    self.run(run, paragraph)?;
                 }
             }
             return Ok(());
@@ -466,7 +468,7 @@ impl Validator {
             let mut at = range.start;
             self.charge(paragraph.runs.len())?;
             for run in &paragraph.runs {
-                validate_marks(run, paragraph)?;
+                self.run(run, paragraph)?;
                 let run_range = match text_of(&run.anchor) {
                     Some((id, run_range)) if id == story_id => run_range,
                     _ => {
@@ -476,11 +478,7 @@ impl Validator {
                         )));
                     }
                 };
-                let length = match &run.content {
-                    ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => units(text),
-                    ExportRunKind::LineBreak => 1,
-                    ExportRunKind::Unsupported { .. } => 0,
-                };
+                let length = units(run.content.stored_text());
                 if run_range.start != at
                     || run_range.end < run_range.start
                     || run_range.end - run_range.start != length
@@ -507,16 +505,19 @@ impl Validator {
         }
         Ok(())
     }
-}
 
-fn validate_marks(run: &ExportRun, paragraph: &ExportParagraph) -> Result<(), ExportFailure> {
-    if run.marks.as_deref().is_some_and(repeats_a_mark) {
-        return Err(invalid(format!(
-            "a run of paragraph {} carries a formatting mark more than once",
-            paragraph.id
-        )));
+    fn run(&mut self, run: &ExportRun, paragraph: &ExportParagraph) -> Result<(), ExportFailure> {
+        if run.content.display_text().is_some() {
+            self.charge(1)?;
+        }
+        if run.marks.as_deref().is_some_and(repeats_a_mark) {
+            return Err(invalid(format!(
+                "a run of paragraph {} carries a formatting mark more than once",
+                paragraph.id
+            )));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Whether `marks` holds a kind of mark more than once.
@@ -883,9 +884,11 @@ fn is_title(shape: &ExportShape) -> bool {
 }
 
 fn has_text(paragraph: &ExportParagraph) -> bool {
-    paragraph.runs.iter().any(|run| match &run.content {
-        ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => !text.is_empty(),
-        ExportRunKind::LineBreak | ExportRunKind::Unsupported { .. } => true,
+    paragraph.runs.iter().any(|run| {
+        matches!(
+            run.content,
+            ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. }
+        ) || !run.content.shown_text().is_empty()
     })
 }
 
@@ -894,11 +897,30 @@ fn story_text(story: &ExportStory) -> bool {
 }
 
 fn blank_run(run: &ExportRun) -> bool {
+    !matches!(
+        run.content,
+        ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. }
+    ) && run.content.shown_text().trim().is_empty()
+}
+
+fn has_math(runs: &[ExportRun]) -> bool {
+    runs.iter().any(|run| delimiter(run).is_some())
+}
+
+/// The dollar signs around a run that Markdown can show as LaTeX.
+fn delimiter(run: &ExportRun) -> Option<&'static str> {
     match &run.content {
-        ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => text.trim().is_empty(),
-        ExportRunKind::LineBreak => true,
-        ExportRunKind::Unsupported { .. } => false,
+        ExportRunKind::Equation {
+            latex: Some(source),
+            display,
+            ..
+        } => math_delimiter(source, *display),
+        _ => None,
     }
+}
+
+fn unsupported(element: &str) -> String {
+    format!("<!-- pptx-unsupported: {} -->", comment_text(element))
 }
 
 pub(super) fn least(text: &str) -> usize {
@@ -915,11 +937,16 @@ pub(super) fn least_runs(runs: &[ExportRun]) -> usize {
     let mut total = 0usize;
     for (index, run) in runs[..=last].iter().enumerate() {
         let bytes = match &run.content {
-            ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
+            ExportRunKind::Text { .. } | ExportRunKind::Field { .. } => {
+                let text = run.content.shown_text();
                 let text = if line_start { text.trim_start() } else { text };
                 least(if index == last { text.trim_end() } else { text })
             }
             ExportRunKind::LineBreak => usize::from(total > 0),
+            ExportRunKind::Equation { latex, text, .. } => match delimiter(run) {
+                Some(delimiter) => latex.as_ref().map_or(0, String::len) + 2 * delimiter.len(),
+                None => unsupported(EQUATION).len() + least(text),
+            },
             ExportRunKind::Unsupported { element } => {
                 "<!-- pptx-unsupported:  -->".len() + least(element)
             }
@@ -1268,10 +1295,7 @@ impl Renderer {
                 format!("![{}]()", escape(alt.unwrap_or("picture")))
             }
             (ExportObjectKind::Unknown, alt) => {
-                let mut body = format!(
-                    "<!-- pptx-unsupported: {} -->",
-                    comment_text(&object.element)
-                );
+                let mut body = unsupported(&object.element);
                 if let Some(alt) = alt {
                     let _ = write!(body, "\n\\[{}\\]", escape(alt));
                 }
@@ -1287,7 +1311,11 @@ impl Renderer {
         let title = title
             && (!matches!(paragraph.anchor, PptxAnchor::SourcePart { .. })
                 || paragraph.runs.iter().any(|run| {
-                    !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                    let equation = matches!(
+                        run.content,
+                        ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. }
+                    );
+                    !equation && !blank_run(run)
                 }));
         let text = self.runs(&paragraph.runs, title);
         let text = text.trim_start();
@@ -1296,7 +1324,10 @@ impl Renderer {
             Some(list) if !title => {
                 let depth = self.list_depth(paragraph.level);
                 let indent = " ".repeat(self.indents[depth]);
-                let marker = self.list_marker(list, depth);
+                let mut marker = self.list_marker(list, depth);
+                if has_math(&paragraph.runs) {
+                    marker = marker.replace('$', r"\$");
+                }
                 output.push_str(self.start_item(depth, &marker, text));
                 let anchor = self.marker(&paragraph.anchor, Some(&indent));
                 let text = line_start(text.to_owned());
@@ -1406,6 +1437,7 @@ impl Renderer {
         let mut output = String::new();
         let mut lead = None;
         let mut at_line_start = false;
+        let math = has_math(runs);
         for run in runs {
             let broken = run.content == ExportRunKind::LineBreak;
             let mut rendered = if broken && single_line {
@@ -1413,6 +1445,9 @@ impl Renderer {
             } else {
                 self.run(run, false)
             };
+            if math && delimiter(run).is_none() {
+                rendered = rendered.replace('$', r"\$");
+            }
             if std::mem::take(&mut at_line_start) {
                 let trimmed = rendered.trim_start();
                 at_line_start = trimmed.is_empty();
@@ -1423,6 +1458,9 @@ impl Renderer {
                 };
             }
             at_line_start |= broken && !single_line;
+            if math && math_neighbours(&output, &rendered) {
+                output.push(' ');
+            }
             if lead.is_none() && !rendered.trim_start().is_empty() {
                 lead = Some(output.len() + rendered.len() - rendered.trim_start().len());
             }
@@ -1436,29 +1474,36 @@ impl Renderer {
     }
 
     fn run(&mut self, run: &ExportRun, html: bool) -> String {
-        let body = match &run.content {
-            ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
-                if html {
-                    html_text(text)
+        match &run.content {
+            ExportRunKind::Text { .. } | ExportRunKind::Field { .. } => {}
+            ExportRunKind::LineBreak if html => return "<br>".to_owned(),
+            ExportRunKind::LineBreak => return "\\\n".to_owned(),
+            ExportRunKind::Equation { latex, text, .. } => {
+                let encode = |text: &str| if html { html_text(text) } else { escape(text) };
+                let Some(delimiter) = delimiter(run) else {
+                    return unsupported(EQUATION) + &encode(text);
+                };
+                let source = latex.as_deref().unwrap_or_default();
+                let end = if source.ends_with('$') { "{}" } else { "" };
+                return if html {
+                    format!("{delimiter}{}{end}{delimiter}", html_text(source))
                 } else {
-                    escape(text)
-                }
+                    format!("{delimiter}{source}{end}{delimiter}")
+                };
             }
-            ExportRunKind::LineBreak if html => "<br>".to_owned(),
-            ExportRunKind::LineBreak => "\\\n".to_owned(),
-            ExportRunKind::Unsupported { element } => {
-                format!("<!-- pptx-unsupported: {} -->", comment_text(element))
-            }
-        };
-        if body.is_empty()
-            || !matches!(
-                run.content,
-                ExportRunKind::Text { .. } | ExportRunKind::Field { .. }
-            )
-        {
-            return body;
+            ExportRunKind::Unsupported { element } => return unsupported(element),
         }
-        let text = self.marked(body, run.marks.as_deref().unwrap_or_default(), html);
+        let text = run.content.shown_text();
+        if text.is_empty() {
+            return String::new();
+        }
+        if !text.is_ascii() && text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
+            self.lossy(
+                "Symbol characters without a known Unicode character are written as stored.",
+            );
+        }
+        let body = if html { html_text(text) } else { escape(text) };
+        let text = self.marked(body, run, html);
         match &run.link {
             None => text,
             Some(link) if !link.external => {
@@ -1484,15 +1529,21 @@ impl Renderer {
     }
 
     /// Wraps `text` in its marks, keeping surrounding whitespace outside Markdown delimiters.
-    fn marked(&mut self, text: String, marks: &[ExportMark], html: bool) -> String {
+    fn marked(&mut self, text: String, run: &ExportRun, html: bool) -> String {
+        let marks = run.marks.as_deref().unwrap_or_default();
         if marks.is_empty() || text.trim().is_empty() {
             return text;
         }
+        let symbols_only = run
+            .content
+            .display_text()
+            .is_some_and(|s| !s.contains(char::is_alphanumeric));
         let leading = text.len() - text.trim_start().len();
         let trailing = text.len() - text.trim_end().len();
         let mut core = text[leading..text.len() - trailing].to_owned();
         for mark in marks {
             core = match (mark, html) {
+                (ExportMark::Bold | ExportMark::Italic, false) if symbols_only => core,
                 (ExportMark::Bold, false) => format!("**{core}**"),
                 (ExportMark::Bold, true) => format!("<strong>{core}</strong>"),
                 (ExportMark::Italic, false) => format!("*{core}*"),
@@ -1653,13 +1704,18 @@ impl Renderer {
             {
                 output.push_str(&self.marker(&paragraph.anchor, None));
                 output.push_str("<p>");
+                let math = has_math(&paragraph.runs);
                 match &paragraph.list {
                     Some(ExportList::Bullet { character, .. })
                     | Some(ExportList::Number {
                         marker: Some(character),
                         ..
                     }) => {
-                        let _ = write!(output, "{} ", html_text(character));
+                        let mut marker = html_text(character);
+                        if math {
+                            marker = marker.replace('$', "&#36;");
+                        }
+                        let _ = write!(output, "{marker} ");
                     }
                     Some(ExportList::Number { marker: None, .. }) => {
                         self.lossy("Unresolved list numbers are left out of HTML tables.");
@@ -1667,7 +1723,14 @@ impl Renderer {
                     None => {}
                 }
                 for run in &paragraph.runs {
-                    output.push_str(&self.run(run, true));
+                    let mut rendered = self.run(run, true);
+                    if math && delimiter(run).is_none() {
+                        rendered = rendered.replace('$', "&#36;");
+                    }
+                    if math && math_neighbours(&output, &rendered) {
+                        output.push(' ');
+                    }
+                    output.push_str(&rendered);
                     if self.over(output.len()) {
                         self.cut = true;
                         return output;
@@ -1908,6 +1971,61 @@ mod tests {
         ] {
             let content = whole(&deck_with_shapes(&shapes), 1_024);
             assert!(content.markdown.contains(expected));
+        }
+    }
+
+    #[test]
+    fn tables_only_report_unmapped_symbols_in_cells_they_write() {
+        let note = "Symbol characters without a known Unicode character are written as stored.";
+        for merged in [false, true] {
+            let table = table_shape(3, merged)
+                .replace(
+                    "<a:t>right 1</a:t>",
+                    r#"<a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>A&#xF0E0;</a:t>"#,
+                )
+                .replace(
+                    "<a:t>left 1</a:t>",
+                    r#"<a:rPr><a:latin typeface="Wingdings"/></a:rPr><a:t>ü&#xF0FF;</a:t>"#,
+                )
+                .replace("left 2", "&#xF0FF;");
+            let md = whole(&deck_with_shapes(&table), 1_024);
+            let arrow = if merged { "<p>A→</p>" } else { "A→ |" };
+            assert!(md.markdown.contains(arrow));
+            assert_eq!(md.markdown.contains("✓\u{f0ff}"), !merged);
+            let notes = md
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == ExportDiagnosticCode::MarkdownLossy && d.message == note);
+            assert_eq!(notes.count(), usize::from(!merged));
+        }
+    }
+
+    #[test]
+    fn symbol_bytes_can_shrink_or_grow_in_markdown() {
+        let deck = |font: &str, text: &str| {
+            let runs = format!(
+                r#"<a:r><a:rPr><a:latin typeface="{font}"/></a:rPr><a:t>{text}</a:t></a:r>"#
+            );
+            deck_with_shapes(&text_box(&runs, ""))
+        };
+        let short = deck("Symbol", &"\u{f061}".repeat(450));
+        assert!(whole(&short, 1_024).markdown.contains(&"α".repeat(450)));
+        let long = deck("Wingdings", &format!("\u{f0ff}{}", "!".repeat(300)));
+        let opts = PptxExportOptions {
+            max_bytes: Some(1_024),
+            ..Default::default()
+        };
+        for cut in [
+            export_pptx_markdown(&long, &opts).unwrap(),
+            rendered(&exported(&long), 1_024).0,
+        ] {
+            check_cut(&cut, 1_024);
+            assert!(!cut.markdown.contains('\u{f0ff}'));
+            assert!(
+                !cut.diagnostics
+                    .iter()
+                    .any(|d| d.code == ExportDiagnosticCode::MarkdownLossy)
+            );
         }
     }
 
@@ -2341,6 +2459,7 @@ mod tests {
             }
             run.content = ExportRunKind::Text {
                 text: text.to_owned(),
+                display_text: None,
             };
         }
         linked.link = Some(ExportLink {
@@ -2356,6 +2475,42 @@ mod tests {
             "{}",
             markdown.markdown
         );
+    }
+
+    #[test]
+    fn dollar_signs_beside_supplied_equations_are_text() {
+        let add = |paragraph: &mut ExportParagraph| {
+            let mut run = paragraph.runs[0].clone();
+            if let PptxAnchor::Range(range) = &mut run.anchor {
+                range.start = range.end;
+            }
+            run.content = ExportRunKind::Equation {
+                latex: Some("x".to_owned()),
+                text: "x".to_owned(),
+                display: false,
+            };
+            paragraph.runs.push(run);
+            paragraph.list = Some(ExportList::Number {
+                scheme: "arabicPeriod".to_owned(),
+                start_at: 1,
+                value: 1,
+                marker: Some("$1.".to_owned()),
+            });
+        };
+        let mut content = paragraph("<a:r><a:t>costs $5</a:t></a:r>");
+        add(&mut content.slides[0].shapes[0].stories[0].paragraphs[0]);
+        let (text, _) = rendered(&content, 1 << 20);
+        let text = text.markdown;
+        assert!(text.contains(r"- \$1. costs \$5 $x$"), "{text}");
+
+        let table = table_shape(2, true).replace("right 0", "costs $5");
+        let mut content = exported(&deck_with_shapes(&table));
+        let table = content.slides[0].shapes[0].table.as_mut().unwrap();
+        let story = table.rows[0].cells[1].story.as_mut().unwrap();
+        add(&mut story.paragraphs[0]);
+        let (text, _) = rendered(&content, 1 << 20);
+        let text = text.markdown;
+        assert!(text.contains("<p>&#36;1. costs &#36;5 $x$</p>"), "{text}");
     }
 
     #[test]

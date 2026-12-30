@@ -1,6 +1,7 @@
 import { expect, mock, spyOn, test } from 'bun:test';
 import { CommandOutcomeUnknown, presentationSharedInputs } from '@betteroffice/pptx/worker';
 import { peerlessClipboard, peerlessPaste } from './peerlessClipboard';
+import { capturePeerlessPicturePaste } from './peerlessPicturePaste';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 import { isClientMessage } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
@@ -237,6 +238,16 @@ test('clipboard denial never cuts text and a changed target never receives a pen
     store.setSelection(selection(2));
     pasted.resolve('replacement');
     await expect(paste).rejects.toMatchObject({ code: 'target-changed' });
+    expect(client.sent).toEqual([]);
+    const text = deferred<Blob>();
+    const read = mock(async () => [{ types: ['text/plain'], getType: () => text.promise }]);
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { read, readText } } });
+    const itemPaste = peerlessPaste(run, () => capturePeerlessPicturePaste(run, { blocked: () => false, onError() {} }));
+    expect(read).toHaveBeenCalledTimes(1);
+    store.setSelection(selection(1));
+    text.resolve(new Blob(['replacement']));
+    await expect(itemPaste).rejects.toMatchObject({ code: 'target-changed' });
+    expect(readText).toHaveBeenCalledTimes(1);
     expect(client.sent).toEqual([]);
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
     await expect(peerlessPaste(run)).rejects.toMatchObject({ name: 'NotAllowedError' });
