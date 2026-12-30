@@ -59,6 +59,24 @@ pub(super) fn stored_data_validations<T: ReadTxn>(
     Ok(stored_edits(sheet, txn)?.into_values().collect())
 }
 
+impl WorkbookAuthority {
+    /// Whether the document holds an edit, also on a sheet that has been removed.
+    pub(crate) fn has_data_validation_edits(&self) -> bool {
+        let txn = self.doc.transact();
+        let Some(sheets) = txn.get_map(SHEETS) else {
+            return false;
+        };
+        sheets
+            .iter(&txn)
+            .filter_map(|(_, sheet)| sheet.cast::<MapRef>().ok())
+            .any(|sheet| {
+                sheet
+                    .keys(&txn)
+                    .any(|key| key.starts_with(VALIDATION_PREFIX))
+            })
+    }
+}
+
 /// The stored value of the edit `id` names.
 pub(super) fn stored_data_validation<T: ReadTxn>(
     sheet: &MapRef,

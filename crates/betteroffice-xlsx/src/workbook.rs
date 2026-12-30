@@ -734,14 +734,18 @@ thread_local! {
 /// a released version ends its connection at one it cannot read.
 fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
     let edited = |sheet: &Sheet| !sheet.data_validation_edits.is_empty();
-    if model.sheets.iter().any(edited) {
-        return Err(Error::InvalidOperation(
-            "this workbook cannot be shared: data validation rules were added or removed in it; \
-             save the file and share the saved file instead"
-                .to_string(),
-        ));
+    match model.sheets.iter().any(edited) {
+        true => Err(rules_cannot_be_shared()),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+fn rules_cannot_be_shared() -> Error {
+    Error::InvalidOperation(
+        "this workbook cannot be shared: data validation rules were added or removed in it; save \
+         the file and share the saved file instead"
+            .to_string(),
+    )
 }
 
 fn missing_authority() -> Error {
@@ -1420,8 +1424,8 @@ impl Workbook {
     }
 
     fn ensure_can_be_shared(&self) -> Result<()> {
-        if !self.is_collaborative() {
-            ensure_rules_can_be_shared(&self.model)?;
+        if !self.is_collaborative() && self.authority()?.has_data_validation_edits() {
+            return Err(rules_cannot_be_shared());
         }
         self.ensure_tables_can_be_shared()
     }

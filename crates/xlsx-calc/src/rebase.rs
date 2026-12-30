@@ -44,18 +44,21 @@ fn index(index: u32, by: i64, absolute: bool, limit: u32) -> u32 {
     }
 }
 
-/// Both ends of a span; `None` where only one of them comes in on the other side.
-fn span(ends: [(u32, bool); 2], by: i64, limit: u32) -> Option<[u32; 2]> {
+/// Both ends of a span, where a fixed end and one that passed it change places, as in Excel; `None`
+/// where only one of them comes in on the other side.
+fn span(ends: [(u32, bool); 2], by: i64, limit: u32) -> Option<[(u32, bool); 2]> {
     let [(start, abs_start), (end, abs_end)] = ends;
     // all rows or columns are all of them from anywhere
     if (start, end) == (0, limit - 1) && abs_start == abs_end {
-        return Some([start, end]);
+        return Some(ends);
     }
-    let moved = [
-        index(start, by, abs_start, limit),
-        index(end, by, abs_end, limit),
-    ];
-    ((moved[0] <= moved[1]) == (start <= end)).then_some(moved)
+    let mut moved = ends.map(|(at, absolute)| (index(at, by, absolute, limit), absolute));
+    if (moved[0].0 <= moved[1].0) == (start <= end) {
+        return Some(moved);
+    }
+    let loose = i64::from(if abs_start { end } else { start }) + by;
+    moved.sort_by_key(|&(at, _)| at);
+    (abs_start != abs_end && (0..i64::from(limit)).contains(&loose)).then_some(moved)
 }
 
 impl Shift {
@@ -75,43 +78,43 @@ impl Shift {
                 let cols = [(start.col, start.abs_col), (end.col, end.abs_col)];
                 let [top, bottom] = span(rows, self.rows, MAX_ROWS)?;
                 let [left, right] = span(cols, self.cols, MAX_COLS)?;
+                let corner = |(row, abs_row), (col, abs_col)| CellRef {
+                    row,
+                    col,
+                    abs_row,
+                    abs_col,
+                };
                 Expr::Range {
                     sheet: sheet.clone(),
                     range: CellRange {
-                        start: CellRef {
-                            row: top,
-                            col: left,
-                            ..start
-                        },
-                        end: CellRef {
-                            row: bottom,
-                            col: right,
-                            ..end
-                        },
+                        start: corner(top, left),
+                        end: corner(bottom, right),
                     },
                 }
             }
             Expr::ColumnRange { sheet, range } => {
                 let ends = [(range.start, range.abs_start), (range.end, range.abs_end)];
-                let [start, end] = span(ends, self.cols, MAX_COLS)?;
+                let [(start, abs_start), (end, abs_end)] = span(ends, self.cols, MAX_COLS)?;
                 Expr::ColumnRange {
                     sheet: sheet.clone(),
                     range: ColumnRange {
                         start,
                         end,
-                        ..*range
+                        abs_start,
+                        abs_end,
                     },
                 }
             }
             Expr::RowRange { sheet, range } => {
                 let ends = [(range.start, range.abs_start), (range.end, range.abs_end)];
-                let [start, end] = span(ends, self.rows, MAX_ROWS)?;
+                let [(start, abs_start), (end, abs_end)] = span(ends, self.rows, MAX_ROWS)?;
                 Expr::RowRange {
                     sheet: sheet.clone(),
                     range: RowRange {
                         start,
                         end,
-                        ..*range
+                        abs_start,
+                        abs_end,
                     },
                 }
             }
@@ -173,6 +176,13 @@ mod tests {
             ("COUNTIF(A:A,A1)", "A1", "A5", "COUNTIF(A:A,A5)", true),
             ("SUM(A1:A3)", "A3", "A1", "SUM(#REF!)", false),
             ("SUM(A1:B1)", "C1", "A1", "SUM(XFC1:XFD1)", true),
+            ("SUM(B4:B$5)", "A1", "A2", "SUM(B5:B$5)", true),
+            ("SUM(B4:B$5)", "A1", "A3", "SUM(B$5:B6)", true),
+            ("SUM(B$5:B6)", "A3", "A1", "SUM(B4:B$5)", true),
+            ("SUM(B1:$C2)", "A1", "C2", "SUM($C2:D3)", true),
+            ("SUM(4:$5)", "A1", "A3", "SUM($5:6)", true),
+            ("SUM(B:$C)", "A1", "C1", "SUM($C:D)", true),
+            ("SUM(B1:B$5)", "A2", "A1", "SUM(#REF!)", false),
             (" a1 ", "A1", "A1", " a1 ", true),
         ] {
             let read = rebased_formula(formula, cell(from), cell(to));

@@ -586,6 +586,63 @@ fn a_workbook_with_rule_edits_is_not_shared() {
         workbook.undo(OPTIONS).unwrap();
         assert!(workbook.try_encode_state_as_update_v1().is_ok());
     }
+
+    let mut workbook = Workbook::open(&source()).unwrap();
+    let removed = Op::RemoveSheet { index: 0 };
+    for op in [add("A1:A4", &["x"]), removed] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+    }
+    refused(workbook.try_encode_state_as_update_v1());
+    workbook.undo(OPTIONS).unwrap();
+    workbook.undo(OPTIONS).unwrap();
+    assert!(workbook.try_encode_state_as_update_v1().is_ok());
+}
+
+/// `B4:B$5` two rows further down is `B$5:B6`, as Excel writes it.
+#[test]
+fn an_area_with_one_fixed_end_follows_deleted_rows() {
+    let (element, add) = custom("A1:A5", "SUM(B4:B$5)>0");
+    let opened = Workbook::open(&package(&element, "")).unwrap();
+    let mut added = Workbook::open(&package("", "")).unwrap();
+    added.apply_ops(vec![add], OPTIONS).unwrap();
+    for mut workbook in [opened, added] {
+        for op in [clear("A5"), rows(0, 0, 2, false)] {
+            workbook.apply_ops(vec![op], OPTIONS).unwrap();
+        }
+        let left = pairs(&[("A1:A2", "custom SUM(B$3:B4)>0")]);
+        assert_eq!(listed_and_saved(&workbook), left);
+        workbook.undo(OPTIONS).unwrap();
+        let before = pairs(&[("A1:A4", "custom SUM(B4:B$5)>0")]);
+        assert_eq!(listed_and_saved(&workbook), before);
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(listed_and_saved(&workbook), left);
+    }
+}
+
+#[test]
+fn a_rule_we_cannot_read_leaves_the_rows_of_other_sheets_alone() {
+    let (element, _) = custom("B1:B5", "$A$1#>0");
+    let mut workbook = Workbook::open(&package(&element, "")).unwrap();
+    for op in [clear("B5"), rows(1, 0, 1, true), rows(1, 0, 2, false)] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+    }
+    let left = pairs(&[("B1:B4", "custom $A$1#>0")]);
+    assert_eq!(listed_and_saved(&workbook), left);
+}
+
+#[test]
+fn rules_outlive_the_file_they_were_opened_from() {
+    let (element, _) = custom("B1:B5", "$D$1>0");
+    let mut workbook = Workbook::open(&package(&element, "")).unwrap();
+    for op in [add("A1", &["x"]), clear("B1")] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+    }
+    let mut left = pairs(&[("A1", "list x"), ("B2:B5", "custom $D$1>0")]);
+    left.sort();
+    let without_file = Workbook::from_model(workbook.into_model()).unwrap();
+    let mut rules = listed_and_saved(&without_file);
+    rules.sort();
+    assert_eq!(rules, left);
 }
 
 #[test]

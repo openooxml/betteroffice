@@ -580,6 +580,10 @@ pub(crate) fn remap_data_validations(wb: &mut Workbook, op: &Op) -> Result<Vec<O
             .iter_mut()
             .flat_map(DataValidationRule::formulas_mut)
         {
+            // it names no sheet, so it reads its own, where nothing moves
+            if owner != target && !formula.contains('!') {
+                continue;
+            }
             *formula = sheets
                 .remap(formula, owner, op)
                 .filter(|formula| formula.len() <= MAX_FORMULA_BYTES)

@@ -250,7 +250,7 @@ impl Placed {
 /// The rules the edits leave, each on the cells no later edit takes.
 fn settled(edits: &[DataValidationEdit]) -> Result<Vec<Placed>, ParseError> {
     let mut placed: Vec<Placed> = Vec::new();
-    for edit in edits {
+    for edit in edits.iter().filter(|edit| !edit.only_holds()) {
         if placed
             .iter()
             .any(|rule| touches(&rule.ranges, &[edit.range]))
