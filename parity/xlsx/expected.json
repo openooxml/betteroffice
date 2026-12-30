@@ -6839,6 +6839,69 @@
     }
   },
   {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": [
+      {
+        "extension": false,
+        "ranges": [
+          "A1:A3",
+          "A6:A9"
+        ],
+        "rule": {
+          "allowBlank": true,
+          "errorStyle": "stop",
+          "inCellDropdown": true,
+          "prompt": "Pick",
+          "showErrorMessage": true,
+          "showInputMessage": true,
+          "type": "list",
+          "values": [
+            "Yes",
+            "No"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 9657,
+      "sha256": "6aedc2a7a08b1b43f230752e70489a10dc4c17982d3dfc3fdc1175a390a1ca4d",
+      "warnings": []
+    }
+  },
+  {
+    "op": "undo",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "error": "restore sheet operations are internal"
+    }
+  },
+  {
     "op": "openCollaborative",
     "result": null
   },
@@ -6991,65 +7054,12 @@
   {
     "op": "applyOps",
     "result": {
-      "applied": true,
-      "changed": [],
-      "limitedCells": []
-    }
-  },
-  {
-    "op": "dataValidations",
-    "result": [
-      {
-        "extension": false,
-        "ranges": [
-          "A1:A3",
-          "A6:A9"
-        ],
-        "rule": {
-          "allowBlank": true,
-          "errorStyle": "stop",
-          "inCellDropdown": true,
-          "prompt": "Pick",
-          "showErrorMessage": true,
-          "showInputMessage": true,
-          "type": "list",
-          "values": [
-            "Yes",
-            "No"
-          ]
-        }
-      }
-    ]
-  },
-  {
-    "op": "dataValidations",
-    "result": []
-  },
-  {
-    "op": "save",
-    "result": {
-      "byteLength": 9830,
-      "sha256": "ea17b859ad899c1cf7c3dee7ede56f5fb1990cfae252baeedcd809645d746a5e",
-      "warnings": []
-    }
-  },
-  {
-    "op": "undo",
-    "result": {
-      "applied": true,
-      "changed": [],
-      "limitedCells": []
-    }
-  },
-  {
-    "op": "dataValidations",
-    "result": []
-  },
-  {
-    "op": "applyOps",
-    "result": {
       "error": "structural operations are unavailable in collaborative mode"
     }
+  },
+  {
+    "op": "dataValidations",
+    "result": []
   },
   {
     "op": "applyOps",
