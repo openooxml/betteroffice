@@ -10,7 +10,7 @@ test('menus take the mouse and Ctrl+S saves inside a shadow root', async ({ page
   await page.mouse.dblclick(box.x + 200, box.y + 200);
   await page.keyboard.press('ControlOrMeta+a');
 
-  const size = page.locator('[aria-haspopup][aria-label="Select font size"]');
+  const size = page.locator('[aria-haspopup][aria-label^="Select font size: "]');
   await size.click();
   await page.getByRole('option', { name: '48', exact: true }).click();
   const { default: JSZip } = await import('jszip');
