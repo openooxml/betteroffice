@@ -743,7 +743,7 @@
     "linkCopied": "Bağlantı panoya kopyalandı",
     "pasteFailed": "Yapıştırma tamamlanamadı. Hiçbir şey değiştirilmedi.",
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
-    "failedToSave": "Belge kaydedilemedi",
+    "failedToSave": "Belge kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "documentInput": "Belge girişi",
     "documentPreview": "Belge önizlemesi",
     "closeNote": "Notu kapat",

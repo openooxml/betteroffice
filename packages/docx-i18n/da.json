@@ -743,7 +743,7 @@
     "linkCopied": "Linket er kopieret til udklipsholderen",
     "pasteFailed": "Indsættelsen kunne ikke gennemføres. Der er ikke ændret noget.",
     "cutRefused": "Markeringen indeholder objekter, der ikke kan klippes. Der er ikke ændret noget.",
-    "failedToSave": "Dokumentet kunne ikke gemmes",
+    "failedToSave": "Dokumentet kunne ikke gemmes. Dine ændringer er her stadig.",
     "documentInput": "Dokumentinput",
     "documentPreview": "Forhåndsvisning af dokument",
     "closeNote": "Luk note",

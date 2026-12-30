@@ -2,6 +2,7 @@
 //! every byte as attacker-controlled with depth and collection caps.
 
 mod axis;
+mod cell_metadata;
 mod chart;
 mod drawing_anchors;
 mod facts_codec;

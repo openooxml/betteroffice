@@ -103,6 +103,10 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
     session: {
       proposalEngine: { version: () => '0' }, selection: () => ({ anchor: focus, head: focus }),
       setSelection: () => {},
+      paragraphSegments: (story: string, [ordinal]: number[]): YrsStorySegment[][] => {
+        expect(story).toBe(focus.story);
+        return [[{ kind: 'text', text: ordinal === 0 ? 'abcdefghijklmnopqrst' : 'next', attributes: {} }]];
+      },
       encodeStickyPosition: (at: YrsLoc) => {
         const key = sticky.size + 1;
         sticky.set(key, at);

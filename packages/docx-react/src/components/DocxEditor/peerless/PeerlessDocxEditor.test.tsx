@@ -82,6 +82,7 @@ let failPreview = false;
 let refuseCut = false;
 let holdCut = false;
 let failWholeOpen = false;
+let failWarm: { error: string; terminal?: true; outOfMemory?: true } | null = null;
 let recoverSurface = false;
 let realSurface = false;
 let documentVersions = false;
@@ -158,7 +159,9 @@ class FakeWorker {
     requests.push(message);
     if (message.type === 'prepare-save') return;
     let response: DocxEngineWorkerResponse;
-    if (this.outOfMemory) {
+    if (message.type === 'warm' && failWarm) {
+      response = { id: message.id, ok: false, ...failWarm };
+    } else if (this.outOfMemory) {
       response = { id: message.id, ok: false, error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
     } else if (message.type === 'checkpoint' && this.initial) {
       const { epoch, version, throughSeq } = this.initial;
@@ -398,6 +401,7 @@ beforeEach(() => {
   refuseCut = false;
   holdCut = false;
   failWholeOpen = false;
+  failWarm = null;
   recoverSurface = false;
   realSurface = false;
   documentVersions = false;
@@ -812,6 +816,23 @@ test('real review cards update their data, replies, expansion and positions inde
   fireEvent.click(view.container.querySelector('[data-revision-id="7"] .docx-review-reject')!);
   await waitFor(() => expect(h.submit.mock.calls.filter(call => call[0] === 'rejectRevision').at(-1)?.[1])
     .toEqual({ revisionId: '7', expectVersion: h.snapshot().version }));
+  view.unmount(); h.controller.dispose();
+});
+
+test('an answer to a thread that is gone stays readable in its notice', async () => {
+  const { h, view } = await reviewCardRenderFixture();
+  const box = () => view.container.querySelector<HTMLInputElement>('[data-comment-id="3"] .docx-review-input')!;
+  fireEvent.click(view.container.querySelector('[data-comment-id="3"]')!);
+  fireEvent.click(box());
+  fireEvent.change(box(), { target: { value: 'My answer' } });
+  const before = toast.getHistory().length;
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  await waitFor(() => expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: 'The command could not be completed.', description: 'My answer', duration: Infinity, closeButton: true })]));
+  expect(box().value).toBe('My answer');
+  const told = () => toast.getToasts().some(entry => 'description' in entry && entry.description === 'My answer');
+  expect(told()).toBe(true);
+  view.rerender(<DocxEditor documentBuffer={Uint8Array.of(7, 8)} showToolbar={false} />);
+  await waitFor(() => expect(told()).toBe(false));
   view.unmount(); h.controller.dispose();
 });
 
@@ -1768,6 +1789,70 @@ test('changing preloadFontScripts refreshes the open worker font environment', a
   view.rerender(<DocxEditor {...peerlessProps} />);
   await waitFor(() => expect(environments()).toEqual([[spec], undefined]));
   expect(requests.filter(request => request.type === 'commandInit')).toHaveLength(1);
+});
+
+test('a failed save command says that the changes are still there, unless the session has ended', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const onError = mock((_error: Error) => {});
+  let failure: Error = new peerless.SessionFailure('crash', 'Worker stopped');
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} downloadOnSave={false} onError={onError}
+    onSave={() => { throw failure; }} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const before = toast.getHistory().length;
+  const save = () => act(async () => { await ref.current!.commands.execute('save', null); });
+  await save();
+  failure = new Error('raw text');
+  await expect(ref.current!.save()).rejects.toThrow('raw text');
+  expect(toast.getHistory()).toHaveLength(before);
+  await save();
+  expect(toast.getHistory().slice(before)).toEqual([
+    expect.objectContaining({ title: 'The document could not be saved. Your changes are still here.' }),
+  ]);
+  expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Worker stopped', 'raw text']);
+});
+
+test('the notice of a failed save goes when a save works and when another document opens', async () => {
+  const ref = createRef<DocxEditorRef>();
+  let fails = true;
+  const ui = (documentBuffer: Uint8Array) => <DocxEditor {...peerlessProps} documentBuffer={documentBuffer} ref={ref} downloadOnSave={false}
+    onSave={() => { if (fails) throw new Error('raw text'); }} />;
+  const view = render(ui(source));
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const save = () => act(async () => { await ref.current!.commands.execute('save', null); });
+  const shown = () => toast.getToasts().filter((entry) => 'title' in entry &&
+    entry.title === 'The document could not be saved. Your changes are still here.').length;
+  await save();
+  await save();
+  expect(shown()).toBe(1);
+  fails = false;
+  await save();
+  expect(shown()).toBe(0);
+  fails = true;
+  await save();
+  expect(shown()).toBe(1);
+  view.rerender(ui(source.slice()));
+  await waitFor(() => expect(shown()).toBe(0));
+});
+
+test('a save asked for while the editor stops for good does not say that the changes are still there', async () => {
+  surface.mockRestore();
+  realSurface = true;
+  const ref = createRef<DocxEditorRef>();
+  const onError = mock((_error: Error) => {});
+  let allow!: (value: boolean) => void;
+  const request = mock(() => new Promise<boolean>((resolve) => { allow = resolve; }));
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} collaboration={{ onReplica() {} }} downloadOnSave={false}
+    onSaveRequest={request} onError={onError} />);
+  await waitFor(() => expect(view.container.querySelector('.paged-editor__input')).toBeTruthy());
+  const before = toast.getHistory().length;
+  let saving!: Promise<unknown>;
+  await act(async () => { saving = ref.current!.commands.execute('save', null); });
+  expect(request).toHaveBeenCalledTimes(1);
+  act(() => workers[0]!.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
+  await view.findByRole('alert');
+  await act(async () => { allow(true); await saving; });
+  expect(await saving).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+  expect(toast.getHistory()).toHaveLength(before);
 });
 
 test('a 404 URL font reports a recoverable error after the peerless editor opens', async () => {
@@ -2757,6 +2842,31 @@ test('a failed open reaches the host without recoverable metadata', async () => 
   expect(failure.textContent).toContain('The file may be damaged');
   expect(failure.textContent).not.toContain('could not restore your recent changes');
   expect(onError.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('Whole source failed to open') })]]);
+});
+
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  failWarm = { error: 'Load failed' };
+  surface.mockRestore();
+  realSurface = true;
+  const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+  const view = render(<DocxEditor {...peerlessProps} onError={onError} />);
+  const failure = await view.findByRole('alert');
+  expect(failure.textContent).toContain("The editor couldn't load");
+  expect(failure.textContent).toContain('Check your connection, then reload the page.');
+  expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]![0].message).toBe('Load failed');
+  expect(onError.mock.calls[0]![0]).not.toHaveProperty('code');
+});
+
+// The worker does not answer 'warm' with outOfMemory yet; this covers the editor's side only.
+test('an engine that ran out of memory while loading is not blamed on the connection', async () => {
+  failWarm = { error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
+  surface.mockRestore();
+  realSurface = true;
+  const view = render(<DocxEditor {...peerlessProps} />);
+  expect((await view.findByRole('alert')).textContent).not.toContain('Check your connection');
 });
 
 test('a failed Blob read ends opening and reaches the shell error banner', async () => {

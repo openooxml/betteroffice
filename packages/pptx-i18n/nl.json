@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Bewerken is niet beschikbaar. Download de herstelde presentatie om uw wijzigingen te behouden.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "failedToSave": "De presentatie kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "reloadPage": "Pagina opnieuw laden",
     "showDetails": "Details weergeven",
     "placeholders": {

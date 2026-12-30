@@ -743,7 +743,7 @@
     "linkCopied": "Koppeling gekopieerd naar klembord",
     "pasteFailed": "Plakken kon niet worden voltooid. Er is niets gewijzigd.",
     "cutRefused": "De selectie bevat objecten die niet kunnen worden geknipt. Er is niets gewijzigd.",
-    "failedToSave": "Kan document niet opslaan",
+    "failedToSave": "Het document kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "documentInput": "Documentinvoer",
     "documentPreview": "Documentvoorbeeld",
     "closeNote": "Notitie sluiten",
