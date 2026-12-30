@@ -11,7 +11,7 @@ import type { YrsSession } from './index';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
-import { sameBytes } from './sameBytes';
+import { sameBytes } from './writtenFiles';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';

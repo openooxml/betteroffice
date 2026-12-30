@@ -25,7 +25,7 @@ import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
-import { sameBytes } from './sameBytes';
+import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
 import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
@@ -418,9 +418,6 @@ function withSourceOrdinals(
 
 type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
 
-/** The files each session wrote, whose paragraphs it knows by their Word paragraph IDs. */
-const writtenBy = new WeakMap<ArrayBufferLike, YrsSession>();
-
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
  * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
@@ -439,7 +436,7 @@ function touchedInWritten(
       }
     }
     const tags = [...new TextDecoder().decode(files[entry.part]).matchAll(/<w:p(?=[\s/>])[^>]*>/g)];
-    const ids = tags.map(([tag]) => /\sw14:paraId="([^"]*)"/.exec(tag)?.[1]?.toUpperCase());
+    const ids = tags.map(([tag]) => /\s(?:[\w.-]+:)?paraId\s*=\s*(["'])(.*?)\1/.exec(tag)?.[2]?.toUpperCase());
     const isTouched = (id: string | undefined, place: number) => id === undefined ? edited.has(place) : !same.has(id);
     return { ...entry, touched: ids.flatMap((id, place) => isTouched(id, place) ? [place] : []) };
   });
@@ -700,6 +697,7 @@ async function writeSessionSaveInternal(
   engineProgress();
   const openedBuffer = sessionSourcePackage(session)?.buffer;
   const sourceBuffer = openedBuffer ?? originalBuffer;
+  const files = writtenFiles(session);
   const bodyPart = capture.identities.paragraphs.find(identity => identity.session?.story === 'body' && identity.source)?.source?.partUri.replace(/^\//, '') ?? 'word/document.xml';
   const separators = noteSeparatorKeys(document);
   let sourceSeparators: ReturnType<typeof noteSeparatorKeys> | null | undefined;
@@ -753,10 +751,12 @@ async function writeSessionSaveInternal(
       ...(capture.plan.touchedParts ?? []),
       ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
     ];
-    const isOwnFile = writtenBy.get(originalBuffer) === session;
-    if (isOwnFile) await preloadOpcWasm();
-    const touched = own || (sectionEdits && openedBuffer) ? inSource
-      : isOwnFile ? touchedInWritten(inSource, originalBuffer, capture.identities) : [];
+    let touched: TouchedParts = [];
+    if (own || (sectionEdits && openedBuffer)) touched = inSource;
+    else if (files.size && files.has((await fileDigest(originalBuffer)) ?? '')) {
+      await preloadOpcWasm();
+      touched = touchedInWritten(inSource, originalBuffer, capture.identities);
+    }
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -893,7 +893,8 @@ async function writeSessionSaveInternal(
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
   listPlan?.commit();
-  writtenBy.set(bytes.buffer, session);
+  const file = await fileDigest(bytes.buffer);
+  if (file) files.add(file);
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),

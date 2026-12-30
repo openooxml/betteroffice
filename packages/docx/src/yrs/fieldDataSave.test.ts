@@ -5,8 +5,10 @@ import { repackDocxWithWarnings } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../wasm/opc';
-import { DirtyProjectionStories, editorSaveStructureDropped, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
-import { captureSessionSave, createYrsSession, saveYrsDocx, writeSessionSave, type YrsSession } from './index';
+import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { DirtyProjectionStories, editorSaveStructureDropped, hostSaveMetadata, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
+import { captureSessionSave, createYrsSession, decodeDocxHostJson, saveYrsDocx, writeSessionSave, type YrsSession } from './index';
+import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { yrsToDocument } from './yrsToDocument';
 
 const save = setupStructuralPackageSaves();
@@ -179,14 +181,16 @@ describe('field data through the saves of one editor, each over the file it wrot
   /** Saves `session` as an editor does, and reads the data in the text and in the header. */
   function editorOf(session: YrsSession) {
     let last: ArrayBuffer | undefined;
-    return async () => {
+    return async (change = (file: ArrayBuffer) => file) => {
       const document = projected(session);
-      last = await saveEditorDocument(session, last ? { ...document, originalBuffer: last } : document, []);
-      const parts = unzipContainer(new Uint8Array(last));
-      const data = ['word/document.xml', 'word/header1.xml'].map((part) => read(new TextDecoder().decode(parts[part])));
-      return { data, lost: named(editorSaveStructureDropped(session)) };
+      last = await saveEditorDocument(session, last ? { ...document, originalBuffer: change(last) } : document, []);
+      return { data: dataIn(last), lost: named(editorSaveStructureDropped(session)) };
     };
   }
+  const dataIn = (file: ArrayBuffer) => {
+    const parts = unzipContainer(new Uint8Array(file));
+    return ['word/document.xml', 'word/header1.xml'].map((part) => read(new TextDecoder().decode(parts[part])));
+  };
   const margin = (session: YrsSession, left: number) => session.setSectionProperties('final', { margins: { left } });
   const [doe, roe, poe] = [DOE, ROE, POE].map((data) => [data, data].flatMap(read));
 
@@ -212,6 +216,56 @@ describe('field data through the saves of one editor, each over the file it wrot
     // Its place in the source is that of the first citation in the file written now.
     typeIn('Two')(session);
     expect(await save()).toEqual({ data: [doe!, poe!], lost: ['word/document.xml'] });
+  });
+
+  test('stays through the saves of the document worker', async () => {
+    const bytes = source(), worker = (await residentWorkerFactory())(412), client = new ResidentEngineWorkerClient(worker);
+    try {
+      const { hostJson } = await client.open(bytes);
+      const host = hostSaveMetadata(decodeDocxHostJson(hostJson, bytes).document), resident = worker.sessions[0]!;
+      const edit = async (change: (session: YrsSession) => void) => {
+        const peer = await createYrsSession();
+        owned.push(peer);
+        peer.openDocx(bytes.slice(), false);
+        peer.loadState(resident.encodeStateAsUpdate());
+        change(peer);
+        resident.applyUpdate(peer.encodeStateAsUpdate());
+        return dataIn((await client.save({ comments: [], host })).bytes);
+      };
+      expect(await edit(typeIn('Plain'))).toEqual([[...doe!, ...roe!], poe!]);
+      for (const left of [1800, 1440, 1800, 1440]) {
+        expect(await edit((session) => margin(session, left))).toEqual([[...doe!, ...roe!], poe!]);
+      }
+    } finally {
+      client.destroy();
+    }
+  });
+
+  test('stays when the file it wrote comes back as a copy, and only then', async () => {
+    const other = unzipContainer(source());
+    other['word/document.xml'] = toBytes(new TextDecoder().decode(other['word/document.xml']).replaceAll(DOE, POE));
+    const foreign = rezipPartsToArrayBuffer(new Map(Object.entries(other)));
+    for (const [change, kept] of [[(file: ArrayBuffer) => file.slice(0), doe!], [() => foreign, []]] as const) {
+      const session = await open(source()), save = editorOf(session);
+      margin(session, 1800);
+      await save();
+      margin(session, 1440);
+      const { data } = await save(change);
+      expect(data[0]!.slice(0, 2)).toEqual([...kept]);
+    }
+  });
+
+  test('knows an edited paragraph by an ID in single quotes', async () => {
+    const parts = unzipContainer(source());
+    parts['word/document.xml'] = toBytes(new TextDecoder().decode(parts['word/document.xml']).replace(/w14:paraId="(\w+)"/g, "w14:paraId='$1'"));
+    const session = await open(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))))), save = editorOf(session);
+    session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 5 });
+    margin(session, 1800);
+    await save();
+    margin(session, 1440);
+    const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('One'))!;
+    session.insertLineBreak({ story: 'body', paraId, offset: 4 });
+    expect(await save()).toEqual({ data: [roe!, poe!], lost: ['word/document.xml'] });
   });
 
   test('is named when the file it wrote has no paragraph IDs to find it by', async () => {
