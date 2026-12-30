@@ -11,7 +11,7 @@ afterAll(async () => { await new Promise(resolve => setTimeout(resolve, 10)); if
 
 function fixture() {
   const selection = { anchor: { story: 'body:cell', paraId: 'p', offset: 1 }, focus: { story: 'body:cell', paraId: 'p', offset: 1 } };
-  const state = { status: 'ready', view: { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1,
+  let state = { status: 'ready', view: { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1,
     workerSelection: selection, editState: { toolbar: { paragraphProperties: { indentLeft: 720, hangingIndent: true, indentFirstLine: 180 } } },
     geometry: { pages: [0, 1].map(index => ({ page: { pageIndex: index }, displayPage: { sectionIndex: index } })), frameEpoch: 1 } } };
   const applyQuery = mock(async (_query: unknown, _intent: unknown) => ({ ok: true, status: 'executed' }));
@@ -23,7 +23,12 @@ function fixture() {
     ], paragraphs: [{ story: 'body:cell', paraId: 'p', tabs: [{ position: 720, alignment: 'right', leader: 'dot' }] }] } }),
   } as unknown as WorkerShellController;
   const hook = renderHook(() => useWorkerRulerControls(controller));
-  return { hook, applyQuery, selection };
+  const paginate = (...sections: number[]) => {
+    state = { ...state, view: { ...state.view, geometry: { frameEpoch: state.view.geometry.frameEpoch + 1,
+      pages: sections.map((sectionIndex, pageIndex) => ({ page: { pageIndex }, displayPage: { sectionIndex } })) } } };
+    hook.rerender();
+  };
+  return { hook, applyQuery, selection, paginate };
 }
 
 test('ruler reads the current section and story paragraph and writes captured native targets', async () => {
@@ -50,6 +55,17 @@ test('a vertical margin is read and written in the section of its own page', asy
   await act(async () => { await hook.result.current.handleTopMarginChange(720, 1); });
   expect(applyQuery.mock.calls[0]![1]).toEqual({ kind: 'setSectionMargins',
     payload: { section: 'final', margins: { marginTop: 720 }, expectVersion: 'native' } });
+});
+
+test('a drag writes the section its page had at the start, also when a late font moves the page to another', async () => {
+  const { hook, applyQuery, paginate } = fixture();
+  await waitFor(() => expect(hook.result.current.editable).toBe(true));
+  await act(async () => { hook.result.current.startDrag(); });
+  paginate(0, 0, 1);
+  await act(async () => { await hook.result.current.handleTopMarginChange(720, 1); await hook.result.current.endDrag(); });
+  expect(applyQuery.mock.calls.map((call) => call[1])).toMatchObject([{ payload: { section: 'final', margins: { marginTop: 720 } } }]);
+  await act(async () => { await hook.result.current.handleTopMarginChange(720, 1); });
+  expect(applyQuery.mock.calls.at(-1)![1]).toMatchObject({ payload: { section: 'ending-first' } });
 });
 
 test('a ruler drag submits its last authored value once on release', async () => {

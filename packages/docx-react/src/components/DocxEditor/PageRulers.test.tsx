@@ -16,14 +16,14 @@ const rect = (top: number, width: number, height: number) =>
   ({ x: 0, y: top, left: 0, top, right: width, bottom: top + height, width, height, toJSON() {} }) as DOMRect;
 
 /** Rulers over `count` pages of 1000 px, in a content box whose real width is not a whole number. */
-function mount(count: number) {
+function mount(count: number, editable: (page: number) => boolean = () => true) {
   let scrolled = 0;
   const measured = mock(() => {});
   const onTopMarginChange = mock((_twips: number, _page: number) => {});
   const onDragEnd = mock(() => {});
   const view = render(
     <div data-testid="content">
-      <PageRulers left={0} zoom={1} unit="inch" editable={() => true} sectionProps={() => undefined}
+      <PageRulers left={0} zoom={1} unit="inch" editable={editable} sectionProps={() => undefined}
         onTopMarginChange={onTopMarginChange} onBottomMarginChange={() => {}} onDragEnd={onDragEnd} />
       <div data-testid="pages" />
     </div>
@@ -89,20 +89,31 @@ test('Tab reaches the markers of the first ruler in view only', async () => {
   expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
 });
 
-test('the ruler with the focus keeps its tab stops until it loses the focus or leaves the view', async () => {
+test('the ruler with the focus stays, with its tab stops, until it loses the focus', async () => {
   const { view, scrollTo, tops, stops } = mount(50);
   const focus = (name: string) => act(() => view.getByRole('slider', { name }).focus());
+  const focused = () => document.activeElement?.getAttribute('aria-label');
   await scrollTo(10 * PAGE);
   focus('Top margin: Page 11');
   await scrollTo(9.5 * PAGE);
   expect(tops()).toEqual([9 * PAGE, 10 * PAGE]);
   expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
-  act(() => (document.activeElement as HTMLElement).blur());
-  expect(stops()).toEqual(['Top margin: Page 10', 'Bottom margin: Page 10']);
-  focus('Bottom margin: Page 10');
   await scrollTo(20 * PAGE);
-  expect(stops()).toEqual(['Top margin: Page 21', 'Bottom margin: Page 21']);
-  await scrollTo(8.5 * PAGE);
-  expect(tops()).toEqual([8 * PAGE, 9 * PAGE]);
-  expect(stops()).toEqual(['Top margin: Page 9', 'Bottom margin: Page 9']);
+  expect(tops()).toEqual([10 * PAGE, 19 * PAGE, 20 * PAGE]);
+  expect(focused()).toBe('Top margin: Page 11');
+  focus('Bottom margin: Page 11');
+  await scrollTo(5 * PAGE);
+  expect(tops()).toEqual([4 * PAGE, 5 * PAGE, 10 * PAGE]);
+  expect(focused()).toBe('Bottom margin: Page 11');
+  expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(tops()).toEqual([4 * PAGE, 5 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 6', 'Bottom margin: Page 6']);
+});
+
+test('a ruler whose margins cannot be moved never holds the tab stops', async () => {
+  const { view, scrollTo, stops } = mount(50, (page) => page === 11);
+  await scrollTo(10.5 * PAGE);
+  act(() => view.getByRole('slider', { name: 'Bottom margin: Page 11' }).focus());
+  expect(stops()).toEqual(['Top margin: Page 12', 'Bottom margin: Page 12']);
 });

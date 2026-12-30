@@ -33,7 +33,7 @@ export interface VerticalRulerProps {
   /** Whether Tab reaches the markers of an editable ruler */
   tabStop?: boolean;
   onFocus?: () => void;
-  onBlur?: () => void;
+  onBlur?: (event: React.FocusEvent) => void;
   onDragStart?: () => void;
   onDragEnd?: () => void;
   /** Callback when top margin changes (in twips) */

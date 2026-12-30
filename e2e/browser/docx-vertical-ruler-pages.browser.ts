@@ -95,5 +95,18 @@ for (const arm of ['&peerless=0', '']) {
     await rulerBeside(page, number - 1);
     await stops.last().focus();
     expect(await walk('Shift+Tab')).toEqual([...names].reverse());
+
+    await rulerBeside(page, number - 1);
+    await stops.first().focus();
+    await rulerBeside(page, 0);
+    expect(await walk('Tab')).toEqual(names);
+    if (arm) {
+      await rulerBeside(page, 2);
+      await page.locator('.docx-editor__scroll-container').evaluate((scroller) => { scroller.scrollTop -= 300; });
+      const unmovable = page.getByRole('slider', { name: 'Bottom margin: Page 2', exact: true });
+      await unmovable.click();
+      await expect(unmovable).toBeFocused();
+      expect(await stops.evaluateAll((markers) => markers.map((marker) => marker.getAttribute('aria-label')))).toEqual(names);
+    }
   });
 }
