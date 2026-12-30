@@ -47,6 +47,7 @@ import type { DocxCommandResult } from '../../../commands/types';
 import { PluginOverlays } from '../../../plugins/PluginOverlays';
 import { managedSidebarItems, mergeSidebarItems } from '../../../plugins/PluginSidebarItems';
 import { UnifiedSidebar } from '../../UnifiedSidebar';
+import { keepFocusAtPress, returnFocusAtPress, trackPresses } from '../../toolbar/activation';
 import { createWorkerPluginGeometry, workerDocumentVersion, workerReadRefusal } from './workerPluginGeometry';
 import { sameShellValue } from './shellSnapshot';
 import { workerProposalSidebarItems } from './workerProposalSidebar';
@@ -1293,7 +1294,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const told = answers.current;
     return () => { told.forEach(notice => toast.dismiss(notice)); told.clear(); };
   }, [shellState.view?.identity.session]);
-  const workerComments = useWorkerComments({ controller, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
+  useEffect(trackPresses, []);
+  const returnFocus = useCallback(() => returnFocusAtPress(controller.commands.store), [controller]);
+  const workerComments = useWorkerComments({ controller, pressed: returnFocus, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
     setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError, notify: notifyComment });
   const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
   useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
@@ -1441,7 +1444,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const revisionRead = useWorkerQuery<'sidebar'>(controller, workerRevisionRequest(commentReview));
   useLayoutEffect(() => controller.revisions(commentReview, revisionRead), [controller, commentReview, revisionRead]);
   const trackedChanges = controller.trackedChanges();
-  const revisionCallbacks = useMemo(() => workerRevisionCallbacks(controller, result => tellRefusedReview(result, t)), [controller, t]);
+  const revisionCallbacks = useMemo(() => workerRevisionCallbacks(controller, result => tellRefusedReview(result, t), returnFocus), [controller, returnFocus, t]);
+  const pressCard = useCallback((id: string | null) => {
+    setExpandedSidebarItem(id);
+    keepFocusAtPress(controller.commands.store);
+  }, [controller]);
   const documentKey = shellState.view?.identity.session;
   const commentPlacement = useMemo(() => ({ positions: new Map<string, number>() }),
     [sourceKey, documentKey, shellState.view?.identity.incarnation, shellState.view?.identity.epoch]);
@@ -1631,11 +1638,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       }}>
       <TrackedChangesReview key={sourceKey} items={reviewItems} options={props.trackedChanges} collaboration={reviewCollaboration}
         pages={pages} rects={reviewRects} zoom={zoom} pageWidth={pageWidth} sidebarOpen={sidebarOpen}
-        hostRef={host} scrollerRef={scroller} activeId={expandedSidebarItem} setActive={setExpandedSidebarItem} select={selectReviewItem}
+        hostRef={host} scrollerRef={scroller} activeId={expandedSidebarItem} setActive={pressCard} select={selectReviewItem}
         readOnly={effectiveReadOnly} acceptAll={acceptAllReviewItems}>
       {floating && <WorkerCommentButton top={floating.y * zoom} left={floating.right * zoom + 24} onAdd={() => { void workerComments.beginAddComment(); }} />}
       {documentReady && sidebarItems.length > 0 && <UnifiedSidebar key={`${sourceKey}:${JSON.stringify(shellState.view?.identity)}`} items={sidebarItems} anchorPositions={anchorPositions} renderedDomContext={geometry?.dom ?? null}
-        pageWidth={pageWidth} zoom={zoom} editorContainerRef={scroller} documentShift={documentShift} width={columnWidth} activeItemId={expandedSidebarItem} onExpandedItemChange={setExpandedSidebarItem} />}
+        pageWidth={pageWidth} zoom={zoom} editorContainerRef={scroller} documentShift={documentShift} width={columnWidth} activeItemId={expandedSidebarItem} onExpandedItemChange={pressCard} />}
       </TrackedChangesReview>
       {documentReady && props.pluginOverlays && <div className="paged-editor__plugin-overlays" style={pluginOverlaysStyles}>{props.pluginOverlays}</div>}
       {shellState.status === 'ready' && <WorkerDocumentReader controller={controller} version={shellState.view?.version ?? 0} />}

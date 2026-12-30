@@ -606,7 +606,7 @@ exit 2`,
     expect(nodeSetup(integration)).toEqual(nodeSetup(xlsxWasm));
     for (const [id, job, toolchain] of [
       ['rust-integration', integration, undefined],
-      ['rust-features', features, { components: 'clippy' }],
+      ['rust-features', features, { components: 'clippy, rustfmt' }],
       ['rust-features-xlsx-wasm', xlsxWasm, { targets: 'wasm32-unknown-unknown' }],
     ]) {
       expect(job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain').with).toEqual(toolchain);

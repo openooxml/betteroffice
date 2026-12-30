@@ -631,7 +631,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         if: steps.ws.outputs.present == 'true'
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         id: mbx

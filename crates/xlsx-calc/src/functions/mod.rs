@@ -1511,6 +1511,10 @@ pub(crate) fn collect_numbers_deep(
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         let (cells, from_sheet) = argument_cells(arg, ctx)?;
         for value in cells {
             if from_sheet {
@@ -1541,6 +1545,10 @@ pub(crate) fn collect_numbers_anytype(
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         let (cells, from_sheet) = argument_cells(arg, ctx)?;
         for value in cells {
             match value {
@@ -1560,13 +1568,18 @@ pub(crate) fn collect_numbers_anytype(
 }
 
 /// collect numbers for aggregation: referenced cells contribute only numeric
-/// values, literal/computed arguments coerce, errors propagate.
+/// values, literal/computed arguments coerce, errors propagate. an omitted
+/// argument, as in `AVERAGE(1,)`, is a zero to excel in all three forms.
 pub(crate) fn collect_numbers(
     args: &[Expr],
     ctx: &EvalContext<'_>,
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         if let Some(areas) = union_areas(arg, ctx) {
             for area in areas? {
                 for value in area.values_ref(ctx)? {
@@ -1617,7 +1630,7 @@ fn push_reference_number(nums: &mut Vec<f64>, v: &CellValue) -> Result<(), Error
 }
 
 /// whether an argument was written as a gap, as in `OFFSET(a,,,n,)`. excel
-/// reads those as absent, not as zero.
+/// reads those as absent, not as zero, but for the numbers of an aggregate.
 pub(crate) fn omitted(arg: &Expr) -> bool {
     matches!(arg, Expr::Literal(CellValue::Empty))
 }

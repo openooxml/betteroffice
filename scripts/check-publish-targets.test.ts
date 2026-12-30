@@ -1865,7 +1865,7 @@ describe('npm fallback token', () => {
     expect(held.env.NODE_AUTH_TOKEN).toBe(fallback);
     const upload = nativePublish.jobs.publish.steps.find((step: any) => step.name === 'Publish packages');
     expect(upload.env).toEqual({ NODE_AUTH_TOKEN: fallback, NPM_CONFIG_PROVENANCE: 'true' });
-    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.online == 'false' }}");
   });
 
   test('each note sees only whether the secret is set, prints a fixed line, and runs right before publishing', () => {

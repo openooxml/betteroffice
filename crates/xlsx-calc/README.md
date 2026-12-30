@@ -53,8 +53,8 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero), at fifteen digits. |
 | `MROUND(n, m)` | Nearest multiple, half away from zero; opposite signs → `#NUM!`; `m=0` → 0. |
 | `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`, counted at fifteen digits; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
-| `INT` | Floor. |
-| `TRUNC(n, [digits])` | Toward zero. |
+| `INT` | Floor, at fifteen digits below 10^14. |
+| `TRUNC(n, [digits])` | Toward zero, at fifteen digits. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |
 | `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; `SQRT` of a negative → `#NUM!`. |
 | `LN`, `LOG10`, `LOG(n, [base])` | Non-positive input → `#NUM!`; `LN`/`LOG10` use the dedicated libm routine. |
@@ -169,8 +169,12 @@ Array-aware evaluation covers `SEQUENCE`, `FILTER`, `SORT`, `SORTBY`,
 
 Shared by the *IF/*IFS family (`criteria.rs`). A criterion is an optional
 leading comparison (`>=`, `<=`, `<>`, `>`, `<`, `=`) followed by a value; with
-no operator the comparison is equality. Numeric-looking values compare as
-numbers; everything else compares as case-insensitive text. For `=`/`<>` the
+no operator the comparison is equality. Numeric-looking values and dates that
+name their year compare as numbers: equality also finds a number written as
+text, which `<>` finds as well, and `<` and `>` find only numbers. A sign
+other than `=` and `<>` without a value finds nothing. `TRUE` and `FALSE` find truth values, which are
+neither 1 and 0 nor texts. `""` finds blank cells and empty texts, `"="` only
+blank cells. Everything else compares as case-insensitive text. For `=`/`<>` the
 text may contain the wildcards `*` (any run) and `?` (any single character),
 with `~` escaping a literal `*`, `?`, or `~`.
 
