@@ -5,13 +5,16 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox};
 use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
-use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
+use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::{InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1};
+use docx_parse::paragraph_patch::{
+    Attrs, InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1,
+};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
@@ -708,6 +711,7 @@ impl EditingDoc {
             prefix.is_some(),
             &mut 0,
             Some(&mut page_numbers),
+            !cfg!(target_family = "wasm"),
         );
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
@@ -748,6 +752,11 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
+        set_model_boxes(
+            &mut output.document.package.document.content,
+            &source_body.content,
+            &written.boxes,
+        );
         let closers: Vec<_> = output
             .deferred
             .iter()
@@ -935,7 +944,7 @@ impl EditingDoc {
         for key in written
             .changed
             .iter()
-            .filter(|key| !top_level.contains(key.as_str()))
+            .filter(|key| !top_level.contains(key.as_str()) && !written.boxes.contains_key(*key))
         {
             let (ordinal, inherited) = *written
                 .plain_text
@@ -2038,6 +2047,9 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    /// The paragraphs whose checkboxes are set in place, each with its ordinal and the payloads
+    /// of its controls, `None` for one that is no checkbox.
+    boxes: BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
     later_comments: bool,
     /// What the write of a paragraph has to keep of its source, and the refusal where it does not.
     keeps: BTreeMap<u32, (Keeps, Unsupported)>,
@@ -2451,6 +2463,12 @@ fn written_body_paragraphs(
             return Err(Unsupported::NestedParagraph);
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        for patch in &part.paragraph_patches {
+            if let Some(boxes) = set_boxes(patch) {
+                let boxes = (patch.ordinal, boxes);
+                written.boxes.insert(patch.session_key.clone(), boxes);
+            }
+        }
         if retain_plain_text_edits {
             for patch in &part.paragraph_patches {
                 let attrs = patch.seed.units.first().and_then(|unit| match unit {
@@ -2520,6 +2538,96 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .attrs
             .iter()
             .all(|(key, value)| text.inherit.get(key) == Some(value))
+}
+
+/// The payloads of the controls in a paragraph whose checkboxes `patch` sets.
+fn set_boxes(patch: &ParagraphPatchV1) -> Option<Vec<Option<Attrs>>> {
+    let mut shown = patch.control_text.as_ref()?.chars();
+    let mut boxes = Vec::new();
+    for unit in &patch.seed.units {
+        match unit {
+            UnitV1::Atom {
+                atom_kind, payload, ..
+            } if atom_kind == "sdt" => boxes.push(if is_checkbox(payload) {
+                Some(checkbox_showing(payload, shown.next()?)?)
+            } else {
+                None
+            }),
+            _ => {}
+        }
+    }
+    boxes.iter().any(Option::is_some).then_some(boxes)
+}
+
+/// Gives the paragraphs with `boxes` the content of their source with those boxes set.
+fn set_model_boxes(
+    blocks: &mut [BlockContent],
+    source: &[BlockContent],
+    boxes: &BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
+) {
+    let of =
+        |ordinal| (boxes.values()).find_map(|(at, boxes)| (Some(*at) == ordinal).then_some(boxes));
+    for block in blocks {
+        match block {
+            _ if boxes.is_empty() => return,
+            BlockContent::Paragraph(paragraph) => {
+                let Some(boxes) = of(paragraph.source_ordinal) else {
+                    continue;
+                };
+                let paragraph = Arc::make_mut(paragraph);
+                let source = (paragraph.source_ordinal).and_then(|at| source_paragraph(source, at));
+                if let Some(source) = source {
+                    let para_id = paragraph.para_id.take();
+                    *paragraph = (**source).clone();
+                    paragraph.para_id = para_id;
+                }
+                let controls = paragraph.content.iter_mut().filter_map(|item| match item {
+                    ParagraphContent::Inline(InlineNode::InlineSdt(control)) => Some(control),
+                    _ => None,
+                });
+                for (control, payload) in controls.zip(boxes) {
+                    if let Some(payload) = payload {
+                        set_model_box(control, payload);
+                    }
+                }
+            }
+            BlockContent::Table(table) => {
+                for row in &mut Arc::make_mut(table).rows {
+                    for cell in &mut row.cells {
+                        set_model_boxes(&mut cell.content, source, boxes);
+                    }
+                }
+            }
+            BlockContent::BlockSdt(control) => {
+                set_model_boxes(&mut Arc::make_mut(control).content, source, boxes);
+            }
+            BlockContent::RawXml(_) => {}
+        }
+    }
+}
+
+fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
+    let checked = payload["checked"].as_bool();
+    control.properties.checked = checked;
+    control.properties.raw_properties_xml = payload["rawPropertiesXml"].as_str().map(str::to_owned);
+    if let Some(state) = &mut control.properties.control_state {
+        state.checked = checked;
+    }
+    let family = &payload["content"][0]["attrs"]["fontFamily"];
+    for item in &mut control.content {
+        let InlineNode::Run(run) = item else {
+            continue;
+        };
+        let [RunContent::Text { text, .. }] = run.content.as_mut_slice() else {
+            continue;
+        };
+        *text = checkbox_glyph(payload).into_iter().collect();
+        if let Ok(family) = serde_json::from_value(family.clone()) {
+            run.formatting
+                .get_or_insert_with(Default::default)
+                .font_family = family;
+        }
+    }
 }
 
 fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) -> bool {
@@ -3039,7 +3147,9 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
-                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
+                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key)
+                        || deferral.kind != "sectionRanges" && written.boxes.contains_key(key)
+                    {
                         continue;
                     }
                     return Err(if deferral.kind == "sectionRanges" {

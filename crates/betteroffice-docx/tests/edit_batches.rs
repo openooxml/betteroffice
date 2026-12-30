@@ -2280,3 +2280,92 @@ fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
     assert!(xml.contains("<w:t>Boxed</w:t>"));
     assert!(!xml.contains("<w:t>Edited</w:t>"));
 }
+
+fn checkbox(id: u32, checked: bool) -> String {
+    let (state, glyph) = if checked { (1, '☒') } else { (0, '☐') };
+    format!(
+        concat!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="{}"/><w14:checkbox><w14:checked w14:val="{}"/>"#,
+            r#"<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>"#,
+            r#"<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>"#,
+            r#"<w:sdtContent><w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" "#,
+            r#"w:hAnsi="MS Gothic" w:hint="eastAsia"/></w:rPr><w:t>{}</w:t></w:r></w:sdtContent></w:sdt>"#
+        ),
+        id, state, glyph
+    )
+}
+
+#[test]
+fn ticked_checkboxes_save_in_the_body_and_in_a_cell() {
+    let label = r#"<w:r w:rsidR="00A1B2C3"><w:rPr><w:noProof/></w:rPr><w:t xml:space="preserve"> Yes</w:t></w:r>"#;
+    let body = |first, second| {
+        format!(
+            r#"{UNTOUCHED}<w:p w14:paraId="1A000070">{}{label}</w:p>{}"#,
+            checkbox(11, first),
+            CELL.replace(
+                "<w:r><w:t>Cell text</w:t></w:r>",
+                &format!("{}{label}", checkbox(12, second))
+            )
+        )
+    };
+    let source = package_with(&body(false, false));
+    let tick = |id: u32| {
+        json!({
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": id.to_string() },
+            "checked": true,
+        })
+    };
+    for (ids, first, second) in [
+        (&[11][..], true, false),
+        (&[12], false, true),
+        (&[11, 12], true, true),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        for id in ids {
+            let batch = request(&document, json!([tick(*id)]));
+            assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        }
+        let saved = document.save_report().unwrap();
+        assert!(!saved.whole_model_write);
+        assert_eq!(
+            document_xml(&saved.bytes),
+            document_xml(&package_with(&body(first, second)))
+        );
+        let reopened = Document::open(&saved.bytes).unwrap();
+        assert_eq!(texts(&reopened), texts(&document));
+    }
+}
+
+#[test]
+fn a_ticked_checkbox_that_shows_a_symbol_is_refused() {
+    let symbol = checkbox(11, false)
+        .replace("MS Gothic", "Wingdings")
+        .replace("2612", "00FE")
+        .replace("2610", "00A8")
+        .replace(
+            "<w:t>☐</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="F0A8"/>"#,
+        );
+    let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", &symbol);
+    for body in [
+        format!(r#"<w:p w14:paraId="1A000070">{symbol}</w:p>"#),
+        cell,
+    ] {
+        let source = package_with(&[UNTOUCHED, &body].concat());
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(
+            &document,
+            json!([{
+                "op": "setCheckbox",
+                "target": { "kind": "ooxmlId", "ooxmlId": "11" },
+                "checked": true,
+            }]),
+        );
+        assert!(matches!(
+            document.apply_edits(&batch),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+        ));
+        assert_eq!(document.save().unwrap(), source);
+    }
+}

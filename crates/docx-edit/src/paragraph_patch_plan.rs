@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use docx_parse::StructuredFieldContent;
+use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox};
 use docx_parse::paragraph_patch::{
     AttrDeltaV1, Attrs, DonorV1, InheritanceStateV1, InheritanceV1, InsertedTextV1,
     LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode, RunEditV1, SeedV1, SlotV1, TextEditV1,
@@ -29,6 +30,8 @@ pub(crate) struct PatchContext<'a> {
     pub seeded_markers: &'a [(u32, String, bool)],
     pub live_markers: &'a [(u32, String, bool)],
     pub page_numbers: &'a [Range<u32>],
+    /// Whether ticked checkboxes are planned in place; otherwise their paragraph is written anew.
+    pub checkboxes: bool,
 }
 
 impl PatchContext<'_> {
@@ -995,8 +998,9 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
                 let control = atom_kind == "sdt"
-                    && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
-                    && payload.get("lock").is_none_or(Value::is_null)
+                    && (is_checkbox(payload)
+                        || (payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
+                            && payload.get("lock").is_none_or(Value::is_null)))
                     && payload.get("dataBinding").is_none_or(Value::is_null)
                     && payload
                         .get("rawPropertiesXml")
@@ -1630,6 +1634,103 @@ fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
     fill
 }
 
+/// Writes the value a person gave a checkbox into its payload, as a `setCheckbox` step does, and
+/// gives one that is back in the state it was opened with its own payload. Whether a box changed.
+fn settle_checkboxes(before: &[UnitV1], after: &mut [UnitV1]) -> bool {
+    let mut settled = false;
+    if before.len() != after.len() {
+        return settled;
+    }
+    for (old, new) in before.iter().zip(after) {
+        let (
+            UnitV1::Atom {
+                atom_kind,
+                payload: old,
+                ..
+            },
+            UnitV1::Atom { payload, .. },
+        ) = (old, new)
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" || !is_checkbox(old) || payload == old {
+            continue;
+        }
+        let value = payload.remove("value").filter(|value| !value.is_null());
+        let states = [true, false].map(|checked| set_checkbox(old, checked));
+        let known = payload == old || states.iter().flatten().any(|state| state == payload);
+        let next = match &value {
+            _ if !known => None,
+            None => Some(payload.clone()),
+            Some(value) if value["kind"] == "checkbox" => match value["checked"].as_bool() {
+                Some(true) => states[0].clone(),
+                Some(false) => states[1].clone(),
+                None => None,
+            },
+            Some(_) => None,
+        };
+        match next {
+            Some(next) => {
+                let back = next.get("checked") == old.get("checked")
+                    && checkbox_glyph(&next) == checkbox_glyph(old);
+                *payload = if back { old.clone() } else { next };
+                settled = true;
+            }
+            None => {
+                if let Some(value) = value {
+                    payload.insert("value".to_owned(), value);
+                }
+            }
+        }
+    }
+    settled
+}
+
+/// The characters the paragraph's checkboxes show where their state is all that changed.
+fn ticked_checkboxes(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    if before.properties != after.properties
+        || before.carriers != after.carriers
+        || before.run_carriers != after.run_carriers
+        || mark_attrs(before) != mark_attrs(after)
+        || before.units.len() != after.units.len()
+    {
+        return None;
+    }
+    let mut shown = String::new();
+    for (old, new) in before.units.iter().zip(&after.units) {
+        let (
+            UnitV1::Atom {
+                atom_kind,
+                payload: was,
+                ..
+            },
+            UnitV1::Atom { payload: now, .. },
+        ) = (old, new)
+        else {
+            if old != new {
+                return None;
+            }
+            continue;
+        };
+        if atom_kind != "sdt" || !is_checkbox(was) {
+            if old != new {
+                return None;
+            }
+            continue;
+        }
+        let glyph = checkbox_glyph(now)?;
+        let mut expected = old.clone();
+        if let UnitV1::Atom { payload, .. } = &mut expected {
+            *payload = checkbox_showing(was, glyph)?;
+        }
+        if expected != *new {
+            return None;
+        }
+        shown.push(glyph);
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 fn plan_paragraph(
     seeded: &[StorySegment],
     live: &[StorySegment],
@@ -1670,6 +1771,7 @@ fn plan_paragraph_inner(
             after.properties.remove(key);
         }
     }
+    let settled = context.checkboxes && settle_checkboxes(&before.units, &mut after.units);
     fn original_numpr(snapshot: &Snapshot) -> Option<&Value> {
         snapshot
             .carriers
@@ -1793,7 +1895,11 @@ fn plan_paragraph_inner(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    let control_fill = pure_control_fill(&before, &after);
+    let control_fill = pure_control_fill(&before, &after).or_else(|| {
+        settled
+            .then(|| ticked_checkboxes(&before, &after))
+            .flatten()
+    });
     if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
         .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
     {
@@ -2309,6 +2415,7 @@ mod tests {
             seeded_markers: &[],
             live_markers: &[],
             page_numbers: &[],
+            checkboxes: false,
         }
     }
 

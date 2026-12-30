@@ -3,6 +3,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
+use crate::content_control::{
+    checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox_checked_xml,
+};
 use crate::paragraph_patch::{
     Attrs, DonorV1, ParagraphPatchV1, PatchErrorCode, TextEditV1, UnitV1,
 };
@@ -149,12 +152,111 @@ fn fill_control(
     ))
 }
 
+/// Sets the paragraph's checkboxes to show the characters of `shown`, one for each.
+fn set_boxes(
+    source: &str,
+    lowered: &Lowered,
+    patch: &ParagraphPatchV1,
+    shown: &str,
+) -> Result<(String, Vec<UnitV1>), Failure> {
+    let invalid = || Failure::structure("sdt: expected checkboxes that show one character");
+    if !patch.text_edits.is_empty() || !patch.run_edits.is_empty() {
+        return Err(invalid());
+    }
+    let xml = &lowered.xml;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let mut units = patch.seed.units.clone();
+    let mut shown = shown.chars();
+    let mut controls = (xml.nodes[0].children.iter()).filter(|&&at| xml.nodes[at].word("sdt"));
+    let mut edits = Vec::new();
+    for unit in &mut units {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" {
+            continue;
+        }
+        let control = *controls.next().ok_or_else(invalid)?;
+        if !is_checkbox(payload) {
+            continue;
+        }
+        let glyph = shown.next().ok_or_else(invalid)?;
+        let next = checkbox_showing(payload, glyph).ok_or_else(invalid)?;
+        if next == *payload {
+            continue;
+        }
+        let props = child(control, "sdtPr")?.ok_or_else(invalid)?;
+        let content = child(control, "sdtContent")?.ok_or_else(invalid)?;
+        // LibreOffice writes an empty run in front of the one with the character.
+        let mut texts = Vec::new();
+        for &run in &xml.nodes[content].children {
+            texts.extend(child(run, "t")?.map(|text| (run, text)));
+        }
+        let [(run, text)] = texts.as_slice() else {
+            return Err(invalid());
+        };
+        let text = &xml.nodes[*text];
+        let old = &source[text.open.end..text.close.start];
+        if text.empty
+            || old.contains('<')
+            || !(super::lower::decode(old)?.chars()).eq(checkbox_glyph(payload))
+        {
+            return Err(invalid());
+        }
+        let checked = next["checked"].as_bool().ok_or_else(invalid)?;
+        let span = xml.nodes[props].span.clone();
+        let state = set_checkbox_checked_xml(&source[span.clone()], checked);
+        edits.push((span, state.map_err(|_| invalid())?));
+        let glyph = glyph.to_string();
+        edits.push((
+            text.span.clone(),
+            text_element(source, text, &escape_text(&glyph), &glyph)?,
+        ));
+        let look = |payload: &Attrs| -> Attrs {
+            let attrs = payload["content"][0]["attrs"].as_object();
+            attrs
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        let (was, now) = (look(payload), look(&next));
+        let place = match child(*run, "rPr")? {
+            Some(at) => xml.nodes[at].span.clone(),
+            None => xml.nodes[*run].open.end..xml.nodes[*run].open.end,
+        };
+        let written = properties::run_properties(
+            &source[place.clone()],
+            &attr_deltas(&was, &now),
+            &Attrs::new(),
+            &now,
+            true,
+        )?;
+        if written != source[place.clone()] {
+            edits.push((place, written));
+        }
+        *payload = next;
+    }
+    if shown.next().is_some() || controls.next().is_some() {
+        return Err(invalid());
+    }
+    Ok((apply_bytes(source, edits)?, units))
+}
+
 pub(super) fn write(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     if let Some(text) = &patch.control_text {
+        if (patch.seed.units.iter())
+            .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
+        {
+            return set_boxes(source, lowered, patch, text);
+        }
         return fill_control(source, lowered, patch, text);
     }
     if lowered.cells.iter().any(|cell| {

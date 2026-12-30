@@ -210,6 +210,17 @@ impl ParagraphPatchSource {
         Some(&paragraph[super::s13::element_span(paragraph, &[])?])
     }
 
+    /// The paragraph that starts at `start` as `patch` writes it, `None` where it cannot.
+    #[doc(hidden)]
+    pub fn patched(&self, start: usize, patch: &ParagraphPatchV1, depth: usize) -> Option<String> {
+        let mut context = self
+            .scopes
+            .get_or_init(|| NamespaceScopes::new(&self.xml))
+            .context("", start);
+        context.package_depth = depth;
+        patch_paragraph_v1(self.paragraph_xml(start)?, patch, &context).ok()
+    }
+
     pub fn base_preserving_more_runs(
         &self,
         start: usize,
