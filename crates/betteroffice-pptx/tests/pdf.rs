@@ -6,7 +6,9 @@ mod support;
 
 use std::collections::HashSet;
 
-use betteroffice_pptx::{EditCtx, OpenOptions, PdfOptions, PdfWarning, PdfWarningKind, Presentation};
+use betteroffice_pptx::{
+    EditCtx, OpenOptions, PdfOptions, PdfWarning, PdfWarningKind, Presentation,
+};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
