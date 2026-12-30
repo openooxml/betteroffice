@@ -1245,7 +1245,7 @@ describe('release wiring', () => {
       for (const job of ['plan', 'release']) expect(newest(job)['continue-on-error'], job).toBe(true);
     });
 
-    test('a run whose plan failed, or that does not know whether it publishes, neither gives way nor writes', () => {
+    test('a failed plan starts no release job, and a run that does not know whether it publishes never gives way', () => {
       expect(runs('release', state({ 'needs.plan.result': 'failure' }))).toBe(false);
       expect(holds('plan', newest('plan').if, { 'github.ref': 'refs/heads/main', 'inputs.rehearse': null, 'steps.pending.outputs.publishing': '' })).toBe(false);
       expect(holds('release', newest('release').if, { 'needs.plan.outputs.publishing': '' })).toBe(false);
