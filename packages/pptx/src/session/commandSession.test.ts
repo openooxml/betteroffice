@@ -18,6 +18,7 @@ import { directMutationCases, directMutationError, pictureTransportCases } from 
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
+import * as commandGeometry from './commandGeometry';
 import { findLine, hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry, selectionGeometry } from './commandGeometry';
 import {
   CommandOutcomeUnknown,
@@ -1421,6 +1422,114 @@ test('Tab into a table cell with a longer slide number selects what the file hol
       ...input, at: { source: 'confirmed', selection: selection(stories[0]!) }, motion: 'nextCell', extend: false } }));
     expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0, focus: 1 });
     expect((await session.read(1)).stories[1]!.text).toBe('9');
+  } finally { await session.dispose(); }
+});
+
+async function numberDeck(layout: 'table' | 'text', stored: string, shown: number) {
+  const zip = await JSZip.loadAsync(await fieldDeck('', stored, ''));
+  if (layout === 'table') {
+    const path = 'ppt/slides/slide1.xml';
+    const slide = await zip.file(path)!.async('string');
+    const number = /<a:p>.*?<\/a:p>/.exec(slide)![0];
+    const cells = ['<a:p><a:r><a:t>A</a:t></a:r></a:p>', number, '<a:p><a:r><a:t>B</a:t></a:r></a:p>'].map((paragraph) =>
+      `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraph}</a:txBody><a:tcPr/></a:tc>`).join('');
+    zip.file(path, slide.replace(/<p:sp>.*?<\/p:sp>/,
+      `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="1200000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${'<a:gridCol w="2000000"/>'.repeat(3)}</a:tblGrid><a:tr h="1200000">${cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  }
+  const presentation = await zip.file('ppt/presentation.xml')!.async('string');
+  zip.file('ppt/presentation.xml', presentation.replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test('Tab in either direction selects the stored slide number regardless of its displayed length', async () => {
+  for (const [stored, shown, moves] of [
+    ['10', 9, [['nextCell', false], ['nextCell', true], ['previousCell', false], ['previousCell', true]]],
+    ['9', 10, [['previousCell', false]]],
+  ] as const) {
+    const session = await open(undefined, false, await numberDeck('table', stored, shown));
+    try {
+      const { stories } = await session.read();
+      expect(stories.map((story) => story.text)).toEqual(['A', stored, 'B']);
+      const table = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'table');
+      if (table?.kind !== 'table') throw new Error('Expected table');
+      const cell = table.primitives.find((p) => p.kind === 'textBox' && p.storyId === stories[1]!.storyId);
+      expect(cell?.kind === 'textBox' && cell.lines[0]!.runs.map((run) => run.text).join('')).toBe(String(shown));
+      let seq = 0;
+      for (const [motion, extend] of moves) {
+        const from = stories[motion === 'nextCell' ? 0 : 2]!;
+        const at = { source: 'confirmed' as const, selection: selection(from, 1) };
+        const moved = await session.rpc.call.command(envelope(session.state, ++seq, { kind: 'moveSelection',
+          payload: { ...input, at, motion, extend } }));
+        expect(moved.outcomes).toEqual([{ seq, status: 'applied', committed: false }]);
+        expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0,
+          focus: stored.length, affinity: 'upstream' });
+      }
+    } finally { await session.dispose(); }
+  }
+});
+
+test('End stops before a stored surrogate pair and Shift+End keeps the anchor', async () => {
+  const bytes = await fieldDeck('a', '99', '😀');
+  for (const extend of [false, true]) {
+    const session = await open(undefined, false, bytes);
+    try {
+      const story = (await session.read()).stories[0]!;
+      expect(story.text).toBe('a99😀');
+      const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+      expect(box?.kind === 'textBox' && box.lines[0]!.runs.map((run) => run.text).join('')).toBe('a1😀');
+      const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, 1) }, motion: 'lineEnd', extend } }));
+      expect(moved.outcomes).toEqual([{ seq: 1, status: 'applied', committed: false }]);
+      expect(moved.selection).toEqual(selection(story, extend ? 1 : 3, 3));
+      const typed = await session.rpc.call.command(envelope(moved, 2, { kind: 'insertText', payload: {
+        ...input, at: { source: 'afterSeq', seq: 1 }, text: 'x' } }, undefined, 1));
+      expect(typed.outcomes).toEqual([{ seq: 2, status: 'applied', committed: true }]);
+      expect((await session.read(2)).stories[0]!.text).toBe(extend ? 'ax😀' : 'a99x😀');
+    } finally { await session.dispose(); }
+  }
+});
+
+test('an invalid navigation anchor is refused without losing the selection, marks or session', async () => {
+  const session = await open(['abc']);
+  try {
+    const story = (await session.read()).stories[0]!;
+    const at = { source: 'confirmed' as const, selection: selection(story, 1) };
+    const marked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'formatText', payload: {
+      ...input, at, patch: { bold: true } } }));
+    expect(marked.selection).toEqual(at.selection);
+    expect(marked.editState.toolbar.storedMarks).toEqual({ bold: true });
+    const navigate = spyOn(commandGeometry, 'navigateGeometry').mockReturnValueOnce(selection(story, 4, 2));
+    let refused: PresentationCommandAck;
+    try {
+      refused = await session.rpc.call.command(envelope(marked, 2, { kind: 'moveSelection', payload: {
+        ...input, at, motion: 'right', extend: true } }));
+    } finally { navigate.mockRestore(); }
+    expect(refused.outcomes).toEqual([{ seq: 2, status: 'refused', reason: 'invalid-offset', committed: false }]);
+    expect(refused.selection).toEqual(marked.selection);
+    expect(refused.editState.toolbar.storedMarks).toEqual(marked.editState.toolbar.storedMarks);
+    expect(refused.version).toBe(marked.version);
+    const typed = await session.rpc.call.command(envelope(refused, 3, insert(at.selection, 'x')));
+    expect(typed.outcomes).toEqual([{ seq: 3, status: 'applied', committed: true }]);
+    const saved = await JSZip.loadAsync((await session.rpc.call.saveCommandEditor(session.fence(3))).bytes);
+    const slide = await saved.file('ppt/slides/slide1.xml')!.async('string');
+    expect([...slide.matchAll(/<a:t>(.*?)<\/a:t>/gs)].map((match) => match[1]).join('')).toBe('axbc');
+  } finally { await session.dispose(); }
+});
+
+test('clicks and explicit selections past the stored slide number are refused', async () => {
+  const session = await open(undefined, false, await numberDeck('text', '9', 10));
+  try {
+    const story = (await session.read()).stories[0]!;
+    expect(story.text).toBe('9');
+    const { frame } = session.state;
+    const clicked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'selectAtPoint',
+      payload: { ...input, frame: frameTag(frame), ...framePoint(frame, 2), extend: false } }));
+    const selected = await session.rpc.call.command(envelope(clicked, 2, { kind: 'setSelection',
+      payload: { ...input, selection: selection(story, 2, 0) } }));
+    for (const ack of [clicked, selected]) {
+      expect(ack.outcomes).toEqual([{ seq: ack.throughSeq, status: 'refused', reason: 'invalid-offset', committed: false }]);
+      expect(ack.selection).toEqual(session.state.selection);
+    }
   } finally { await session.dispose(); }
 });
 
