@@ -1148,10 +1148,11 @@ export function createPeerlessShellController(initial: Options) {
     return { reached, elsewhere: caretInputsOf(admission) > here.inputs };
   };
   /** Where a comment or revision stands, with sticky positions that follow what others edit until it is selected; null when it is gone or cannot be held. */
-  const heldPlace = async (target: DocxReviewTarget, until: number): Promise<YrsStoryRange | null> => {
+  const heldPlace = async (target: DocxReviewTarget, until: number,
+    look: (request: { kind: 'reviewTarget'; target: DocxReviewTarget }) => Promise<{ version: string; value: DocxDocumentReadValues['reviewTarget'] }> = request => options.read(request)): Promise<YrsStoryRange | null> => {
     const held = (at: YrsStoryRange['start'], sticky: Uint8Array) => ({ ...at, sticky });
     for (;;) {
-      const { version, value } = await options.read({ kind: 'reviewTarget', target });
+      const { version, value } = await look({ kind: 'reviewTarget', target });
       const place = value?.ranges[0];
       if (!place || !options.readAt) return place ?? null;
       const locs = [place.start, place.end].map(at => ({ story: place.story, ...at }));
@@ -1161,15 +1162,23 @@ export function createPeerlessShellController(initial: Options) {
       if (anchors.status === 'ok' || Date.now() >= until) return null;
     }
   };
-  /** Goes to a tracked change that a program or its dot names. */
-  const goToChange = (revisionId: string): Promise<boolean> => onTheWay((async () => {
+  /** Goes to a tracked change that a program or its dot names; false when the document changes while it is looked up. */
+  const goToChange = (revisionId: string): Promise<boolean> => {
     const target = { kind: 'revision', revisionId } as const;
-    const inputs = binding ? caretInputsOf(binding.admission) : 0;
-    const place = await heldPlace(target, Date.now() + REVIEW_WALK_MS).catch(() => null);
-    if (!place) return revealReviewTarget(target);
-    if (binding && caretInputsOf(binding.admission) !== inputs) return false;
-    return (await stopAt(revisionId, () => revealReviewTarget(target, place))).reached;
-  })(), Boolean);
+    if (!binding) return revealReviewTarget(target);
+    return onTheWay((async () => {
+      let place: YrsStoryRange | null = null;
+      try {
+        const current = await flush();
+        const inputs = caretInputsOf(current.admission);
+        place = await heldPlace(target, Date.now() + REVIEW_WALK_MS, readVersioned);
+        if (binding !== current || caretInputsOf(current.admission) !== inputs) return false;
+      } catch (error) {
+        if (error instanceof WorkerReadSupersededError) return false;
+      }
+      return place ? (await stopAt(revisionId, () => revealReviewTarget(target, place))).reached : revealReviewTarget(target);
+    })(), Boolean);
+  };
   /**
    * Selects the tracked change behind or before the one the toolbar stopped at, or before or behind the selection. An edit of somebody else can overtake that; then the way to the same
    * change is taken again, or to the one that takes its place. The person's next input ends it.
