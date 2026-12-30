@@ -1167,11 +1167,12 @@ fn holidays_arg(
         match value {
             CellValue::Number { value } => out.push(to_1900(value.floor() as i64, ctx.date_system)),
             CellValue::Error { value } => return Err(*value),
-            CellValue::Text { value } => match ctx.parse_number(value) {
-                Some(number) => out.push(to_1900(number.floor() as i64, ctx.date_system)),
-                None => return Err(ErrorValue::Value),
-            },
-            _ => {}
+            text @ CellValue::Text { .. } => {
+                let serial = super::coerce_number(text, ctx)?.floor() as i64;
+                out.push(to_1900(serial, ctx.date_system));
+            }
+            CellValue::Bool { .. } => return Err(ErrorValue::Value),
+            CellValue::Empty => {}
         }
     }
     Ok(out)
@@ -1292,7 +1293,8 @@ fn workday_core(
     holidays_index: usize,
 ) -> CellValue {
     let (start, days) = match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.trunc() as i64),
+        // excel goes down here as well, so -1.9 days are two
+        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.floor() as i64),
         (Err(e), _) | (_, Err(e)) => return err(e),
     };
     let holidays = match holidays_arg(args, ctx, holidays_index) {
@@ -1309,9 +1311,10 @@ fn workday_core(
     let step = if days < 0 { -1 } else { 1 };
     let mut remaining = days.abs();
     let mut current = start;
-    // whole weeks land on the same weekday, so only the remainder needs walking
+    // whole weeks land on the same weekday, which may be a weekend day the last
+    // step has to leave, so at least one day is walked
     let per_week = 7 - weekend.days() as i64;
-    let weeks = remaining / per_week;
+    let weeks = (remaining - 1).max(0) / per_week;
     if weeks > 0 && holidays.is_empty() {
         current += step * weeks * 7;
         remaining -= weeks * per_week;
