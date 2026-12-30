@@ -787,7 +787,7 @@ fn homogeneous_replacement(before: &[Token], after: &[Token]) -> bool {
 }
 
 /// Whether `inserted` gets the same run properties from each source run it may continue: those of
-/// the text it replaces at `range`, and the one before it where that has its formatting.
+/// the text it replaces at `range`, and the text or field before it where that has its formatting.
 fn replaces_one_format(
     old: &[Token],
     mut range: Range<usize>,
@@ -795,7 +795,7 @@ fn replaces_one_format(
     runs: Option<&SourceRuns>,
 ) -> bool {
     if let Some(before) = range.start.checked_sub(1).and_then(|at| old.get(at))
-        && before.is_text()
+        && (before.is_text() || field_atom(before))
         && inserted
             .iter()
             .any(|token| same_attrs(&before.attrs, &token.attrs))
@@ -805,7 +805,8 @@ fn replaces_one_format(
     runs.is_some_and(|runs| runs.one_format(&range))
 }
 
-/// The source runs of a paragraph by the units they hold, read in one walk.
+/// The source runs of a paragraph by the units they hold, read in one walk. A field is held by its
+/// last run, the one that text behind it continues.
 struct SourceRuns {
     /// The units of each run, and a number that neighbours with the same `w:rPr` share.
     runs: Vec<(Range<usize>, usize)>,
@@ -829,6 +830,21 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
         properties: Option<Option<&'a docx_parse::XmlElement>>,
         runs: Vec<(Range<usize>, usize)>,
     }
+    impl<'a> Walk<'a> {
+        fn push(&mut self, run: Option<&'a docx_parse::XmlElement>) {
+            let start = self.runs.last().map_or(0, |(units, _)| units.end);
+            if start == self.cursor {
+                return;
+            }
+            let properties =
+                run.and_then(|run| run.child_elements().find(|child| child.name == "w:rPr"));
+            let number = self.runs.last().map_or(0, |(_, number)| {
+                number + usize::from(self.properties != Some(properties))
+            });
+            self.properties = Some(properties);
+            self.runs.push((start..self.cursor, number));
+        }
+    }
     fn visit<'a>(
         element: &'a docx_parse::XmlElement,
         before: &[Token],
@@ -841,14 +857,10 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                 }
             }
             "w:r" => {
-                let start = walk.cursor;
                 let read = visit_run(element, before, walk);
-                let properties = element.child_elements().find(|child| child.name == "w:rPr");
-                let number = walk.runs.last().map_or(0, |(_, number)| {
-                    number + usize::from(walk.properties != Some(properties))
-                });
-                walk.properties = Some(properties);
-                walk.runs.push((start..walk.cursor, number));
+                if walk.field_depth == 0 {
+                    walk.push(Some(element));
+                }
                 read?;
             }
             "w:fldSimple" if walk.field_depth == 0 => {
@@ -856,6 +868,8 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                     return None;
                 }
                 walk.cursor += 1;
+                let results = element.child_elements().filter(|child| child.name == "w:r");
+                walk.push(results.last());
             }
             "w:pPr"
             | "w:proofErr"
@@ -870,10 +884,10 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
         }
         Some(())
     }
-    fn visit_run(
-        element: &docx_parse::XmlElement,
+    fn visit_run<'a>(
+        element: &'a docx_parse::XmlElement,
         before: &[Token],
-        walk: &mut Walk<'_>,
+        walk: &mut Walk<'a>,
     ) -> Option<()> {
         for child in element.child_elements() {
             let text = match child.name.as_str() {
@@ -885,6 +899,7 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                                 if !field_atom(before.get(walk.cursor)?) {
                                     return None;
                                 }
+                                walk.push(Some(element));
                                 walk.cursor += 1;
                             }
                             walk.field_depth += 1;
@@ -1077,7 +1092,8 @@ fn unsupported(
                     || (atom_kind == "field"
                         && closed_field(payload, context.package_depth)
                         && !(simple_field(payload)
-                            && context.loose_marks.is_some_and(|holds| holds())));
+                            && (context.tables_change
+                                || context.loose_marks.is_some_and(|holds| holds()))));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1121,6 +1137,14 @@ fn unsupported(
         return Some("tc: paragraph revision".to_owned());
     }
     None
+}
+
+pub(crate) fn holds_simple_field(segments: &[StorySegment]) -> bool {
+    segments.iter().any(|segment| {
+        matches!(&segment.content, SegmentContent::OtherEmbed { kind, payload }
+            if kind == "field"
+                && matches!(payload.get("fieldKind"), Some(Any::String(kind)) if &**kind == "simple"))
+    })
 }
 
 fn simple_field(payload: &Attrs) -> bool {

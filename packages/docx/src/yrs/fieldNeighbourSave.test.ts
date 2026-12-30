@@ -199,6 +199,35 @@ test('a replacement whose run cannot be known is written from the model', async 
   expect(body).not.toContain('<w:fitText');
 });
 
+test.each(Object.entries(FIELDS))('a letter typed anew behind %s does not take the run of the one deleted there', async (_name, field) => {
+  const plain = field.replace(/<w:rPr>.*?<\/w:rPr>/g, '');
+  expect(await saved(plain + text('a', FIT), remove(1, 2), type(1, 'aa'))).toBe(paragraph(plain + typed('aa')));
+});
+
+test('a letter typed over a selection before a simple field does not keep the run of the one replaced', async () => {
+  const field = FIELDS['a simple field'];
+  expect(await saved(text('a') + text('b', FIT) + field, replace(0, 2, 'xb'))).toBe(paragraph(typed('xb') + field));
+});
+
+test('a last paragraph brought back by an undo does not tell where the letters of the source stand', async () => {
+  const last = '0000002A';
+  const source = docx(paragraph(text('a')) + `<w:p w14:paraId="${last}">${text('a', FIT)}</w:p>`);
+  const { body } = await save(source, [
+    (session) => void session.deleteRange({ story: 'body', start: { paraId: last, offset: 0 }, end: { paraId: last, offset: 1 } }),
+    type(1, 'a'),
+    (session) => expect(session.applyEdits({
+      expectVersion: session.version(),
+      steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: last, lastParaId: last }],
+    }).ok).toBe(true),
+    (session) => expect(session.undo()).toBe(true),
+    (session) => {
+      const { revisionId } = session.mergeParagraphs('body', PARAGRAPH, { name: 'A', date: '2026-01-01T00:00:00Z' });
+      session.acceptChange({ revisionId: revisionId! });
+    },
+  ]);
+  expect(body).toBe(`<w:p w14:paraId="${last}">${typed('aa')}</w:p>`);
+});
+
 test('letters repeated behind the only paragraph and a new line leave the first run alone', async () => {
   const enter: Edit = (session, story) => void session.splitParagraph({ story, paraId: PARAGRAPH, offset: 4 });
   const body = await saved(text('a', FIT) + text('b'), type(2, 'ab'), enter);
@@ -245,6 +274,20 @@ test('text typed at the edge of a field beside a changed table leaves the other 
   ];
   for (const change of changes) {
     expect((await save(source, [type(4, 'X'), change])).body).toContain(cited);
+  }
+});
+
+test('a line with a simple and a complex field beside a changed table leaves the other paragraphs alone', async () => {
+  const closed = run('<w:fldChar w:fldCharType="begin"/>') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') +
+    run('<w:fldChar w:fldCharType="separate"/>') + text('2') + run('<w:fldChar w:fldCharType="end"/>');
+  const line = (id: string, content: string) => `<w:p w14:paraId="000000${id}">${content}</w:p>`;
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line('33', text('Cell'))}</w:tc></w:tr></w:tbl>`;
+  const end = line('35', text('End', FIT));
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const shade: Edit = (session) => void session.setCellShading({ anchor: at, head: at }, 'FFFF00');
+  for (const edit of [type(1, 'X'), remove(1, 2), replace(0, 2, 'xy')]) {
+    const source = docx(paragraph(text('ab') + FIELDS['a simple field'] + closed) + table + end);
+    expect((await save(source, [edit, shade])).body).toContain(end);
   }
 });
 

@@ -774,8 +774,9 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 /// with its story and map in the shared document.
 ///
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
-/// does not fit for another reason gives `None`. The last one may itself be an added one, and an
-/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// does not fit for another reason gives `None`. The last one may itself be an added one, or one
+/// that an undo brought back, and such a one fits only by chance, so the unit is known where more
+/// fit than `made`: the paragraphs made since, and at least one where the source has several.
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
     story_id: &str,

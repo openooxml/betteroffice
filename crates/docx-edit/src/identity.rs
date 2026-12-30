@@ -5084,8 +5084,10 @@ impl EditingDoc {
                 opened
                     .iter()
                     .map(|(story, state)| {
-                        let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let end = marks.map(|unit| unit.end).max().unwrap_or_default();
+                        let ends = state.units.iter().filter(|unit| unit.key.is_some());
+                        let ends: Vec<_> = ends.map(|unit| unit.end).collect();
+                        let (marks, end) = (ends.len(), ends.iter().max().copied());
+                        let end = end.unwrap_or_default();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
@@ -5094,7 +5096,7 @@ impl EditingDoc {
                             &txn,
                             story,
                             (end, lasts.get(story.as_str()).copied()),
-                            made.at_most(story),
+                            made.at_most(story).max(usize::from(marks > 1)),
                             kept,
                         )?;
                         Some((story.as_str(), first))
@@ -5339,16 +5341,22 @@ impl EditingDoc {
                                 Ok(patch)
                             }
                             None if equal.is_some() => continue,
-                            None => crate::paragraph_patch_plan::diff_paragraph_v1(
-                                seeded, live, context,
-                            )
-                            .or_else(|legacy| {
-                                if legacy.code != PatchErrorCode::AmbiguousAlignment
-                                    || story != live_story
-                                    || context.stays_with_the_part()
-                                {
-                                    return Err(legacy);
-                                }
+                            None => {
+                                let by_text = crate::paragraph_patch_plan::diff_paragraph_v1(
+                                    seeded, live, context,
+                                );
+                                // Its text alone may take a letter typed anew for the one replaced.
+                                let unsure = match &by_text {
+                                    Ok(patch) => {
+                                        !patch.text_edits.is_empty()
+                                            && crate::paragraph_patch_plan::holds_simple_field(
+                                                seeded,
+                                            )
+                                    }
+                                    Err(legacy) => {
+                                        legacy.code == PatchErrorCode::AmbiguousAlignment
+                                    }
+                                };
                                 let proof = || {
                                     let first = fill(story)?;
                                     let mark = first.clock.checked_add(was.end)?;
@@ -5362,18 +5370,25 @@ impl EditingDoc {
                                         widths,
                                     )
                                 };
-                                let Some(proof) = proof() else {
-                                    return Err(legacy);
-                                };
-                                let proof = match shown.as_ref() {
-                                    Some((was, now)) => was.proof(now, &proof),
-                                    None => proof,
-                                };
-                                crate::paragraph_patch_plan::diff_positioned_paragraph(
-                                    seeded, live, context, &proof,
-                                )
-                                .map_err(|_| legacy)
-                            }),
+                                let proof = (unsure
+                                    && story == live_story
+                                    && !context.stays_with_the_part())
+                                .then(proof)
+                                .flatten();
+                                match (proof, by_text) {
+                                    (None, by_text) => by_text,
+                                    (Some(proof), by_text) => {
+                                        let proof = match shown.as_ref() {
+                                            Some((was, now)) => was.proof(now, &proof),
+                                            None => proof,
+                                        };
+                                        crate::paragraph_patch_plan::diff_positioned_paragraph(
+                                            seeded, live, context, &proof,
+                                        )
+                                        .map_err(|placed| by_text.err().unwrap_or(placed))
+                                    }
+                                }
+                            }
                         };
                         let patch = patch.and_then(|patch| {
                             let written = cfg!(target_family = "wasm")
