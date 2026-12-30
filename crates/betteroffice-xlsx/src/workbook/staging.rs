@@ -248,7 +248,11 @@ impl Workbook {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
             _ => Default::default(),
         };
-        let preserved_before = (!collaborative && recorded).then(|| self.preserved.clone());
+        let delta = self.geometry_delta(&ops);
+        let preserved_before = (!collaborative && recorded).then(|| {
+            let own = self.note_own_values(&ops, &inverse, &delta);
+            (self.preserved.clone(), own)
+        });
         let rebased = self.rebased_proposals(&ops);
         let proposals_before = rebased.as_ref().map(|_| self.proposals.list().to_vec());
         let names_before = self.sheet_names();
@@ -301,7 +305,7 @@ impl Workbook {
         let columns = self.model.tables.iter().map(|table| &table.columns);
         let unrecorded = !collaborative && !recorded;
         let renamed = unrecorded && columns.ne(model.tables.iter().map(|table| &table.columns));
-        self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;
+        self.install_model_with_delta(model, delta, cell_inputs && !collaborative)?;
         if unrecorded {
             self.close_shifting_steps(renamed);
         }
@@ -317,9 +321,10 @@ impl Workbook {
         }
         self.apply_preserved_state_ops(&names_before, &ops);
         self.rebase_answers(&names_before, &ops);
-        if let Some(before) = preserved_before {
+        if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
                 before,
+                own_values,
                 after: self.preserved.clone(),
                 proposals_before,
                 proposals_after: None,
