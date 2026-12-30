@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,8 @@ import {
   runWithTee,
   selectPublishToken
 } from './publish-crates.mjs';
-import { run } from './rust-crates.mjs';
+import { RUST_CRATES, run } from './rust-crates.mjs';
+import { FONT_PACK_CRATES } from './rust-font-packs.mjs';
 
 const FAKE_OIDC = 'fake-oidc-token-aaa';
 const FAKE_BOOTSTRAP = 'fake-bootstrap-token-bbb';
@@ -1067,5 +1068,47 @@ describe('release workflow crates auth', () => {
     expect(result.stdout).toBe(warns
       ? '::warning::RELEASE_SKIP_TESTS is true, so this release skips its type check and tests.\n'
       : '');
+  });
+});
+
+describe('a second release run', () => {
+  test('finds every crate version online and uploads no crate', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'publish-crates-again-')));
+    try {
+      const write = (path: string, text: string) => {
+        mkdirSync(join(root, path, '..'), { recursive: true });
+        writeFileSync(join(root, path), text);
+      };
+      for (const file of ['publish-crates.mjs', 'rust-crates.mjs', 'rust-font-packs.mjs']) {
+        cpSync(fileURLToPath(new URL(file, import.meta.url)), join(root, 'scripts', file));
+      }
+      const version = '1.2.3';
+      write('crates/package.json', JSON.stringify({ version }));
+      for (const { pack } of FONT_PACK_CRATES) {
+        write(`packages/fonts-${pack}/assets/manifest.json`, JSON.stringify({ faces: FONT_PACK_CRATES.map(({ family = pack }) => ({ family, file: 'face' })) }));
+        for (const file of ['assets/face', 'LICENSE', 'LICENSES/OFL.txt']) write(`packages/fonts-${pack}/${file}`, '');
+      }
+      const metadata = {
+        packages: RUST_CRATES.map(({ name, publish }) => ({ name, version, publish: publish === false ? [] : ['crates-io'], dependencies: [] }))
+      };
+      write('metadata.json', JSON.stringify(metadata));
+      write('bin/cargo', `#!/bin/sh\n[ "$1" = metadata ] && exec cat '${join(root, 'metadata.json')}'\necho "cargo $*" >> '${join(root, 'cargo.log')}'\nexit 1\n`);
+      chmodSync(join(root, 'bin/cargo'), 0o755);
+      write('online.mjs', `globalThis.fetch = async (url) => String(url).startsWith('https://index.crates.io/')
+        ? new Response(JSON.stringify({ vers: '${version}', yanked: false }))
+        : Response.json({ version: { num: '${version}', yanked: false }, users: [{ login: 'owner' }] });`);
+      write('cargo.log', '');
+      const result = spawnSync('node', ['--import', join(root, 'online.mjs'), join(root, 'scripts/publish-crates.mjs')], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, CRATES_IO_OWNER: 'owner', CARGO_REGISTRY_TOKEN: FAKE_OIDC }
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const uploaded = RUST_CRATES.filter(({ publish }) => publish !== false).map(({ name }) => `${name}@${version} is already published.`);
+      expect(result.stdout.split('\n').filter((line) => line.endsWith('is already published.'))).toEqual(uploaded);
+      expect(readFileSync(join(root, 'cargo.log'), 'utf8')).toBe('');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
