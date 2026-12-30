@@ -745,6 +745,72 @@ test('sharing a Calibri face keeps Japanese and Chinese fallbacks in their own c
   expect(covers([{ ...japanese, characters: ['E'] }])).toBe(false);
 });
 
+test('only the requested family asks for last-resort and glyph fallbacks', async () => {
+  const resolveLastResort = mock((_family: string) => async () => Uint8Array.of(2).buffer);
+  const resolveGlyphFallback = mock((_family: string) => async () => Uint8Array.of(3).buffer);
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: {
+      resolve: family => family === 'Cambria' ? async () => Uint8Array.of(1).buffer : undefined,
+      resolveLastResort, resolveGlyphFallback,
+    },
+  });
+  const garden = missing('Garden', ['Willow', 'Cambria']);
+  await source.prepareFontRequirements([garden]);
+  expect(source.measurementConfigForRequirements([garden])?.fontChains[garden.key]).toEqual([1, 2, 3]);
+  expect(resolveLastResort.mock.calls.map(([family]) => family)).toEqual(['Garden']);
+  expect(resolveGlyphFallback.mock.calls.map(([family]) => family)).toEqual(['Garden']);
+});
+
+test('a family requested after serving as an alternate shares its measurement view and gets its full chain', async () => {
+  const load = mock(async () => Uint8Array.of(1).buffer);
+  const measure = mock((id: number, family: string) => family === 'Cambria Math' ? 5 : id);
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, registerSubstituteFont: measure, clearFonts() {} },
+    bundled: {
+      resolve: family => family === 'Cambria' ? Object.assign(() => load(), { measureAs: 'Cambria Math' }) : undefined,
+      resolveLastResort: family => async () => Uint8Array.of(family === 'Garden' ? 2 : 3).buffer,
+      resolveGlyphFallback: family => family === 'Cambria' ? async () => Uint8Array.of(4).buffer : undefined,
+    },
+  });
+  const garden = missing('Garden', ['Cambria']);
+  const cambria = missing('Cambria');
+  await source.prepareFontRequirements([garden]);
+  expect(source.measurementConfigForRequirements([cambria])).toBeUndefined();
+  await source.prepareFontRequirements([garden, cambria]);
+  expect(source.measurementConfigForRequirements([garden, cambria])?.fontChains).toEqual({
+    [garden.key]: [5, 2], [cambria.key]: [5, 3, 4],
+  });
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(measure.mock.calls.filter(([id]) => id === 1)).toEqual([[1, 'Cambria Math']]);
+});
+
+test('a failed alternate skips base Latin, uses the next supplied face and retries', () => silently(async () => {
+  let attempts = 0;
+  const load = async () => {
+    if (++attempts === 1) throw new Error('offline');
+    return Uint8Array.of(1).buffer;
+  };
+  const resolve = mock((family: string) => family === 'Cambria' ? load : undefined);
+  const resolveBaseLatin = mock(() => async () => Uint8Array.of(4).buffer);
+  const source = createRustMeasureSource({
+    engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
+    bundled: {
+      resolve, resolveBaseLatin,
+      resolveLastResort: family => family === 'Garden' ? async () => Uint8Array.of(2).buffer : undefined,
+    },
+  });
+  source.setEmbeddedFaces([], [face('Willow', 3)]);
+  const garden = missing('Garden', ['Cambria', 'Willow']);
+  for (const head of [3, 1]) {
+    await source.prepareFontRequirements([garden]);
+    expect(source.measurementConfigForRequirements([garden])?.fontChains[garden.key]).toEqual([head, 2]);
+    await Promise.resolve();
+  }
+  expect(resolveBaseLatin).not.toHaveBeenCalled();
+  expect(resolve.mock.calls.map(([family]) => family)).toEqual(['Garden', 'Cambria', 'Cambria']);
+}));
+
 test('an unsupplied exact alternate never asks the provider for that family', async () => {
   const resolve = mock((family: string) => family === 'Calibri' ? async () => Uint8Array.of(1).buffer : undefined);
   const source = createRustMeasureSource({

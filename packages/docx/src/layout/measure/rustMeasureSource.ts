@@ -171,18 +171,18 @@ export function createRustMeasureSource(options: {
   const prepareFamily = async (requirement: ResidentFontRequirement) => {
     const { family, bold, italic, exactAlternates } = requirement;
     let changed = false;
-    const load = async (name: string) => {
-      if (registry.getCachedFontIdChain(name, bold, italic, false) !== undefined) return;
-      await registry.getFontIdChain(name, bold, italic);
+    const load = async (name: string, alternate?: 'own' | 'supplied') => {
+      const cached = registry.getCachedFontIdChain(name, bold, italic, false, alternate);
+      if (cached) return cached;
+      const ids = await registry.getFontIdChain(name, bold, italic, alternate);
       changed = true;
+      return ids;
     };
     try {
       await load(family);
       for (const name of alternatesFor(requirement)) {
-        if (exactAlternates && !registry.isFamilyFaceSupplied(name, bold, italic)) continue;
-        await load(name);
-        if (registry.getCachedFamilyFace(name, bold, italic) !== undefined &&
-          (!exactAlternates || registry.isFamilyFaceSupplied(name, bold, italic))) break;
+        const ids = await load(name, exactAlternates ? 'supplied' : 'own');
+        if (ids.length) break;
       }
     } catch {}
     return changed;
@@ -195,10 +195,9 @@ export function createRustMeasureSource(options: {
     if (familyIds === undefined) return undefined;
     let coverageUnknown = hostedCoverageUnknown(family);
     for (const name of alternatesFor(requirement)) {
-      const ids = registry.getCachedFontIdChain(name, bold, italic, consume);
-      if (exactAlternates && !registry.isFamilyFaceSupplied(name, bold, italic)) continue;
+      const ids = registry.getCachedFontIdChain(name, bold, italic, consume, exactAlternates ? 'supplied' : 'own');
       if (ids === undefined) return undefined;
-      const face = registry.getCachedFamilyFace(name, bold, italic);
+      const [face] = ids;
       if (face === undefined) continue;
       familyIds = [face, ...familyIds.filter(id => id !== face)];
       coverageUnknown = hostedCoverageUnknown(name);
