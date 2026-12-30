@@ -4274,6 +4274,13 @@ test('an out-of-memory worker reopens in a fresh worker from its checkpoint and 
 
 });
 
+/** Inserts 'kept....' as that many edits, submitted at once because the editor would render after each of them. */
+async function insertInEdits(count: number) {
+  await act(async () => {
+    const edits = Array.from({ length: count }, (_, index) => binding!.session.submit('insertText', { text: index === 0 ? 'kept' : '.' }).ack);
+    for (const { status } of await Promise.all(edits)) expect(status).toBe('applied');
+  });
+}
 
 test('the real paged editor recovers the full checkpoint document and fails on a second crash', async () => {
   surface.mockRestore();
@@ -4291,13 +4298,7 @@ test('the real paged editor recovers the full checkpoint document and fails on a
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
   const expected = 'kept' + '.'.repeat(127);
-  for (let index = 0; index < 128; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(128);
   await waitFor(() => expect(first.checkpoints.length).toBeGreaterThan(0));
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   first.outOfMemory = true;
@@ -4339,13 +4340,7 @@ async function pasteOptionsSession() {
   const view = render(<DocxEditor {...peerlessProps} onError={onError} showToolbar={false} />);
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
-  for (let index = 0; index < 127; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(127);
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   expect(first.text).toBe(PASTE_PREFIX);
   expect(first.checkpoints).toHaveLength(0);

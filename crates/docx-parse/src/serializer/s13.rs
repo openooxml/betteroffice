@@ -573,6 +573,7 @@ fn write_package(
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
     let projected = request.paragraph_ids.is_some();
     let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
+    let knows_the_edits = projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -798,16 +799,8 @@ fn write_package(
                 .original_bytes(&path)
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
             {
-                let ordinals = body_source_ordinals
-                    .filter(|ordinals| {
-                        ordinals.part == path
-                            && xml.contains("fldChar")
-                            && source.is_some_and(|bytes| {
-                                format!("{:x}", crate::sha256::digest(bytes))
-                                    == ordinals.package_sha256
-                            })
-                    })
-                    .map(|ordinals| ordinals.ordinals.as_slice());
+                let ordinals = source_ordinals(body_source_ordinals, source);
+                let ordinals = xml.contains("fldChar").then(|| ordinals(&path)).flatten();
                 context.field_spans.replay = super::code_spans::plan(
                     xml,
                     &request.document.content,
@@ -1048,10 +1041,95 @@ fn write_package(
             package.set_text(path, xml);
         }
     }
+    // Only a save that names the paragraphs the edits touched can tell whose data is still right.
+    if knows_the_edits {
+        let touched = |path: &str, source: &str| -> Option<HashSet<u32>> {
+            let planned = stories.touched.get(path).map(|part| &part.touched);
+            let changed = stories.spliced.get(path).filter(|part| {
+                format!("{:x}", crate::sha256::digest(source.as_bytes()))
+                    == part.sha256.to_ascii_lowercase()
+            });
+            if planned.is_none() && changed.is_none() {
+                return None;
+            }
+            let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
+            let touched = changed
+                .into_iter()
+                .flatten()
+                .chain(planned.into_iter().flatten())
+                .copied()
+                .collect();
+            Some(touched)
+        };
+        let ordinals = source_ordinals(body_source_ordinals, source);
+        for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
+            for paragraph in lost {
+                context.add_dropped_paragraph(&path, paragraph);
+            }
+        }
+    }
     number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report()))
+}
+
+/// The part a save of the whole body names its paragraphs' source ordinals for, with them, when
+/// they are those of `source`.
+fn source_ordinals<'a>(
+    ordinals: Option<&'a BodySourceOrdinals>,
+    source: Option<&[u8]>,
+) -> impl Fn(&str) -> Option<&'a [Option<u32>]> {
+    move |path| {
+        let ordinals = ordinals.filter(|ordinals| ordinals.part == path)?;
+        let digest = format!("{:x}", crate::sha256::digest(source?));
+        (digest == ordinals.package_sha256).then_some(ordinals.ordinals.as_slice())
+    }
+}
+
+/// Puts the field data the written parts lost back into the paragraphs nobody `touched`, and
+/// names by part the source paragraphs whose data is lost.
+fn restore_field_data<'a>(
+    package: &mut Package,
+    assignments: &HashMap<String, BTreeMap<u32, String>>,
+    ordinals: impl Fn(&str) -> Option<&'a [Option<u32>]>,
+    touched: impl Fn(&str, &str) -> Option<HashSet<u32>>,
+) -> Vec<(String, Vec<super::context::DroppedParagraph>)> {
+    let mut lost = Vec::new();
+    let none = BTreeMap::new();
+    for (index, (path, _)) in package.original.iter().enumerate() {
+        let Some((source, written)) = package
+            .overrides
+            .get(&index)
+            // An application hands the comments over, and the save cannot tell what it changed.
+            .filter(|_| path.ends_with(".xml") && path != COMMENTS_PART)
+            .and_then(|written| {
+                let source = std::str::from_utf8(package.source(index)?).ok()?;
+                Some((source, std::str::from_utf8(written).ok()?))
+            })
+            .filter(|(source, _)| source.contains("fldData"))
+        else {
+            continue;
+        };
+        let Some(touched) = touched(path, source) else {
+            continue;
+        };
+        let assigned = assignments.get(path).unwrap_or(&none);
+        let edited = |ordinal| touched.contains(&ordinal);
+        let Some(restored) =
+            super::field_data::restore(source, written, assigned, || ordinals(path), edited)
+        else {
+            continue;
+        };
+        // What an edit took away with its field is no loss.
+        let named = restored.lost.into_iter();
+        let named = named.filter(|lost| lost.bare || !edited(lost.paragraph.ordinal));
+        lost.push((path.clone(), named.map(|lost| lost.paragraph).collect()));
+        if let Some(xml) = restored.xml {
+            package.overrides.insert(index, xml.into_bytes());
+        }
+    }
+    lost
 }
 
 /// Gives a copied group or canvas, as an added item of a repeating section brings along, a
@@ -1995,6 +2073,9 @@ struct StoryWrite {
     spliced: bool,
     /// Whether the part was written from the model, every paragraph re-serialized.
     whole: bool,
+    /// Whether it was written short only after every other way had failed: what its unchanged
+    /// paragraphs lost is reported as for a whole write.
+    modeled: bool,
 }
 
 impl StoryParts<'_> {
@@ -2071,10 +2152,14 @@ impl StoryParts<'_> {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
-            if !written.whole {
+            if !written.whole && !written.modeled {
                 return Ok(written.xml);
             }
-            let xml = keep(written.xml);
+            let xml = if written.whole {
+                keep(written.xml)
+            } else {
+                written.xml
+            };
             let touched = self.edited(path, part);
             self.report_dropped(package, path, &xml, &touched, context);
             return Ok(xml);
@@ -2269,6 +2354,11 @@ impl StoryParts<'_> {
         });
     }
 
+    /// Whether a part that is written whole is written once more, by each paragraph's own marks.
+    fn is_written_again(&self, source: &str) -> bool {
+        self.comments.complete_changes() && source.contains("<w:comment")
+    }
+
     /// Fails when a form field whose `w:ffData` cannot be replayed was not kept as source bytes.
     #[allow(clippy::too_many_arguments)]
     fn splice(
@@ -2281,8 +2371,7 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
-        let needs_retry =
-            || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
+        let needs_retry = || source.filter(|xml| self.is_written_again(xml));
         let carried = &context.field_spans.carried;
         if !carried.is_empty()
             && needs_retry().is_some()
@@ -2389,6 +2478,7 @@ impl StoryParts<'_> {
                 xml: serialized,
                 spliced: false,
                 whole: true,
+                modeled: false,
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
@@ -2472,6 +2562,7 @@ impl StoryParts<'_> {
                 xml: spliced,
                 spliced: true,
                 whole: false,
+                modeled: false,
             });
         }
         if strict && !formatting_alone {
@@ -2482,6 +2573,7 @@ impl StoryParts<'_> {
                 xml: serialized,
                 spliced: false,
                 whole: true,
+                modeled: false,
             });
         }
         reasons.clear();
@@ -2525,6 +2617,7 @@ impl StoryParts<'_> {
                 xml: replaced,
                 spliced: false,
                 whole: false,
+                modeled: false,
             });
         }
         let dropped = dropped_names(
@@ -2548,10 +2641,48 @@ impl StoryParts<'_> {
                 xml: source.to_owned(),
                 spliced: false,
                 whole: false,
+                modeled: false,
             });
         }
         if strict {
             return Err(save_error("unsafe section paragraph splice"));
+        }
+        // Everything is written from the model below. A paragraph whose changes were decided holds
+        // whole fields, which are no reason to write the paragraphs around it too. Not where a
+        // break may have moved, and not where this would leave an edit out.
+        let refused = |kind: &str| {
+            let mut refused = part.legacy_paragraphs.iter();
+            refused.any(|legacy| legacy.detail.starts_with(kind))
+        };
+        if !written.conflict
+            && !self.is_written_again(source)
+            && !refused("key:pageBreak")
+            && !refused("key:columnBreak")
+            && refused("tc:")
+        {
+            let mut modeled = part.clone();
+            modeled.paragraph_patches.clear();
+            modeled
+                .legacy_paragraphs
+                .retain(|legacy| legacy.detail.starts_with("tc:"));
+            reasons.clear();
+            let short = super::splice::splice_modeled_story_part(
+                source,
+                &serialized,
+                &written,
+                &modeled,
+                assignments,
+                &mut reasons,
+                self.comments,
+            );
+            if let Some(xml) = short.filter(|_| reasons.is_empty()) {
+                return Ok(StoryWrite {
+                    xml,
+                    spliced: true,
+                    whole: false,
+                    modeled: true,
+                });
+            }
         }
         if let Some(before) = before {
             *context = before;
@@ -2575,6 +2706,7 @@ impl StoryParts<'_> {
             xml: serialized,
             spliced: false,
             whole: true,
+            modeled: false,
         })
     }
 }

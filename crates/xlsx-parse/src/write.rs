@@ -3994,8 +3994,8 @@ fn union_extent(a: Option<CellRange>, b: Option<CellRange>) -> Option<CellRange>
     }
 }
 
-/// Rewrites each `<sheetView>`'s pane while its zoom, selection and view flags
-/// stay on the element they were authored on.
+/// Rewrites each `<sheetView>`'s pane while its zoom, view flags and the selections of panes it
+/// still has stay on the element they were authored on.
 fn patched_sheet_views(
     template: &XmlTemplate,
     sheet: &Sheet,
@@ -4020,7 +4020,8 @@ fn patched_sheet_views(
         .transpose()?;
     let mut items = Vec::with_capacity(sources.len());
     for view in sources {
-        let view = XmlTemplate::capture(&view.bytes)?;
+        let mut view = XmlTemplate::capture(&view.bytes)?;
+        views::drop_lost_selections(&mut view, sheet.freeze_pane)?;
         items.push(view.render(vec![("pane", pane.clone())], sheet_view_child_rank)?);
     }
     views.render_repeated("sheetView", &items, &[]).map(Some)

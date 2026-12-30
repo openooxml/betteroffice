@@ -849,6 +849,16 @@ impl DepGraph {
             .flat_map(move |s| s.lookup(SpillIndex::build).reads(range))
     }
 
+    #[doc(hidden)]
+    pub fn spill_anchors(&self, sheet: SheetId, range: CellRange) -> impl Iterator<Item = CellRef> {
+        self.spill_reads(sheet, range)
+            .flat_map(|read| match read {
+                SpillRead::One(spill) => std::slice::from_ref(spill),
+                SpillRead::Run(_, entries, span) => &entries[span],
+            })
+            .map(|s| CellRef::new(s.anchor.1, s.anchor.2))
+    }
+
     #[cfg(test)]
     pub(crate) fn spill_sources(
         &self,

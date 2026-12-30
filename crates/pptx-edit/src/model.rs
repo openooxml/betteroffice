@@ -676,6 +676,16 @@ pub enum EditError {
 
 pub type EditResult<T> = Result<T, EditError>;
 
+/// The message of a JSON error without its line and column, which say nothing about a text the
+/// program wrote itself.
+pub(crate) fn message_without_place(error: &serde_json::Error) -> String {
+    let message = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    message
+        .strip_suffix(&place)
+        .map_or_else(|| message.clone(), str::to_owned)
+}
+
 /// Rejects characters XML 1.0 cannot carry, so a bad edit fails loudly
 /// instead of producing an unopenable file at save time.
 pub(crate) fn validate_xml_text(value: &str) -> EditResult<()> {

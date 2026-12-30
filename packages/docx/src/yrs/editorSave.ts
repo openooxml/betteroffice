@@ -11,6 +11,7 @@ import type { YrsSession } from './index';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
+import { sameBytes } from './writtenFiles';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
@@ -211,17 +212,6 @@ export function editorSaveKeptUnchanged(session: YrsSession): DocxSavedDocument[
 /** Story parts the session's last editor save wrote whole with less structure, see `DocxSavedDocument.structureDropped`. */
 export function editorSaveStructureDropped(session: YrsSession): DocxSavedDocument['structureDropped'] {
   return records.get(session)?.structureDropped;
-}
-
-function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
-  if (a === b) return true;
-  if (a.byteLength !== b.byteLength) return false;
-  const left = new Uint8Array(a);
-  const right = new Uint8Array(b);
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 /**

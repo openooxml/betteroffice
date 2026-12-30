@@ -154,7 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
-    change_media: RefCell<crate::deck::ChangeMedia>,
+    published: RefCell<crate::deck::PublishedDeck>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -549,7 +549,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
-                change_media: RefCell::default(),
+                published: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -662,9 +662,13 @@ impl Document {
 
     #[doc(hidden)]
     pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
-        self.session
-            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
-            .map_err(message_error)
+        if publish {
+            self.session
+                .publish_change(&mut self.published.borrow_mut())
+        } else {
+            self.session.selection_snapshot_json()
+        }
+        .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -1444,7 +1448,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
-            change_media: RefCell::default(),
+            published: RefCell::default(),
             update_observer: None,
             host,
         }
