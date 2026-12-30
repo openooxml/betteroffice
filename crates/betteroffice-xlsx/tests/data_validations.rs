@@ -504,8 +504,13 @@ fn a_shared_workbook_takes_no_new_rule_and_no_removal() {
 #[test]
 fn a_rule_a_later_version_writes_is_read_passed_on_and_saved() {
     let (mut left, mut right) = peers();
-    let rule = r#"{"range":"C1:C4","rule":{"type":"list","values":["later"]}}"#;
-    let update = with_entry(&left, "dv:0:9:0:0", Any::from(rule));
+    let rule = DataValidationRule {
+        values: vec!["later".into()],
+        ..DataValidationRule::new(DataValidationType::List)
+    };
+    let rule = serde_json::to_string(&rule).unwrap();
+    let entry = format!(r#"{{"range":"C1:C4","rule":{rule}}}"#);
+    let update = with_entry(&left, "dv:0:9:0:0", Any::from(entry));
     left.apply_update_v1(&update, OPTIONS).unwrap();
     exchange(&mut left, &mut right);
     assert!(listed(&right).contains(&("C1:C4".into(), "list later".into())));
