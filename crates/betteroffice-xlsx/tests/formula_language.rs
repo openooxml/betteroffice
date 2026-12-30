@@ -345,3 +345,103 @@ fn a_cell_after_a_comma_is_no_exponent() {
         assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
     }
 }
+
+#[test]
+fn functions_typed_in_dutch_calculate_by_excels_rules() {
+    let mut workbook = workbook(&[]);
+    for (address, input) in [
+        ("A1", "1"),
+        ("A2", "=WAAR"),
+        ("A3", "0"),
+        ("A4", "=\"TRUE\""),
+        ("B2", "=\"8\""),
+    ] {
+        enter(&mut workbook, address, input);
+    }
+    for (dutch, stored, expected) in [
+        ("=AANTAL.ALS(A1:A4;1)", "=COUNTIF(A1:A4,1)", 1.0),
+        ("=AANTAL.ALS(A1:A4;WAAR)", "=COUNTIF(A1:A4,TRUE)", 1.0),
+        (
+            "=AANTALLEN.ALS(A1:A4;\">=0\";A1:A4;\"<>1\")",
+            "=COUNTIFS(A1:A4,\">=0\",A1:A4,\"<>1\")",
+            1.0,
+        ),
+        ("=SOM.ALS(A1:A4;\">0\")", "=SUMIF(A1:A4,\">0\")", 1.0),
+        ("=SOMMEN.ALS(A1:A4;A1:A4;1)", "=SUMIFS(A1:A4,A1:A4,1)", 1.0),
+        (
+            "=GEMIDDELDE.ALS(A1:A4;\">=0\")",
+            "=AVERAGEIF(A1:A4,\">=0\")",
+            0.5,
+        ),
+        (
+            "=GEMIDDELDEN.ALS(A1:A4;A1:A4;\">=0\")",
+            "=AVERAGEIFS(A1:A4,A1:A4,\">=0\")",
+            0.5,
+        ),
+        (
+            "=MAX.ALS.VOORWAARDEN(A1:A4;A1:A4;\">=0\")",
+            "=MAXIFS(A1:A4,A1:A4,\">=0\")",
+            1.0,
+        ),
+        (
+            "=MIN.ALS.VOORWAARDEN(A1:A4;A1:A4;\">=0\")",
+            "=MINIFS(A1:A4,A1:A4,\">=0\")",
+            0.0,
+        ),
+        (
+            "=WERKDAG(DATUM(2014;11;1);5)",
+            "=WORKDAY(DATE(2014,11,1),5)",
+            41950.0,
+        ),
+        (
+            "=WERKDAG.INTL(DATUM(2014;11;1);5)",
+            "=WORKDAY.INTL(DATE(2014,11,1),5)",
+            41950.0,
+        ),
+        (
+            "=NETTO.WERKDAGEN(DATUM(2014;11;1);DATUM(2014;11;9))",
+            "=NETWORKDAYS(DATE(2014,11,1),DATE(2014,11,9))",
+            5.0,
+        ),
+        (
+            "=NETWERKDAGEN.INTL(DATUM(2014;11;1);DATUM(2014;11;9))",
+            "=NETWORKDAYS.INTL(DATE(2014,11,1),DATE(2014,11,9))",
+            5.0,
+        ),
+        ("=GGD(12;B2)", "=GCD(12,B2)", 4.0),
+        ("=KGV(4;B1)", "=LCM(4,B1)", 4.0),
+        (
+            "=INTEGER((TIJD(8;34;0)-TIJD(7;45;0))*1440)",
+            "=INT((TIME(8,34,0)-TIME(7,45,0))*1440)",
+            49.0,
+        ),
+        ("=GEHEEL(8,94-8;2)", "=TRUNC(8.94-8,2)", 0.94),
+        (
+            "=AFRONDEN.NAAR.BENEDEN(8,94-8;2)",
+            "=ROUNDDOWN(8.94-8,2)",
+            0.94,
+        ),
+        (
+            "=AFRONDEN.NAAR.BOVEN((1,1-1)*10;0)",
+            "=ROUNDUP((1.1-1)*10,0)",
+            1.0,
+        ),
+        ("=ALS(0,1*3=0,3;1;2)", "=IF(0.1*3=0.3,1,2)", 1.0),
+        ("=ALS(0,1*3>0,3;1;2)", "=IF(0.1*3>0.3,1,2)", 2.0),
+        ("=GEMIDDELDE(1;)", "=AVERAGE(1,)", 0.5),
+        ("=MEDIAAN(1;)", "=MEDIAN(1,)", 0.5),
+        ("=MIN(5;)", "=MIN(5,)", 0.0),
+        ("=AANTAL(1;)", "=COUNT(1,)", 2.0),
+    ] {
+        enter(&mut workbook, "D1", dutch);
+        assert_eq!(english(&workbook, "D1"), stored);
+        assert_eq!(shown(&workbook, "D1"), dutch);
+        let cell = workbook.sheet(SHEET).unwrap().cell(at("D1")).unwrap();
+        match &cell.value {
+            CellValue::Number { value } => {
+                assert!((value - expected).abs() < 1e-9, "{dutch}: {value}");
+            }
+            other => panic!("{dutch}: {other:?}"),
+        }
+    }
+}
