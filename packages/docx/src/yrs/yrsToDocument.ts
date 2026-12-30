@@ -2160,23 +2160,32 @@ function openedBreaks(paragraph: Paragraph | undefined): OpenedBreaks | undefine
   return known ? { text, breaks } : undefined;
 }
 
-/** `content` with its breaks at `places`, or as it is when a change is no longer around its break. */
+/**
+ * `content` with its breaks at `places`: in their change while the units beside them are, as
+ * ordinary breaks once those units are in none, and as it is when that is not clear.
+ */
 function withTrackedBreaks(
   content: ParagraphContent[], { units, breaks: places }: NonNullable<LiveParagraphBreaks['places']>
 ): ParagraphContent[] {
   if (content.reduce((sum, child) => sum + paragraphContentLength(child), 0) !== units) return content;
-  const inChange = (unit: number, change: BreakRevision): boolean => {
+  const holder = (unit: number): ParagraphContent | undefined => {
     let end = 0;
-    const holder = content.find((child) => (end += paragraphContentLength(child)) > unit);
-    return isTrackedWrapper(holder) && holder.type === change.type && sameRevision(holder.info, change.info);
+    return content.find((child) => (end += paragraphContentLength(child)) > unit);
   };
-  if (places.some(({ change, beside }) => change && !beside.every((unit) => inChange(unit, change)))) return content;
+  const changes: Array<BreakRevision | undefined> = [];
+  for (const { change, beside } of places) {
+    const around = change ? beside.map(holder) : [];
+    const resolved = around.every((child) => !isTrackedWrapper(child));
+    if (!resolved && !around.every((child) => isTrackedWrapper(child) &&
+      child.type === change!.type && sameRevision(child.info, change!.info))) return content;
+    changes.push(resolved ? undefined : change);
+  }
   const inner = content.flatMap((child) => isTrackedWrapper(child) ? child.content as ParagraphContent[] : [child]);
   if (!atChildBoundaries(inner, places.map(({ at }) => at))) return content;
   return coalesceTrackedContent(insertBoundaries(
     content,
     places.map(({ at }, id) => ({ id, kind: 'start', offset: at })),
-    ({ id }) => trackedBreakContent(places[id]!.type, places[id]!.change && [places[id]!.change])
+    ({ id }) => trackedBreakContent(places[id]!.type, changes[id] && [changes[id]])
   ));
 }
 
