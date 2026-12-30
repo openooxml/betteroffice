@@ -129,6 +129,7 @@ mod search;
 mod section_margins;
 mod sections;
 mod session_ids;
+mod sha256;
 mod shape_styles;
 pub use sections::SectionInfo;
 mod seed;
@@ -1343,6 +1344,14 @@ impl EditingDoc {
 
     pub(crate) fn source_metadata(&self) -> Option<Arc<seed::SourceMetadata>> {
         self.metadata.lock().unwrap().clone()
+    }
+
+    /// [`Self::rebase_comment_writes`] after loading the state of another session.
+    pub(crate) fn rebase_loaded_comment_writes(&self, written: HashSet<(String, Option<String>)>) {
+        self.rebase_comment_writes(written);
+        if let Some(source) = self.source_metadata() {
+            source.read().comment_writes.mark_loaded();
+        }
     }
 
     pub(crate) fn rebase_comment_writes(&self, mut written: HashSet<(String, Option<String>)>) {

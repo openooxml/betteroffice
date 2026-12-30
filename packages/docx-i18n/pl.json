@@ -743,7 +743,7 @@
     "linkCopied": "Skopiowano łącze do schowka",
     "pasteFailed": "Nie udało się ukończyć wklejania. Nic nie zostało zmienione.",
     "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
-    "failedToSave": "Nie udało się zapisać dokumentu",
+    "failedToSave": "Nie udało się zapisać dokumentu. Zmiany nadal tu są.",
     "documentInput": "Dane wejściowe dokumentu",
     "documentPreview": "Podgląd dokumentu",
     "closeNote": "Zamknij przypis",

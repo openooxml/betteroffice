@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Editing is unavailable. Download the recovered presentation to keep your changes.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
+    "failedToSave": "The presentation could not be saved. Your changes are still here.",
     "reloadPage": "Reload page",
     "showDetails": "Show details",
     "placeholders": {

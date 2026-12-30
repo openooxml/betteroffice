@@ -24,7 +24,8 @@ export function startSessionWorker(scope: SessionScope): void {
   const moduleTransport = {
     ...transport,
     post: (...args: Parameters<typeof transport.post>) => {
-      if (retainedHydration && isHostMessage(args[0]) && args[0].kind === 'wasm-module') return;
+      // The module follows with the hydration; until then the client only needs to know that the engine is there.
+      if (retainedHydration && isHostMessage(args[0]) && args[0].kind === 'wasm-module') args = [{ protocol: 1, kind: 'progress', id: 1 }];
       transport.post(...args);
     },
   };

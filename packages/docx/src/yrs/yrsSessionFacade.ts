@@ -1876,6 +1876,10 @@ export function wrapSession(
   };
 
   registerSessionInternals(facade, {
+    partMetadata: () => {
+      const listed = JSON.parse(session.part_metadata_json()) as Partial<ResidentPartMetadata>;
+      return listed.body ? (listed as ResidentPartMetadata) : null;
+    },
     headerFooterAliases,
     unavailableTablesFrom: (roots) => JSON.parse(session.unavailable_tables_from(JSON.stringify(roots))) as YrsTableLoc[] | null,
     mediaSources: () => session.media_sources_json(),

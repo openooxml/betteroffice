@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "פתח מחדש את חוברת העבודה כדי להמשיך לערוך.",
     "loadError": "טעינת העורך נכשלה",
     "loadErrorDescription": "בדוק את החיבור, ולאחר מכן טען מחדש את העמוד.",
+    "failedToSave": "לא ניתן היה לשמור את חוברת העבודה. השינויים שלך עדיין כאן.",
     "reloadPage": "טען מחדש את העמוד",
     "showDetails": "הצג פרטים",
     "openPrompt": "פתח קובץ XLSX",

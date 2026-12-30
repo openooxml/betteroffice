@@ -16,6 +16,8 @@ use super::paragraph_ids::S13SplicedPart;
 pub(super) struct FieldSpans {
     pub(super) paragraphs: HashMap<usize, FieldParagraph>,
     pub(super) replay: HashMap<usize, String>,
+    /// Whether the part is written whole, with the field codes that span paragraphs replayed.
+    pub(super) whole: bool,
     pub(super) carried: BTreeSet<u32>,
     pub(super) paired: BTreeSet<u32>,
     pub(super) moved: BTreeSet<u32>,
