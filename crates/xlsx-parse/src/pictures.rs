@@ -426,6 +426,30 @@ mod tests {
     }
 
     #[test]
+    fn a_control_hidden_in_its_vml_is_not_drawn() {
+        for (style, drawn) in [
+            ("style='position:absolute;visibility:hidden'", 0),
+            ("style=\"position:absolute; visibility: hidden\"", 0),
+            ("style='position:absolute'", 1),
+        ] {
+            let anchor = one_cell(
+                0,
+                r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="5" name="C" hidden="1"><a:extLst><a:ext><a14:compatExt xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" spid="s1"/></a:ext></a:extLst></xdr:cNvPr></xdr:nvSpPr><xdr:spPr/></xdr:sp>"#,
+            );
+            let mut parts = parts(&anchor);
+            parts[0].1 = rels(&[
+                ("d", "drawing", "../drawings/drawing1.xml"),
+                ("v", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            ]);
+            parts.push((
+                "xl/drawings/vmlDrawing1.vml".into(),
+                format!(r#"<xml><v:shape id="s1" {style}><v:textbox style='mso-fit:t'/><x:ClientData ObjectType="Checkbox"/></v:shape></xml>"#).into_bytes(),
+            ));
+            assert_eq!(contents(&parts).len(), drawn, "{style}");
+        }
+    }
+
+    #[test]
     fn option_buttons_are_numbered_in_their_group_and_share_its_link() {
         let button = |id: &str, inner: &str| {
             format!(

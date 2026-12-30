@@ -68,11 +68,16 @@ fn is_hidden<E: ChartXml>(shape: &E) -> bool {
 }
 
 /// The branch of an `mc:AlternateContent` this parser reads: Office 2010's
-/// drawing extensions, else the fallback.
+/// drawing extensions, else the fallback. The fallback of a graphic frame, such
+/// as a slicer's, is a note for older versions of Excel, which is not drawn.
 fn alternate<E: ChartXml>(element: &E) -> Option<&E> {
     children(element, "Choice")
         .find(|choice| choice.attribute(None, "Requires") == Some("a14"))
-        .or_else(|| child(element, "Fallback"))
+        .or_else(|| {
+            let framed = children(element, "Choice")
+                .any(|choice| first_deep(choice, "graphicFrame", 0).is_some());
+            child(element, "Fallback").filter(|_| !framed)
+        })
 }
 
 fn parse_anchor<E: ChartXml>(element: &E) -> Option<ChartUserShapeAnchor> {
@@ -266,10 +271,17 @@ fn parse_shape<E: ChartXml>(
         // A body whose outline cannot be read is left out, not drawn as a rectangle.
         fill: parse_fill(properties)
             .or_else(|| style_color(style, "fillRef").map(|color| ChartFill::Solid { color }))
-            .filter(|_| readable),
+            .filter(|_| readable && custom.is_none_or(fills_a_path)),
         line: line.filter(|_| readable),
         text: parse_shape_label(shape),
     }
+}
+
+/// Whether any path of an `a:custGeom` is filled.
+fn fills_a_path<E: ChartXml>(geometry: &E) -> bool {
+    child(geometry, "pathLst").is_some_and(|list| {
+        children(list, "path").any(|path| path.attribute(None, "fill") != Some("none"))
+    })
 }
 
 /// An `a:custGeom`'s paths, joined, in fractions of the shape's box. `None`

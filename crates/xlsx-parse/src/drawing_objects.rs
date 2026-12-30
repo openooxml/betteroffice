@@ -14,6 +14,7 @@ const MAX_CACHED_VALUES: usize = 100_000;
 
 /// What a VML shape says about the control it is.
 pub(crate) struct ControlState {
+    hidden: bool,
     option: Option<u32>,
     checked: Option<bool>,
     link: Option<String>,
@@ -46,6 +47,10 @@ pub(crate) fn control_states(vml: &[u8]) -> HashMap<String, ControlState> {
             Some("Radio") => true,
             _ => continue,
         };
+        let tag = shape.split('>').next().unwrap_or(shape);
+        let hidden = between(tag, "style='", "'")
+            .or_else(|| between(tag, "style=\"", "\""))
+            .is_some_and(|style| style.replace(' ', "").contains("visibility:hidden"));
         let checked = match between(shape, "<x:Checked>", "</x:Checked>").map(str::trim) {
             Some("1") => Some(true),
             Some("2") => None,
@@ -69,6 +74,7 @@ pub(crate) fn control_states(vml: &[u8]) -> HashMap<String, ControlState> {
         states.insert(
             id.to_owned(),
             ControlState {
+                hidden,
                 option,
                 checked,
                 link,
@@ -102,7 +108,7 @@ pub(crate) fn anchored_control(
         .child_elements()
         .find(|child| child.local_name() == "sp")?;
     let id = descendant(shape.element(), "compatExt", 0)?.attribute(None, "spid")?;
-    let state = states.get(id)?;
+    let state = states.get(id).filter(|state| !state.hidden)?;
     Some(SheetControl {
         option: state.option,
         checked: state.checked,

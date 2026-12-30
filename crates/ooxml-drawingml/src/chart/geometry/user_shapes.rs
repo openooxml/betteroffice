@@ -13,6 +13,7 @@ use crate::chart::model::{
 };
 use crate::fmath;
 use crate::geometry::{
+    PresetGeometryPath, PresetPathFill, connector_geometry_for_rendering,
     preset_geometry_default_adjustments, preset_geometry_layers, preset_geometry_to_path,
 };
 
@@ -277,32 +278,59 @@ fn emit_body<S: PlotSink + ?Sized>(
         return;
     }
     let rect = before_turn(shape, rect);
+    for outline in outlines(shape, rect.w / rect.h) {
+        emit_outline(ops, shape, rect, outline, fill.as_ref(), stroke.as_ref());
+    }
+}
+
+/// The paths of `shape` in fractions of its box, each with whether it is filled
+/// and stroked: an arc or a bracket fills one path and strokes another.
+fn outlines(shape: &ChartUserShape, aspect: f64) -> Vec<PresetGeometryPath> {
+    let whole = |commands: Vec<GeometryPathCommand>| {
+        let closed = commands
+            .iter()
+            .any(|command| matches!(command, GeometryPathCommand::Close));
+        let fill = if closed || !shape.path.is_empty() {
+            PresetPathFill::Normal
+        } else {
+            PresetPathFill::None
+        };
+        vec![PresetGeometryPath {
+            commands,
+            fill,
+            stroke: true,
+        }]
+    };
+    if !shape.path.is_empty() {
+        return whole(shape.path.clone());
+    }
     let geometry = shape.geometry.as_deref().unwrap_or("rect");
-    let unit = if shape.path.is_empty() {
-        let mut adjustments = preset_geometry_default_adjustments(geometry);
-        adjustments.extend(shape.adjustments.iter().cloned());
-        let aspect = rect.w / rect.h;
-        preset_geometry_to_path(geometry, &adjustments, aspect).or_else(|| {
-            Some(
-                preset_geometry_layers(geometry, &adjustments, aspect)?
-                    .into_iter()
-                    .flat_map(|layer| layer.commands)
-                    .collect(),
-            )
-        })
-    } else {
-        Some(shape.path.clone())
-    };
-    let Some(unit) = unit else {
-        return;
-    };
-    let open = !unit
-        .iter()
-        .any(|command| matches!(command, GeometryPathCommand::Close));
-    let fill = fill.filter(|_| !open || !shape.path.is_empty());
+    let mut adjustments = preset_geometry_default_adjustments(geometry);
+    adjustments.extend(shape.adjustments.iter().cloned());
+    connector_geometry_for_rendering(geometry, &adjustments)
+        .or_else(|| preset_geometry_to_path(geometry, &adjustments, aspect))
+        .map(whole)
+        .or_else(|| preset_geometry_layers(geometry, &adjustments, aspect))
+        .unwrap_or_default()
+}
+
+fn emit_outline<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    shape: &ChartUserShape,
+    rect: PlotRect,
+    outline: PresetGeometryPath,
+    fill: Option<&String>,
+    stroke: Option<&PlotStroke>,
+) {
+    let fill = fill.filter(|_| outline.fill != PresetPathFill::None).cloned();
+    let stroke = stroke.filter(|_| outline.stroke).cloned();
     if fill.is_none() && stroke.is_none() {
         return;
     }
+    let unit = outline.commands;
+    let open = !unit
+        .iter()
+        .any(|command| matches!(command, GeometryPathCommand::Close));
     let turn = shape.rotation_deg.to_radians();
     let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
     let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
