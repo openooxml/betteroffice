@@ -89,13 +89,28 @@ export async function pendingPublishNames({ fetchImpl = fetch } = {}) {
   return pending;
 }
 
+/** Whether npm has this checkout's version of one format: its root and every platform package. */
+export async function versionIsOnline(format, { fetchImpl = fetch } = {}) {
+  const path = NATIVE_PACKAGES[NATIVE_FORMATS.indexOf(format)];
+  if (!path) throw new Error(`unknown native format ${format}`);
+  const platforms = readdirSync(new URL(`../${path}/npm`, import.meta.url));
+  for (const { name, version } of [manifest(path), ...platforms.map((identity) => manifest(`${path}/npm/${identity}`))]) {
+    const metadata = await fetchRegistry(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+      headers: { Accept: 'application/vnd.npm.install-v1+json' },
+      fetchImpl
+    });
+    if (!(version in (metadata?.versions ?? {}))) return false;
+  }
+  return true;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [mode, ...rest] = process.argv.slice(2);
-  if (rest.length > 0 || !['--paths', '--pending'].includes(mode)) {
-    console.error('native-bindings.mjs: expected exactly one of --paths or --pending');
+  if (rest.length !== (mode === '--online' ? 1 : 0) || !['--paths', '--pending', '--online'].includes(mode)) {
+    console.error('native-bindings.mjs: expected --paths, --pending or --online <format>');
     process.exit(2);
   }
-  console.log(
-    mode === '--paths' ? NATIVE_PACKAGES.join('\n') : JSON.stringify(await pendingPublishNames())
-  );
+  if (mode === '--paths') console.log(NATIVE_PACKAGES.join('\n'));
+  if (mode === '--pending') console.log(JSON.stringify(await pendingPublishNames()));
+  if (mode === '--online') console.log(await versionIsOnline(rest[0]));
 }

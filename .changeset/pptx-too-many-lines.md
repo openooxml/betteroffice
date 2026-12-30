@@ -3,4 +3,4 @@
 '@betteroffice/pptx-react': patch
 ---
 
-Pasting so many lines that a text on a slide would hold more than 20,000 paragraphs is refused now. Before, it ended the editing session.
+A paste that would give a text on a slide more than 20,000 paragraphs is refused, and the editing session goes on.

@@ -25,6 +25,7 @@ import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
+import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
 import { headerFooterStory, sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
@@ -415,6 +416,32 @@ function withSourceOrdinals(
   });
 }
 
+type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
+
+/**
+ * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
+ * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
+ * nobody touched. One without an ID keeps its place.
+ */
+function touchedInWritten(
+  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot
+): TouchedParts {
+  const files = unzipContainer(new Uint8Array(written));
+  return touched.map((entry) => {
+    if (entry.touched.length === 0) return entry;
+    const edited = new Set(entry.touched), same = new Set<string>();
+    for (const { source, ooxmlParaId } of paragraphs) {
+      if (ooxmlParaId && source?.partUri === `/${entry.part}` && !edited.has(source.paragraphOrdinal)) {
+        same.add(ooxmlParaId.toUpperCase());
+      }
+    }
+    const tags = [...new TextDecoder().decode(files[entry.part]).matchAll(/<w:p(?=[\s/>])[^>]*>/g)];
+    const ids = tags.map(([tag]) => /\s(?:[\w.-]+:)?paraId\s*=\s*(["'])(.*?)\1/.exec(tag)?.[2]?.toUpperCase());
+    const isTouched = (id: string | undefined, place: number) => id === undefined ? edited.has(place) : !same.has(id);
+    return { ...entry, touched: ids.flatMap((id, place) => isTouched(id, place) ? [place] : []) };
+  });
+}
+
 /** Source ordinals in the body writer's paragraph traversal order. */
 function wholeBodySourceOrdinals(document: Document, identities: DocxParagraphIdentitySnapshot) {
   const { packageSha256 } = identities;
@@ -644,7 +671,9 @@ export async function writeSessionSave(
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>
 ): Promise<DocxSavedDocument> {
-  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave);
+  const source = sessionSourcePackage(session)?.buffer;
+  const own = source !== undefined && sameBytes(originalBuffer, source);
+  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave, own);
 }
 
 /** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. */
@@ -657,7 +686,9 @@ async function writeSessionSaveInternal(
   patches: (part: string) => boolean = () => true,
   skipMutations: boolean | 'check' = false,
   splices: (part: string) => boolean = patches,
-  yieldSave?: () => Promise<void>
+  yieldSave?: () => Promise<void>,
+  /** Whether `originalBuffer` is the source, the file the plan names paragraphs of. */
+  own = !options.commentDeletion
 ): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
   if (yieldSave) await yieldSave();
@@ -666,6 +697,7 @@ async function writeSessionSaveInternal(
   engineProgress();
   const openedBuffer = sessionSourcePackage(session)?.buffer;
   const sourceBuffer = openedBuffer ?? originalBuffer;
+  const files = writtenFiles(session);
   const bodyPart = capture.identities.paragraphs.find(identity => identity.session?.story === 'body' && identity.source)?.source?.partUri.replace(/^\//, '') ?? 'word/document.xml';
   const separators = noteSeparatorKeys(document);
   let sourceSeparators: ReturnType<typeof noteSeparatorKeys> | null | undefined;
@@ -713,6 +745,18 @@ async function writeSessionSaveInternal(
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
     const { pageNumbers } = capture.plan;
+    const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
+    // A part nobody edited is named too when it is written from the model all the same.
+    const inSource = [
+      ...(capture.plan.touchedParts ?? []),
+      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
+    ];
+    let touched: TouchedParts = [];
+    if (own || (sectionEdits && openedBuffer)) touched = inSource;
+    else if (files.size && files.has((await fileDigest(originalBuffer)) ?? '')) {
+      await preloadOpcWasm();
+      touched = touchedInWritten(inSource, originalBuffer, capture.identities);
+    }
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -723,9 +767,9 @@ async function writeSessionSaveInternal(
       ...(sectionEdits ? { sectionEdits } : {}),
       assignments: capture.plan.assignments,
       ...(whole.length ? { wholeParts: whole.map(({ part, sha256, changed }) => ({ part, sha256, changed })) } : {}),
-      ...(capture.plan.touchedParts?.length ? { touchedParts: capture.plan.touchedParts } : {}),
+      ...(touched.length ? { touchedParts: touched } : {}),
       ...(pageNumbers ? { pageNumbers } : {}),
-      patchedParts: capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart)),
+      patchedParts: patched,
       ...(spliced.length === 0
         ? {}
         : {
@@ -849,6 +893,8 @@ async function writeSessionSaveInternal(
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
   listPlan?.commit();
+  const file = await fileDigest(bytes.buffer);
+  if (file) files.add(file);
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),
