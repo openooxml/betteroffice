@@ -16,7 +16,7 @@ export const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 export const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 export const SAVE_PATHS = ['agents engine', 'worker-only', 'main-thread (hybrid and in-thread)'] as const;
 export type SavePath = typeof SAVE_PATHS[number];
-type Engine = Pick<YrsSession, 'readParagraphs' | 'applyEdits' | 'version' | 'deleteRow' | 'insertColumn'>;
+type Engine = Pick<YrsSession, 'readParagraphs' | 'applyEdits' | 'version' | 'deleteRow' | 'insertColumn' | 'insertTable' | 'paragraphs'>;
 
 export const SOURCE_ROWS = ['first', 'last'].map((label) =>
   `<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>` +

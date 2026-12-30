@@ -87,6 +87,38 @@ impl EditingDoc {
         Ok(result)
     }
 
+    /// The width in twips of one text column of the section holding body offset `index`.
+    pub(crate) fn body_text_width(&self, index: u32) -> Option<f64> {
+        let mut offset = 0;
+        let mut paragraph = 0;
+        for segment in self.story_segments("body").ok()? {
+            if offset >= index {
+                break;
+            }
+            offset += match &segment.content {
+                crate::SegmentContent::Text(text) => text.encode_utf16().count() as u32,
+                crate::SegmentContent::Pilcrow(_) => {
+                    paragraph += 1;
+                    1
+                }
+                crate::SegmentContent::OtherEmbed { .. } => 1,
+            };
+        }
+        let sections = self.list_sections().ok()?;
+        let section = sections
+            .iter()
+            .find(|section| section.last_paragraph > paragraph)
+            .or(sections.last())?;
+        let number = |key: &str| section.resolved[key].as_f64();
+        let text = number("pageWidth")?
+            - number("marginLeft").unwrap_or(0.0)
+            - number("marginRight").unwrap_or(0.0)
+            - number("gutter").unwrap_or(0.0);
+        let columns = number("columnCount").unwrap_or(1.0).max(1.0).floor();
+        let width = (text - number("columnSpace").unwrap_or(0.0) * (columns - 1.0)) / columns;
+        (width.is_finite() && width >= 1.0).then_some(width.floor())
+    }
+
     pub(crate) fn plan_section_break(
         &self,
         para_id: &str,
