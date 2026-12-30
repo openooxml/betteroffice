@@ -1646,15 +1646,18 @@ pub(crate) fn annotations_follow(
             true => None,
             false => Some(data_validations::numbered(&source.template, own, false)?),
         };
-        let template = numbered.as_ref().unwrap_or(&source.template);
-        let renamed = renamed_template(template, &edits);
-        moves |= annotations::followed_validations(
-            renamed.as_ref().unwrap_or(template),
-            &source.path,
-            axes,
-            &axes_by_name,
-        )?
-        .is_some();
+        let follow = |template: &XmlTemplate| {
+            let renamed = renamed_template(template, &edits);
+            annotations::followed_validations(
+                renamed.as_ref().unwrap_or(template),
+                &source.path,
+                axes,
+                &axes_by_name,
+            )
+        };
+        moves |= follow(numbered.as_ref().unwrap_or(&source.template))?.is_some();
+        // undone, a rule the session holds is the file's again, so the edit has to be undone too
+        moves = moves || numbered.is_some() && !matches!(follow(&source.template), Ok(None));
     }
     Ok(moves)
 }
