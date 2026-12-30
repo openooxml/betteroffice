@@ -2613,7 +2613,13 @@ fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
     if let Some(state) = &mut control.properties.control_state {
         state.checked = checked;
     }
-    let family = &payload["content"][0]["attrs"]["fontFamily"];
+    let state = if checked == Some(true) {
+        &control.properties.checked_state
+    } else {
+        &control.properties.unchecked_state
+    };
+    let font = state.as_ref().and_then(|state| state.font.clone());
+    let font = font.filter(|font| !font.is_empty());
     for item in &mut control.content {
         let InlineNode::Run(run) = item else {
             continue;
@@ -2622,10 +2628,12 @@ fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
             continue;
         };
         *text = checkbox_glyph(payload).into_iter().collect();
-        if let Ok(family) = serde_json::from_value(family.clone()) {
-            run.formatting
-                .get_or_insert_with(Default::default)
-                .font_family = family;
+        if font.is_some() {
+            let formatting = run.formatting.get_or_insert_with(Default::default);
+            let family = formatting.font_family.get_or_insert_with(Default::default);
+            (family.ascii, family.ascii_theme) = (font.clone(), None);
+            (family.h_ansi, family.h_ansi_theme) = (font.clone(), None);
+            (family.east_asia, family.east_asia_theme) = (font.clone(), None);
         }
     }
 }

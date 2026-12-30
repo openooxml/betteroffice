@@ -233,6 +233,13 @@ fn checked_element(source: &str, write: Option<bool>) -> Result<CheckedElement, 
     })
 }
 
+/// The fonts a checkbox's character takes from its state, each with the theme font it replaces.
+pub(crate) const FONT_SLOTS: [(&str, &str); 3] = [
+    ("ascii", "asciiTheme"),
+    ("hAnsi", "hAnsiTheme"),
+    ("eastAsia", "eastAsiaTheme"),
+];
+
 /// Whether an inline control's payload is a checkbox.
 #[doc(hidden)]
 pub fn is_checkbox(payload: &Attrs) -> bool {
@@ -252,12 +259,16 @@ pub fn checkbox_glyph(payload: &Attrs) -> Option<char> {
 
 /// The payload of a checkbox once it is ticked or cleared, as a `setCheckbox` step writes it:
 /// its `w14:checked`, and the character and the font of its one run. `None` for a box whose
-/// payload does not say how it would look.
+/// content is locked or whose payload does not say how it would look.
 #[doc(hidden)]
 pub fn set_checkbox(payload: &Attrs, checked: bool) -> Option<Attrs> {
     let raw = payload.get("rawPropertiesXml")?.as_str()?;
     if !is_checkbox(payload)
         || payload.get("showingPlaceholder") == Some(&Value::Bool(true))
+        || matches!(
+            payload.get("lock").and_then(Value::as_str),
+            Some("contentLocked" | "sdtContentLocked")
+        )
         || payload.get("checked")?.as_bool()? != checkbox_checked_xml(raw).ok()?
     {
         return None;
@@ -309,11 +320,7 @@ pub fn set_checkbox(payload: &Attrs, checked: bool) -> Option<Attrs> {
             Some(Value::Object(family)) => family.clone(),
             _ => Default::default(),
         };
-        for (slot, theme) in [
-            ("ascii", "asciiTheme"),
-            ("hAnsi", "hAnsiTheme"),
-            ("eastAsia", "eastAsiaTheme"),
-        ] {
+        for (slot, theme) in FONT_SLOTS {
             family.insert(slot.to_owned(), font.clone());
             if family.get(theme).is_some_and(|theme| !theme.is_null()) {
                 family.remove(theme);

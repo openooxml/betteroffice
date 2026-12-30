@@ -986,7 +986,12 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<String> {
+fn unsupported(
+    snapshot: &Snapshot,
+    depth: usize,
+    control_fill: bool,
+    checkboxes: bool,
+) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -998,7 +1003,7 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
                 let control = atom_kind == "sdt"
-                    && (is_checkbox(payload)
+                    && ((checkboxes && is_checkbox(payload))
                         || (payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
                             && payload.get("lock").is_none_or(Value::is_null)))
                     && payload.get("dataBinding").is_none_or(Value::is_null)
@@ -1743,8 +1748,8 @@ fn plan_paragraph(
     if planned.is_err()
         && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
         && pure_control_fill(&before, &after).is_some()
-        && let Some(detail) = unsupported(&before, context.package_depth, false)
-            .or_else(|| unsupported(&after, context.package_depth, false))
+        && let Some(detail) = unsupported(&before, context.package_depth, false, false)
+            .or_else(|| unsupported(&after, context.package_depth, false, false))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1900,8 +1905,9 @@ fn plan_paragraph_inner(
             .then(|| ticked_checkboxes(&before, &after))
             .flatten()
     });
-    if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
-        .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
+    let (depth, fills) = (context.package_depth, control_fill.is_some());
+    if let Some(detail) = unsupported(&before, depth, fills, context.checkboxes)
+        .or_else(|| unsupported(&after, depth, fills, context.checkboxes))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }

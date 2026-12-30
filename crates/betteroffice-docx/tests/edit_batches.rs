@@ -2334,6 +2334,10 @@ fn ticked_checkboxes_save_in_the_body_and_in_a_cell() {
         );
         let reopened = Document::open(&saved.bytes).unwrap();
         assert_eq!(texts(&reopened), texts(&document));
+        assert_eq!(document.model().body.content, reopened.model().body.content);
+        document.model_mut();
+        let xml = document_xml(&document.save().unwrap());
+        assert_eq!(xml.matches(r#"w:hint="eastAsia""#).count(), 2);
     }
 }
 

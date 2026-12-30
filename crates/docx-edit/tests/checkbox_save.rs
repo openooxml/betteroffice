@@ -437,3 +437,54 @@ fn a_box_that_shows_a_symbol_of_a_font_stays_refused() {
     tick(&doc, &UndoSession::new(), Way::Value, 11, true);
     assert!(matches!(refusal(&doc), Unsupported::Paragraph { ref kind, .. } if kind == "sdt"));
 }
+
+/// The run's font comes from the theme, which resolves to the very font the states name.
+#[test]
+fn the_font_of_a_state_is_named_where_a_theme_font_goes() {
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let theme = concat!(
+        r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T">"#,
+        r#"<a:themeElements><a:fontScheme name="F"><a:majorFont><a:latin typeface="Cambria"/>"#,
+        r#"</a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>"#,
+        r#"</a:themeElements></a:theme>"#
+    );
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:style></w:styles>"#
+    );
+    let look =
+        r#"<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"/>"#;
+    for (fonts, named) in [(["Calibri", "Calibri"], true), (["", ""], false)] {
+        let control = boxed(11, false, "", fonts)
+            .replace(&FONT.replace("MS Gothic", fonts[1]), look)
+            .replace(r#" w14:font="""#, "");
+        let before = para("1B000001", &format!("{control}{LABEL}"));
+        let source = Package::new(&before)
+            .styles(&styles)
+            .part("theme/theme1.xml", "rIdTheme", "theme", "theme", theme)
+            .bytes();
+        let doc = open(&source);
+        tick(&doc, &UndoSession::new(), Way::Value, 11, true);
+        let saved = parts(&doc.save_docx().unwrap().bytes);
+        let xml = String::from_utf8(saved["word/document.xml"].clone()).unwrap();
+        assert!(xml.contains("<w:t>☒</w:t>") && xml.contains(LABEL), "{xml}");
+        assert_eq!(xml.contains(r#"w:ascii="Calibri""#), named, "{xml}");
+        assert_eq!(xml.contains(r#"w:hAnsi="Calibri""#), named, "{xml}");
+        assert_eq!(xml.contains("w:asciiTheme"), !named, "{xml}");
+        assert!(xml.contains(r#"w:cstheme="minorBidi""#), "{xml}");
+    }
+}
+
+#[test]
+fn a_box_with_locked_content_stays_refused() {
+    for lock in ["contentLocked", "sdtContentLocked"] {
+        let lock = format!(r#"<w:lock w:val="{lock}"/>"#);
+        let content = format!("{}{LABEL}", boxed(11, false, &lock, GOTHIC));
+        let body = para("1B000001", &content);
+        let doc = open(&Package::new(&body).bytes());
+        tick(&doc, &UndoSession::new(), Way::Value, 11, true);
+        assert!(matches!(refusal(&doc), Unsupported::Paragraph { ref kind, .. } if kind == "sdt"));
+        let doc = open(&Package::new(&cell(&body)).bytes());
+        tick(&doc, &UndoSession::new(), Way::Value, 11, true);
+        assert_eq!(refusal(&doc), Unsupported::NestedParagraph);
+    }
+}

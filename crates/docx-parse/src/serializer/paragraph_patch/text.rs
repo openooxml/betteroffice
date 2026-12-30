@@ -4,7 +4,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use crate::content_control::{
-    checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox_checked_xml,
+    FONT_SLOTS, checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox_checked_xml,
 };
 use crate::paragraph_patch::{
     Attrs, DonorV1, ParagraphPatchV1, PatchErrorCode, TextEditV1, UnitV1,
@@ -223,7 +223,15 @@ fn set_boxes(
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         };
-        let (was, now) = (look(payload), look(&next));
+        let (mut was, now) = (look(payload), look(&next));
+        // A name that a theme resolved to is not in the source: it goes in with the theme gone.
+        if let Some(family) = was.get_mut("fontFamily").and_then(Value::as_object_mut) {
+            for (slot, theme) in FONT_SLOTS {
+                if family.get(theme) != now["fontFamily"].get(theme) {
+                    family.remove(slot);
+                }
+            }
+        }
         let place = match child(*run, "rPr")? {
             Some(at) => xml.nodes[at].span.clone(),
             None => xml.nodes[*run].open.end..xml.nodes[*run].open.end,
