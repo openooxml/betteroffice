@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.canary_version != '' && 40 || 15 }}
     environment: npm-${{ inputs.binding }}
-    # One upload of a package at a time: a second start of the same version waits here, then finds it on npm.
+    # One upload of a format at a time: a second start of the same version waits here, then finds it on npm.
     concurrency:
       group: publish-native-${{ (inputs.canary_version != '' || inputs.dry_run) && github.run_id || inputs.binding }}
       cancel-in-progress: false
@@ -140,11 +140,10 @@ jobs:
         env:
           BINDING: ${{ inputs.binding }}
         run: |
-          pending=$(node scripts/native-bindings.mjs --pending)
-          if jq -e --arg binding "$BINDING" 'index($binding) != null' <<< "$pending" > /dev/null; then
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::This version of @betteroffice/$BINDING-native is on npm, so nothing is uploaded."
+          online=$(node scripts/native-bindings.mjs --online "$BINDING")
+          echo "online=$online" >> "$GITHUB_OUTPUT"
+          if [ "$online" = true ]; then
+            echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages: nothing is uploaded."
           fi
 
       - name: Note the npm fallback token
@@ -155,12 +154,30 @@ jobs:
           if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi
 
       - name: Publish packages
-        if: ${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.missing == 'true' }}
+        id: upload
+        if: ${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.online == 'false' }}
+        continue-on-error: true
         working-directory: bindings/${{ inputs.binding }}-native
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_FALLBACK_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: npm publish --access public
+
+      # npm refuses a version it has, and an upload it took can end with an error: what npm lists decides.
+      - name: Check npm after a failed upload
+        if: steps.upload.outcome == 'failure'
+        env:
+          BINDING: ${{ inputs.binding }}
+        run: |
+          for pause in 0 20 40 60; do
+            sleep "$pause"
+            if [ "$(node scripts/native-bindings.mjs --online "$BINDING")" = true ]; then
+              echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages."
+              exit 0
+            fi
+          done
+          echo "::error::npm lacks this version of @betteroffice/$BINDING-native or one of its platform packages."
+          exit 1
 
       - name: Pack and install-check the native canary
         if: inputs.canary_version != ''
