@@ -361,9 +361,17 @@ function hasTextColumns(textBox: TextBoxPrimitive): boolean {
 }
 
 function textLineDistance(line: TextBoxPrimitive['lines'][number], point: SlidePoint, columns: boolean): number {
-  const dx = Math.max(line.x - point.x, point.x - line.x - line.width, 0);
   const dy = lineDistance(line.y, line.height, point.y);
-  return columns ? dx * dx + dy * dy : dy;
+  if (!columns) return dy;
+  let dx = Math.max(line.x - point.x, point.x - line.x - line.width, 0);
+  // A list marker comes first and stands apart from its words; the blank between them is not the line's,
+  // nor is a transparent marker, which is not drawn.
+  for (const run of line.runs) {
+    if (run.start !== run.end) break;
+    if (run.color === '#00000000') continue;
+    dx = Math.min(dx, Math.max(run.x - point.x, point.x - run.x - run.width, 0));
+  }
+  return dx * dx + dy * dy;
 }
 
 function hasCaretNear(textBox: TextBoxPrimitive, point: SlidePoint): boolean {
