@@ -625,6 +625,7 @@ export function useDocxEditorRefApi({
   historyStateRef,
   pagedEditorRef: hostEditorRef,
   handleSave,
+  stopAtRevision,
   zoom,
   setZoom,
   scrollPageInfo,
@@ -659,6 +660,8 @@ export function useDocxEditorRefApi({
   historyStateRef: React.RefObject<Document | null>;
   pagedEditorRef: React.RefObject<PagedEditorRef | null>;
   handleSave: () => Promise<ArrayBuffer | null>;
+  /** Told which tracked change a program went to. */
+  stopAtRevision?: (revisionId: string | number) => void;
   zoom: number;
   setZoom: (zoom: number) => void;
   scrollPageInfo: { currentPage: number; totalPages: number; visible: boolean };
@@ -1260,8 +1263,11 @@ export function useDocxEditorRefApi({
         pagedEditorRef.current?.scrollToParaId(paraId, options) ?? false,
       scrollToCommentId: (commentId) =>
         pagedEditorRef.current?.scrollToCommentId(commentId) ?? false,
-      scrollToChangeId: (revisionId) =>
-        pagedEditorRef.current?.scrollToChangeId(revisionId) ?? false,
+      scrollToChangeId: (revisionId) => {
+        const reached = pagedEditorRef.current?.scrollToChangeId(revisionId) ?? false;
+        if (reached) stopAtRevision?.(revisionId);
+        return reached;
+      },
       highlightRange: (from, to) => pagedEditorRef.current?.highlightRange(from, to),
 
       findInDocument: (query, options) => {
