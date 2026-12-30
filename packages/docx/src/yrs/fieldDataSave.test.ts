@@ -100,6 +100,27 @@ for (const ids of [true, false]) {
       expect(twice.replace('LYast', 'Last')).toBe(documentXml(once.bytes));
     });
 
+    test('stays alike for everyone who shares the document', async () => {
+      const opener = await open(source);
+      const join = async () => {
+        const session = await createYrsSession();
+        owned.push(session);
+        session.openDocx(source, false);
+        session.loadState(opener.encodeStateAsUpdate());
+        return session;
+      };
+      const early = await join();
+      typeIn('One')(early);
+      typeIn('Last')(early);
+      opener.applyUpdate(early.encodeStateAsUpdate(opener.encodeStateVector()));
+      const [first, ...others] = await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)));
+      expect(held(documentXml(first!.bytes))).toEqual([POE, POE].flatMap(read));
+      for (const other of others) {
+        expect(documentXml(other.bytes)).toBe(documentXml(first!.bytes));
+        expect(other.structureDropped).toEqual(first!.structureDropped);
+      }
+    });
+
     test('is not named when somebody deletes the citation', async () => {
       const session = await open(source);
       const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Two'))!;
