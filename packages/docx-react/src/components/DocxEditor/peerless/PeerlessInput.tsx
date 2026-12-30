@@ -10,7 +10,7 @@ import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFrag
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
+import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, decidedLast, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
 import { normalizeInputEvent, pasteTextIntents, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { useTranslation } from '../../../i18n';
@@ -320,7 +320,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const hold = revealHold.current;
       const held = !!hold && (hold.seq === undefined || geometry.coversThroughSeq <= hold.seq);
       if (hold?.seq !== undefined && geometry.coversThroughSeq >= hold.seq) revealHold.current = null;
-      if (!changed || held || !scroller || document.activeElement !== element) return;
+      if (!changed || held || decidedLast(admission) || !scroller || document.activeElement !== element) return;
       const delta = scrollIntoViewDelta(scrollViewport(scroller), top, top + height, 24);
       if (delta) scroller.scrollTop += delta;
     };

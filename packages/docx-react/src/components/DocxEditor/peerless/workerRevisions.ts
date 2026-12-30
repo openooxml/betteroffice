@@ -50,11 +50,12 @@ export function workerRevisionCallbacks(controller: {
   trackedChanges(): WorkerRevisionState | null;
   pressTrackedChanges(): <T>(send: () => T) => T;
   commands: { store: { execute(id: 'reviewAccept' | 'reviewReject', args: { revisionId: string }): Promise<DocxCommandResult> } };
-}, refused: (result: DocxCommandResult) => void): Pick<CommentCallbacks, 'onAcceptChangeById' | 'onRejectChangeById'> {
+}, refused: (result: DocxCommandResult) => void, pressed: () => void = () => {}): Pick<CommentCallbacks, 'onAcceptChangeById' | 'onRejectChangeById'> {
   const running = new Set<string>();
   /** The presses that decided a change of the list the page still shows. */
   let decided: { list: WorkerRevisionState | null; presses: Set<string> } = { list: null, presses: new Set() };
   const decide = async (id: 'reviewAccept' | 'reviewReject', numeric: number) => {
+    pressed();
     const list = controller.trackedChanges();
     const revisionId = [...list?.ids ?? []].find(candidate => yrsIdToNumericId(candidate) === numeric);
     const press = `${id} ${revisionId}`;
