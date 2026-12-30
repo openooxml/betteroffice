@@ -2657,8 +2657,8 @@ fn row_spans(xml: &str) -> Option<Vec<RowSpan>> {
 }
 
 /// The entry of `recorded.order` each `w:p` of `serialized` was written as: `None` for one
-/// inside another paragraph or for the empty paragraph of a cell without content. `None` unless
-/// the paragraphs outside any other are exactly those `recorded` lists, in its order.
+/// inside another paragraph or among `recorded.placeholders`. `None` unless the paragraphs
+/// outside any other are exactly those `recorded` lists, in its order.
 pub(super) fn recorded_entries(
     serialized: &str,
     recorded: &RecordedParagraphs,
@@ -2674,9 +2674,6 @@ pub(super) fn recorded_entries(
         }
         end = paragraph_span(serialized, &occurrence)?.end;
         if placeholders.next_if_eq(&next).is_some() {
-            if serialized.get(occurrence.tag) != Some("<w:p/>") {
-                return None;
-            }
             entries.push(None);
         } else if next < recorded.order.len() {
             entries.push(Some(next));

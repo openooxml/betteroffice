@@ -3,8 +3,8 @@ import type { Table, TableCell, TableRow } from '../types/document';
 /** @internal */
 export type RowSpanInfo = { rowSpan: number; skip: boolean };
 
-/** Whether a cell holds nothing but empty paragraphs, and no tracked change. */
-function isBlankCell(cell: TableCell): boolean {
+/** @internal Whether a cell holds nothing but empty paragraphs, and no tracked change. */
+export function isBlankCell(cell: TableCell): boolean {
   return !cell.structuralChange && !cell.propertyChanges?.length &&
     cell.content.every((block) => block.type === 'paragraph' && block.content.length === 0 &&
       !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);

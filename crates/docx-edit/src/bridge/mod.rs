@@ -2802,6 +2802,7 @@ fn lower_table<T: ReadTxn>(
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
     let mut rows = Vec::with_capacity(row_values.len());
+    let shape = std::cell::OnceCell::new();
     let mut excluded_rows = Vec::with_capacity(row_values.len());
     let mut vertical_merge_end = 0;
     let mut row_pm_start = pm_start + 1;
@@ -3054,6 +3055,23 @@ fn lower_table<T: ReadTxn>(
                     resolve_paragraph_auto_text_color(paragraph, background.as_deref(), None);
                 }
             }
+            let last_line = source.as_ref().and_then(|source| {
+                let shape = || {
+                    *shape.get_or_init(|| {
+                        crate::seed::table_shape(row_values.iter().map(|row| {
+                            let cells = any_map(row).and_then(|row| row.get("cells"));
+                            crate::seed::any_maps(cells).filter_map(|cell| {
+                                let properties = cell.get("tcPr").and_then(any_map);
+                                let span = |key| map_number(properties?, key);
+                                let story = crate::seed::any_text(cell, "story")?;
+                                Some((story, ["colspan", "rowspan"].map(span)))
+                            })
+                        }))
+                    })
+                };
+                let line = source.merged_line(&cell_story, tc_pr.get("borders"), shape);
+                line.cloned()
+            });
             cells.push(TableCell {
                 text_direction: map_string(tc_pr, "textDirection"),
                 id: BlockId::Str(cell_story),
@@ -3072,9 +3090,10 @@ fn lower_table<T: ReadTxn>(
                 max_content_width: None,
                 vertical_align: map_string(tc_pr, "verticalAlign"),
                 background,
-                borders: match style_borders.as_ref().and_then(any_map) {
-                    Some(merged) => lower_cell_borders(merged, env),
-                    None => lower_cell_borders(tc_pr, env),
+                borders: match (style_borders.as_ref().and_then(any_map), last_line) {
+                    (Some(merged), _) => lower_cell_borders(merged, env),
+                    (None, Some(line)) => Some(with_bottom_line(tc_pr, &line, env)),
+                    (None, None) => lower_cell_borders(tc_pr, env),
                 },
                 padding: Some(lower_cell_padding(
                     tc_pr,
@@ -4593,6 +4612,21 @@ fn lower_cell_borders(
         bottom: side("bottom"),
         left: side("left"),
     })
+}
+
+/// The borders of a merged cell whose last row gives it the bottom side `line`.
+fn with_bottom_line(
+    tc_pr: &std::collections::HashMap<String, Any>,
+    line: &Any,
+    env: &RenderEnv,
+) -> CellBorders {
+    let mut borders = match tc_pr.get("borders").and_then(any_map) {
+        Some(borders) => borders.clone(),
+        None => std::collections::HashMap::new(),
+    };
+    borders.insert("bottom".to_owned(), line.clone());
+    let cell = std::collections::HashMap::from([("borders".to_owned(), Any::Map(borders.into()))]);
+    lower_cell_borders(&cell, env).expect("the cell has borders")
 }
 
 fn lower_cell_border(
