@@ -1,0 +1,47 @@
+name: Deploy a site
+
+# Started by hand only. Neither a merge nor a release puts these sites online.
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site to put online
+        type: choice
+        options: [docx, xlsx, pptx]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site-${{ inputs.site }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sites
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.site }}-editor.ai
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NEXT_TELEMETRY_DISABLED: "1"
+          SITE: ${{ inputs.site }}
+        run: bun run "deploy:$SITE"

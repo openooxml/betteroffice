@@ -1,0 +1,8 @@
+{
+  "pptx/agent-proposal": "Star · Orange #FF5A1F → White #FFFFFF",
+  "pptx/comment-thread": "Ida · Can I edit “Aa”?\nSol · Yes. Double-click it and type.",
+  "pptx/plot-data": "Bar 5 · 4 inches high",
+  "xlsx/agent-proposal": "Hourly pay     $16.00 → $17.00\nYearly profit  $45,114.00 → $39,274.00\nChange         -$5,840.00",
+  "xlsx/edit-receipt": "The agent read 180 cups in Year!B2.\nYou changed B2 to 181.\nRefused: write 180 to B2 with the old version.\nRetry: restored Year!B2 to 180 cups.",
+  "xlsx/monthly-profit": "Lowest monthly profit: Jan · $1,749.39\nYear!B15 =ROUND(SUM(Days!L2:L32),2)\nFull year: $45,114.00"
+}
