@@ -165,6 +165,13 @@ test('a replacement whose run cannot be known is written from the model', async 
   expect(body).not.toContain('<w:fitText');
 });
 
+test('letters repeated behind the only paragraph and a new line leave the first run alone', async () => {
+  const enter: Edit = (session, story) => void session.splitParagraph({ story, paraId: PARAGRAPH, offset: 4 });
+  const body = await saved(text('a', FIT) + text('b'), type(2, 'ab'), enter);
+  expect(body.replace(/<[^>]+>/g, '')).toBe('abab');
+  expect(body).not.toContain('aba<');
+});
+
 test('an undo gives the source back and later typing still finds its run', async () => {
   const content = text('ab', FIT) + text('bc') + FIELDS['a field with data'];
   const undone: Edit[] = [remove(1, 3), (session) => void expect(session.undo()).toBe(true)];
@@ -183,6 +190,8 @@ test('a table cell keeps its paragraph', async () => {
     const story = probe.storyIds().find((id) => id !== 'body' && probe.paragraphs(id).some(({ paraId }) => paraId === PARAGRAPH))!;
     expect((await save(source, [type(3, ' ')], story)).body).toBe(cell(text('ab  ', FIT) + field + text('.')));
     expect((await save(source, [type(4, 'X')], story)).body).toBe(cell(text('ab ', FIT) + field + typed('X') + text('.')));
+    const enter: Edit = (session) => void session.splitParagraph({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 });
+    expect((await save(source, [type(3, ' '), enter], story)).body).toContain(paragraph(text('ab  ', FIT) + field + text('.')));
   }
 });
 

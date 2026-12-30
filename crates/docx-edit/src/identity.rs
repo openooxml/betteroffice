@@ -2855,6 +2855,35 @@ fn claims<T: ReadTxn>(txn: &T) -> HashMap<u32, Vec<Claim>> {
     claims
 }
 
+/// The paragraphs added to a document since its source filled it, told by their claims.
+struct MadeParagraphs<'a> {
+    /// Those still in the document, by story.
+    live: HashMap<&'a str, usize>,
+    /// Those deleted since, which any story may have held.
+    gone: usize,
+}
+
+impl<'a> MadeParagraphs<'a> {
+    fn read<T: ReadTxn>(txn: &T, by_key: &HashMap<&str, &'a Pilcrow>) -> Self {
+        let mut made = Self {
+            live: HashMap::new(),
+            gone: 0,
+        };
+        for claim in claims(txn).into_values().flatten() {
+            match (claim.origin, by_key.get(claim.owner.as_str())) {
+                (ParagraphIdOrigin::Source | ParagraphIdOrigin::Persisted, _) => {}
+                (_, Some(pilcrow)) => *made.live.entry(&pilcrow.story).or_default() += 1,
+                (_, None) => made.gone += 1,
+            }
+        }
+        made
+    }
+
+    fn at_most(&self, story: &str) -> usize {
+        self.gone + self.live.get(story).copied().unwrap_or_default()
+    }
+}
+
 fn claim<'a>(claims: &'a HashMap<u32, Vec<Claim>>, id: &str, owner: &str) -> Option<&'a Claim> {
     claims
         .get(&parse_paragraph_id(id)?)?
@@ -5040,18 +5069,33 @@ impl EditingDoc {
         let positions = OnceCell::new();
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
-        let one_fill = OnceCell::new();
-        let one_fill = || {
-            *one_fill.get_or_init(|| {
-                by_key.len() == scan.pilcrows.len()
-                    && opened.iter().all(|(story, state)| {
+        let fills = OnceCell::new();
+        let fill = |story: &str| {
+            let fills: &Option<HashMap<_, _>> = fills.get_or_init(|| {
+                if by_key.len() != scan.pilcrows.len() {
+                    return None;
+                }
+                let made = MadeParagraphs::read(&txn, &by_key);
+                opened
+                    .iter()
+                    .map(|(story, state)| {
+                        let len = state.units.iter().map(|unit| unit.end + 1).max();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
-                        crate::provenance::one_fill(&txn, story, kept)
+                        let first = crate::provenance::story_fill(
+                            &txn,
+                            story,
+                            len.unwrap_or_default(),
+                            made.at_most(story),
+                            kept,
+                        )?;
+                        Some((story.as_str(), first))
                     })
-            })
+                    .collect()
+            });
+            fills.as_ref()?.get(story).copied().flatten()
         };
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
@@ -5292,28 +5336,22 @@ impl EditingDoc {
                                 seeded, live, context,
                             )
                             .or_else(|legacy| {
-                                // A paragraph joined with the next takes over that one's mark, so
-                                // its own text cannot be told by the mark's position.
-                                let joined = part
-                                    .backed
-                                    .get(&(ordinal + 1))
-                                    .and_then(|keys| keys.first())
-                                    .is_some_and(|next| !by_key.contains_key(next.as_str()));
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
-                                    || joined
                                     || context.may_misplace_mark()
-                                    || !one_fill()
                                 {
                                     return Err(legacy);
                                 }
                                 let proof = || {
+                                    let first = fill(story)?;
+                                    let mark = first.clock.checked_add(was.end)?;
                                     crate::provenance::positioned_edits(
                                         positions.get_or_init(|| {
                                             crate::provenance::UnitPositions::new(&txn)
                                         }),
                                         story,
                                         &by_key.get(key.as_str())?.map,
+                                        yrs::ID::new(first.client, mark),
                                         widths,
                                     )
                                 };
