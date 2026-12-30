@@ -90,6 +90,16 @@ describe.each(Object.entries(FIELDS))('beside %s', (_name, field) => {
     expect(paragraphs(await save(docx(source), bold(0, 5), type(0, 3))).slice(1)).toEqual(paragraphs(source).slice(1));
   });
 
+  test('a new margin beside text typed in the line keeps the others', async () => {
+    const source = body(text('Plain'));
+    const margin: Edit = (session) => session.setSectionProperties('final', { margins: { left: 1800 } });
+    for (const offset of [1, 3, 5]) {
+      const saved = await save(docx(source), type(0, offset), margin);
+      expect(saved).toContain('w:left="1800"');
+      expect(paragraphs(saved).slice(1)).toEqual(paragraphs(source).slice(1));
+    }
+  });
+
   test('a mark in the header does not touch the body', async () => {
     const source = body(text('Plain'));
     const saved = paragraphs(await save(docx(source, MARKS.permission), bold(0, 5), type(1, 2)));

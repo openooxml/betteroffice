@@ -3312,7 +3312,8 @@ fn splice_story_part_inner(
                         &without_field_characters(paragraph, false)?,
                         &without_field_characters(xml, false)?,
                     )?
-                } else if legacy {
+                } else if legacy || options.sections && patched.contains_key(ordinal) {
+                    // Beside a section change no other way is left to write a patched line alone.
                     keeps_local_field_ranges(paragraph, xml)?
                 } else {
                     keeps_ranges(paragraph, xml)?
