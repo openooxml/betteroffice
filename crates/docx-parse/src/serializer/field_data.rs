@@ -337,7 +337,10 @@ pub(super) fn restore<'a>(
     }
     inserted.sort_unstable_by_key(|(mark, _)| mark.tag.start);
 
-    let lost = lost(&was, &now, &stands, &placed, &open);
+    // The data that is still there belongs to a paragraph nobody edited before any other.
+    open.sort_by_key(|at| edited(before[*at].ordinal));
+    let mut lost = lost(&was, &now, &stands, &placed, &open);
+    lost.sort_unstable();
     let lost = lost.into_iter().map(|(at, bare)| {
         let paragraph = &before[at];
         let text = super::splice::paragraph_span(source, paragraph)
@@ -901,6 +904,15 @@ mod tests {
         ]);
         let lost = vec![(1, true)];
         assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
+    }
+
+    #[test]
+    fn of_two_equal_citations_the_edited_one_is_named() {
+        let line = |data| format!("<w:p>{}</w:p>", cite("[1]", data));
+        let source = body(&["MTEx", "MTEx"].map(line).concat());
+        let written = body(&["", "MTEx"].map(line).concat());
+        let lost = vec![(0, true)];
+        assert_eq!(saved(&source, &written, None, &[0]), (written, lost));
     }
 
     #[test]

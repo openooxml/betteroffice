@@ -566,12 +566,6 @@ fn write_package(
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
-        let none = HashMap::new();
-        for (path, lost) in restore_field_data(&mut package, &none, |_| None, |_| HashSet::new()) {
-            for paragraph in lost {
-                context.add_dropped_paragraph(&path, paragraph);
-            }
-        }
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
         return Ok((bytes, context.take_report()));
@@ -579,6 +573,7 @@ fn write_package(
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
     let projected = request.paragraph_ids.is_some();
     let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
+    let knows_the_edits = projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -1046,21 +1041,21 @@ fn write_package(
             package.set_text(path, xml);
         }
     }
-    // The paragraphs the edits touched, by part, where the plan of the save names them.
-    let touched = |path: &str| -> HashSet<u32> {
-        let planned = stories.touched.get(path).map(|part| &part.touched);
-        let changed = stories.spliced.get(path);
-        let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
-        changed
-            .into_iter()
-            .flatten()
-            .chain(planned.into_iter().flatten())
-            .copied()
-            .collect()
-    };
-    let ordinals = source_ordinals(body_source_ordinals, source);
-    for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
-        if stories.reports_dropped {
+    // Only a save that names the paragraphs the edits touched can tell whose data is still right.
+    if knows_the_edits {
+        let touched = |path: &str| -> HashSet<u32> {
+            let planned = stories.touched.get(path).map(|part| &part.touched);
+            let changed = stories.spliced.get(path);
+            let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
+            changed
+                .into_iter()
+                .flatten()
+                .chain(planned.into_iter().flatten())
+                .copied()
+                .collect()
+        };
+        let ordinals = source_ordinals(body_source_ordinals, source);
+        for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
             for paragraph in lost {
                 context.add_dropped_paragraph(&path, paragraph);
             }

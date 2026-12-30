@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { SAVE_PATHS, W, W14, documentXml, setupStructuralPackageSaves, structuralFixture } from './structuralSaveTestSupport';
+import { attemptSelectiveSave, parseDocx } from '../docx';
+import { repackDocxWithWarnings } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../wasm/opc';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 
@@ -131,3 +134,38 @@ for (const ids of [true, false]) {
     });
   });
 }
+
+describe('a save that does not know what was edited', () => {
+  const lines = (first: string, held: string) => [
+    text(first), text('Between.'), text('One ') + citation('(1)', held), text('Last paragraph.'),
+  ];
+  const source = documentOf(true, ...lines('Plain paragraph.', DOE)).slice().buffer;
+
+  /** The document with two lines of another one, whose citation shows the same and is not the same. */
+  async function replaced() {
+    const [document, other] = await Promise.all(
+      [source, documentOf(true, ...lines('Another paragraph.', ROE)).slice().buffer].map((bytes) => parseDocx(bytes, { preloadFonts: false }))
+    );
+    document!.package.document.content.splice(0, 3, ...other!.package.document.content.slice(0, 3));
+    return document!;
+  }
+
+  test('puts no data back when it is told which paragraph changed', async () => {
+    const saved = await attemptSelectiveSave(await replaced(), source, {
+      changedParaIds: new Set(['00000001', '00000003']), structuralChange: false, hasUntrackedChanges: false,
+    });
+    expect(documentXml(new Uint8Array(saved!))).toContain('(1)');
+    expect(held(documentXml(new Uint8Array(saved!)))).toEqual([]);
+  });
+
+  test('puts no data back when it writes the model of an application', async () => {
+    const saves = [
+      await repackDocxWithWarnings(await replaced(), { updateModifiedDate: false }),
+      await writeDocumentWithRust(await replaced(), source, { updateModifiedDate: false }),
+    ];
+    for (const { buffer } of saves) {
+      expect(documentXml(new Uint8Array(buffer))).toContain('(1)');
+      expect(held(documentXml(new Uint8Array(buffer)))).toEqual([]);
+    }
+  });
+});
