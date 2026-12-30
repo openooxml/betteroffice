@@ -17,7 +17,7 @@
     },
     "apps/demo": {
       "name": "@betteroffice/demo",
-      "version": "0.0.22",
+      "version": "0.0.23",
       "dependencies": {
         "@betteroffice/docx": "workspace:*",
         "@betteroffice/docx-react": "workspace:*",
@@ -57,7 +57,7 @@
     },
     "apps/desktop": {
       "name": "@betteroffice/desktop",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "dependencies": {
         "@betteroffice/docx": "workspace:*",
         "@betteroffice/docx-i18n": "workspace:*",
@@ -202,7 +202,7 @@
     },
     "apps/wopi": {
       "name": "@betteroffice/wopi",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@betteroffice/docx": "workspace:*",
         "@betteroffice/docx-react": "workspace:*",
@@ -230,7 +230,7 @@
     },
     "bindings/docx-native": {
       "name": "@betteroffice/docx-native",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
         "@betteroffice/fonts-cjk": "workspace:^",
@@ -246,7 +246,7 @@
     },
     "bindings/pptx-native": {
       "name": "@betteroffice/pptx-native",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
         "@betteroffice/fonts-cjk": "workspace:^",
@@ -262,11 +262,11 @@
     },
     "bindings/python-docx": {
       "name": "@betteroffice/python-docx",
-      "version": "0.5.0",
+      "version": "0.5.1",
     },
     "bindings/python-pptx": {
       "name": "@betteroffice/python-pptx",
-      "version": "0.5.0",
+      "version": "0.5.1",
     },
     "bindings/python-vsdx": {
       "name": "@betteroffice/python-vsdx",
@@ -274,11 +274,11 @@
     },
     "bindings/python-xlsx": {
       "name": "@betteroffice/python-xlsx",
-      "version": "0.5.0",
+      "version": "0.5.1",
     },
     "bindings/xlsx-native": {
       "name": "@betteroffice/xlsx-native",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
         "@betteroffice/fonts-cjk": "workspace:^",
@@ -293,7 +293,7 @@
     },
     "crates": {
       "name": "@betteroffice/rust-crates",
-      "version": "0.8.0",
+      "version": "0.8.1",
     },
     "packages/agents": {
       "name": "@betteroffice/agents",
@@ -331,7 +331,7 @@
     },
     "packages/cli": {
       "name": "@betteroffice/cli",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "bin": {
         "betteroffice": "./dist/cli.js",
       },
@@ -347,7 +347,7 @@
     },
     "packages/docx": {
       "name": "@betteroffice/docx",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
       },
@@ -361,7 +361,7 @@
     },
     "packages/docx-i18n": {
       "name": "@betteroffice/docx-i18n",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -369,7 +369,7 @@
     },
     "packages/docx-react": {
       "name": "@betteroffice/docx-react",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/docx": "workspace:*",
         "@betteroffice/docx-i18n": "workspace:*",
@@ -406,7 +406,7 @@
     },
     "packages/fonts": {
       "name": "@betteroffice/fonts",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "dependencies": {
         "@betteroffice/fonts-latin": "workspace:*",
       },
@@ -431,7 +431,7 @@
     },
     "packages/fonts-cjk": {
       "name": "@betteroffice/fonts-cjk",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -439,7 +439,7 @@
     },
     "packages/fonts-intl": {
       "name": "@betteroffice/fonts-intl",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -447,7 +447,7 @@
     },
     "packages/fonts-latin": {
       "name": "@betteroffice/fonts-latin",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -455,7 +455,7 @@
     },
     "packages/pptx": {
       "name": "@betteroffice/pptx",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
       },
@@ -469,7 +469,7 @@
     },
     "packages/pptx-i18n": {
       "name": "@betteroffice/pptx-i18n",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -477,7 +477,7 @@
     },
     "packages/pptx-react": {
       "name": "@betteroffice/pptx-react",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
         "@betteroffice/pptx": "workspace:*",
@@ -548,7 +548,7 @@
     },
     "packages/xlsx": {
       "name": "@betteroffice/xlsx",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
       },
@@ -562,7 +562,7 @@
     },
     "packages/xlsx-i18n": {
       "name": "@betteroffice/xlsx-i18n",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "devDependencies": {
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
@@ -570,7 +570,7 @@
     },
     "packages/xlsx-react": {
       "name": "@betteroffice/xlsx-react",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "dependencies": {
         "@betteroffice/fonts": "workspace:^",
         "@betteroffice/xlsx": "workspace:*",

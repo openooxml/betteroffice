@@ -13,9 +13,12 @@ import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '@betteroffice/shared/pptxDefaultFonts';
 import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import { hitEditable } from '@betteroffice/shared/pptxEditableHit';
-import { PptxCommandRefusedError, takenBack } from '../commands/PptxCommandRefusedError';
+import { PptxCommandRefusedError } from '../commands/createPptxCommandStore';
 
 export { PptxCommandRefusedError };
+
+/** An undo or redo that would have broken a shape, so that nothing of it is left. The version has moved. */
+export const takenBack = ({ status, reason }: PresentationCommandOutcome): boolean => status === 'noop' && reason !== undefined;
 
 export const PEERLESS_ACTIVE_CONTEXT_BYTES = 16 * 1024;
 export const PEERLESS_PENDING_INTENTS = 256;

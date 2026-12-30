@@ -2,10 +2,9 @@ import { isKeyReleasedFromInput, takeClipboardGesture } from '@betteroffice/shar
 import { useEffect, useRef, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
 import type { PeerlessViewStore } from './peerlessViewStore';
 import type { PeerlessVisualStore } from './usePeerlessPresentation';
-import { commitComposition, peerlessInputReference } from './peerlessViewStore';
+import { commitComposition, peerlessInputReference, takenBack } from './peerlessViewStore';
 import { findLine, indexGeometry, type PresentationCommandAck, type PresentationCommandIntent } from '@betteroffice/pptx/worker';
 import { pptxCaretColors } from './caretColor';
-import { takenBack } from '../commands/PptxCommandRefusedError';
 import type { PptxCommandStore } from '../commands/types';
 import { useTranslation } from '../i18n';
 import { formatPeerlessText } from './peerlessTextCommands';

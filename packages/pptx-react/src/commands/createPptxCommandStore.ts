@@ -1,3 +1,4 @@
+import type { PresentationCommandIntent, PresentationCommandOutcome } from '@betteroffice/pptx/worker';
 import { trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import type { Translations } from '@betteroffice/pptx-i18n';
 import {
@@ -43,6 +44,15 @@ export class PptxCommandAdmissionError extends Error {
   constructor(readonly code: PptxCommandAdmissionCode) {
     super(code);
     this.name = 'PptxCommandAdmissionError';
+  }
+}
+
+/** A refused input that left the document unchanged and the editor usable. */
+export class PptxCommandRefusedError extends Error {
+  override readonly name = 'PptxCommandRefusedError';
+  readonly code = 'command-refused';
+  constructor(readonly operation: PresentationCommandIntent['kind'], readonly outcome: PresentationCommandOutcome) {
+    super(`Presentation ${operation} refused: ${outcome.reason}`);
   }
 }
 
