@@ -2674,15 +2674,15 @@ test('a header that two sections of the file name stays in it when it is removed
     const { marks, files, text } = await savedParts(client);
     expect(marks.map(mark => mark.includes(reference))).toEqual([true, false, false]);
     expect(marks.map(mark => mark.split('<w:headerReference').length - 1)).toEqual([1, 1, 0]);
-    expect(files.filter(name => name.startsWith('word/header')).map(name => text(name).replace(/<[^>]*>/g, '')).sort()).toEqual(['H', 'Mine']);
+    expect(files.filter(name => name.startsWith('word/header')).map(name => text(name).replace(/<[^>]*>/g, '').trim()).sort()).toEqual(['H', 'Mine']);
   } finally { client.destroy(); }
 }, TIMEOUT);
 
 test('page setup by a program, which lists no headers, takes none out of the file', async () => {
   const { client, engine } = await openWorker({ headersFooters: true });
   try {
-    expect(engine.applyEdits({ expectVersion: engine.proposalEngine.version(),
-      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } as never)).toMatchObject({ ok: true });
+    expect(engine.proposalEngine.applyEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] })).toMatchObject({ ok: true });
     const { marks, files } = await savedParts(client);
     expect(marks[0]).toContain('w:w="15000"');
     expect(marks[0]).toContain('r:id="rIdHeader"');

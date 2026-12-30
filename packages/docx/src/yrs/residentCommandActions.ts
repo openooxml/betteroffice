@@ -23,7 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
+import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument, type DocxPartTarget } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
@@ -368,7 +368,7 @@ const DOCX_COMMAND_POLICIES = {
  * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
  * writes at the same time one is lost, so a section whose margins changed takes none.
  */
-function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxCommandPayloads['ensurePart']): boolean {
+function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxPartTarget): boolean {
   if (kind !== 'header' && kind !== 'footer') return true;
   const named = engine.partDocument().package.document.sections?.find(({ id, properties }) => id === section || properties.sectionId === section)?.id;
   return section === 'final' || named === undefined || engine.storesAddedReferences(named);

@@ -1200,7 +1200,7 @@ for (const kind of ['header', 'footer'] as const) test(`a_${kind}_added_to_an_ea
 
 for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 'stays_in_the_server_file_when_two_sections_name_it' : 'is_gone_from_the_server_file'}`, async () => {
   const reference = '<w:headerReference w:type="default" r:id="rIdH1"/>';
-  const files = unzipContainer(documentBytes('Header', `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
+  const files = unzipContainer(documentBytes('Header', `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
   const xml = new TextDecoder().decode(files['word/document.xml']);
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files),
     ['word/document.xml', toBytes(twice ? xml : xml.replace(`<w:sectPr>${reference}</w:sectPr></w:body>`, '<w:sectPr/></w:body>'))]])));
@@ -1217,12 +1217,12 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 
     expect(read('word/header1.xml') !== '').toBe(twice);
     expect(read('word/_rels/document.xml.rels').includes('rIdH1')).toBe(twice);
     expect(read('[Content_Types].xml').includes('header1.xml')).toBe(twice);
-    expect(read('word/document.xml')).toContain('One');
+    expect(read('word/document.xml')).toContain('Section one');
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {
-  const bytes = documentBytes(undefined, `${['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
+  const bytes = documentBytes(undefined, `${['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
   const page = await open(9292, undefined, undefined, bytes);
   try {
     const [first, second] = page.engine.paragraphs('body').map(({ paraId }) => paraId);
