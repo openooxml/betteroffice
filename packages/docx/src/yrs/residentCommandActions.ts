@@ -23,8 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import type { Document } from '../types/document';
-import { validPartTarget, resolvePart, ensurePartDocument, firstPageDocument, partRefusal, removePartDocument } from './residentParts';
+import { validPartTarget, resolvePart, ensurePartDocument, firstPageDocument, partRefusal, removePartDocument, type DocxPartTarget } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
@@ -369,11 +368,10 @@ const DOCX_COMMAND_POLICIES = {
  * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
  * writes at the same time one is lost, so a section whose margins changed takes none.
  */
-function partFitsBesideOthers(engine: DocxWorkerCommandEngine, added: Document): boolean {
-  const references = (document: Document) => new Map(document.package.document.sections?.slice(0, -1)
-    .map(({ id, properties }) => [id, JSON.stringify([properties.headerReferences, properties.footerReferences])]));
-  const before = references(engine.partDocument());
-  return [...references(added)].every(([id, named]) => id === undefined || named === before.get(id) || engine.storesAddedReferences(id));
+function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxPartTarget): boolean {
+  if (kind !== 'header' && kind !== 'footer') return true;
+  const named = engine.partDocument().package.document.sections?.find(({ id, properties }) => id === section || properties.sectionId === section)?.id;
+  return section === 'final' || named === undefined || engine.storesAddedReferences(named);
 }
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
@@ -848,7 +846,7 @@ export function preflightDocxCommand(
     if (reason) return refuse(reason);
     if (!resolvePart(engine, command.payload)) {
       const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload, environment?.collaboration) : null;
-      if (!added || environment?.collaboration && !partFitsBesideOthers(engine, added)) return refuse('unknown-part');
+      if (!added || environment?.collaboration && !partFitsBesideOthers(engine, command.payload)) return refuse('unknown-part');
     }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }

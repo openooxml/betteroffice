@@ -1297,6 +1297,49 @@ for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+test('a first page header that is there already and a page width a colleague sets at the same time both stay', async () => {
+  const files = unzipContainer(documentBytes('Header')), xml = new TextDecoder().decode(files['word/document.xml']).replace(/<w:sectPr>(?:(?!<\/w:sectPr>).)*<\/w:sectPr><\/w:body>/, '<w:sectPr><w:headerReference w:type="first" r:id="rIdH1"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body>');
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files), ['word/document.xml', toBytes(xml)]])));
+  for (const wins of ['header', 'width'] as const) {
+    const [low, high] = [9292, 9293], a = await open(wins === 'header' ? high : low, undefined, undefined, bytes), b = await open(wins === 'header' ? low : high, a.engine.encodeState().slice(), undefined, bytes);
+    try {
+      const submit = (page: typeof a, command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, section: 'final', expectVersion: page.engine.proposalEngine.version() } as never).ack;
+      const [width] = await Promise.all([submit(b, 'setSectionProperties', { patch: { pageWidth: 10000 } }), submit(a, 'ensurePart', { kind: 'header', variant: 'first' })]);
+      expect(width.status).toBe('applied');
+      b.engine.applyUpdate(a.engine.encodeStateAsUpdate(b.engine.encodeStateVector()).slice()); a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()).slice());
+      for (const { engine } of [a, b]) expect([wins, engine.sectionProperties().sections.at(-1)!.properties.pageWidth]).toEqual([wins, 10000]);
+    } finally { a.session.dispose(); b.session.dispose(); }
+  }
+}, TIMEOUT);
+
+test('in a shared document that ends in a section break the last marked section takes no first header once its margins changed', async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const page = await open(9292, undefined, undefined, bytes);
+  try {
+    const second = page.engine.paragraphs('body')[1]!.paraId;
+    const submit = (command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, section: second, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+    expect((await submit('setSectionProperties', { patch: { pageWidth: 10000 } })).status).toBe('applied');
+    expect((await submit('setSectionMargins', { margins: { marginLeft: 2880 } })).status).toBe('applied');
+    for (const target of [{ page: 0 }, {}]) expect(await submit('ensurePart', { kind: 'header', ...target })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+for (const late of [false, true]) test(`a first page header${late ? ' added again' : ''} and a page width a colleague sets at the same time both stay`, async () => {
+  const bytes = documentBytes(undefined, `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
+  const a = await open(9293, undefined, undefined, bytes), b = await open(9292, a.engine.encodeState().slice(), undefined, bytes);
+  try {
+    const first = a.engine.paragraphs('body')[0]!.paraId;
+    const submit = (page: typeof a, command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+    const exchange = () => { b.engine.applyUpdate(a.engine.encodeStateAsUpdate(b.engine.encodeStateVector()).slice()); a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()).slice()); };
+    const add = () => submit(a, 'ensurePart', { kind: 'header', section: first, variant: 'first' });
+    if (late) { expect((await add()).status).toBe('applied'); exchange(); }
+    const [width, header] = [submit(b, 'setSectionProperties', { section: first, patch: { pageWidth: 10000 } }), add()];
+    expect([(await width).status, ['applied', 'noop'].includes((await header).status)]).toEqual(['applied', true]);
+    exchange();
+    for (const { engine } of [a, b]) expect([engine.sectionProperties().sections[0]!.properties.pageWidth, engine.sectionProperties().sections[0]!.properties.headerReferences?.map(({ type }) => type)]).toEqual([10000, ['first']]);
+  } finally { a.session.dispose(); b.session.dispose(); }
+}, TIMEOUT);
+
 for (const [name, change] of [
   ['one of two sections with a header has gone', (engine, mid, two) => { engine.deleteRange({ story: 'body', start: { paraId: mid, offset: 6 }, end: { paraId: two, offset: 11 } }); }],
   ['a section with a header was split', (engine, _mid, two) => { engine.insertSectionBreak({ story: 'body', paraId: two, offset: 7 }, 'nextPage'); }],
@@ -1313,22 +1356,6 @@ for (const [name, change] of [
     expect(Object.keys(later!).sort()).toEqual(Object.keys(there!).sort());
     expect(new TextDecoder().decode(later!['word/document.xml'])).toBe(new TextDecoder().decode(there!['word/document.xml']));
   } finally { for (const { session } of pages) session.dispose(); }
-});
-
-for (const late of [false, true]) test(`a first page header${late ? ' added again' : ''} and a page width a colleague sets at the same time both stay`, async () => {
-  const bytes = documentBytes(undefined, `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
-  const a = await open(9293, undefined, undefined, bytes), b = await open(9292, a.engine.encodeState().slice(), undefined, bytes);
-  try {
-    const first = a.engine.paragraphs('body')[0]!.paraId;
-    const submit = (page: typeof a, command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, expectVersion: page.engine.proposalEngine.version() } as never).ack;
-    const exchange = () => { b.engine.applyUpdate(a.engine.encodeStateAsUpdate(b.engine.encodeStateVector()).slice()); a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()).slice()); };
-    const add = () => submit(a, 'ensurePart', { kind: 'header', section: first, variant: 'first' });
-    if (late) { expect((await add()).status).toBe('applied'); exchange(); }
-    const [width, header] = [submit(b, 'setSectionProperties', { section: first, patch: { pageWidth: 10000 } }), add()];
-    expect([(await width).status, ['applied', 'noop'].includes((await header).status)]).toEqual(['applied', true]);
-    exchange();
-    for (const { engine } of [a, b]) expect([engine.sectionProperties().sections[0]!.properties.pageWidth, engine.sectionProperties().sections[0]!.properties.headerReferences?.map(({ type }) => type)]).toEqual([10000, ['first']]);
-  } finally { a.session.dispose(); b.session.dispose(); }
 }, TIMEOUT);
 
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {

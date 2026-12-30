@@ -115,7 +115,7 @@ export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarge
   if (target.page !== undefined || target.variant !== 'even') return null;
   const document = engine.partDocument();
   // Opening reads the settings under their usual name only, so of others nothing is known.
-  if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/(?:^|\/)settings\.xml$/i.test(path))) return null;
+  if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/^(?:\/word\/|\.\/)?settings\.xml$/i.test(path))) return null;
   const own = properties(document, target.section);
   return own && !evenPages(engine, own) ? 'even-pages-off' : null;
 }
@@ -154,18 +154,18 @@ export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget
 }
 
 /**
- * Whether adding a first page header or footer to `section` also sets that page apart. Beside other people it does so in the last section only:
+ * Whether adding a new first page header or footer to `section` also sets that page apart. Beside other people it does so in the last section only:
  * the settings of an earlier one are a single value, and a change a colleague makes to them at the same time would be lost.
  */
 const setsFirstPageApart = (section: string, shared: boolean) => !shared || section === 'final';
 
-/** The document with the first page of the target's section set apart, or null when it is, may not be, or `first` is not asked for. */
+/** The document with the first page of the target's section set apart, or null when it is, or `first` is not asked for, or beside other people. */
 export function firstPageDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared = false): Document | null {
-  if (input.variant !== 'first' || (input.kind !== 'header' && input.kind !== 'footer')) return null;
+  if (shared || input.variant !== 'first' || (input.kind !== 'header' && input.kind !== 'footer')) return null;
   const { section } = placedTarget(engine, input);
   const document = engine.partDocument();
   const props = properties(document, section);
-  return props && !props.titlePg && setsFirstPageApart(section, shared) ? withSection(document, section, properties => ({ ...properties, titlePg: true })) : null;
+  return props && !props.titlePg ? withSection(document, section, properties => ({ ...properties, titlePg: true })) : null;
 }
 
 function withSection(document: Document, section: string, change: (properties: SectionProperties) => SectionProperties): Document {
