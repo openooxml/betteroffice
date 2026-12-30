@@ -23,7 +23,8 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument, type DocxPartTarget } from './residentParts';
+import type { Document } from '../types/document';
+import { validPartTarget, resolvePart, ensurePartDocument, firstPageDocument, partRefusal, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
@@ -368,10 +369,11 @@ const DOCX_COMMAND_POLICIES = {
  * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
  * writes at the same time one is lost, so a section whose margins changed takes none.
  */
-function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxPartTarget): boolean {
-  if (kind !== 'header' && kind !== 'footer') return true;
-  const named = engine.partDocument().package.document.sections?.find(({ id, properties }) => id === section || properties.sectionId === section)?.id;
-  return section === 'final' || named === undefined || engine.storesAddedReferences(named);
+function partFitsBesideOthers(engine: DocxWorkerCommandEngine, added: Document): boolean {
+  const references = (document: Document) => new Map(document.package.document.sections?.slice(0, -1)
+    .map(({ id, properties }) => [id, JSON.stringify([properties.headerReferences, properties.footerReferences])]));
+  const before = references(engine.partDocument());
+  return [...references(added)].every(([id, named]) => id === undefined || named === before.get(id) || engine.storesAddedReferences(id));
 }
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
@@ -842,8 +844,12 @@ export function preflightDocxCommand(
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
     if (readOnly && command.kind !== 'openPart') return refuse('read-only');
     if (command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
-    if (!resolvePart(engine, command.payload) && (command.kind !== 'ensurePart' || !ensurePartDocument(engine, command.payload) ||
-      environment?.collaboration && !partFitsBesideOthers(engine, command.payload))) return refuse('unknown-part');
+    const reason = partRefusal(engine, command.payload);
+    if (reason) return refuse(reason);
+    if (!resolvePart(engine, command.payload)) {
+      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload) : null;
+      if (!added || environment?.collaboration && !partFitsBesideOthers(engine, added)) return refuse('unknown-part');
+    }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
   if (propertyCommand(command.kind)) {
@@ -1406,8 +1412,10 @@ function applyPreparedDocxCommand(
       state.storedMarks = null;
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
-    if (command.kind === 'ensurePart' && !target) {
-      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload)!);
+    const added = command.kind !== 'ensurePart' ? null
+      : target ? firstPageDocument(engine, command.payload) : ensurePartDocument(engine, command.payload);
+    if (added) {
+      changed = engine.setPartDocument(added);
       target = resolvePart(engine, command.payload);
     }
     if (command.kind === 'removePart') {

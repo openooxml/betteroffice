@@ -882,17 +882,21 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       sectionLayout = sectionSnapshot = null;
       ensureUndo();
       const document = withSectionNames(input, sectionNames.resident);
+      const known = new Map(partDocument().package.document.sections?.map(({ id, properties }) => [id, properties]));
+      const firstPages = new Set(document.package.document.sections?.filter(({ id, properties }) =>
+        properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true).map(({ id }) => id));
       let changed = false;
       const withoutRemoved = (mark: SectionProperties): SectionProperties => {
         const keep = <T extends { rId: string }>(refs?: T[]) => refs?.filter(({ rId }) =>
           partBase?.package.headers?.has(rId) || partBase?.package.footers?.has(rId) || !removeStories.includes(resident.partStory(rId)));
         return { ...mark, headerReferences: keep(mark.headerReferences), footerReferences: keep(mark.footerReferences) };
       };
-      if (sectionsTouched || removeStories.length) {
+      if (sectionsTouched || removeStories.length || firstPages.size) {
         const boundaries = resident.paragraphs('body').filter(paragraph => paragraph.properties.sectPr || paragraph.properties._sectionProperties);
         for (const paragraph of boundaries) {
           const mark = (paragraph.properties.sectPr ?? paragraph.properties._sectionProperties) as SectionProperties;
-          const desired = sectionsTouched ? document.package.document.sections?.find(section => section.id === paragraph.paraId)?.properties : withoutRemoved(mark);
+          const desired = sectionsTouched ? document.package.document.sections?.find(section => section.id === paragraph.paraId)?.properties
+            : { ...removeStories.length ? withoutRemoved(mark) : mark, ...firstPages.has(paragraph.paraId) ? { titlePg: true } : {} };
           if (!desired || JSON.stringify(desired) === JSON.stringify(mark)) continue;
           changed = setSectionMark(paragraph.paraId, desired) || changed;
         }
