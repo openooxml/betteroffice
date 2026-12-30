@@ -520,17 +520,8 @@ export interface WorkbookStructuralRefusalResult {
 
 const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
 
-/** A row or column edit, or its undo or redo, that a table cannot follow. */
+/** A row or column edit that a table cannot follow. */
 const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
-
-/** A row or column edit recorded before a header rename that the undo history does not hold. */
-const STEP_CLOSED = /^A table column was renamed outside the undo history since this step, .+\.$/;
-
-/** Something a row or column edit, or its undo or redo, cannot follow. */
-const NOT_REWRITABLE = /^(?:formula at sheet \d+, [A-Z]+[1-9]\d*|(?:defined name|chart reference in) .+) cannot be safely rewritten$/;
-
-/** Rows or columns with something in the last one of the sheet. */
-const LEAVES_SHEET = /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/;
 
 const INVALID_TABLE = new RegExp(`^(?:${[
   '.+ is not a built-in table style$',
@@ -595,14 +586,11 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (error.message === 'calculation context is unavailable for collaborative workbooks') {
     return new WorkbookCommandRefusal('unsupported');
   }
-  const history = method === 'undo' || method === 'redo';
-  if (((method === 'applyOps' || history) && [TABLE_STAYS, NOT_REWRITABLE].some((pattern) => pattern.test(error.message))) ||
-    (history && [STEP_CLOSED, LEAVES_SHEET].some((pattern) => pattern.test(error.message)))) {
-    return structuralRefusal(error.message);
-  }
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {
     return new WorkbookCommandRefusal('unsupported');
   }
+  // the engine will not make the step, whatever it says
+  if (method === 'undo' || method === 'redo') return structuralRefusal(error.message);
   if (['applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'propose', 'acceptProposal'].includes(method ?? '') &&
     error.message === 'number format table is full') return new WorkbookCommandRefusal('limit-exceeded');
   if (method === 'applyOps' && (
@@ -612,6 +600,9 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('limit-exceeded');
   }
   if (method === 'applyOps' && (
+    TABLE_STAYS.test(error.message) ||
+    /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
+    /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||
     /^anchor \d+ of .+ is held by two sheets that disagree on where it sits$/.test(error.message) ||
     /^chart .+ cannot change how it follows a grid edit$/.test(error.message) ||
@@ -681,16 +672,10 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^workbook contains (?:a non-finite cell number|cell text above Excel's length limit|a formula above the length limit|an invalid cell style index|an invalid column width|an invalid row height|overlapping merged ranges)$/.test(error.message) ||
     /^no chart frame on this sheet is named /.test(error.message) ||
     /^chart .+ is pinned to the sheet and cannot be moved$/.test(error.message) ||
-    LEAVES_SHEET.test(error.message) ||
+    /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/.test(error.message) ||
     /^(?:freeze pane is out of range|range start must be above and left of range end|restore sheet operations are internal)$/.test(error.message)
   )) return new WorkbookCommandRefusal('invalid-step');
   return undefined;
-}
-
-/** An undo or redo the engine will not make is declined, whatever it says. */
-function refusedStep(error: unknown, method: WorkbookReplayMethod): WorkbookCommandRefusal | undefined {
-  return (method === 'undo' || method === 'redo') && error instanceof Error && !isEngineTrap(error)
-    ? structuralRefusal(error.message) : undefined;
 }
 
 export interface WorkbookCommandState {
@@ -972,7 +957,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
       result = applyWorkbookReplayOp(handle, op);
     }
   } catch (error) {
-    const refusal = classifyRefusal(error, op.method) ?? refusedStep(error, op.method);
+    const refusal = classifyRefusal(error, op.method);
     if (refusal && handle.version() === before) {
       if (op.calculation) handle.setCalculationContext(state.calculation);
       throw refusal;

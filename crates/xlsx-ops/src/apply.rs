@@ -1,7 +1,7 @@
 //! applying ops mutably to a workbook, returning the inverse for undo, plus
 //! `remap_ref` — the shared address-remapping primitive.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
@@ -1516,29 +1516,23 @@ fn apply_range_formats(
 /// apply a sequence of ops, returning the combined inverse (per-op inverses
 /// concatenated in reverse order).
 pub fn apply_ops(wb: &mut Workbook, ops: &[Op]) -> Result<Vec<Op>, OpError> {
-    apply_batch(wb, ops, None)
+    apply_batch(wb, ops, false)
 }
 
-/// Applies a step of the history, whose cells come back as they were. `refused` says that the edit
-/// had a row or column edit the workbook used to refuse.
-pub(crate) fn apply_history_ops(
-    wb: &mut Workbook,
-    ops: &[Op],
-    refused: bool,
-) -> Result<Vec<Op>, OpError> {
-    apply_batch(wb, ops, Some(refused))
+pub(crate) fn apply_history_ops(wb: &mut Workbook, ops: &[Op]) -> Result<Vec<Op>, OpError> {
+    apply_batch(wb, ops, true)
 }
 
-fn apply_batch(wb: &mut Workbook, ops: &[Op], history: Option<bool>) -> Result<Vec<Op>, OpError> {
+fn apply_batch(wb: &mut Workbook, ops: &[Op], restore_cells: bool) -> Result<Vec<Op>, OpError> {
     if let [op @ Op::SetCell { .. }] = ops {
         #[cfg(test)]
         if FORCE_CLONE_ROLLBACK.get() {
-            return apply_ops_cloned(wb, ops, history);
+            return apply_ops_cloned(wb, ops, restore_cells);
         }
-        let inverse = apply_in_place_with_cell_restoration(wb, op, history.is_some())?;
+        let inverse = apply_in_place_with_cell_restoration(wb, op, restore_cells)?;
         return Ok(inverse.0);
     }
-    apply_ops_cloned(wb, ops, history)
+    apply_ops_cloned(wb, ops, restore_cells)
 }
 
 #[cfg(test)]
@@ -1549,11 +1543,10 @@ thread_local! {
 fn apply_ops_cloned(
     wb: &mut Workbook,
     ops: &[Op],
-    history: Option<bool>,
+    restore_cells: bool,
 ) -> Result<Vec<Op>, OpError> {
     let mut next = wb.clone();
-    let mut batch = InPlaceBatch::new(&mut next).with_cell_restoration(history.is_some());
-    batch.refused = history.unwrap_or_default();
+    let mut batch = InPlaceBatch::new(&mut next).with_cell_restoration(restore_cells);
     for op in ops {
         batch.apply(op)?;
     }
@@ -1576,13 +1569,6 @@ pub struct InPlaceBatch<'a> {
     restore_cells: bool,
     /// the defined-name edits just applied started from a table their inverse restores
     in_name_run: bool,
-    /// whether the step they undo or redo had a row or column edit the workbook used to refuse
-    refused: bool,
-    /// whether an op put in, took out or moved rows, columns or sheets
-    shifted: bool,
-    /// the one that did, with its position in `per_op`, if it is an insertion of rows or columns the
-    /// workbook used to refuse, or the undo of such a deletion
-    insertion: Option<(usize, Op)>,
 }
 
 /// A name table's entries by scope and ASCII-folded name: the first, and whether another
@@ -1622,9 +1608,6 @@ impl<'a> InPlaceBatch<'a> {
             names: None,
             restore_cells: false,
             in_name_run: false,
-            refused: false,
-            shifted: false,
-            insertion: None,
         }
     }
 
@@ -1723,117 +1706,26 @@ impl<'a> InPlaceBatch<'a> {
             _ => {
                 self.names = None;
                 self.in_name_run = false;
-                // Undo and redo take a result of an array formula that stays as an empty cell: as a
-                // plain value it would be in the way of the next one when it comes back. The caller
-                // calculates again.
-                let taken = match self.refused {
-                    true => results_taken(self.wb, op),
-                    false => HashSet::new(),
-                };
-                let mut inverse =
-                    apply_in_place_with_cell_restoration(self.wb, op, self.restore_cells)?;
-                for back in &mut inverse.0 {
-                    if let Op::SetCell { sheet, at, cell } = back
-                        && taken.contains(&(*sheet, *at))
-                    {
-                        cell.value = CellValue::Empty;
-                    }
-                }
-                inverse
+                apply_in_place_with_cell_restoration(self.wb, op, self.restore_cells)?
             }
         };
         visit(&inverse.0);
         self.in_name_run = matches!(op, Op::SetDefinedName { .. } | Op::DeleteDefinedName { .. });
-        self.note_shift(op);
         if let Some(per_op) = &mut self.per_op {
             per_op.push(inverse.0);
         }
         Ok(())
     }
 
-    fn note_shift(&mut self, op: &Op) {
-        let Some(position) = self.per_op.as_ref().map(Vec::len) else {
-            return;
-        };
-        if !shifts_cells(op) {
-            return;
-        }
-        let first = !std::mem::replace(&mut self.shifted, true);
-        let arrays = |sheet: &Sheet| sheet.array_formulas().next().is_some();
-        let refused = first
-            && matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. })
-            && (self.refused
-                || self.wb.sheets.iter().any(arrays) && refused_row_edits(self.wb).is_some());
-        self.insertion = refused.then(|| (position, op.clone()));
-    }
-
     /// The inverse of every op applied: replayed in order, it restores the workbook as it was
     /// before the first.
-    ///
-    /// Where the workbook used to refuse the insertion of rows or columns, it leaves out what was
-    /// written into them: they are deleted anyway. Taking a cell out before that would hand a result
-    /// calculated since to the next step as a plain value. A formula there is still taken out, since
-    /// a deletion may not be able to rewrite it.
     pub fn finish(self) -> Vec<Op> {
-        let mut per_op = self.per_op.unwrap_or_default();
-        if let Some((position, insertion)) = &self.insertion {
-            for inverse in &mut per_op[position + 1..] {
-                inverse.retain(|back| match *back {
-                    Op::SetCell { sheet, at, .. } => {
-                        !lies_in(sheet, at, insertion) || holds_formula(self.wb, sheet, at)
-                    }
-                    _ => true,
-                });
-            }
+        let mut inverse = Vec::new();
+        for chunk in self.per_op.into_iter().flatten().rev() {
+            inverse.extend(chunk);
         }
-        per_op.into_iter().rev().flatten().collect()
+        inverse
     }
-}
-
-/// Whether `op` puts in, takes out or moves rows, columns or sheets.
-fn shifts_cells(op: &Op) -> bool {
-    match *op {
-        Op::InsertRows { .. }
-        | Op::DeleteRows { .. }
-        | Op::InsertCols { .. }
-        | Op::DeleteCols { .. }
-        | Op::AddSheet { .. }
-        | Op::RemoveSheet { .. } => true,
-        Op::MoveSheet { from, to } => from != to,
-        Op::MoveRows {
-            row: at,
-            count,
-            before,
-            ..
-        }
-        | Op::MoveCols {
-            col: at,
-            count,
-            before,
-            ..
-        } => count > 0 && !(at..=at.saturating_add(count)).contains(&before),
-        _ => false,
-    }
-}
-
-/// Whether the cell is in the rows or columns that `insertion` put in.
-fn lies_in(sheet: SheetId, cell: CellRef, insertion: &Op) -> bool {
-    let (into, track, at, count) = match *insertion {
-        Op::InsertRows { sheet, at, count } => (sheet, cell.row, at, count),
-        Op::InsertCols { sheet, at, count } => (sheet, cell.col, at, count),
-        _ => return false,
-    };
-    into == sheet && track >= at && track - at < count
-}
-
-fn holds_formula(wb: &Workbook, sheet: SheetId, at: CellRef) -> bool {
-    let cell = wb.sheet(sheet).and_then(|sheet| sheet.cell(at));
-    cell.is_some_and(has_formula)
-}
-
-fn has_formula(cell: &Cell) -> bool {
-    let formula = cell.formula.as_deref();
-    formula.is_some_and(|formula| !formula.trim().is_empty())
 }
 
 fn ranges_intersect(left: CellRange, right: CellRange) -> bool {
@@ -2381,24 +2273,6 @@ fn whole_arrays(wb: &Workbook, sheet: SheetId, op: &Op) -> Vec<Op> {
         return Vec::new();
     }
     restores
-}
-
-/// The results that the deletion `op` takes from array formulas which stay.
-fn results_taken(wb: &Workbook, op: &Op) -> HashSet<(SheetId, CellRef)> {
-    let (Op::DeleteRows { sheet: id, .. } | Op::DeleteCols { sheet: id, .. }) = op else {
-        return HashSet::new();
-    };
-    let gone = |at| remap_ref(at, op).is_none();
-    let Some(sheet) = wb.sheet(*id) else {
-        return HashSet::new();
-    };
-    let arrays = sheet.array_formulas();
-    arrays
-        .filter(|(anchor, _)| !gone(*anchor))
-        .flat_map(|(_, filled)| sheet.cells_in_range(filled))
-        .filter(|(at, cell)| gone(*at) && !has_formula(cell))
-        .map(|(at, _)| (*id, at))
-        .collect()
 }
 
 /// The size of the run an insert at `at` lands inside: the entries either side of it, when they are
@@ -3618,40 +3492,12 @@ mod tests {
                 let mut fast = initial.clone();
                 let mut oracle = initial.clone();
                 let result = apply_ops(&mut fast, std::slice::from_ref(&op));
-                let expected = apply_ops_cloned(&mut oracle, std::slice::from_ref(&op), None);
+                let expected = apply_ops_cloned(&mut oracle, std::slice::from_ref(&op), false);
                 assert_eq!(result, Err(OpError::SheetNotFound(sheet)));
                 assert_eq!(result, expected);
                 assert_eq!(fast, initial);
                 assert_eq!(oracle, initial);
             }
-        }
-    }
-
-    /// Nobody calculates again for who uses the history alone, so a result comes back as it was.
-    #[test]
-    fn a_deleted_result_of_an_array_formula_comes_back_with_its_value() {
-        let mut wb = wb_one_sheet();
-        let cell = |value: f64, formula: &str| Cell {
-            value: CellValue::Number { value },
-            formula: Some(formula.into()),
-            style: None,
-        };
-        wb.sheets[0].set_cell(r("H1"), cell(1.0, "{1;2}"));
-        wb.sheets[0].set_cell(r("H2"), cell(2.0, ""));
-        wb.sheets[0].set_array_formula(r("H1"), CellRange::new(r("H1"), r("H2")));
-        let start = wb.sheets[0].cell(r("H2")).cloned();
-        let deletion = Op::DeleteRows {
-            sheet: SheetId(0),
-            at: 1,
-            count: 1,
-        };
-        let mut stack = crate::UndoStack::new();
-        let transaction = crate::Transaction::new(vec![deletion], crate::Provenance::User);
-        stack.commit(&mut wb, &transaction).unwrap();
-        for _ in 0..2 {
-            stack.undo(&mut wb).unwrap();
-            assert_eq!(wb.sheets[0].cell(r("H2")).cloned(), start);
-            stack.redo(&mut wb).unwrap();
         }
     }
 

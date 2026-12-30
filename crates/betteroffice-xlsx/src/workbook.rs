@@ -3317,8 +3317,11 @@ impl Workbook {
             if several && let Some((sheet, cell)) = refused {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
-            let cut = |_: &Sheet, filled| cuts(filled, op);
-            ensure_arrays_stay_whole(staged, op, cut, || refused.is_some())?;
+            if refused.is_some()
+                && let Some((sheet, cell)) = array_cut_by(&filled_cells(staged), op)
+            {
+                return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
+            }
             refused_before |= refused.is_some();
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
@@ -3691,9 +3694,7 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| {
-            undo.replay(model, true, refused_before)
-        })?;
+        self.apply_model_history(deferred, |undo, model| undo.undo(model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -3810,9 +3811,7 @@ impl Workbook {
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| {
-            undo.replay(model, false, refused_before)
-        })?;
+        self.apply_model_history(deferred, |undo, model| undo.redo(model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
@@ -5088,40 +5087,53 @@ impl Workbook {
         }
     }
 
-    /// Refuses a history step that an edit would be refused for, before it changes anything. What
-    /// would lose something is refused only where the edit, or its undo, always used to be.
+    /// Refuses a history step before it changes anything. A step the workbook has always taken goes
+    /// where it always did. One with an edit it used to refuse must leave the cells that an array
+    /// formula fills alone: their results would stay behind as plain values.
     fn ensure_shifts_history(&self, ops: &[Op], refused_before: bool) -> Result<()> {
         let Some(last) = ops.iter().rposition(|op| edited_tracks_sheet(op).is_some()) else {
             return Ok(());
         };
         let ensure = |model: &WorkbookModel, op: &Op| {
-            let refused = || refused_before || refused_row_edits(model).is_some();
             self.ensure_table_formulas_stay(model, op)?;
-            let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
-            ensure_arrays_stay_whole(model, op, cut, refused)?;
-            match validate_insert_capacity(model, op) {
-                Err(error) if refused() => Err(error),
-                _ => Ok(()),
+            if refused_before {
+                return validate_insert_capacity(model, op);
+            }
+            match edited_tracks_sheet(op).and_then(|_| refused_row_edits(model)) {
+                Some((sheet, cell)) => Err(OpError::FormulaNotRewritable { sheet, cell }.into()),
+                None => Ok(()),
             }
         };
-        if last == 0 {
+        let arrays = refused_before && holds_arrays(&self.model);
+        if last == 0 && !arrays {
             return ensure(&self.model, &ops[0]);
         }
         let slot = self.source_package.as_ref();
-        if !slot.is_some_and(PackageSlot::tables_may_name_cells)
-            && !holds_arrays(&self.model)
-            && !pushes_off_the_sheet(&self.model, ops)
+        if !refused_before
+            && !slot.is_some_and(PackageSlot::tables_may_name_cells)
+            && refused_row_edits(&self.model).is_none()
         {
             return Ok(());
         }
         let mut preview = self.model.clone();
         let mut batch =
             xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
-        for op in &ops[..last] {
+        for op in ops {
             ensure(batch.workbook(), op)?;
-            batch.apply(op)?;
+            let filled = if arrays {
+                filled_cells(batch.workbook())
+            } else {
+                Vec::new()
+            };
+            let mut touched = array_cut_by(&filled, op).is_some();
+            if !touched {
+                batch.apply_with_inverse(op, |back| touched = keeps_a_result(&filled, back))?;
+            }
+            if touched {
+                return Err(Error::InvalidOperation(ARRAY_IN_THE_WAY.to_owned()));
+            }
         }
-        ensure(batch.workbook(), &ops[last])
+        Ok(())
     }
 
     /// Closes the recorded row and column edits to undo and redo. They hold the column names, and
@@ -8072,15 +8084,6 @@ fn holds_arrays(model: &WorkbookModel) -> bool {
     sheets.any(|sheet| sheet.array_formulas().next().is_some())
 }
 
-/// Whether an insertion in `ops` may push something off its sheet. `model` is the workbook before
-/// the first, so a step that shifts more than once may always.
-fn pushes_off_the_sheet(model: &WorkbookModel, ops: &[Op]) -> bool {
-    let inserts = |op: &&Op| matches!(op, Op::InsertRows { .. } | Op::InsertCols { .. });
-    ops.iter().find(inserts).is_some_and(|insertion| {
-        several_structure_edits(ops) || validate_insert_capacity(model, insertion).is_err()
-    })
-}
-
 /// Whether `ops` put in, take out or move rows, columns or sheets more than once.
 fn several_structure_edits(ops: &[Op]) -> bool {
     let edits = ops.iter().filter(|op| match op {
@@ -8091,54 +8094,49 @@ fn several_structure_edits(ops: &[Op]) -> bool {
     edits.count() > 1
 }
 
-/// Refuses a row or column edit that `harms` the cells an array formula fills, since the next result
-/// would overwrite what the edit put there. Only where every row and column edit used to be
-/// `refused`: other workbooks have taken these all along.
-fn ensure_arrays_stay_whole(
-    model: &WorkbookModel,
-    op: &Op,
-    harms: impl Fn(&Sheet, CellRange) -> bool,
-    refused: impl Fn() -> bool,
-) -> Result<()> {
-    let Some(sheet) = edited_tracks_sheet(op) else {
-        return Ok(());
+/// Why a step with a row or column edit is neither undone nor redone.
+const ARRAY_IN_THE_WAY: &str =
+    "The step would change cells that an array formula fills, so it cannot be undone or redone.";
+
+/// The cells that each array formula fills, with the sheet and the cell of the formula.
+fn filled_cells(model: &WorkbookModel) -> Vec<(SheetId, CellRef, CellRange)> {
+    let sheets = (0..).map(SheetId).zip(&model.sheets);
+    let arrays = |(id, sheet): (SheetId, &Sheet)| {
+        let arrays = sheet.array_formulas();
+        arrays
+            .map(|(at, range)| (id, at, range))
+            .collect::<Vec<_>>()
     };
-    let Some(edited) = model.sheet(sheet) else {
-        return Ok(());
-    };
-    let mut arrays = edited.array_formulas();
-    let Some((cell, _)) = arrays.find(|(_, filled)| harms(edited, *filled)) else {
-        return Ok(());
-    };
-    if refused() {
-        return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
-    }
-    Ok(())
+    sheets.flat_map(arrays).collect()
 }
 
-/// Whether `op`, a deletion that [`cuts`] the array filling `range`, leaves its first cell and moves
-/// only empty cells into the place of those it takes. The next result can fill them again.
-fn closes_up(sheet: &Sheet, range: CellRange, op: &Op) -> bool {
-    let moved_in = |first: u32, last: u32, at: u32, count: u32| {
-        let taken = at.saturating_add(count).min(last + 1) - at;
-        let end = last.saturating_add(count).saturating_add(1);
-        (first < at).then(|| end - taken..end)
+/// The first of the arrays in `filled` that the row or column edit `op` [`cuts`]. The next result
+/// would overwrite what the edit put there.
+fn array_cut_by(filled: &[(SheetId, CellRef, CellRange)], op: &Op) -> Option<(SheetId, CellRef)> {
+    let edited = edited_tracks_sheet(op)?;
+    let mut arrays = filled.iter();
+    let cut = arrays.find(|(sheet, _, range)| *sheet == edited && cuts(*range, op))?;
+    Some((cut.0, cut.1))
+}
+
+/// Whether the way back holds a result of an array formula in `filled` as a plain value, and does not
+/// bring the array back with it.
+fn keeps_a_result(filled: &[(SheetId, CellRef, CellRange)], back: &[Op]) -> bool {
+    let blank = |formula: &String| formula.trim().is_empty();
+    let plain = |op: &Op| match op {
+        Op::SetCell { sheet, at, cell } if cell.formula.as_ref().is_none_or(blank) => {
+            Some((*sheet, *at))
+        }
+        _ => None,
     };
-    let (start, end) = (range.start, range.end);
-    let (rows, cols) = match *op {
-        Op::DeleteRows { at, count, .. } => (
-            moved_in(start.row, end.row, at, count),
-            Some(start.col..end.col + 1),
-        ),
-        Op::DeleteCols { at, count, .. } => (
-            Some(start.row..end.row + 1),
-            moved_in(start.col, end.col, at, count),
-        ),
-        _ => return false,
-    };
-    rows.zip(cols).is_some_and(|(rows, cols)| {
-        let mut cells = sheet.iter_cells_in_rect(rows, cols);
-        cells.all(|(_, cell)| cell.formula.is_none() && cell.value == CellValue::Empty)
+    let plain: Vec<_> = back.iter().filter_map(plain).collect();
+    let mut arrays = filled.iter();
+    arrays.any(|&(sheet, anchor, range)| {
+        let result = |&(on, at): &(SheetId, CellRef)| on == sheet && at != anchor && range.contains(at);
+        let whole = |op: &Op| {
+            matches!(op, Op::RestoreArrayFormula { sheet: on, anchor: at, .. } if (*on, *at) == (sheet, anchor))
+        };
+        plain.iter().any(result) && !back.iter().any(whole)
     })
 }
 

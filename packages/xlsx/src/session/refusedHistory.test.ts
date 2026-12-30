@@ -42,6 +42,7 @@ const REASONS = [
   ['Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
   ['A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
   ['the anchor of xl/charts/chart1.xml would leave the sheet grid', 'other'],
+  ['The step would change cells that an array formula fills, so it cannot be undone or redone.', 'other'],
   ['something the engine says for the first time', 'other'],
 ] as const;
 
@@ -93,7 +94,7 @@ for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a 
     }
 
     test('leaves the number under a row an array has grown into, by typing alone', () => run(async (submit, session) => {
-      const refused = declined('formula at sheet 0, A3 cannot be safely rewritten');
+      const refused = declined('The step would change cells that an array formula fills, so it cannot be undone or redone.');
       const column = async () => (await session.call.cellInputs(0, 'A5:A6')).cells.map((row) => row[0]?.input ?? '');
       expect(await submit('applyOps', rows('insertRows', 4))).toMatchObject({ status: 'applied' });
       expect((await column())[1]).toBe('99');

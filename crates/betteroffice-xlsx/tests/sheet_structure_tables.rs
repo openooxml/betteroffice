@@ -703,7 +703,7 @@ fn undo_and_redo_do_not_cut_an_array_that_has_grown() {
     let refused = |workbook: &mut Workbook, redo: bool| {
         let before = workbook.model().clone();
         let error = step(workbook, redo).unwrap_err().to_string();
-        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert!(error.contains("array formula fills"), "{error}");
         assert_eq!(workbook.model(), &before);
         assert_eq!(value(workbook, "A6"), number(99.0));
     };
@@ -766,26 +766,109 @@ fn undo_and_redo_do_not_cut_an_array_that_has_grown() {
     }
 }
 
-/// An insertion beside an array makes it longer when its formula reads across the new cells. The undo
-/// takes them out of the result again, and is refused only if that moved the number into it.
+/// A program's formula, or none, without a step in the history.
+fn program(workbook: &mut Workbook, address: &str, input: &str) {
+    write_on(
+        workbook,
+        "sheet:3",
+        at(address),
+        &[input],
+        EditHistory::None,
+    );
+}
+
+fn recovered(workbook: &Workbook) -> Workbook {
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    restored.unwrap().0
+}
+
+/// The undo or redo is refused and says `why`, changes nothing and stays the next step. Later edits
+/// and their undo go on.
+fn refuses(workbook: &mut Workbook, redo: bool, why: &str) {
+    let before = workbook.model().clone();
+    let depth = workbook.history_state();
+    for _ in 0..2 {
+        let step = match redo {
+            true => workbook.redo(OPTIONS),
+            false => workbook.undo(OPTIONS),
+        };
+        let error = step.unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(workbook.model(), &before);
+        assert_eq!(workbook.history_state(), depth);
+    }
+    if !redo {
+        let note = text(other(workbook), "H1", "note");
+        workbook.apply_ops(vec![note], OPTIONS).unwrap();
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &before);
+    }
+}
+
+/// In a workbook that used to refuse every row and column edit, one beside an array is undone and
+/// redone, also in rows that its formula reads and after a crash.
 #[test]
-fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
+fn a_row_edit_beside_an_array_is_undone_and_redone() {
+    let shift = |insert, at| {
+        let (sheet, count) = (SheetId(3), 1);
+        match insert {
+            true => Op::InsertRows { sheet, at, count },
+            false => Op::DeleteRows { sheet, at, count },
+        }
+    };
+    let reading = "SEQUENCE(COUNT(D8:D9))";
+    for (formula, op) in [
+        ("SEQUENCE(2)", shift(false, 5)),
+        ("SEQUENCE(2)", shift(true, 4)),
+        ("SEQUENCE(2)", shift(true, 0)),
+        (reading, shift(false, 7)),
+        (reading, shift(true, 8)),
+    ] {
+        for crash in [false, true] {
+            let mut workbook = Workbook::open(&growing_array(formula, 6)).unwrap();
+            let sheet = other(&workbook);
+            for (cell, value) in [("D8", "8"), ("D9", "9")] {
+                program(&mut workbook, cell, value);
+            }
+            workbook.recalculate_all(OPTIONS);
+            let start = workbook.model().sheets.clone();
+            edit(&mut workbook, op.clone()).unwrap();
+            let edited = workbook.model().sheets.clone();
+            assert_ne!(edited, start);
+            for round in 0..3 {
+                if crash {
+                    workbook = recovered(&workbook);
+                }
+                workbook.undo(OPTIONS).unwrap();
+                assert_eq!(workbook.model().sheets, start, "{formula} {op:?} {round}");
+                assert_eq!(workbook.model().value(sheet, at("A6")), number(99.0));
+                workbook.redo(OPTIONS).unwrap();
+                assert_eq!(workbook.model().sheets, edited, "{formula} {op:?} {round}");
+            }
+        }
+    }
+}
+
+/// An array beside an insertion fills the new cells when its formula reads across them. The undo
+/// would take them out of its result.
+#[test]
+fn an_insertion_that_an_array_has_grown_into_is_not_undone() {
     let down = |row| growing_array("SEQUENCE(ROWS(C4:C5))", row);
     let across = |column| {
         book_with(&format!(
             r#"<row r="3"><c r="A3"><f t="array" ref="A3:B3">SEQUENCE(1,COLUMNS(B5:C5))</f><v>1</v></c><c r="B3"><f ca="1"/><v>2</v></c><c r="{column}3"><v>99</v></c></row>"#
         ))
     };
-    for (book, rows, third, through) in [
-        (down(6), true, "A5", true),
-        (down(5), true, "A5", false),
-        (across("D"), false, "C3", true),
-        (across("C"), false, "C3", false),
+    for (book, rows, third) in [
+        (down(6), true, "A5"),
+        (down(5), true, "A5"),
+        (across("D"), false, "C3"),
+        (across("C"), false, "C3"),
     ] {
         let mut workbook = Workbook::open(&book).unwrap();
         let sheet = other(&workbook);
         workbook.recalculate_all(OPTIONS);
-        let start = workbook.model().clone();
         let (at, count) = (2, 1);
         let insertion = match rows {
             true => shift_below(sheet, true),
@@ -793,171 +876,88 @@ fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
         };
         workbook.apply_ops(vec![insertion], OPTIONS).unwrap();
         assert_eq!(value(&workbook, third), number(3.0));
-        let edited = workbook.model().clone();
-        if through {
-            // twice round, a result calculated by the first redo is in the way of the second undo
-            for round in 0..4 {
-                workbook.undo(OPTIONS).unwrap();
-                assert_eq!(workbook.model(), &start, "{round}");
-                workbook.redo(OPTIONS).unwrap();
-                assert_eq!(workbook.model(), &edited, "{round}");
-            }
-        } else {
-            let error = workbook.undo(OPTIONS).unwrap_err().to_string();
-            assert!(error.contains("cannot be safely rewritten"), "{error}");
-            assert_eq!(workbook.model(), &edited);
-        }
+        let mut restored = recovered(&workbook);
+        refuses(&mut workbook, false, "array formula fills");
+        refuses(&mut restored, false, "array formula fills");
     }
 }
 
-/// A step can put the row in and fill it: the result there stays one all the same.
+/// An array can also stand where a deleted row would come back, or in cells that the step wrote
+/// into, or be taken out as a whole where it no longer comes back as one.
 #[test]
-fn a_new_row_keeps_the_result_of_the_array_beside_it_whatever_the_step_writes() {
-    let sheet = SheetId(3);
-    let row = || shift_below(sheet, true);
-    let format = |from, to| Op::SetRangeNumberFormat {
-        sheet,
-        range: betteroffice_xlsx::CellRange::new(at(from), at(to)),
-        format: betteroffice_xlsx::NumberFormatMutation::Percent,
+fn a_step_that_would_keep_a_result_as_a_value_is_refused() {
+    let open = || {
+        let book = growing_array("SEQUENCE(Data!$F$1)", 9);
+        let mut workbook = Workbook::open(&book).unwrap();
+        write(&mut workbook, at("F1"), &["2"], EditHistory::None);
+        workbook
     };
-    let clear = Op::SetCell {
-        sheet,
-        at: at("A5"),
-        cell: Default::default(),
-    };
-    let across = formula_cell(sheet, "A5", "SUM(First:Data!A1)");
-    let rename = || Op::RenameSheet {
-        sheet,
-        name: "Renamed".into(),
-    };
-    for (case, ops) in [
-        vec![row(), format("A5", "B5")],
-        vec![rename(), row(), format("A5", "B5")],
-        vec![row(), rename(), format("A5", "B5")],
-        vec![format("A5", "B5"), row()],
-        vec![row(), across, clear],
-        vec![row(), text(sheet, "B5", "note"), format("A5", "B5")],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
-        workbook.recalculate_all(OPTIONS);
-        let start = workbook.model().clone();
-        workbook.apply_ops(ops, OPTIONS).unwrap();
-        assert_eq!(value(&workbook, "A5"), number(3.0), "{case}");
-        let edited = workbook.model().clone();
-        for round in 0..4 {
-            workbook.undo(OPTIONS).unwrap();
-            assert_eq!(workbook.model().sheets, start.sheets, "{case} {round}");
-            workbook.redo(OPTIONS).unwrap();
-            assert_eq!(workbook.model().sheets, edited.sheets, "{case} {round}");
-        }
-    }
-}
 
-/// The same when a program clears every formula that names a table before the step is undone.
-#[test]
-fn a_new_row_keeps_the_result_of_the_array_beside_it_after_the_last_table_formula_is_gone() {
-    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
-    let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
-    let sheet = other(&workbook);
-    edit(&mut workbook, shift_below(sheet, true)).unwrap();
-    for cell in ["A1", "A2"] {
-        write_on(&mut workbook, "sheet:3", at(cell), &[""], EditHistory::None);
-    }
-    let column = |workbook: &Workbook| ["A3", "A4", "A5"].map(|cell| value(workbook, cell));
-    for round in 0..3 {
-        assert_eq!(column(&workbook), [1.0, 2.0, 3.0].map(number), "{round}");
-        workbook.undo(OPTIONS).unwrap();
-        let [first, second, third] = column(&workbook);
-        assert_eq!([first, second], [1.0, 2.0].map(number), "{round}");
-        assert_eq!(third, CellValue::Empty, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-    }
-}
+    let mut workbook = open();
+    program(&mut workbook, "B5", "5");
+    edit(&mut workbook, shift_below(SheetId(3), false)).unwrap();
+    write(&mut workbook, at("F1"), &["3"], EditHistory::None);
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    refuses(&mut workbook, false, "array formula fills");
 
-/// The same after a crash.
-#[test]
-fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash() {
-    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
-    let sheet = other(&workbook);
-    workbook.recalculate_all(OPTIONS);
-    let start = workbook.model().sheets.clone();
-    edit(&mut workbook, shift_below(sheet, true)).unwrap();
-    let edited = workbook.model().sheets.clone();
-    for round in 0..3 {
-        let saved = workbook.recovery_checkpoint_with_history(1, None, true);
-        workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
-            .unwrap()
-            .0;
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model().sheets, start, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-        assert_eq!(workbook.model().sheets, edited, "{round}");
-    }
-}
-
-/// The same when both come together: a crash, an undo, and a program that clears the last formula
-/// that names a table.
-#[test]
-fn a_new_row_keeps_the_result_of_the_array_beside_it_after_a_crash_and_the_last_table_formula() {
-    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
-    let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
-    let sheet = other(&workbook);
-    edit(&mut workbook, shift_below(sheet, true)).unwrap();
-    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
-    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
-    let mut workbook = restored.unwrap().0;
-    workbook.undo(OPTIONS).unwrap();
-    for cell in ["A1", "A2"] {
-        write_on(&mut workbook, "sheet:3", at(cell), &[""], EditHistory::None);
-    }
-    let column = |workbook: &Workbook| ["A3", "A4", "A5"].map(|cell| value(workbook, cell));
-    for round in 0..3 {
-        workbook.redo(OPTIONS).unwrap();
-        assert_eq!(column(&workbook), [1.0, 2.0, 3.0].map(number), "{round}");
-        workbook.undo(OPTIONS).unwrap();
-    }
-    workbook.redo(OPTIONS).unwrap();
-    write_on(
-        &mut workbook,
-        "sheet:3",
-        at("A6"),
-        &["99"],
-        EditHistory::None,
-    );
-    let error = workbook.undo(OPTIONS).unwrap_err().to_string();
-    assert!(error.contains("cannot be safely rewritten"), "{error}");
-    assert_eq!(value(&workbook, "A6"), number(99.0));
-}
-
-/// A result of the array is taken out of its own sheet only, not a value at the same address of
-/// another one, which nobody may be able to calculate again.
-#[test]
-fn a_kept_value_on_another_sheet_survives_the_redo_beside_an_array() {
-    let bytes = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
-    let mut workbook = Workbook::open(&bytes).unwrap();
-    let sheet = other(&workbook);
-    let kept = Op::SetCell {
-        sheet: SheetId(0),
+    let mut workbook = open();
+    let typed = Op::SetCell {
+        sheet: SheetId(3),
         at: at("A5"),
         cell: betteroffice_xlsx::CellState {
-            value: number(42.0),
-            formula: Some(r#"WEBSERVICE("https://example.com/"&Other!C6)"#.into()),
-            style: None,
+            value: number(7.0),
+            ..Default::default()
         },
     };
-    workbook.apply_ops(vec![kept], OPTIONS).unwrap();
-    let on_first = |workbook: &Workbook| workbook.model().value(SheetId(0), at("A5"));
-    let before = on_first(&workbook);
-    assert_eq!(before, number(42.0));
-    edit(&mut workbook, shift_below(sheet, true)).unwrap();
-    for round in 0..3 {
-        assert_eq!(on_first(&workbook), before, "{round}");
+    let ops = vec![insert_rows(3, 9), typed];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    program(&mut workbook, "A5", "");
+    write(&mut workbook, at("F1"), &["3"], EditHistory::None);
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    refuses(&mut workbook, false, "array formula fills");
+
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let whole = Op::DeleteRows {
+        sheet: SheetId(3),
+        at: 2,
+        count: 3,
+    };
+    edit(&mut workbook, whole).unwrap();
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
+    for cell in ["A1", "A2"] {
+        program(&mut workbook, cell, "");
+    }
+    refuses(&mut workbook, true, "array formula fills");
+}
+
+/// A step the workbook has always taken is undone and redone exactly where it always was: not while
+/// a formula names a table that a program wrote since, with an array or without, also after a crash.
+#[test]
+fn an_older_step_waits_until_no_formula_names_a_table() {
+    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
+    let why = "cannot be safely rewritten";
+    for (rows, crash) in [(array, false), (array, true), ("", false), ("", true)] {
+        let book = without_table_formulas(rows, &[]);
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let sheet = other(&workbook);
+        program(&mut workbook, "B7", "7");
+        let start = workbook.model().sheets.clone();
+        edit(&mut workbook, shift_below(sheet, true)).unwrap();
+        program(&mut workbook, "B1", "=SUM(Amounts[Amt])");
+        if crash {
+            workbook = recovered(&workbook);
+        }
+        refuses(&mut workbook, false, why);
+        program(&mut workbook, "B1", "");
         workbook.undo(OPTIONS).unwrap();
-        assert_eq!(on_first(&workbook), before, "{round}");
+        assert_eq!(workbook.model().sheets, start);
+        program(&mut workbook, "B1", "=SUM(Amounts[Amt])");
+        refuses(&mut workbook, true, why);
+        program(&mut workbook, "B1", "");
         workbook.redo(OPTIONS).unwrap();
+        assert_eq!(value(&workbook, "B8"), number(7.0));
     }
 }
 
@@ -1008,7 +1008,7 @@ fn several_edits_in_one_step_stay_refused() {
 /// What a program writes into rows that an undo brought back goes and returns with them.
 #[test]
 fn rows_keep_what_was_written_into_them_between_undo_and_redo() {
-    let mut workbook = Workbook::open(&growing_array("SEQUENCE(ROWS(C4:C5))", 6)).unwrap();
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(2)", 6)).unwrap();
     let sheet = other(&workbook);
     workbook.recalculate_all(OPTIONS);
     workbook
@@ -1333,57 +1333,6 @@ fn an_edit_through_an_array_is_undone_as_before_elsewhere() {
         let sheet = workbook.model().sheet(sheet).unwrap();
         assert_eq!(sheet.array_formula(at("A3")), None, "{count}");
     }
-}
-
-/// A format without a value may move into the array, a formula may not, even one that shows nothing.
-/// The refused step stays the next one to undo. Later edits and their undo go on.
-#[test]
-fn a_refused_undo_stays_the_next_step() {
-    let book = growing_array("SEQUENCE(ROWS(C4:C5))", 9);
-    let open = || {
-        let mut workbook = Workbook::open(&book).unwrap();
-        workbook.recalculate_all(OPTIONS);
-        workbook
-    };
-
-    let mut workbook = open();
-    let sheet = other(&workbook);
-    let below = betteroffice_xlsx::CellRange::new(at("A5"), at("A5"));
-    let percent = betteroffice_xlsx::NumberFormatMutation::Percent;
-    workbook
-        .set_range_number_format(sheet, below, percent, OPTIONS)
-        .unwrap();
-    let start = workbook.model().clone();
-    let formatted = start.sheet(sheet).unwrap().cell(at("A5")).unwrap();
-    assert!(formatted.style.is_some() && formatted.value == CellValue::Empty);
-    let insertion = shift_below(sheet, true);
-    workbook
-        .apply_ops(vec![insertion.clone()], OPTIONS)
-        .unwrap();
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(workbook.model(), &start);
-
-    let mut workbook = open();
-    let silent = formula_cell(sheet, "A5", r#"IF(TRUE,"")"#);
-    workbook.apply_ops(vec![silent], OPTIONS).unwrap();
-    let nothing = CellValue::Text { value: "".into() };
-    assert_eq!(value(&workbook, "A5"), nothing);
-    workbook.apply_ops(vec![insertion], OPTIONS).unwrap();
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    let edited = workbook.model().clone();
-    let depth = workbook.history_state().undo_depth;
-    for _ in 0..2 {
-        let error = workbook.undo(OPTIONS).unwrap_err().to_string();
-        assert!(error.contains("cannot be safely rewritten"), "{error}");
-        assert_eq!(workbook.model(), &edited);
-        assert_eq!(workbook.history_state().undo_depth, depth);
-        let note = text(sheet, "H1", "note");
-        workbook.apply_ops(vec![note], OPTIONS).unwrap();
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &edited);
-    }
-    assert_eq!(value(&workbook, "A6"), nothing);
 }
 
 /// No row edit gets into a shared session, so its undo and redo have none to cut an array with.
