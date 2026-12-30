@@ -15,8 +15,8 @@ use crate::snapshot::wire::{ChunkKind, Reader, Writer, frame, unframe};
 use crate::snapshot::{SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult};
 
 use super::{
-    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, PackageSlot, PreservedSheetState,
-    ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
+    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, OnceLock, PackageSlot,
+    PreservedSheetState, ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
 };
 use crate::{CalculationOptions, CalculationResult, CellAddress};
 
@@ -92,6 +92,7 @@ impl Lineage {
             version_nonce,
             committed_changes,
             chart_cache: _,
+            source_sheet_names: _,
             conditional_cache: _,
             source_part_hashes: _,
             calculated_now: _,
@@ -2141,6 +2142,7 @@ impl WorkbookSnapshotBuilder {
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             calculated_now: None,

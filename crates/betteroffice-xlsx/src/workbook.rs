@@ -595,6 +595,8 @@ pub struct Workbook {
     committed_changes: u64,
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
+    /// the names the file gives its source sheets, read when a drawn object names a cell.
+    source_sheet_names: OnceLock<Vec<String>>,
     conditional_cache: Mutex<crate::conditional::Cache>,
     /// SHA-256 of retained source parts that exports have cited.
     source_part_hashes: Mutex<BTreeMap<String, String>>,
@@ -1231,6 +1233,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]
@@ -9152,14 +9155,27 @@ impl Workbook {
         }
     }
 
-    /// The values of the cells `formula` of the source file names.
+    /// The values of the cells `formula` of the source file names, on the sheet that had the name
+    /// there.
     fn source_reference_values(
         &self,
         sheet: SheetId,
         formula: &Option<String>,
     ) -> Option<Vec<CellValue>> {
         let formula = formula.as_deref()?;
-        xlsx_parse::reference_values(formula, &self.model, sheet, &self.preserved.axes)
+        let sheet_named = |name: &str| {
+            let names = self.source_sheet_names.get_or_init(|| {
+                let package = self.source_package.as_ref();
+                package.map_or_else(Vec::new, PackageSlot::source_sheet_names)
+            });
+            let origin = names
+                .iter()
+                .position(|source| source.eq_ignore_ascii_case(name));
+            let mut origins = self.preserved.origins.iter();
+            origins.position(|now| now.is_some() && *now == origin)
+        };
+        let axes = &self.preserved.axes;
+        xlsx_parse::reference_values(formula, &self.model, sheet, axes, sheet_named)
     }
 
     /// Replaces the cached points of `plot` with the cells it names.
@@ -9872,6 +9888,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "fonts")]

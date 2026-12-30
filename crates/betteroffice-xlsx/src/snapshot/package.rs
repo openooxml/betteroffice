@@ -304,6 +304,13 @@ impl PackageSlot {
     }
 
     /// The bytes of source part `path`.
+    /// The names the file gives its source sheets.
+    pub(crate) fn source_sheet_names(&self) -> Vec<String> {
+        self.part_bytes("xl/workbook.xml")
+            .map(|bytes| xlsx_parse::source_sheet_names(&bytes))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn part_bytes(&self, path: &str) -> Option<Vec<u8>> {
         match self {
             Self::Present(package) => package.part_bytes(path).map(<[u8]>::to_vec),

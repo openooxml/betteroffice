@@ -247,14 +247,14 @@ fn paths(workbook: &Workbook) -> Vec<DrawCmd> {
         .collect()
 }
 
-#[test]
-fn a_check_box_shows_the_cell_it_is_linked_to() {
+/// A workbook with a check box on `Data` that names its cell by `link`, and A1 set there.
+fn check_box_of(link: &str) -> Vec<u8> {
     let anchor = format!(
         r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a14"><xdr:twoCellAnchor>{}{}<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="C" hidden="1"><a:extLst><a:ext uri="u"><a14:compatExt xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" spid="s1"/></a:ext></a:extLst></xdr:cNvPr></xdr:nvSpPr><xdr:spPr/></xdr:sp></xdr:twoCellAnchor></mc:Choice></mc:AlternateContent>"#,
         marker("from", 1, 1),
         marker("to", 3, 4)
     );
-    let bytes = package_with(
+    package_with(
         &anchor,
         r#"<row r="1"><c r="A1" t="b"><v>1</v></c></row>"#,
         &[
@@ -267,10 +267,17 @@ fn a_check_box_shows_the_cell_it_is_linked_to() {
             ),
             (
                 "xl/drawings/vmlDrawing1.vml",
-                r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="s1"><x:ClientData ObjectType="Checkbox"><x:FmlaLink>$A$1</x:FmlaLink></x:ClientData></v:shape></xml>"#.to_owned(),
+                format!(
+                    r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="s1"><x:ClientData ObjectType="Checkbox"><x:FmlaLink>{link}</x:FmlaLink></x:ClientData></v:shape></xml>"#
+                ),
             ),
         ],
-    );
+    )
+}
+
+#[test]
+fn a_check_box_shows_the_cell_it_is_linked_to() {
+    let bytes = check_box_of("$A$1");
     let mut workbook = Workbook::open(&bytes).unwrap();
     assert_eq!(paths(&workbook).len(), 2);
     set(&mut workbook, "A1", "FALSE");
@@ -285,6 +292,59 @@ fn a_check_box_shows_the_cell_it_is_linked_to() {
         .apply_ops(vec![insert], CalculationOptions::default())
         .unwrap();
     assert_eq!(paths(&workbook).len(), 2);
+}
+
+/// The link names a sheet of the file: that sheet under any name, and no other that takes the old one.
+#[test]
+fn a_check_box_keeps_its_cell_when_the_sheet_is_renamed() {
+    let mut parts = ooxml_opc::unzip_parts(&check_box_of("Other!$A$1")).unwrap();
+    let sheet = |value: u8| {
+        format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="b"><v>{value}</v></c></row></sheetData></worksheet>"#
+        )
+    };
+    for (name, text) in [
+        (
+            "xl/workbook.xml",
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/><sheet name="Third" sheetId="3" r:id="rId3"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            relationships(&[
+                ("rId1", "worksheet", "worksheets/sheet1.xml"),
+                ("rId2", "worksheet", "worksheets/sheet2.xml"),
+                ("rId3", "worksheet", "worksheets/sheet3.xml"),
+            ]),
+        ),
+        ("xl/worksheets/sheet2.xml", sheet(1)),
+        ("xl/worksheets/sheet3.xml", sheet(0)),
+    ] {
+        parts.retain(|(existing, _)| existing != name);
+        parts.push((name.to_owned(), text.into_bytes()));
+    }
+    let opened = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let saved = opened.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    let restored = restored.unwrap().0;
+    for mut workbook in [opened, restored] {
+        let options = CalculationOptions::default();
+        let rename = |sheet: u32, name: &str| Op::RenameSheet {
+            sheet: SheetId(sheet),
+            name: name.to_owned(),
+        };
+        assert_eq!(paths(&workbook).len(), 2);
+        for op in [rename(1, "First"), rename(2, "Other")] {
+            workbook.apply_ops(vec![op], options).unwrap();
+            assert_eq!(paths(&workbook).len(), 2);
+        }
+        let a1 = CellRef::parse_a1("A1").unwrap();
+        workbook
+            .edit_cell(SheetId(1), a1, "FALSE", options)
+            .unwrap();
+        assert_eq!(paths(&workbook).len(), 1);
+    }
 }
 
 #[test]

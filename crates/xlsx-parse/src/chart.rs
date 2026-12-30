@@ -2019,13 +2019,14 @@ fn reference_inputs<'a>(
 
 /// The values of the cells `formula` names, row by row. `formula` is the text of the source file:
 /// one area, looked up where the edits in `axes`, one entry for each sheet, moved it, or a
-/// defined name for one. `owner` is the sheet an unqualified area is on. Empty when the cells
-/// were deleted.
+/// defined name for one. `owner` is the sheet an unqualified area is on, and `sheet_named` gives
+/// the place a sheet of that file has now. Empty when the cells were deleted.
 pub fn reference_values(
     formula: &str,
     workbook: &xlsx_model::Workbook,
     owner: xlsx_model::SheetId,
     axes: &[Option<crate::axis::SheetAxes>],
+    sheet_named: impl Fn(&str) -> Option<usize>,
 ) -> Option<Vec<CellValue>> {
     let formula = formula.trim();
     let owner_name = &workbook.sheet(owner)?.name;
@@ -2035,12 +2036,12 @@ pub fn reference_values(
     } else {
         let (name, area) = split_qualifier(formula)?;
         let (start, end) = parse_area(area)?;
-        let name = name.as_ref().unwrap_or(owner_name);
-        let index = workbook
-            .sheets
-            .iter()
-            .position(|sheet| sheet.name.eq_ignore_ascii_case(name))?;
-        match axes.get(index).and_then(Option::as_ref) {
+        let index = match &name {
+            Some(name) => sheet_named(name)?,
+            None => owner.0 as usize,
+        };
+        let name = &workbook.sheets.get(index)?.name;
+        let range = match axes.get(index).and_then(Option::as_ref) {
             Some(axes) => {
                 let hull = |axis: &crate::axis::AxisMap, first: u32, last: u32| {
                     let ranges = axis.current_ranges(first..last + 1);
@@ -2054,13 +2055,12 @@ pub fn reference_values(
                 ) else {
                     return Some(Vec::new());
                 };
-                let range =
-                    CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right)).to_a1();
-                moved = format!("'{}'!{range}", name.replace('\'', "''"));
-                moved.as_str()
+                CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right))
             }
-            None => formula,
-        }
+            None => CellRange::new(start, end),
+        };
+        moved = format!("'{}'!{}", name.replace('\'', "''"), range.to_a1());
+        moved.as_str()
     };
     resolve_reference_with(
         formula,

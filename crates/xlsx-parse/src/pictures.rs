@@ -498,13 +498,15 @@ mod tests {
         axes.cols.insert(0, 1);
         axes.rows.delete(2, 1);
         let axes = [Some(axes)];
-        let read =
-            |formula: &str| crate::reference_values(formula, &workbook, SheetId(0), &axes).unwrap();
+        let named = |name: &str| (name == "It's").then_some(0);
+        let values =
+            |formula: &str| crate::reference_values(formula, &workbook, SheetId(0), &axes, named);
+        let read = |formula: &str| values(formula).unwrap();
         let numbers = [1.0, 3.0].map(|value| CellValue::Number { value });
         assert_eq!(read("$A$1:$A$3"), numbers);
         assert_eq!(read("'It''s'!$A$1:$A$3"), numbers);
         assert!(read("$A$2").is_empty());
-        assert!(crate::reference_values("Gone!$A$1", &workbook, SheetId(0), &axes).is_none());
+        assert!(values("Gone!$A$1").is_none());
     }
 
     #[test]
