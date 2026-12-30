@@ -29,11 +29,12 @@ interface XmlElement {
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
 const REFERENCES = 'headerReference|footerReference';
 /** What holds sections that are none of the body, which the page does not list. */
-const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange';
+const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange|ins|del|moveFrom|moveTo';
 const ATTRIBUTE = /([\w.-]+(?::[\w.-]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const PLAIN_ID = /^[\w.-]+$/;
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const STRICT_RELATIONSHIPS = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
+const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const STRICT_WORD = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
 
@@ -110,14 +111,19 @@ function mainDocument(saved: ArrayBuffer) {
   return { parts, document, xml: text(document), present, names, relationships, relationshipsIn, text, targetOf };
 }
 
-/** The headers and footers each section of the body of `file` names itself. */
+/** The headers and footers each section of the body of `file` names itself, whatever prefixes it calls Word by. */
 export function namedReferences(file: ArrayBuffer): SectionReferences[] {
-  const found = elements(mainDocument(file).xml, `${OUTSIDE}|sectPr|${REFERENCES}`) ?? [];
-  return found.filter(section => section.name === 'sectPr' && inBody(section)).map(section => {
-    const named = (name: string) => found.filter(reference => reference.parent === section && reference.name === name && reference.prefix === section.prefix)
-      .map(({ tag }) => ({ type: (attribute(tag, 'type') || 'default') as HeaderFooterType, rId: attribute(tag, 'id') }));
-    return { headerReferences: named('headerReference'), footerReferences: named('footerReference') };
-  });
+  const { xml } = mainDocument(file), sections = new Map<XmlElement | undefined, SectionReferences>();
+  const word = new Set(Array.from(markup(xml).matchAll(/\sxmlns(?::([\w.-]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
+    .filter(([, , double, single]) => [WORD, STRICT_WORD].includes(double ?? single ?? '')).map(([, prefix]) => prefix ? `${prefix}:` : ''));
+  for (const element of elements(xml, `${OUTSIDE}|sectPr|${REFERENCES}`) ?? []) {
+    const { name, prefix, tag, parent } = element;
+    if (!word.has(prefix)) continue;
+    if (name === 'sectPr' && inBody(element)) sections.set(element, { headerReferences: [], footerReferences: [] });
+    if (name.endsWith('Reference')) sections.get(parent)?.[name === 'headerReference' ? 'headerReferences' : 'footerReferences']
+      .push({ type: (attribute(tag, 'type') || 'default') as HeaderFooterType, rId: attribute(tag, 'id') });
+  }
+  return [...sections.values()];
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */

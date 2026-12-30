@@ -170,9 +170,10 @@ const withNew = (parts: Record<string, string>) => build({ 'word/header9.xml': h
 test('the sections of the body say which headers they name themselves', () => {
   const inside = paragraph('No', section(reference('rId9')));
   const file = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rI&#100;1'), '<w:footerReference r:id="rId2"/>', '<!-- ' + reference('rId8') + ' -->')),
-    `<w:tbl><w:tr><w:tc>${inside}</w:tc></w:tr></w:tbl>`, `<w:sdt><w:sdtContent>${inside}</w:sdtContent></w:sdt>`, paragraph('Two', section()), section(reference('rId1', 'even'))) });
+    `<w:tbl><w:tr><w:tc>${inside}</w:tc></w:tr></w:tbl>`, `<w:sdt><w:sdtContent>${inside}</w:sdtContent></w:sdt>`, ...['ins', 'del'].map(kind => `<w:${kind} w:id="5" w:author="A">${inside}</w:${kind}>`),
+    paragraph('Two', section()), section(reference('rId1', 'even'), reference('rId3', 'first').replace('<w:headerReference w:type', `<x:headerReference xmlns:x="${W.slice(9, W.indexOf('" '))}" x:type`), '<e:headerReference xmlns:e="urn:e" e:id="rId9"/>')) });
   expect(namedReferences(file)).toEqual([{ headerReferences: [{ type: 'default', rId: 'rId1' }], footerReferences: [{ type: 'default', rId: 'rId2' }] }, none,
-    { headerReferences: [{ type: 'even', rId: 'rId1' }], footerReferences: [] }]);
+    { headerReferences: [{ type: 'even', rId: 'rId1' }, { type: 'first', rId: 'rId3' }], footerReferences: [] }]);
 });
 
 test('the settings of the opened sections are only read for a header the list lacks', () => {
