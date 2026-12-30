@@ -3,6 +3,7 @@ import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 import type {
+  DocxCommandSelection,
   DocxCommandTableContext,
   DocxEditState,
   DocxStoredMarks,
@@ -59,12 +60,25 @@ export function hyperlinkAt(
   return boundary;
 }
 
-function revisionAt(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, head: YrsLoc): string | undefined {
-  const holding = engine.revisionIdsAt(head);
-  if (!holding.length) return undefined;
+/** The tracked change a decision on the selection means: one that holds all of it, before one that only touches its focus. */
+function revisionAt(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, { anchor, focus }: DocxCommandSelection): string | undefined {
+  let touched = engine.revisionIdsAt(focus);
+  if (!touched.length) return undefined;
   const proposed = new Set(state.proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
-  return holding.find((revisionId) => !proposed.has(revisionId));
+  touched = touched.filter((revisionId) => !proposed.has(revisionId));
+  if (touched.length < 2 || samePlace(anchor, focus)) return touched[0];
+  // The ends alone do not say it: one change can stand in several ranges with other text between them.
+  const { geometryReader } = engine;
+  const place = ({ paraId, offset }: Pick<YrsLoc, 'paraId' | 'offset'>) => geometryReader.locateParagraph(focus.story, paraId).start + offset;
+  if (anchor.story !== focus.story) return touched[0];
+  const [from, to] = [place(anchor), place(focus)].sort((first, second) => first - second) as [number, number];
+  const whole = geometryReader.listRevisions().filter(({ revisionId, story }) => story === focus.story && touched.includes(revisionId))
+    .map(({ revisionId, range }) => ({ revisionId, start: place(range.start), end: place(range.end) })).filter(({ start, end }) => start <= from && to <= end);
+  return (whole.find(({ start, end }) => start === from && end === to) ?? whole[0])?.revisionId ?? touched[0];
 }
+
+const samePlace = (first: YrsLoc, second: YrsLoc) =>
+  first.story === second.story && first.paraId === second.paraId && first.offset === second.offset;
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -158,7 +172,7 @@ export function projectDocxEditState(
   };
   result.hyperlink = hyperlinkAt(engine, selection.focus.story, selection.focus.paraId, selection.focus.offset);
   result.tableContext = tableContext(engine, selection.focus.story);
-  const revision = revisionAt(engine, state, selection.focus);
+  const revision = revisionAt(engine, state, selection);
   if (revision !== undefined) result.currentRevisionId = revision;
   return result;
 }

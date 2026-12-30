@@ -18,8 +18,8 @@ import {
 import { XLSX_COMMAND_DESCRIPTORS } from './descriptors';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './refusalCause';
 import { inputRefusal, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
-import { SessionFailure } from '../../../../shared/office-session';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { SessionFailure } from '@betteroffice/shared/office-session';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { isSheetProtectedError } from './workerInputErrors';
 
 import { sheetEditable, type XlsxEditorBridge } from './useXlsxCommands';

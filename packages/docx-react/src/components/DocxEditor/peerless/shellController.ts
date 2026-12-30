@@ -30,7 +30,7 @@ import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
 import { groupReview, groupRevisions } from '../revisionGroups';
-import { hostReviewComments } from '@betteroffice/shared/office-session/docxReview';
+import { changesStillInTurn, hostReviewComments } from '@betteroffice/shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches, reviewVersionOf } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -252,12 +252,33 @@ export function createPeerlessShellController(initial: Options) {
       ], translate,
     };
   };
+  /** The tracked change the toolbar stopped at or decided, and the list it stood in: several changes can share one place, so the place does not name it. */
+  let atChange: { admission: PeerlessEditSessionBinding['admission']; inputs: number; revisionId: string; order: readonly string[]; listed: boolean; decided: boolean } | null = null;
+  /** That change, until the person moves the caret or writes. */
+  const stoppedAt = () => atChange && atChange.admission === binding?.admission && atChange.inputs === caretInputsOf(atChange.admission) ? atChange : null;
+  /** The way to a change until the change is selected; whether it got there. */
+  let underWay: Promise<boolean> | null = null;
+  const onTheWay = <T>(way: Promise<T>, arrived: (end: T) => boolean): Promise<T> => {
+    const end = way.then(arrived, () => false).finally(() => { if (underWay === end) underWay = null; });
+    underWay = end;
+    return way;
+  };
+  const isListed = (revisionId: string) => revisions?.binding === binding && revisions?.value.ids.has(revisionId) === true;
+  const atRevision = (admission: PeerlessEditSessionBinding['admission'], inputs: number, revisionId: string) =>
+    ({ admission, inputs, revisionId, order: revisionOrder(), listed: isListed(revisionId), decided: false });
+  /** What Accept and Reject mean: that change, null once anybody decided it, as the next one is for the person to go to, and undefined at a caret of their own. */
+  const markedRevision = () => {
+    const at = stoppedAt();
+    return at ? at.decided || (at.listed && !isListed(at.revisionId)) ? null : at.revisionId : undefined;
+  };
+  const revisionOrder = () => revisions?.binding === binding ? revisions?.value.navigation.map(({ revisionId }) => revisionId) ?? [] : [];
   const revisionEnvironment = (view: PeerlessViewSnapshot | null | undefined) => {
     const state = revisions?.binding === binding ? revisions?.value : null;
+    const marked = markedRevision();
     const readIds = revisionRead.value?.ids;
     return { revisions: state?.navigation ?? [],
       revisionIds: readIds?.size ? new Set([...(state?.ids ?? []), ...readIds]) : state?.ids ?? new Set<string>(),
-      currentRevisionId: view?.editState?.currentRevisionId ?? null };
+      currentRevisionId: marked === undefined ? view?.editState?.currentRevisionId ?? null : marked };
   };
   /** The document version of the tracked changes the page shows; undefined before it has read them from this worker, or read `revisionId` with them. */
   const listedVersion = (revisionId?: string | null) => revisions && revisions.binding === binding && sameIdentity(revisions.identity, binding.viewStore.getSnapshot().identity) &&
@@ -498,13 +519,19 @@ export function createPeerlessShellController(initial: Options) {
   const commandBinding: DocxCommandBinding = {
     environment,
     ordered: (id) => !FORMATTING_COMMANDS.has(id) && !['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'print', 'reportIssue', 'insertTable', 'reviewAccept', 'reviewReject'].includes(id),
-    admit: async (operation) => {
-      const current = binding;
-      if (current && snapshot.status === 'ready') {
-        await flushAdmittedInput(current);
-        if (current !== binding) throw new DocxCommandAdmissionError('document-replaced');
-      }
-      return operation();
+    admit: (operation, id) => {
+      const run = (async () => {
+        const current = binding;
+        if (current && snapshot.status === 'ready') {
+          await flushAdmittedInput(current);
+          if (current !== binding) throw new DocxCommandAdmissionError('document-replaced');
+        }
+        return operation();
+      })();
+      return id === 'reviewNext' || id === 'reviewPrevious' ? onTheWay(run, (end) => {
+        const { ok, status } = end as Partial<Extract<DocxCommandResult, { ok: true }>>;
+        return ok === true && status === 'executed';
+      }) : run;
     },
     readClipboardText: () => navigator.clipboard.readText(),
     async perform(id, args, _env, clipboardText) {
@@ -516,11 +543,25 @@ export function createPeerlessShellController(initial: Options) {
       }
       if (id === 'undo' || id === 'redo') return submit({ kind: id, payload: {} });
       if (id === 'reviewAccept' || id === 'reviewReject') {
-        const revisionId = (args as DocxCommandArgs['reviewAccept'])?.revisionId;
-        const read = revisionId !== undefined && revisionRead.value?.ids.has(revisionId) ? revisionRead.value.version : undefined;
+        const named = (args as DocxCommandArgs['reviewAccept'])?.revisionId;
+        if (named === undefined && underWay) {
+          // Pressed right behind Next: it means the change that leads to.
+          if (!await underWay || !markedRevision()) return { ok: false, failure: { code: 'command-failed', message: 'The change was not reached.' } };
+        }
+        const at = stoppedAt();
+        const revisionId = named ?? markedRevision() ?? undefined;
+        const { admission } = ready();
+        const meant = revisionId ?? environment().currentRevisionId;
+        const press = meant && { ...atRevision(admission, caretInputsOf(admission), meant), order: at?.order ?? revisionOrder(), decided: true };
+        const read = named !== undefined && revisionRead.value?.ids.has(named) ? revisionRead.value.version : undefined;
         const expectVersion = pressed ? pressed.version : read ?? listedVersion(revisionId ?? environment().currentRevisionId);
-        return submit({ kind: id === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision',
+        const result = await submit({ kind: id === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision',
           payload: { ...(revisionId ? { revisionId } : {}), ...(expectVersion ? { expectVersion } : {}) } });
+        if (result.ok && press && (named === undefined || stoppedAt()?.revisionId === named)) {
+          atChange = press;
+          publish();
+        }
+        return result;
       }
       if (id === 'reviewNext' || id === 'reviewPrevious') {
         return walkToRevision(id === 'reviewNext' ? 'next' : 'previous');
@@ -1088,11 +1129,30 @@ export function createPeerlessShellController(initial: Options) {
   /** Selects a comment's or revision's first anchored range and scrolls it into view; false when it does not exist. */
   const revealReviewTarget = (target: DocxReviewTarget, found?: YrsStoryRange): Promise<boolean> =>
     (found ? options.scrollToReviewTarget?.(target, found) : options.scrollToReviewTarget?.(target)) ?? Promise.resolve(false);
+  /** Goes to a tracked change with `reveal`, which selects it in one step, and remembers it as the one the person is at unless they go elsewhere meanwhile. */
+  const stopAt = async (revisionId: string, reveal: () => Promise<boolean>) => {
+    const admission = binding?.admission;
+    if (!admission) return { reached: await reveal(), elsewhere: false };
+    const [from, before] = [atChange, caretInputsOf(admission)];
+    const here = atRevision(admission, before + 1, revisionId);
+    atChange = here;
+    let reached = false;
+    try {
+      reached = await reveal();
+    } finally {
+      const inputs = caretInputsOf(admission);
+      // A decision made meanwhile on its card stands.
+      if (atChange === here) atChange = reached && inputs > before && inputs <= here.inputs ? atRevision(admission, inputs, revisionId) : from;
+    }
+    if (reached) publish();
+    return { reached, elsewhere: caretInputsOf(admission) > here.inputs };
+  };
   /** Where a comment or revision stands, with sticky positions that follow what others edit until it is selected; null when it is gone or cannot be held. */
-  const heldPlace = async (target: DocxReviewTarget, until: number): Promise<YrsStoryRange | null> => {
+  const heldPlace = async (target: DocxReviewTarget, until: number,
+    look: (request: { kind: 'reviewTarget'; target: DocxReviewTarget }) => Promise<{ version: string; value: DocxDocumentReadValues['reviewTarget'] }> = request => options.read(request)): Promise<YrsStoryRange | null> => {
     const held = (at: YrsStoryRange['start'], sticky: Uint8Array) => ({ ...at, sticky });
     for (;;) {
-      const { version, value } = await options.read({ kind: 'reviewTarget', target });
+      const { version, value } = await look({ kind: 'reviewTarget', target });
       const place = value?.ranges[0];
       if (!place || !options.readAt) return place ?? null;
       const locs = [place.start, place.end].map(at => ({ story: place.story, ...at }));
@@ -1102,8 +1162,25 @@ export function createPeerlessShellController(initial: Options) {
       if (anchors.status === 'ok' || Date.now() >= until) return null;
     }
   };
+  /** Goes to a tracked change that a program or its dot names; false when the document changes while it is looked up. */
+  const goToChange = (revisionId: string): Promise<boolean> => {
+    const target = { kind: 'revision', revisionId } as const;
+    if (!binding) return revealReviewTarget(target);
+    return onTheWay((async () => {
+      let place: YrsStoryRange | null = null;
+      try {
+        const current = await flush();
+        const inputs = caretInputsOf(current.admission);
+        place = await heldPlace(target, Date.now() + REVIEW_WALK_MS, readVersioned);
+        if (binding !== current || caretInputsOf(current.admission) !== inputs) return false;
+      } catch (error) {
+        if (error instanceof WorkerReadSupersededError) return false;
+      }
+      return place ? (await stopAt(revisionId, () => revealReviewTarget(target, place))).reached : revealReviewTarget(target);
+    })(), Boolean);
+  };
   /**
-   * Selects the tracked change behind or before the selection. An edit of somebody else can overtake that; then the way to the same
+   * Selects the tracked change behind or before the one the toolbar stopped at, or before or behind the selection. An edit of somebody else can overtake that; then the way to the same
    * change is taken again, or to the one that takes its place. The person's next input ends it.
    */
   const walkToRevision = async (direction: 'next' | 'previous'): Promise<DocxCommandResult> => {
@@ -1113,13 +1190,15 @@ export function createPeerlessShellController(initial: Options) {
     const selection = current.viewStore.getSnapshot().workerSelection ?? null;
     const request = { kind: 'adjacentRevision', selection, direction } as const;
     const until = Date.now() + REVIEW_WALK_MS;
+    const from = stoppedAt();
+    const inTurn = from ? changesStillInTurn(revisionOrder(), from, direction) : [];
     let revisionId: string | undefined;
     for (let again = false; ; again = true) {
       const last = Date.now() >= until;
       const { version } = current.viewStore.getSnapshot();
       const kept = revisionId !== undefined;
       // The change is looked up by its id, so each answer may come from a later document than the one before.
-      revisionId ??= (await options.read(request)).value?.revisionId;
+      revisionId ??= inTurn.shift() ?? (await options.read(request)).value?.revisionId;
       const target = revisionId === undefined ? null : { kind: 'revision', revisionId } as const;
       const found = target && await heldPlace(target, until);
       if (current !== binding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
@@ -1127,13 +1206,13 @@ export function createPeerlessShellController(initial: Options) {
       if (target && found) {
         // A letter somebody types right behind the change would join the selection, so the last try only places the caret.
         const place = last ? { ...found, end: found.start } : found;
-        if (await revealReviewTarget(target, place)) return { ok: true, status: 'executed' };
-        // The selection of the change is one input itself.
-        if (caretInputsOf(admission) > inputs + 1) return { ok: true, status: 'noop' };
+        const { reached, elsewhere } = await stopAt(target.revisionId, () => revealReviewTarget(target, place));
         inputs = caretInputsOf(admission);
+        if (reached) return { ok: true, status: 'executed' };
+        if (elsewhere) return { ok: true, status: 'noop' };
       } else {
         revisionId = undefined;
-        if (kept) continue;
+        if (kept || (inTurn.length && !last)) continue;
       }
       if (current !== binding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
       const view = current.viewStore.getSnapshot();
@@ -1355,7 +1434,7 @@ export function createPeerlessShellController(initial: Options) {
     scrollToParagraph: (...args) => options.scrollToParagraph?.(...args) ?? Promise.resolve(false),
     scrollToRange: (range) => options.scrollToRange?.(range) ?? Promise.resolve(false),
     scrollToComment: (commentId) => Number.isSafeInteger(commentId) ? revealReviewTarget({ kind: 'comment', id: commentId }) : Promise.resolve(false),
-    scrollToChange: (revisionId) => revealReviewTarget({ kind: 'revision', revisionId: String(revisionId) }),
+    scrollToChange: (revisionId) => goToChange(String(revisionId)),
     focus: () => options.focus(),
     blur: () => options.blur?.(),
     setZoom: (zoom) => { if (!Number.isFinite(zoom) || zoom <= 0) return;
@@ -1401,7 +1480,7 @@ export function createPeerlessShellController(initial: Options) {
     get: (target, member) => member in target ? Reflect.get(target, member) : Reflect.get(syncRef, member),
   });
   return {
-    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget,
+    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
     autosave: () => save('autosave'),
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,

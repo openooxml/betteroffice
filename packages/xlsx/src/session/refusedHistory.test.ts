@@ -4,7 +4,7 @@ import { engineKind, XlsxDocument } from '../wasm/engine';
 import { openWorkbookSession, type WorkbookSession } from './client';
 import type { WorkbookCommand } from './commandProtocol';
 import { createTestWorkbookSession } from './testHelpers';
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 
 const NAMESPACE = 'http://schemas.openxmlformats.org';
 

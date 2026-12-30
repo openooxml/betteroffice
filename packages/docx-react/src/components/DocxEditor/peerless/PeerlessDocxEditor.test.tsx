@@ -956,6 +956,25 @@ for (const reason of ['unknown-revision', 'stale-version'] as const) {
   });
 }
 
+test('the toolbar does not mean the proposal of an agent whose dot was pressed', async () => {
+  const h = proposalHost();
+  await h.submit('propose', { proposals: inputs }, {}).ack;
+  h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] as const }];
+  const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation(h.readAt as never);
+  restorers.push(() => readAt.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} allowHostProposals showHostProposalsInSidebar showToolbar={undefined} trackedChanges={{ display: 'dots' }}
+    toolbar={<ToolbarCommandButton id="reviewAccept" />} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+  await waitFor(() => expect(view.container.querySelector('.docx-review-dot[data-kind="agent"]')).not.toBeNull());
+  fireEvent.click(view.container.querySelector('.docx-review-dot[data-kind="agent"]')!);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  const accept = view.getAllByRole('button', { name: /^accept change/i }).find(button => !button.closest('.docx-review-card'))!;
+  expect(accept.getAttribute('aria-disabled') === 'true' || (accept as HTMLButtonElement).disabled).toBe(true);
+  view.unmount();
+  h.controller.dispose();
+});
+
 test('dots review includes proposals as agent dots and accepts them through proposal decisions', async () => {
   const h = proposalHost();
   await h.submit('propose', { proposals: inputs }, {}).ack;
@@ -1030,6 +1049,20 @@ test('a refused press on a card is told, and a double click counts once', async 
   await editor.release();
   await waitFor(() => expect(editor.told()).toEqual([changedNotice, goneNotice]));
   expect(editor.decided).toEqual(['accept 7', 'reject 8', 'accept 9']);
+  editor.close();
+});
+
+test('opening a card opens it and nothing else', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined, { showToolbar: undefined, toolbar: <ToolbarCommandButton id="reviewAccept" /> });
+  await editor.release();
+  const card = editor.view.container.querySelector('.docx-tracked-change-card[data-revision-id="8"]')!;
+  const accept = editor.view.getAllByRole('button', { name: /accept/i }).find(button => !button.closest('.docx-tracked-change-card'))!;
+  fireEvent.click(card);
+  await waitFor(() => expect(card.getAttribute('data-active')).toBe('true'));
+  fireEvent.click(accept);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(editor.decided).toEqual([]);
+  expect(card.getAttribute('data-active')).toBe('true');
   editor.close();
 });
 
