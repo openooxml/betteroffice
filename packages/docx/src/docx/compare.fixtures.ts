@@ -28,7 +28,7 @@ export interface Fixture {
   styles?: string;
 }
 
-export function fixture({ body, header = text('Header text'), theme = THEME, styles = '' }: Fixture): Uint8Array {
+function fixtureParts({ body, header = text('Header text'), theme = THEME, styles = '' }: Fixture): PartsMap {
   const parts: PartsMap = new Map();
   const set = (name: string, content: string | Uint8Array) => parts.set(name, toBytes(content));
   set(
@@ -54,7 +54,11 @@ export function fixture({ body, header = text('Header text'), theme = THEME, sty
   set('word/header1.xml', `<w:hdr ${NS}>${header}</w:hdr>`);
   set('word/theme/theme1.xml', theme);
   set('word/media/image1.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]));
-  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+  return parts;
+}
+
+export function fixture(input: Fixture): Uint8Array {
+  return new Uint8Array(rezipPartsToArrayBuffer(fixtureParts(input)));
 }
 
 /** A contract with one change of every kind. */
@@ -126,11 +130,7 @@ export function refusalCases(): Array<[Uint8Array, Uint8Array, DocxCompareDiagno
       fixture({ body: p(run('Keep '), run('new', '<w:shd w:val="pct20" w:color="auto" w:fill="FFFF00"/>')) }),
       'unsupported-formatting',
     ],
-    [
-      fixture({ body: text('the cat sat') }),
-      fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
-      'formatting-change',
-    ],
+    [fixture({ body: text('One') }), fixture({ body: p('<w:pPr><w:keepNext/></w:pPr>', run('One')) }), 'formatting-change'],
   ];
 }
 
@@ -147,6 +147,24 @@ export const BOLD_CHAIN_OPTIONS: DocxCompareOptions = { author: 'QA', date: '202
 
 /** Pairs that compare into a redline. */
 export const redlines = {
+  sharedFormatting: (): ComparePair => [
+    fixture({ body: text('the cat sat') }),
+    fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
+  ],
+  properties: (field = ''): ComparePair => {
+    const input = (word: string, title: string, creator: string) => {
+      const parts = fixtureParts({ body: field + text(`${word} words`) });
+      const append = (path: string, end: string, child: string) =>
+        parts.set(path, toBytes(new TextDecoder().decode(parts.get(path)).replace(end, child + end)));
+      append('[Content_Types].xml', '</Types>', '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>');
+      append('_rels/.rels', '</Relationships>', '<Relationship Id="rIdCore" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>');
+      parts.set('docProps/core.xml', toBytes(
+        `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${title}</dc:title><dc:creator>${creator}</dc:creator></cp:coreProperties>`
+      ));
+      return new Uint8Array(rezipPartsToArrayBuffer(parts));
+    };
+    return [input('old', 'Draft', 'Alex'), input('new', 'Final', 'Sam')];
+  },
   formatting: (): ComparePair => [
     fixture({ body: [p(run('Keep '), run('old', '<w:i/><w:iCs/>')), text('Gone text'), text('Stay')].join('') }),
     fixture({

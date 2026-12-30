@@ -1,7 +1,7 @@
 //! excel criteria strings shared by the *IF / *IFS family: optional comparison
 //! operator prefix, numeric or case-insensitive text compare, `*`/`?`/`~` wildcards.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use xlsx_model::{CellValue, ErrorValue};
 
@@ -24,10 +24,12 @@ pub(crate) struct Criterion {
     op: Op,
     /// numeric target if the value parsed as a number.
     number: Option<f64>,
-    /// the raw comparison text (lowercased), used for text comparisons.
+    /// the comparison text: lowercased, or a pattern as written.
     text: String,
     /// whether the text carries `*`/`?` wildcards (only meaningful for =/<>).
     wildcard: bool,
+    /// the error the criterion names, as `"<>#N/A"` does.
+    error: Option<ErrorValue>,
 }
 
 impl Criterion {
@@ -39,6 +41,7 @@ impl Criterion {
                 number: Some(*value),
                 text: String::new(),
                 wildcard: false,
+                error: None,
             },
             CellValue::Bool { value } => {
                 Criterion::parse(if *value { "TRUE" } else { "FALSE" }, ctx)
@@ -51,8 +54,9 @@ impl Criterion {
                 number: Some(0.0),
                 text: String::new(),
                 wildcard: false,
+                error: None,
             },
-            _ => Criterion::parse("", ctx),
+            CellValue::Error { value } => Criterion::parse(value.as_str(), ctx),
         }
     }
 
@@ -64,8 +68,13 @@ impl Criterion {
         Criterion {
             op,
             number,
-            text: rest.to_lowercase(),
+            text: if wildcard {
+                rest.to_owned()
+            } else {
+                rest.to_lowercase()
+            },
             wildcard,
+            error: error_named(rest),
         }
     }
 
@@ -79,19 +88,21 @@ impl Criterion {
     }
 
     fn eq_matches(&self, v: &CellValue, ctx: &EvalContext<'_>) -> bool {
+        if self.error.is_some() {
+            return matches!(v, CellValue::Error { value } if self.error == Some(*value));
+        }
         if let Some(target) = self.number {
             return cell_number(v, ctx).map(|n| n == target).unwrap_or(false);
         }
         if self.text.is_empty() {
             return matches!(v, CellValue::Empty);
         }
-        let cell_text = cell_text_lower(v);
         if self.wildcard {
             // a wildcard describes text, so `*` counts text cells rather than
             // every cell in the range
-            matches!(v, CellValue::Text { .. }) && wildcard_match(&self.text, &cell_text)
+            matches!(v, CellValue::Text { value } if wildcard_match(&self.text, value))
         } else {
-            cell_text == self.text
+            cell_text_lower(v) == self.text
         }
     }
 
@@ -125,6 +136,13 @@ impl Criterion {
             None => false,
         }
     }
+}
+
+fn error_named(text: &str) -> Option<ErrorValue> {
+    use ErrorValue::*;
+    let mut errors = [Div0, NA, Name, Null, Num, Ref, Value, Spill, Calc].into_iter();
+    text.starts_with('#')
+        .then(|| errors.find(|error| error.as_str().eq_ignore_ascii_case(text)))?
 }
 
 fn split_op(s: &str) -> (Op, &str) {
@@ -163,14 +181,13 @@ fn cell_text_lower(v: &CellValue) -> String {
     }
 }
 
-fn has_wildcard(s: &str) -> bool {
+pub(crate) fn has_wildcard(s: &str) -> bool {
     s.contains(['*', '?']) || s.contains("~~")
 }
 
-/// match lowercased text with `*`, `?`, and tilde escapes.
+/// match text without regard to case, with `*`, `?`, and tilde escapes.
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
+    let (p, t) = (folded(pattern), folded(text));
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_p, mut star_t): (Option<usize>, usize) = (None, 0);
     while ti < t.len() {
@@ -195,6 +212,62 @@ pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
         }
     }
     p[pi..].iter().all(|&ch| ch == '*')
+}
+
+/// one caseless character for every character, so that `?` counts them as
+/// written: `İ` lowercases to two and stays itself, and `Σ` lowercases to
+/// another letter at a word's end.
+fn folded(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                return ch.to_ascii_lowercase();
+            }
+            let mut lower = ch.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some('ς'), _) => 'σ',
+                (Some(lower), None) => lower,
+                _ => ch,
+            }
+        })
+        .collect()
+}
+
+/// the char position where `pattern` first matches inside `text`, under the
+/// escapes of [`wildcard_match`]; an empty text holds no match.
+pub(crate) fn wildcard_find(pattern: &str, text: &str) -> Option<usize> {
+    if text.is_empty() {
+        return None;
+    }
+    let text = folded(text);
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    let mut chars = folded(pattern).into_iter().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '*' => runs.push(std::mem::take(&mut run)),
+            '?' => run.push(None),
+            '~' => run.push(
+                chars
+                    .next_if(|next| matches!(next, '*' | '?' | '~'))
+                    .or(Some('~')),
+            ),
+            ch => run.push(Some(ch)),
+        }
+    }
+    runs.push(run);
+    let (mut first, mut from) = (None, 0);
+    for run in &runs {
+        let last = text.len().checked_sub(run.len())?;
+        let at = (from..=last).find(|&at| {
+            run.iter()
+                .zip(&text[at..])
+                .all(|(want, ch)| want.is_none_or(|want| want == *ch))
+        })?;
+        first.get_or_insert(at);
+        from = at + run.len();
+    }
+    first
 }
 
 /// build a criterion from a criteria argument's evaluated value.
@@ -337,6 +410,7 @@ pub(crate) fn aligned(mut area: Area, rows: usize, cols: usize) -> Option<Area> 
 pub struct CountTable {
     numbers: HashMap<u64, u64>,
     texts: HashMap<String, u64>,
+    errors: HashMap<&'static str, u64>,
 }
 
 impl CountTable {
@@ -351,6 +425,9 @@ impl CountTable {
         let mut table = CountTable::default();
         for value in &values {
             let value = value.as_ref();
+            if let CellValue::Error { value } = value {
+                *table.errors.entry(value.as_str()).or_default() += 1;
+            }
             if let Some(number) = cell_number(value, ctx) {
                 *table.numbers.entry((number + 0.0).to_bits()).or_default() += 1;
             }
@@ -371,6 +448,9 @@ impl CountTable {
         let criterion = Criterion::from_value(criterion, ctx);
         if criterion.op != Op::Eq || criterion.wildcard {
             return None;
+        }
+        if let Some(error) = criterion.error {
+            return Some(self.errors.get(error.as_str()).copied().unwrap_or(0));
         }
         let numeric_text = criterion
             .text
@@ -614,6 +694,37 @@ mod tests {
         assert!(wildcard_match("a*b*c", "aXXbYYc"));
         assert!(wildcard_match("", ""));
         assert!(!wildcard_match("", "x"));
+    }
+
+    #[test]
+    fn a_pattern_is_found_where_its_first_match_starts() {
+        for (pattern, text, expected) in [
+            ("x*2*b", "aaaxyz123abczzz", Some(3)),
+            ("x*2*b", "nxyz12563jklb", Some(1)),
+            ("*z", "xyz", Some(0)),
+            ("z*", "xyz", Some(2)),
+            ("x?z", "axbxyz", Some(3)),
+            ("~*", "apple*", Some(5)),
+            ("~?", "apple?", Some(5)),
+            ("~~", "apple~", Some(5)),
+            ("i?b", "İb", None),
+            ("??b", "aİb", Some(0)),
+            ("ΣΤΑΣ?", "στασησ", Some(0)),
+            ("b*a", "abb", None),
+            ("ab?", "xab", None),
+            ("?", "", None),
+        ] {
+            assert_eq!(
+                wildcard_find(pattern, text),
+                expected,
+                "{pattern:?} in {text:?}"
+            );
+            assert_eq!(
+                wildcard_match(&format!("*{pattern}*"), text),
+                expected.is_some(),
+                "{pattern:?} in {text:?}"
+            );
+        }
     }
 
     #[test]

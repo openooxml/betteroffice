@@ -54,7 +54,8 @@ function escapeXmlAttribute(value: string): string {
 
 function actionXml(publicUrl: string, name: "view" | "edit" | "editnew", ext: string): string {
   const endpoint = name === "view" ? "view" : "edit";
-  const urlsrc = `${publicUrl}/wopi/${endpoint}?<ui=UI_LLCC&><rs=DC_LLCC&><dchat=DISABLE_CHAT&>`;
+  const placeholders = ext === "" ? "" : "<ui=UI_LLCC&><rs=DC_LLCC&><dchat=DISABLE_CHAT&>";
+  const urlsrc = `${publicUrl}/wopi/${endpoint}?${placeholders}`;
   const requires = name === "view" ? "" : ` requires="locks,update"`;
   return `      <action name="${name}" ext="${escapeXmlAttribute(ext)}"${requires} urlsrc="${escapeXmlAttribute(urlsrc)}"/>`;
 }
@@ -92,6 +93,9 @@ export function buildDiscovery(options: DiscoveryOptions): string {
     "<wopi-discovery>",
     '  <net-zone name="external-https">',
     apps,
+    '    <app name="Capabilities">',
+    `      <action ext="" name="getinfo" urlsrc="${escapeXmlAttribute(publicUrl)}/hosting/capabilities"/>`,
+    "    </app>",
     "  </net-zone>",
     `  <proof-key value="${escapeXmlAttribute(current.value)}" modulus="${escapeXmlAttribute(current.modulus)}" exponent="${escapeXmlAttribute(current.exponent)}"${oldAttributes}/>`,
     "</wopi-discovery>",

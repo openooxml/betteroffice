@@ -399,8 +399,14 @@ test('hit-test warm-up pauses until 150 ms after the last scroll', async () => {
 
 test('a page canvas shows its backing pixels unfiltered', async () => {
   const editor = await mount();
-  await waitFor(() => { expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas); });
+  await waitFor(() => { expect(editor.container.querySelector('canvas[data-page-id=\"1\"]')).toBe(editor.canvas); });
   expect(editor.canvas.style.getPropertyValue('image-rendering')).toBe('pixelated');
+});
+
+test('a page canvas lets the browser skip painting it outside the view', async () => {
+  const editor = await mount();
+  await waitFor(() => { expect(editor.container.querySelector('canvas[data-page-id="1"]')).toBe(editor.canvas); });
+  expect(editor.canvas.style.contentVisibility).toBe('auto');
 });
 
 test('a rescaled page canvas uses browser filtering until its matching bitmap arrives', async () => {
@@ -419,11 +425,19 @@ test('a rescaled page canvas uses browser filtering until its matching bitmap ar
   expect(editor.binding.viewStore.getSnapshot().geometry?.rasterScale).toBe(rasterScale);
   expect(editor.canvas.width).toBe(200);
   expect(imageRendering()).toBe('');
+  // the stale bitmap is stretched to the new page box, so it stays under the caret and selection
+  const ratio = window.devicePixelRatio || 1;
+  const boxWidth = `${Math.ceil(200 * rasterScale) / ratio}px`;
+  await waitFor(() => { expect(editor.canvas.style.width).toBe(boxWidth); });
 
   editor.present(frame(2, 0, '', rasterScale));
   expect(editor.canvas.width).toBe(Math.ceil(200 * rasterScale));
   expect(editor.canvas.height).toBe(Math.ceil(40 * rasterScale));
   expect(imageRendering()).toBe('pixelated');
+  await waitFor(() => {
+    expect(editor.canvas.style.width).toBe(`${editor.canvas.width / ratio}px`);
+    expect(editor.canvas.style.height).toBe(`${editor.canvas.height / ratio}px`);
+  });
 });
 
 test('a page canvas uses browser filtering during visual viewport pinch zoom', async () => {
@@ -458,7 +472,7 @@ test('a page canvas uses browser filtering during visual viewport pinch zoom', a
 test('peerless accessibility exposes retained offscreen pages without allocating their canvases', async () => {
   const editor = await mount(false, true);
   await waitFor(() => expect(editor.getByText('Readable page 13')).toBeTruthy());
-  expect(editor.container.querySelector('[data-page-id="13"] canvas')).toBeNull();
+  expect(editor.container.querySelector('canvas[data-page-id=\"13\"]')).toBeNull();
   expect(editor.getByRole('status').getAttribute('aria-live')).toBe('polite');
 });
 
@@ -632,6 +646,39 @@ for (const backward of [false, true]) {
   });
 }
 
+test('a_collapsed_selection_in_a_header_or_note_shows_the_caret_at_its_focus', async () => {
+  let selected = false;
+  const editor = await mount(true, false, false, candidate => ({
+    identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
+    layoutRevision: candidate.payload.layoutRevision,
+    pages: [0, 1].map(pageIndex => ({ page: { pageId: String(pageIndex + 1), pageIndex },
+      bounds: { x: 0, y: pageIndex * 64, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] })),
+    caret: null, selectionFocus: { x: 30, y: 64, width: 1, height: 20 },
+    selectionRects: selected ? [{ x: 0, y: 64, width: 30, height: 20 }] : [],
+  }));
+  const editState = editor.binding.viewStore.getSnapshot().editState!;
+  const cases = [
+    { story: 'hf:rId1', page: 1, left: '30px' },
+    { story: 'hf:rId1', page: 0 },
+    { story: 'hf:rId1', page: 1, anchor: 0 },
+    { story: 'hf:rId1', page: 1, selected: true },
+    { story: 'fn:2', page: 0, left: '30px' },
+    { story: 'body', page: 1 },
+    { story: 'body:cell', page: 1 },
+  ];
+  for (const [turn, { story, page: opened, anchor = 1, left, ...shown }] of cases.entries()) {
+    fireEvent.keyDown(editor.textarea, { key: 'ArrowRight', code: 'ArrowRight' });
+    await waitFor(() => { expect(editor.commands).toHaveLength(turn + 1); });
+    await editor.acknowledge(turn, 'applied', {
+      selection: { anchor: { story, paraId: 'worker', offset: anchor }, focus: { story, paraId: 'worker', offset: 1 } },
+      editState: { ...editState, activePart: { kind: 'header', section: 'final', page: opened, story } },
+    });
+    selected = shown.selected ?? false;
+    editor.present(frame(turn + 2, editor.commands[turn]!.seq));
+    expect(caretAt(editor.container.querySelector<HTMLElement>('[data-docx-caret]'))?.left, JSON.stringify(cases[turn])).toBe(left);
+  }
+});
+
 test('synthetic_composition_payload_commits_and_recovers_through_paged_editor', async () => {
   const editor = await mount();
   fireEvent.compositionStart(editor.textarea);
@@ -796,7 +843,7 @@ test('worker_frame_installs_through_frame_presentation_and_retires_echo', async 
   expect(reconcile.mock.calls[0]![2]).toEqual([]);
   expect(await ticket.presented).toBe('presented');
   expect(editor.binding.viewStore.getSnapshot().geometry?.frameEpoch).toBe(2);
-  expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas);
+  expect(editor.container.querySelector('canvas[data-page-id=\"1\"]')).toBe(editor.canvas);
   expect(editor.textarea.value).toBe('未確定');
   await waitFor(() => { expect(editor.commands).toHaveLength(2); });
   expect(editor.commands[1]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未確定' } });
@@ -1431,7 +1478,7 @@ test('an echo clear does not remove a click caret the painter did not publish', 
 test('touch presses allow native panning without selecting or focusing the input', async () => {
   const editor = await mount();
   const { host, capture } = pointerHost(editor.container);
-  const surface = editor.canvas.parentElement!;
+  const surface = editor.container.querySelector<HTMLElement>('.canvas-page[data-page-id="1"]')!;
   expect(host.style.touchAction).toBe('manipulation');
   expect(surface.style.touchAction).toBe('manipulation');
   const down = new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', isPrimary: true,
@@ -1498,10 +1545,12 @@ test('a touch long press keeps selecting when capture transfers from the canvas 
   jest.useFakeTimers();
   restorers.push(() => jest.useRealTimers());
   const point = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
-  fireEvent.pointerDown(editor.canvas, { ...point, buttons: 1 });
+  // a touch lands on the page box: the page bitmap sits in a layer that takes no pointer events
+  const pageBox = editor.container.querySelector<HTMLElement>('.canvas-page[data-page-id="1"]')!;
+  fireEvent.pointerDown(pageBox, { ...point, buttons: 1 });
   act(() => { jest.advanceTimersByTime(500); });
   expect(capture).toHaveBeenCalledWith(1);
-  fireEvent.lostPointerCapture(editor.canvas, { ...point, bubbles: true });
+  fireEvent.lostPointerCapture(pageBox, { ...point, bubbles: true });
   expect(release).not.toHaveBeenCalled();
   expect(host.style.touchAction).toBe('none');
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 80 });
@@ -1632,6 +1681,69 @@ for (const pointerType of ['mouse', 'touch']) {
     expect(counts).toEqual([1, 2, 1, 2, 1]);
   });
 }
+
+test('presses after a double-click on a header are held until it opens, then the first one places a caret', async () => {
+  const counts: number[] = [];
+  let open = false;
+  const editor = await mount(false, false, false, undefined, undefined, {
+    onPartPoint: ({ clickCount }) => { counts.push(clickCount); return !open; },
+  });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+  const press = (time: number) => {
+    fireTimedPointer(host, 'pointerdown', point, time);
+    fireTimedPointer(host, 'pointerup', point, time + 10);
+  };
+  for (const time of [100, 180, 260, 340]) press(time);
+  expect(counts).toEqual([1, 2, 3, 3]);
+  expect(editor.commands).toHaveLength(0);
+  open = true;
+  press(420);
+  await waitFor(() => expect(editor.commands).toHaveLength(1));
+  expect(counts.slice(4)).toEqual([3, 1]);
+  expect(editor.commands[0]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 1 } });
+  press(500);
+  await waitFor(() => expect(editor.commands).toHaveLength(2));
+  expect(editor.commands[1]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 2 } });
+});
+
+test('a third press that reaches a closed header after a double-click in the body holds no further press', async () => {
+  const counts: number[] = [];
+  const editor = await mount(false, false, false, undefined, undefined, {
+    onPartPoint: ({ clickCount }) => counts.push(clickCount) > 2,
+  });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+  for (const time of [100, 180, 260, 340]) {
+    fireTimedPointer(host, 'pointerdown', point, time);
+    fireTimedPointer(host, 'pointerup', point, time + 10);
+  }
+  expect(counts).toEqual([1, 2, 3, 1]);
+});
+
+test('a table border dragged without a reported move resizes the table, a press that hardly moves does not', async () => {
+  const resize = mock((_intent: unknown) => {});
+  const cell = (column: number) => ({ handle: `cell-${column}`, kind: 'cell' as const, story: `body:t0:r0c${column}`,
+    rects: [{ pageId: '1', pageIndex: 0, x: column * 100, y: 5, width: 100, height: 30 }],
+    cell: { table: 'body#0', row: 0, column, rowspan: 1, colspan: 1, columns: 2, exact: true } });
+  const editor = await mount(false, false, false, candidate => ({
+    identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
+    layoutRevision: candidate.payload.layoutRevision, documentVersion: `v${candidate.revision}`,
+    pages: [{ page, bounds: { x: 0, y: 0, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] }],
+    caret: null, selectionRects: [],
+    objects: { version: `v${candidate.revision}`, frameEpoch: candidate.revision, layoutRevision: candidate.payload.layoutRevision,
+      selection: [], unbuiltPages: [], objects: [cell(0), cell(1)] },
+  }), undefined, { tables: { canResize: () => true, resize } });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 100, clientY: 20 };
+  // The last release is another button's, after the left one was let go on the border.
+  for (const [clientX, button] of [[102, 0], [130, 0], [130, 2]]) {
+    fireEvent.pointerDown(host, { ...point, buttons: 1 });
+    fireEvent.pointerUp(host, { ...point, clientX, button });
+  }
+  expect(resize.mock.calls).toEqual([[expect.objectContaining({ kind: 'resizeObject',
+    payload: expect.objectContaining({ columnEdge: 1, deltaTwips: 450 }) })]]);
+});
 
 test('a band press the part handler maps to the body selects that body point and focuses the input', async () => {
   const points: number[] = [];

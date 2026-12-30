@@ -18,8 +18,15 @@ interface RasterTextBox extends RasterPrimitiveBase {
   lines: RasterTextLine[];
   textShadow?: RasterShadow;
 }
+interface RasterPathCommand {
+  type: string;
+  x?: number; y?: number;
+  cpx?: number; cpy?: number;
+  cp1x?: number; cp1y?: number;
+  cp2x?: number; cp2y?: number;
+}
 type RasterPrimitive = RasterTextBox
-  | (RasterPrimitiveBase & { kind: 'shape' | 'image'; assetId?: string; shadow?: RasterShadow; stroke?: RasterStroke })
+  | (RasterPrimitiveBase & { kind: 'shape' | 'image'; assetId?: string; shadow?: RasterShadow; stroke?: RasterStroke; path?: readonly RasterPathCommand[] })
   | (RasterPrimitiveBase & { kind: 'chart' | 'table'; primitives: RasterPrimitive[] })
   | (RasterPrimitiveBase & { kind: 'placeholder' });
 interface RasterDisplayList { width: number; height: number; background?: unknown; primitives: RasterPrimitive[] }
@@ -619,7 +626,26 @@ export function applyPrimitiveTransform(ctx: CanvasRenderingContext2D, primitive
   ctx.translate(-cx, -cy);
 }
 
-function layerBounds(
+/** The untransformed box a primitive paints in: its frame, plus any part of its path outside the frame. */
+function paintedBox(primitive: RasterPrimitive): { x: number; y: number; w: number; h: number } {
+  if (primitive.kind !== 'shape' || !primitive.path) return primitive;
+  let left = 0; let top = 0; let right = 1; let bottom = 1;
+  const include = (x?: number, y?: number) => {
+    if (x === undefined || y === undefined) return;
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+  };
+  for (const command of primitive.path) {
+    include(command.x, command.y);
+    include(command.cpx, command.cpy);
+    include(command.cp1x, command.cp1y);
+    include(command.cp2x, command.cp2y);
+  }
+  const { x, y, w, h } = primitive;
+  return { x: x + left * w, y: y + top * h, w: (right - left) * w, h: (bottom - top) * h };
+}
+
+export function layerBounds(
   primitive: RasterPrimitive, parents: readonly RasterPrimitive[], factor: number, list: RasterDisplayList,
 ): RasterRect | null {
   const line = primitive.kind === 'textBox' ? primitive.lines[0] : undefined;
@@ -632,7 +658,7 @@ function layerBounds(
   const spread = outline + Math.abs(shadow?.dx ?? 0) + Math.abs(shadow?.dy ?? 0) + (shadow?.blur ?? 0) * 3 + 2;
   const rect = line ? { x: Math.min(primitive.x, line.x), y: line.y,
     w: Math.max(primitive.x + primitive.w, line.x + line.width) - Math.min(primitive.x, line.x),
-    h: line.height } : primitive;
+    h: line.height } : paintedBox(primitive);
   const points = [{ x: rect.x - spread, y: rect.y - spread },
     { x: rect.x + rect.w + spread, y: rect.y - spread },
     { x: rect.x - spread, y: rect.y + rect.h + spread },

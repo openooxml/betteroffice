@@ -1539,6 +1539,91 @@ fn honors_1904_date_system() {
 }
 
 #[test]
+fn reads_iso_dates_as_serial_numbers() {
+    let read = |text: &str, date1904: bool| {
+        let body =
+            format!(r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c></row></sheetData>"#);
+        cell_at(
+            &parse_workbook(&package(&body, &[], date1904)).unwrap(),
+            "A1",
+        )
+        .value
+    };
+    for (text, value) in [
+        ("2023-03-20", 45_005.0),
+        (" 2023-03-20Z ", 45_005.0),
+        ("2023-03-20T12:00", 45_005.5),
+        ("2023-03-20T06:00:00", 45_005.25),
+        ("2023-03-20T18:00:00.000Z", 45_005.75),
+        ("2024-02-29", 45_351.0),
+        ("9999-12-31", 2_958_465.0),
+    ] {
+        assert_eq!(read(text, false), CellValue::Number { value }, "{text}");
+        let value = value - 1_462.0;
+        assert_eq!(read(text, true), CellValue::Number { value }, "{text}");
+    }
+    for (text, value) in [
+        ("06:00", 0.25),
+        ("12:00:00Z", 0.5),
+        ("00:00:00.5", 0.5 / 86_400.0),
+        ("45005", 45_005.0),
+    ] {
+        for date1904 in [false, true] {
+            assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+        }
+    }
+    for (text, date1904, value) in [
+        ("12:34:59.999999999999999", false, 45_300.0 / 86_400.0),
+        ("23:59:59.99999999999999999", false, 1_f64.next_down()),
+        ("2023-03-20T23:59:59.9999999", false, 45_006_f64.next_down()),
+        (
+            "9999-12-31T23:59:59.9999999Z",
+            false,
+            2_958_466_f64.next_down(),
+        ),
+        ("1899-12-31T12:00:00", false, 0.5),
+        ("1900-01-01", false, 1.0),
+        ("1900-02-28", false, 59.0),
+        ("1900-02-29", false, 60.0),
+        ("1900-03-01", false, 61.0),
+        ("1904-01-01", true, 0.0),
+        ("1904-02-29", true, 59.0),
+    ] {
+        assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+    }
+    assert_eq!(read("", false), CellValue::Empty);
+}
+
+#[test]
+fn keeps_an_unreadable_iso_date_as_text() {
+    for (text, date1904) in [
+        ("2023-02-29", false),
+        ("2023-13-01", false),
+        ("2023-3-20", false),
+        ("2023-03-20T", false),
+        ("2023-03-20T24:00:00", false),
+        ("2023-03-20T10:00:60", false),
+        ("2023-03-20T10:00:00.", false),
+        ("2023-03-20T14:28:07+01:00", false),
+        ("2023-03-20 10:00:00", false),
+        ("1899-12-30", false),
+        ("1900-02-29", true),
+        ("1903-12-31", true),
+        ("soon", false),
+    ] {
+        let body = format!(
+            r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c><c r="B1"><v>1</v></c></row></sheetData>"#
+        );
+        let workbook = parse_workbook(&package(&body, &[], date1904)).unwrap();
+        assert_eq!(cell_at(&workbook, "A1").value, text_cell(text).value);
+        assert_eq!(
+            cell_at(&workbook, "B1").value,
+            CellValue::Number { value: 1.0 }
+        );
+    }
+}
+
+#[test]
 fn parses_and_round_trips_frozen_sheet_views() {
     let body = r#"
         <sheetViews>
@@ -2699,16 +2784,112 @@ fn source_tab_color_survives_unrelated_edit_and_distant_row_insert() {
 fn source_implicit_empty_rows_survive_unrelated_edit_and_row_insert() {
     let body = r#"<sheetData><row/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.insert(1, 1);
+    axes.rows.insert(2, 1);
     check_source_sheet_after_unrelated_edit(body, axes, true);
+}
+
+#[test]
+fn rows_and_cells_without_references_follow_the_previous_one() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row><c><v>1</v></c><c><v>2</v></c></row><row/>"#,
+            r#"<row ht="30" customHeight="1"><c><v>3</v></c></row><row r="10"><c r="C10"><v>4</v></c><c><v>5</v></c></row>"#,
+            r#"<row><c><v>6</v></c></row></sheetData>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let cells = [
+        ("A1", 1.0),
+        ("B1", 2.0),
+        ("A3", 3.0),
+        ("C10", 4.0),
+        ("D10", 5.0),
+        ("A11", 6.0),
+    ];
+    let mut workbook = parsed.workbook.clone();
+    set_number(&mut workbook, 0, "F1", 7.0);
+    let saved = serialize_workbook_with_package(&workbook, &parsed.package).unwrap();
+    for workbook in [&parsed.workbook, &parse_workbook(&saved).unwrap()] {
+        for (at, value) in cells {
+            assert_eq!(
+                cell_at(workbook, at).value,
+                CellValue::Number { value },
+                "{at}"
+            );
+        }
+        assert_eq!(workbook.sheets[0].row_heights.get(&2), Some(&30.0));
+    }
+    let last = r#"<sheetData><row r="1048576"/><row/></sheetData>"#;
+    assert!(parse_workbook(&package(last, &[], false)).is_err());
+}
+
+#[test]
+fn control_anchor_rows_after_the_last_sheet_row_are_not_sheet_rows() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row r="1048576"><c r="A1048576" t="inlineStr"><is>"#,
+            r#"<r><rPr><b/></rPr><t>la</t></r><r><t>st</t></r></is></c></row></sheetData>"#,
+            r#"<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>"#,
+            r#"<to><xdr:row>6</xdr:row></to></anchor></controlPr></control></controls>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let last = CellRef::parse_a1("A1048576").unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1048576").value,
+        CellValue::Text {
+            value: "last".into()
+        }
+    );
+    let runs = parsed.package.inline_string_text_runs(0, last).unwrap();
+    assert_eq!(runs.len(), 2);
+}
+
+#[test]
+fn row_elements_outside_the_sheet_rows_do_not_move_them() {
+    let extension = r#"<extLst><ext uri="u"><x:row/><x:sheetData/></ext></extLst>"#;
+    let last = format!(
+        r#"<sheetData><row r="1048576"><c r="A1048576"><v>1</v></c>{extension}</row></sheetData>"#
+    );
+    let workbook = parse_workbook(&package(&last, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&workbook, "A1048576").value,
+        CellValue::Number { value: 1.0 }
+    );
+    let controls = concat!(
+        "<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>",
+        "</anchor></controlPr></control></controls>",
+    );
+    let body = format!(
+        concat!(
+            r#"{0}<sheetData><row><c><v>1</v>{1}</c>{1}</row>"#,
+            r#"<row ht="30"><c t="inlineStr"><is><r><rPr><b/></rPr><t>x</t></r></is></c></row></sheetData>"#,
+        ),
+        controls, extension
+    );
+    let parsed = parse_workbook_with_package(&package(&body, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1").value,
+        CellValue::Number { value: 1.0 }
+    );
+    assert_eq!(parsed.workbook.sheets[0].row_heights.get(&1), Some(&30.0));
+    let runs = parsed
+        .package
+        .inline_string_text_runs(0, CellRef::new(1, 0))
+        .unwrap();
+    assert_eq!(runs[0].style.bold, Some(true));
 }
 
 #[test]
 fn source_implicit_row_after_explicit_row_is_dropped_when_deleted() {
     let body = r#"<sheetData><row r="5"/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.delete(0, 1);
-    axes.rows.insert(0, 1);
+    axes.rows.delete(5, 1);
+    axes.rows.insert(5, 1);
     check_source_sheet_after_unrelated_edit(body, axes, false);
 }
 
@@ -3567,6 +3748,86 @@ fn binds_new_strict_sheets_to_the_strict_relationship_namespace() {
         sheet.contains(r#"xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#),
         "{sheet}"
     );
+}
+
+#[test]
+fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
+    let strict = "http://purl.oclc.org/ooxml";
+    for prefix in ["", "x:"] {
+        let bound = if prefix.is_empty() { "" } else { ":x" };
+        let main = format!(r#"xmlns{bound}="{strict}/spreadsheetml/main""#);
+        let workbook_xml = format!(
+            r#"<{prefix}workbook {main} xmlns:rel="{strict}/officeDocument/relationships"><{prefix}sheets><{prefix}sheet name="Sheet1" sheetId="1" rel:id="rId1"/></{prefix}sheets></{prefix}workbook>"#
+        );
+        let sheet_xml = format!(
+            r#"<{prefix}worksheet {main}><{prefix}sheetData><{prefix}row r="1"><{prefix}c r="A1" t="inlineStr"><{prefix}is><{prefix}t>A &amp; B</{prefix}t></{prefix}is></{prefix}c></{prefix}row></{prefix}sheetData><{prefix}pageMargins left="1" right="1" top="1" bottom="1" header="1" footer="1"/><{prefix}extLst><{prefix}ext uri="kept"/></{prefix}extLst></{prefix}worksheet>"#
+        );
+        let mut parts = package("<sheetData/>", &[], false);
+        for (path, bytes) in &mut parts {
+            match path.as_str() {
+                "xl/workbook.xml" => *bytes = workbook_xml.clone().into_bytes(),
+                "xl/worksheets/sheet1.xml" => *bytes = sheet_xml.clone().into_bytes(),
+                _ => {}
+            }
+        }
+        let parsed = parse_workbook_with_package(&parts).unwrap();
+        let mut workbook = parsed.workbook.clone();
+        workbook.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: xlsx_model::SheetId(0),
+            range: xlsx_model::CellRange::parse_a1("A1:A2").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["A & B".into()],
+            style: Vec::new(),
+            created: Some(xlsx_model::CreatedTable::default()),
+        });
+        let saved =
+            serialize_workbook_with_package_and_origins(&workbook, &parsed.package, &[Some(0)])
+                .unwrap();
+        let sheet = String::from_utf8(part_bytes(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        let (margins, list, rest) = (
+            sheet.find("pageMargins").unwrap(),
+            sheet.find("tableParts").unwrap(),
+            sheet.find("extLst").unwrap(),
+        );
+        assert!(margins < list && list < rest, "{sheet}");
+        assert!(sheet.contains(&format!("{strict}/officeDocument/relationships")));
+        let table = String::from_utf8(part_bytes(&saved, "xl/tables/table1.xml")).unwrap();
+        assert!(
+            table.contains(&format!("{strict}/spreadsheetml/main")),
+            "{table}"
+        );
+        let reopened = parse_workbook_with_package(&saved).unwrap();
+        assert_eq!(reopened.workbook.tables[0].columns, ["A & B"]);
+        assert_eq!(reopened.workbook.tables[0].range, workbook.tables[0].range);
+        let mut again = reopened.workbook.clone();
+        again.tables.push(xlsx_model::Table {
+            name: "More".into(),
+            range: xlsx_model::CellRange::parse_a1("C1:C2").unwrap(),
+            header_rows: 0,
+            columns: vec!["Column1".into()],
+            ..workbook.tables[0].clone()
+        });
+        let twice =
+            serialize_workbook_with_package_and_origins(&again, &reopened.package, &[Some(0)])
+                .unwrap();
+        for (parts, count) in [(&saved, 1), (&twice, 2)] {
+            let sheet = String::from_utf8(part_bytes(parts, "xl/worksheets/sheet1.xml")).unwrap();
+            let list = &sheet[sheet.find("tableParts").unwrap()..];
+            let list = &list[..list.find('>').unwrap()];
+            assert!(list.contains(&format!(r#"count="{count}""#)), "{list}");
+            assert!(list.matches("xmlns=").count() <= 1, "{list}");
+        }
+        assert_eq!(
+            parse_workbook_with_package(&twice)
+                .unwrap()
+                .workbook
+                .tables
+                .len(),
+            2
+        );
+    }
 }
 
 fn edit_a1(workbook: &mut Workbook, value: f64) {
@@ -8226,7 +8487,7 @@ fn three_d_charts_read_as_their_flat_families() {
         };
         let flat = crate::chart_space(part(flat_plot, "").as_bytes(), &Default::default())
             .expect("flat chart");
-        let deep = crate::chart_space(
+        let mut deep = crate::chart_space(
             part(
                 deep_plot,
                 r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/></c:view3D>"#,
@@ -8235,7 +8496,38 @@ fn three_d_charts_read_as_their_flat_families() {
             &Default::default(),
         )
         .expect("3-D chart");
+        if deep_plot == "pie3DChart" {
+            let group = &mut deep.plot_groups[0];
+            assert_eq!(group.pie_tilt.take(), Some(15.0));
+            assert_eq!(group.first_slice_angle.take(), Some(20.0));
+        }
         assert_eq!(deep, flat, "{deep_plot}");
+    }
+}
+
+#[test]
+fn a_three_d_pie_without_an_elevation_has_the_one_of_office() {
+    for (view, tilt) in [
+        ("", 15.0),
+        (r#"<c:view3D><c:perspective val="30"/></c:view3D>"#, 15.0),
+        (r#"<c:view3D><c:rotX val="40"/></c:view3D>"#, 40.0),
+        (
+            r#"<c:extLst><c:ext><c:view3D><c:rotX val="70"/></c:view3D></c:ext></c:extLst>"#,
+            15.0,
+        ),
+    ] {
+        let part = format!(
+            concat!(
+                r#"<c:chartSpace xmlns:c="c"><c:chart>{view}<c:plotArea><c:pie3DChart>"#,
+                r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>S!$A$1</c:f>"#,
+                r#"<c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache>"#,
+                r#"</c:numRef></c:val></c:ser></c:pie3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ),
+            view = view,
+        );
+        let space = crate::chart_space(part.as_bytes(), &Default::default()).expect("3-D pie");
+        assert_eq!(space.plot_groups[0].pie_tilt, Some(tilt), "{view}");
+        assert_eq!(space.plot_groups[0].first_slice_angle, None);
     }
 }
 

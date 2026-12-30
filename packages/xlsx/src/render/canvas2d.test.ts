@@ -202,7 +202,7 @@ describe('Canvas2D paths', () => {
 });
 
 describe('Canvas2D text', () => {
-  function formattedTrace(text: string, numberFormat: unknown, width: number, measured: string[] = []) {
+  function formattedTrace(text: string, numberFormat: unknown, width: number, measured: string[] = [], numberDecimal?: string) {
     const trace: { text: string; x: number; align: string }[] = [];
     const context = {
       font: '', fillStyle: '', textAlign: '', textBaseline: '',
@@ -215,7 +215,7 @@ describe('Canvas2D text', () => {
       fillText(value: string, x: number) { trace.push({ text: value, x, align: this.textAlign }); },
     };
     paintDisplayList(context as unknown as CanvasRenderingContext2D, {
-      width, height: 20,
+      width, height: 20, numberDecimal,
       commands: [{ op: 'text', x: width - 2, y: 15, text, fontSize: 11,
         color: '#000000', align: 'right', clip: { x: 0, y: 0, w: width, h: 20 },
         numberFormat,
@@ -253,6 +253,14 @@ describe('Canvas2D text', () => {
       left: 2, width: 96, parts: [{ offset: 0, kind: 'padding', character: '0' }],
     }, 100);
     expect(trace[0]).toEqual({ text: '1', x: 88, align: 'left' });
+  });
+
+  it('measures and paints fitted General candidates with the editor decimal', () => {
+    const measured: string[] = [];
+    const layout = { left: 2, width: 76, parts: [], general: 1234.56789, overflow: true };
+    expect(formattedTrace('1234,56789', layout, 80, measured, ',')[0].text).toBe('1234,57');
+    expect(measured).not.toContain('1234.57');
+    expect(formattedTrace('123456789', { ...layout, general: 123456789 }, 80, [], ',')[0].text).toBe('1,2E+08');
   });
 
   it('fills a narrow date cell with hashes', () => {

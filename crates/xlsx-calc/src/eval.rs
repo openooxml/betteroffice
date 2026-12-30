@@ -1,9 +1,10 @@
 //! tree-walking evaluator; reads cells only through `xlsx_model::CellProvider`.
 //! coercion follows excel; errors propagate leftmost-first.
 
+use hashbrown::{HashMap, HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use crate::TableSpec;
 use crate::array::{Binding, evaluate_array};
 use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_workbook};
 use crate::fmath;
+use crate::functions::Func;
 use crate::functions::criteria_index::CriteriaCache;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
@@ -55,7 +57,11 @@ pub(crate) struct EvaluationBudget {
     #[cfg(test)]
     pub(crate) criteria_index_reads: Cell<u64>,
     criteria_cache: Rc<RefCell<CriteriaCache>>,
+    hidden_rows: RefCell<HashMap<SheetId, (RangeInclusive<u32>, RowSpans)>>,
 }
+
+/// rows as inclusive spans in order.
+type RowSpans = Rc<Vec<(u32, u32)>>;
 
 impl EvaluationBudget {
     pub(crate) fn set_settling(&self, settling: bool) {
@@ -66,6 +72,7 @@ impl EvaluationBudget {
     /// are dropped.
     pub(crate) fn begin_spill_round(&self) {
         self.criteria_cache.borrow_mut().clear();
+        self.hidden_rows.borrow_mut().clear();
         self.spill_round_pending.set(false);
     }
 
@@ -103,6 +110,7 @@ impl EvaluationBudget {
             #[cfg(test)]
             criteria_index_reads: Cell::new(0),
             criteria_cache: Rc::new(RefCell::new(CriteriaCache::default())),
+            hidden_rows: RefCell::default(),
         }
     }
 
@@ -297,6 +305,27 @@ impl<'a> EvalContext<'a> {
 
     pub(crate) fn parse_number(&self, raw: &str) -> Option<f64> {
         parse_num(raw).or_else(|| self.currency_coercion.currency_number(raw))
+    }
+
+    /// the hidden rows of `sheet`, all of those in `rows`. the first total of a
+    /// recalculation reads its own rows, one that goes beyond them the sheet.
+    pub(crate) fn hidden_rows(&self, sheet: SheetId, rows: RangeInclusive<u32>) -> RowSpans {
+        let read = |rows: RangeInclusive<u32>| {
+            let sheet = self.provider.workbook().and_then(|book| book.sheet(sheet));
+            Rc::new(sheet.map_or_else(Vec::new, |sheet| sheet.hidden_row_spans(rows).collect()))
+        };
+        let Some(budget) = &self.shared_budget else {
+            return read(rows);
+        };
+        let mut sheets = budget.hidden_rows.borrow_mut();
+        let (known, spans) = sheets
+            .entry(sheet)
+            .or_insert_with(|| (rows.clone(), read(rows.clone())));
+        if rows.start() < known.start() || known.end() < rows.end() {
+            *known = 0..=xlsx_model::MAX_ROWS - 1;
+            *spans = read(known.clone());
+        }
+        Rc::clone(spans)
     }
 
     pub(crate) fn numeric_operand(&self, raw: &str) -> Option<f64> {
@@ -923,6 +952,19 @@ pub(crate) fn evaluate_cell_formula(
     ctx: &EvalContext<'_>,
     source: Option<&str>,
 ) -> CellValue {
+    if let Some(value) = crate::functions::sheets_value(expr) {
+        return evaluate(value, ctx);
+    }
+    if let Expr::FuncCall {
+        func: Some(func),
+        args,
+        ..
+    } = expr
+        && ctx.array_depth.get() == 0
+        && let Some(value) = call_over_constants(func, args, ctx)
+    {
+        return value;
+    }
     let Expr::Binary {
         op: op @ (BinaryOp::Add | BinaryOp::Sub),
         lhs,
@@ -948,6 +990,74 @@ pub(crate) fn evaluate_cell_formula(
             result
         })
     })
+}
+
+/// MMULT, SERIESSUM and INDEX read a written array constant whole when the call
+/// is all the cell holds. `None` leaves every other shape to [`evaluate`].
+fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    fn single(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Ref { .. } => true,
+            Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
+            Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
+            _ => false,
+        }
+    }
+    fn written(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,
+            Expr::Unary { expr, .. } => matches!(**expr, Expr::Number(_)),
+            _ => false,
+        }
+    }
+    fn constant(expr: &Expr) -> bool {
+        matches!(expr, Expr::ArrayLiteral { values, .. } if values.iter().all(written))
+    }
+    fn read(expr: &Expr) -> bool {
+        constant(expr) || matches!(expr, Expr::Range { .. }) || single(expr)
+    }
+    fn place(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(value) => *value >= 1.0,
+            Expr::Unary { op, expr } if matches!(**expr, Expr::Number(_)) => *op != UnaryOp::Neg,
+            _ => single(expr),
+        }
+    }
+    /// one place alone counts only along a single row or column.
+    fn places_fit(source: &Expr, places: &[Expr]) -> bool {
+        let Expr::ArrayLiteral { cols, values } = source else {
+            return false;
+        };
+        let line = *cols == 1 || *cols == values.len();
+        (places.len() == 2 || places.len() == 1 && line) && places.iter().all(place)
+    }
+    match (func, args) {
+        (Func::Mmult, [left, right])
+            if (constant(left) || constant(right)) && read(left) && read(right) =>
+        {
+            Some(crate::functions::math::mmult_over_constants(args, ctx))
+        }
+        (Func::SeriesSum, [x, n, m, coefficients])
+            if constant(coefficients) && [x, n, m].into_iter().all(single) =>
+        {
+            Some(crate::functions::math::seriessum_over_constants(args, ctx))
+        }
+        (Func::Index, [source, places @ ..]) if constant(source) && places_fit(source, places) => {
+            let unsupported = ctx.unsupported_checkpoint();
+            let mut picked = vec![source.clone()];
+            for place in places {
+                match evaluate(place, ctx) {
+                    CellValue::Number { value } if value >= 1.0 => picked.push(Expr::Number(value)),
+                    _ => {
+                        ctx.handle_unsupported_since(unsupported);
+                        return None;
+                    }
+                }
+            }
+            Some(evaluate_array(&Expr::func_call("INDEX", picked), ctx).into_scalar())
+        }
+        _ => None,
+    }
 }
 
 /// evaluate an expression against a cell provider.
@@ -1063,6 +1173,20 @@ struct DefinedNameBinding {
     sheet: SheetId,
 }
 
+/// [`read_defined_name`], but `[0]!Name` keeps its saved result where the
+/// workbook has no such name or its definition cannot be read.
+fn bind_defined_name(
+    key: DefinedNameKey,
+    name: &str,
+    ctx: &EvalContext<'_>,
+) -> Result<DefinedNameBinding, ErrorValue> {
+    let binding = read_defined_name(key, name, ctx);
+    if binding.is_err() && name.starts_with("[0]!") {
+        ctx.record_other_workbook();
+    }
+    binding
+}
+
 /// a name's value is stable for the life of a context, so each one is expanded
 /// at most once per intersection mode: without the memo a chain of `A=B+B`
 /// definitions costs 2^n. a hit replays the engine gap the expansion recorded,
@@ -1116,7 +1240,7 @@ fn defined_name_key(
 }
 
 /// Parses a name's definition, refusing re-entry, and charges the work budget.
-fn bind_defined_name(
+fn read_defined_name(
     key: DefinedNameKey,
     name: &str,
     ctx: &EvalContext<'_>,
@@ -1359,6 +1483,20 @@ pub(crate) fn coerced(
     result
 }
 
+/// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
+/// of zero, where ieee arithmetic gives 1, and `#DIV/0!` for a negative power
+/// that is too large, as every negative power of zero is.
+pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
+    let power = fmath::pow(base, exponent);
+    if power.is_infinite() && exponent < 0.0 {
+        err(ErrorValue::Div0)
+    } else if power.is_finite() && (base != 0.0 || exponent != 0.0) {
+        num(power)
+    } else {
+        err(ErrorValue::Num)
+    }
+}
+
 fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
     match op {
         BinaryOp::Add => num(a + b),
@@ -1371,14 +1509,7 @@ fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
                 num(a / b)
             }
         }
-        BinaryOp::Pow => {
-            let r = fmath::pow(a, b);
-            if r.is_finite() {
-                num(r)
-            } else {
-                err(ErrorValue::Num)
-            }
-        }
+        BinaryOp::Pow => raised(a, b),
         _ => unreachable!("non-arithmetic op"),
     }
 }

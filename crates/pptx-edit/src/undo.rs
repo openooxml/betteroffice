@@ -113,6 +113,8 @@ pub struct DeckUndoManager {
     kept: Arc<AtomicBool>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
+    /// How many undo items may point to content that an undo or redo has since put back as new.
+    replaced: Option<usize>,
     #[cfg(any(feature = "engine", test))]
     history: Option<HistoryObserver>,
 }
@@ -285,10 +287,9 @@ impl DeckSession {
 
     pub fn history_step(&self, redo: bool) -> EditResult<HistoryReceipt> {
         self.enable_history_receipts()?;
-        let mut undo = self.undo.borrow_mut();
-        let state = undo.history.as_ref().unwrap().state.clone();
+        let state = (self.undo.borrow().history.as_ref().unwrap().state).clone();
         state.lock().unwrap().receipt = Some(HistoryReceipt::default());
-        let applied = if redo { undo.redo() } else { undo.undo() };
+        let applied = self.step_history(redo);
         let mut receipt = state.lock().unwrap().receipt.take().unwrap();
         receipt.applied = applied;
         let txn = self.doc.transact();
@@ -310,9 +311,35 @@ impl DeckUndoManager {
             kept,
             client_id,
             tables: HashMap::new(),
+            replaced: None,
             #[cfg(any(feature = "engine", test))]
             history: None,
         })
+    }
+
+    /// Takes over the history of `from`, whose document `doc` is a copy of. A copy does not know
+    /// what was put back in place of what, so the items that may need it are left out.
+    pub(crate) fn adopt_history(&mut self, doc: &Doc, from: &Self) -> EditResult<()> {
+        self.clock.set_mode(from.capture_mode());
+        self.kept.store(from.ever_kept(), Ordering::Relaxed);
+        self.tables = from.tables.clone();
+        let copied = |items: &[StackItem<()>]| -> Vec<_> {
+            let items = items.iter();
+            items
+                .map(|item| {
+                    let (deletions, insertions) = (item.deletions(), item.insertions());
+                    StackItem::new(doc.guid(), deletions.clone(), insertions.clone())
+                })
+                .collect()
+        };
+        let undo = from.inner.undo_stack().get(from.replaced.unwrap_or(0)..);
+        let undo = copied(undo.unwrap_or_default());
+        let redo = match from.replaced {
+            Some(_) => Vec::new(),
+            None => copied(from.inner.redo_stack()),
+        };
+        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        Ok(())
     }
 
     /// Ties `changes` to the table `shape_id`, so its history can be dropped on its own.
@@ -356,7 +383,19 @@ impl DeckUndoManager {
         Ok(())
     }
 
-    fn step(&mut self, redo: bool) -> bool {
+    /// Drops what the last undo or redo left for its way back.
+    pub(crate) fn forget_step(&mut self, doc: &Doc, redo: bool) {
+        let mut undo = self.inner.undo_stack().to_vec();
+        let mut again = self.inner.redo_stack().to_vec();
+        let way_back = if redo { &mut undo } else { &mut again };
+        way_back.pop();
+        self.replaced = self.replaced.map(|replaced| replaced.min(undo.len()));
+        if let Ok(inner) = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, again) {
+            self.inner = inner;
+        }
+    }
+
+    pub(crate) fn step(&mut self, redo: bool) -> bool {
         let stacks = |inner: &yrs::undo::UndoManager<()>| {
             if redo {
                 (inner.redo_stack().last().cloned(), inner.undo_stack().len())
@@ -364,7 +403,14 @@ impl DeckUndoManager {
                 (inner.undo_stack().last().cloned(), inner.redo_stack().len())
             }
         };
+        let items = |inner: &yrs::undo::UndoManager<()>| {
+            inner.undo_stack().len() + inner.redo_stack().len()
+        };
+        let all = items(&self.inner);
         let (popped, before) = stacks(&self.inner);
+        let puts_back = popped
+            .as_ref()
+            .is_some_and(|item| !item.deletions().is_empty());
         let applied = if redo {
             self.inner.redo_blocking()
         } else {
@@ -386,6 +432,12 @@ impl DeckUndoManager {
                 }
             }
         }
+        let left = self.inner.undo_stack().len();
+        // Fewer items than before: the step skipped some without effect, which may put back too.
+        self.replaced = match applied && (puts_back || items(&self.inner) < all) {
+            true => Some(left),
+            false => self.replaced.map(|replaced| replaced.min(left)),
+        };
         applied
     }
 
@@ -470,6 +522,7 @@ impl DeckUndoManager {
         self.inner.clear_all();
         self.inner.reset();
         self.tables.clear();
+        self.replaced = None;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -589,6 +642,7 @@ mod tests {
                     },
                     text: "alpha".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -655,6 +709,7 @@ mod tests {
                         },
                         text: "alpha".to_owned(),
                         style: TextStyle::default(),
+                        text_anchor: None,
                         autofit: None,
                         text_insets: None,
                     },

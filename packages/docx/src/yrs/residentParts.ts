@@ -60,9 +60,13 @@ export function validPartTarget(value: unknown): value is DocxPartTarget {
     (p.noteId === undefined || Number.isSafeInteger(p.noteId) && Number(p.noteId) > 0);
 }
 
+function findSection(document: Document, section: string) {
+  return section === 'final' ? undefined
+    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section);
+}
+
 function properties(document: Document, section: string): SectionProperties | null {
-  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {}
-    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section)?.properties ?? null;
+  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {} : findSection(document, section)?.properties ?? null;
 }
 
 function partVariant(engine: ResidentEngineSession, target: DocxPartTarget, properties: SectionProperties): HeaderFooterType | null {
@@ -95,7 +99,8 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
       missing.add(ref.rId);
     }
   };
-  const own = find(props);
+  const section = findSection(document, target.section)?.id;
+  const own = find(props) ?? (section === undefined ? undefined : find(engine.inheritedReferences(section)));
   if (own) return own;
   if (!props[key]?.some(ref => ref.type === variant)) return null;
   const sections = document.package.document.sections ?? [];
@@ -124,7 +129,8 @@ export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPa
       [key]: [...notes.filter(note => note.id !== target.noteId), { type: target.kind, id: target.noteId, noteType: 'normal', content: [] }] } };
   }
   const variant = partVariant(engine, target, props);
-  if (!variant) return null;
+  const section = findSection(document, target.section)?.id;
+  if (!variant || section !== undefined && !engine.storesAddedReferences(section)) return null;
   const id = `rIdPart${crypto.randomUUID().replaceAll('-', '')}`;
   const name = target.kind === 'header' ? 'headers' : 'footers';
   const refKey = target.kind === 'header' ? 'headerReferences' : 'footerReferences';

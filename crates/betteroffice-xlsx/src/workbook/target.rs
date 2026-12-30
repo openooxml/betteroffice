@@ -194,7 +194,7 @@ pub struct FindRequest {
     /// Restricts the search to one rectangle. Takes precedence over `sheet_ids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<RangeTarget>,
-    /// Omit or pass `values` to search the display text of every stored cell; `formulas`
+    /// Omit or pass `values` to search the formatted text of every stored cell; `formulas`
     /// searches the entered text the formula bar shows, `=` and formula source included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_in: Option<ReplaceLookIn>,
@@ -213,7 +213,7 @@ pub struct FindRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FindMatch {
     pub cell: CellTarget,
-    /// The cell's whole display text.
+    /// The cell's whole formatted text.
     pub text: String,
 }
 
@@ -492,7 +492,7 @@ impl Workbook {
         self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
     }
 
-    fn sheet_is_visible(&self, index: usize) -> bool {
+    pub(super) fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
         !matches!(
             crate::structured::sheet_visibility(
@@ -507,9 +507,16 @@ impl Workbook {
     }
 
     pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        self.visible_sheet_candidates(index).next()
+    }
+
+    pub(super) fn visible_sheet_candidates(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
         (index + 1..self.model.sheets.len())
             .chain((0..index).rev())
-            .find(|&neighbor| self.sheet_is_visible(neighbor))
+            .filter(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected
@@ -582,9 +589,9 @@ impl Workbook {
             EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
                 self.layout_protection_refusal(target.sheet, "formatRows")
             }
-            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            EditOperation::MergeCells { .. }
+            | EditOperation::UnmergeCells { .. }
+            | EditOperation::AddTable { .. } => self.sheet_write_refusal(target.sheet),
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
@@ -714,6 +721,7 @@ impl Workbook {
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
             Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
+            Op::AddTable { sheet, .. } => (sheet, "", "adding tables"),
             _ => return Ok(()),
         };
         let (Some(origin), Some(slot)) = (
@@ -906,7 +914,7 @@ impl Workbook {
         }
     }
 
-    /// Finds cells whose display text contains `request.text`, ignoring case unless
+    /// Finds cells whose formatted text contains `request.text`, ignoring case unless
     /// `match_case`, with the version they were read at. `Err` is an internal failure.
     pub fn find_text(&self, request: &FindRequest) -> Result<FindOutcome> {
         let version = self.version();

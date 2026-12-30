@@ -1374,9 +1374,7 @@ fn inserted_rows_with_offsets_use_the_base_row_splice() {
     let receipt = doc
         .insert_row(&ctx(), &CellLoc::new("body", 0, 0, 1), true)
         .unwrap();
-    let mut template = model["content"][0]["rows"][0].clone();
-    let cell = template["cells"][0].clone();
-    template["cells"] = json!([cell.clone(), cell.clone(), cell.clone(), cell]);
+    let template = model["content"][0]["rows"][0].clone();
     let inserted = inserted_model_row(&doc, template, &receipt);
     model["content"][0]["rows"]
         .as_array_mut()
@@ -1698,6 +1696,43 @@ fn unmapped_table_formatting_changes_use_the_base_story_fallback() {
     set_source_table_formatting(&doc, &[("unmappedProperty", json!("x"))]);
     let (_, warnings) = save_with_base_fallback(&xml, &doc, model);
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn typing_beside_a_source_symbol_keeps_its_bytes_with_or_without_a_table_patch() {
+    let xml = source(&paragraph(1, "abc")).replace(
+        &paragraph(4, "tail"),
+        r#"<w:p w14:paraId="00000004"><w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
+    );
+    for edit_table in [false, true] {
+        let (doc, mut model) = open(&xml);
+        let paragraphs = doc.paragraphs("body").unwrap();
+        let tail = paragraphs.last().unwrap();
+        assert_eq!(tail.text, "\u{1}tail");
+        let end = doc.paragraph_mark_position(&tail.para_id).unwrap().index;
+        doc.insert_text(
+            &ctx(),
+            Position::new("body", end - 2),
+            "X",
+            docx_edit::FormatPolicy::Inherit,
+        )
+        .unwrap();
+        model["content"][2]["content"][1]["content"][0]["text"] = json!("taXil");
+        let mut expected = xml.replace(">tail<", ">taXil<");
+        if edit_table {
+            doc.set_table_width(&ctx(), &TableLocator::new("body", 0), 5000.0)
+                .unwrap();
+            model["content"][0]["formatting"]["width"] = json!({"value": 5000, "type": "dxa"});
+            expected = expected.replacen(
+                "<w:tblPr><w:tblBorders>",
+                r#"<w:tblPr><w:tblW w:w="5000" w:type="dxa"/><w:tblBorders>"#,
+                1,
+            );
+        }
+        let (output, warnings) = save(&xml, &doc, model);
+        assert_eq!(output, expected);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }
 
 #[test]

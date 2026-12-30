@@ -8,7 +8,7 @@
 //! `#NUM!`, non-numeric arguments give `#VALUE!`, and the compatibility names
 //! share the modern implementations.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 use std::f64::consts::TAU;
 
 use xlsx_model::{CellValue, ErrorValue};

@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../shared/docxText';
 import type { DocxCommandEnvelope, DocxCommandIntent, DocxCommandApplyResult, DocxWorkerCommandEngine } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { patchSection, readResidentProperties, resolvePropertyImage, sectionProperties, watermarkDocument } from './residentProperties';
@@ -114,12 +115,13 @@ export function validPropertyCommand(command: DocxCommandEnvelope): boolean {
 export function propertyCommandTarget(engine: DocxWorkerCommandEngine, command: DocxCommandIntent): string | null {
   switch (command.kind) {
     case 'setHyperlink': {
+      const displayText = docxInputText(command.payload.displayText ?? '');
       const range = commandSelectionRange(engine, command.payload.selection);
-      if (command.payload.displayText && range?.start.paraId !== range?.end.paraId) return 'invalid-range';
+      if (displayText && range?.start.paraId !== range?.end.paraId) return 'invalid-range';
       if (range && command.payload.suggesting) {
         if (range.start.paraId !== range.end.paraId) return 'unsupported-suggesting';
         const index = engine.geometryReader.paragraphSpans(range.story).findIndex(span => span.paraId === range.start.paraId);
-        const caret = command.payload.displayText && range.start.offset === range.end.offset;
+        const caret = displayText && range.start.offset === range.end.offset;
         let offset = 0;
         for (const segment of engine.paragraphSegments(range.story, [index])[0] ?? []) {
           const start = offset;
@@ -133,7 +135,7 @@ export function propertyCommandTarget(engine: DocxWorkerCommandEngine, command: 
           }
         }
       }
-      if (range && command.payload.displayText) return null;
+      if (range && displayText) return null;
       return range && (range.start.paraId !== range.end.paraId || range.start.offset !== range.end.offset) ? null : 'invalid-range';
     }
     case 'setObjectProperties': return resolvePropertyImage(engine, command.payload.handle) ? null : 'stale-object';
@@ -150,15 +152,16 @@ export function applyPropertyCommand(engine: DocxWorkerCommandEngine, command: D
   }
   switch (command.kind) {
     case 'setHyperlink': {
+      const replace = !!docxInputText(command.payload.displayText ?? '');
       let range = commandSelectionRange(engine, command.payload.selection)!;
-      if (command.payload.displayText) {
+      if (command.payload.displayText && replace) {
         const receipt = range.start.paraId === range.end.paraId && range.start.offset === range.end.offset
           ? engine.insertText({ story: range.story, ...range.start }, command.payload.displayText, command.payload.suggesting)
           : engine.replaceRange(range, command.payload.displayText, command.payload.suggesting);
         if (!receipt.range) throw new Error('Text receipt lacks range');
         range = receipt.range;
       }
-      engine.setHyperlink(range, command.payload.hyperlink, command.payload.displayText ? undefined : command.payload.suggesting);
+      engine.setHyperlink(range, command.payload.hyperlink, replace ? undefined : command.payload.suggesting);
       break;
     }
     case 'setObjectProperties': {

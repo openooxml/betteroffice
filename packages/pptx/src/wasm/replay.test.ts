@@ -151,6 +151,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'setShapeFill', args: [slide, shape, '#654321'] });
   apply({ method: 'setShapeStroke', args: [slide, shape, { color: '#abcdef', widthPt: 2 }] });
   apply({ method: 'setShapeAdjust', args: [slide, shape, { adj: 25000 }] });
+  apply({ method: 'setShapeRotation', args: [slide, shape, 30] });
   apply({ method: 'bringShapeToFront', args: [slide, textbox.id] });
   apply({ method: 'sendShapeToBack', args: [slide, textbox.id] });
   apply({ method: 'bringShapeForward', args: [slide, textbox.id] });
@@ -201,7 +202,7 @@ test('all_supported_ops_match_across_handles', async () => {
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
-    'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
+    'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
     'addUndoBoundary', 'undo', 'redo',
@@ -422,7 +423,7 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
-    'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
+    'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits', 'addUndoBoundary',
     'undo', 'redo', 'insertTextProfiled', 'deleteTextProfiled', 'insertSlideProfiled',

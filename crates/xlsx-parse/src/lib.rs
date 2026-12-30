@@ -2,6 +2,7 @@
 //! every byte as attacker-controlled with depth and collection caps.
 
 mod axis;
+mod cell_metadata;
 mod chart;
 mod drawing_anchors;
 mod facts_codec;
@@ -11,6 +12,7 @@ mod header_footer;
 #[cfg(test)]
 mod header_footer_tests;
 mod inventory;
+mod iso_date;
 mod merges;
 mod package;
 mod package_facts;
@@ -26,7 +28,6 @@ mod rich_text_tests;
 mod save_oracle;
 mod styles;
 mod table_style;
-mod table_style_presets;
 mod tree;
 mod write;
 mod xml;
@@ -67,7 +68,7 @@ pub use page_setup::{
 pub use patch::{keeps_source, keeps_source_conditional_formats};
 pub use pictures::sheet_pictures;
 #[doc(hidden)]
-pub use read::styles_part_name;
+pub use read::{ColorScaleStop, cf_color_scale, styles_part_name};
 pub use read::{
     LegacySheetDimensions, SharedStringCells, SourceCellFacts, cf_rule_attribute, parse_workbook,
     workbook_calculation_settings, workbook_full_precision, workbook_iterate,

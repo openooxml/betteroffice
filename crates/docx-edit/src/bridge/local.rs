@@ -23,7 +23,7 @@ pub(crate) struct LocalLowering {
     pub(crate) edit: Option<TextEdit>,
     /// The body's top-level table embeds, by table block id.
     pub(crate) table_embeds: HashMap<String, MapRef>,
-    /// The styled, never seeded table cell whose story is being lowered.
+    /// Text formatting for the current unseeded cell.
     pub(super) cell_text: Option<super::cell_text::CellText>,
     #[cfg(test)]
     pub(crate) materialized_text_units: u32,

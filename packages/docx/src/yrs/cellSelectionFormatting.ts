@@ -29,17 +29,18 @@ export function cellSelectionContainsCaret(
     !!story && (caretStory === story || caretStory.startsWith(`${story}:`)));
 }
 
-/** The whole text of each non-empty cell that `cells` covers, in reading order. @internal */
+/** The whole text of each cell that `cells` covers, in reading order; an empty one only with `empty`. @internal */
 export function cellSelectionRanges(
   reader: Pick<YrsSession, 'tablePayload' | 'paragraphSpans'>,
-  cells: YrsTableRange
+  cells: YrsTableRange,
+  empty = false
 ): YrsStoryRange[] {
   return selectedCells(reader, cells).flatMap((cell) => {
     if (!cell.story) return [];
     const spans = reader.paragraphSpans(cell.story);
     const first = spans[0];
     const last = spans[spans.length - 1];
-    if (!first || !last || spans.every(({ length }) => length === 0)) return [];
+    if (!first || !last || (!empty && spans.every(({ length }) => length === 0))) return [];
     return [{ story: cell.story, start: { paraId: first.paraId, offset: 0 }, end: { paraId: last.paraId, offset: last.length } }];
   });
 }

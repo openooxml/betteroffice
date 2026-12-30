@@ -87,13 +87,13 @@ pub struct XlsxExportOptions {
     /// Stored cells to export, 1 to 1,000,000; defaults to 100,000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cells: Option<u32>,
-    /// Compact UTF-8 JSON bytes of the content, diagnostics included; at most 16 MiB,
-    /// defaults to 8 MiB.
+    /// UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+    /// Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
 }
 
-/// Bounds of a Markdown rendering. Empty grid positions count toward `max_cells`.
+/// Markdown rendering options. Empty grid positions count toward `max_cells`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct XlsxMarkdownOptions {
@@ -106,9 +106,13 @@ pub struct XlsxMarkdownOptions {
     /// Grid positions across all sheets; defaults to 10,000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cells: Option<u32>,
-    /// UTF-8 bytes of Markdown; defaults to 8 MiB.
+    /// UTF-8 bytes of Markdown shared across sheets. The smaller supplied `max_bytes`
+    /// applies on export, with an 8 MiB default when neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
+    /// Defaults to `true`. Disable to omit marker comments and leave `anchors` empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
 }
 
 /// Whether anchors belong to the live session that produced them or to the snapshot a
@@ -300,7 +304,8 @@ pub enum XlsxExportValue {
 pub enum XlsxFormulaResult {
     /// A result is stored; nothing verifies it is current.
     Unverified,
-    /// The file stored no result, and nothing has calculated or changed since it was read.
+    /// The file stored no result, or none that reads as a value, and nothing has
+    /// calculated or changed since it was read.
     Missing,
     /// Whether a result is stored cannot be established: something has calculated or
     /// changed since the file was read, the cell cannot be traced to it, or it is empty
@@ -330,6 +335,7 @@ pub struct XlsxExportCell {
     /// Formula source without the leading `=`.
     pub formula: Option<String>,
     /// The engine's formatting of the value, without column-width clipping or overflow.
+    /// Text in a symbol font appears as the characters a reader sees.
     pub display_text: String,
     pub number_format: String,
     /// `None` for cells without a formula.
@@ -484,7 +490,7 @@ pub struct XlsxMarkdownAnchor {
 pub struct XlsxMarkdownContent {
     pub markdown: String,
     pub anchors: Vec<XlsxMarkdownAnchor>,
-    /// The structured export's diagnostics, then what Markdown itself lost.
+    /// Diagnostics from the content used to make the Markdown, then what Markdown lost.
     pub diagnostics: Vec<XlsxExportDiagnostic>,
     pub truncated: bool,
 }
@@ -557,22 +563,25 @@ impl Workbook {
         )
     }
 
-    /// [`Workbook::export_structured`] rendered as Markdown from the one captured read.
+    /// Exports Markdown in one independent read of the cells its grids can show.
     pub fn export_markdown(
         &self,
         options: &XlsxExportOptions,
         markdown_options: &XlsxMarkdownOptions,
     ) -> Result<XlsxExportResult<XlsxMarkdownContent>> {
         let version = self.version();
-        if let Err(failure) = markdown::limits(markdown_options) {
-            return Ok(Err(XlsxExportRefusal { version, failure }));
-        }
-        Ok(match self.export_structured(options)? {
-            Ok(export) => Ok(XlsxExport {
-                version: export.version,
-                content: render_xlsx_markdown(&export.content, markdown_options)?,
+        let limits = match markdown::limits(markdown_options, options.max_bytes) {
+            Ok(limits) => limits,
+            Err(failure) => return Ok(Err(XlsxExportRefusal { version, failure })),
+        };
+        let source = self.try_export_source()?;
+        let result = walk::export_markdown(&source, options, XlsxAnchorScope::Session, &limits);
+        Ok(match result {
+            Ok((content, windows)) => Ok(XlsxExport {
+                version,
+                content: markdown::render(&content, &limits, Some(windows))?,
             }),
-            Err(refusal) => Err(refusal),
+            Err(failure) => Err(XlsxExportRefusal { version, failure }),
         })
     }
 
@@ -641,14 +650,20 @@ pub fn export_xlsx_structured(
     .map_err(|failure| Error::InvalidRequest(failure.message))
 }
 
-/// [`export_xlsx_structured`] rendered as Markdown.
+/// Exports Markdown from XLSX bytes in an independent read of the cells its grids can show.
 pub fn export_xlsx_markdown(
     bytes: &[u8],
     options: &XlsxExportOptions,
     markdown_options: &XlsxMarkdownOptions,
 ) -> Result<XlsxMarkdownContent> {
-    markdown::limits(markdown_options).map_err(|failure| Error::InvalidRequest(failure.message))?;
-    render_xlsx_markdown(&export_xlsx_structured(bytes, options)?, markdown_options)
+    let invalid = |failure: XlsxExportFailure| Error::InvalidRequest(failure.message);
+    let limits = markdown::limits(markdown_options, options.max_bytes).map_err(invalid)?;
+    let workbook = Workbook::open_for_read(bytes)?;
+    let source = workbook.try_export_source()?;
+    let (content, windows) =
+        walk::export_markdown(&source, options, XlsxAnchorScope::Snapshot, &limits)
+            .map_err(invalid)?;
+    markdown::render(&content, &limits, Some(windows))
 }
 
 /// [`export_xlsx_structured`] over JSON.

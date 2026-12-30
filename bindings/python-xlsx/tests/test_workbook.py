@@ -25,6 +25,108 @@ def test_open_path(sample_path):
     assert bo.Workbook.open_path(sample_path).sheet_count == 3
 
 
+def test_new_workbook_edits_recalculates_and_saves():
+    wb = bo.Workbook.new()
+    assert wb.sheet_names == ["Sheet1"]
+    sheet = wb["Sheet1"]
+    assert sheet["A1"] is None
+    sheet["A1"] = 2
+    sheet["A2"] = "=A1*21"
+    assert sheet["A2"] == pytest.approx(42.0)
+    sheet["A1"] = 3
+    wb.recalculate()
+    assert sheet["A2"] == pytest.approx(63.0)
+    exported = wb.export_structured()["content"]
+    assert [entry["visibility"] for entry in exported["sheets"]] == ["visible"]
+
+    saved = wb.save_with_warnings()
+    assert saved.warnings == []
+    reopened = bo.Workbook.open(saved.bytes)
+    assert reopened.sheet_names == ["Sheet1"]
+    assert reopened.formula("Sheet1", "A2") == "A1*21"
+    assert reopened.value("Sheet1", "A2") == pytest.approx(63.0)
+
+
+MAIN_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def saved_part(wb, name):
+    import xml.etree.ElementTree as ET
+
+    with zipfile.ZipFile(io.BytesIO(wb.save())) as package:
+        return ET.fromstring(package.read(name))
+
+
+def test_new_workbook_first_fill_colour_lands_after_the_reserved_fills():
+    wb = bo.Workbook.new()
+    wb["Sheet1"]["A1"] = 1
+    wb.set_style("Sheet1", "A1", fill_color="#ff0000")
+
+    sheet = saved_part(wb, "xl/worksheets/sheet1.xml")
+    cell = sheet.find(f".//{MAIN_NS}c[@r='A1']")
+    styles = saved_part(wb, "xl/styles.xml")
+    fills = styles.find(f"{MAIN_NS}fills").findall(f"{MAIN_NS}fill")
+    patterns = [
+        fill.find(f"{MAIN_NS}patternFill").get("patternType") for fill in fills
+    ]
+    assert patterns[0] == "none"
+    assert patterns[1] == "gray125"
+    user_index = patterns.index("solid")
+    assert user_index >= 2
+    xfs = styles.find(f"{MAIN_NS}cellXfs").findall(f"{MAIN_NS}xf")
+    assert int(xfs[int(cell.get("s"))].get("fillId")) == user_index
+    if styles.find(f"{MAIN_NS}cellStyleXfs") is None:
+        assert all(xf.get("xfId") is None for xf in xfs)
+
+    font = styles.find(f"{MAIN_NS}fonts").findall(f"{MAIN_NS}font")[0]
+    assert font.find(f"{MAIN_NS}name").get("val") == "Calibri"
+    assert float(font.find(f"{MAIN_NS}sz").get("val")) == pytest.approx(11.0)
+
+
+def test_new_workbook_saves_without_warnings_and_accepts_a_second_sheet():
+    import warnings
+
+    wb = bo.Workbook.new()
+    saved = wb.save_with_warnings()
+    assert saved.warnings == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        wb.save()
+
+    reopened = bo.Workbook.open(saved.bytes)
+    assert reopened.sheet_names == ["Sheet1"]
+    assert reopened["Sheet1"]["A1"] is None
+    reopened.apply_ops([{"type": "addSheet", "index": 1, "name": "Notes"}])
+    assert reopened.sheet_names == ["Sheet1", "Notes"]
+    assert bo.Workbook.open(reopened.save()).sheet_names == ["Sheet1", "Notes"]
+
+
+def test_new_workbook_conditional_format_fill_keeps_the_style_pools():
+    wb = bo.Workbook.new()
+    wb.apply_ops(
+        [
+            {
+                "type": "addConditionalFormat",
+                "sheet": 0,
+                "range": {
+                    "start": {"row": 0, "col": 0},
+                    "end": {"row": 2, "col": 0},
+                },
+                "kind": "expression",
+                "formulas": ["A1>1"],
+                "format": {"fill": "#445566"},
+            }
+        ]
+    )
+
+    styles = saved_part(wb, "xl/styles.xml")
+    for pool in ("fonts", "fills", "borders", "cellXfs"):
+        entries = styles.find(f"{MAIN_NS}{pool}")
+        assert entries is not None and len(entries) >= 1, pool
+    dxfs = styles.find(f"{MAIN_NS}dxfs")
+    assert dxfs is not None and len(dxfs) >= 1
+
+
 def test_sheet_lookup_by_name_and_index(sample_bytes):
     wb = bo.Workbook.open(sample_bytes)
     assert wb["Budget"].index == 0

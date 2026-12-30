@@ -7,10 +7,11 @@ use yrs::types::Attrs;
 use yrs::types::text::YChange;
 use yrs::{
     Any, Assoc, ClientID, Doc, ID, IdSet, IndexedSequence, Map, MapRef, Out, ReadTxn, Snapshot,
-    StateVector, StickyIndex, Text, TextRef, Transact,
+    StateVector, StickyIndex, Text, TextRef, Transact, WriteTxn,
 };
 
 use crate::deck::{SourceImport, map_string};
+use crate::links::{self, Link};
 use crate::story::style_from_attrs;
 use crate::{
     BOOTSTRAP_CLIENT_ID, DeckSession, DeckSnapshot, EditError, EditResult, META, MIGRATE_ORIGIN,
@@ -149,13 +150,7 @@ pub(crate) fn import_source(
     for slide in &import.source_snapshot()?.slides {
         collect_source_tokens(&slide.shapes, &legacy, property, &mut sources);
     }
-    let mut package = serde_json::to_value(&import.package)
-        .map_err(|error| EditError::Json(error.to_string()))?;
-    for key in json_keys {
-        merge_property(&mut package, &source_json, key);
-    }
-    import.package =
-        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    merge_package(import, &source_json, json_keys)?;
     let mut patches = Vec::new();
     let mut unresolved = Unresolved::new();
     for (id, source) in &sources {
@@ -175,9 +170,7 @@ pub(crate) fn import_source(
             continue;
         };
         let (ranges, left) = recover_story(story, replayed, source, property, only.as_ref());
-        for (start, end, value) in ranges {
-            patches.push((story.text.clone(), start, end, value));
-        }
+        patches.push((story.text.clone(), ranges));
         if !left.is_empty() {
             unresolved.insert(
                 id.clone(),
@@ -188,13 +181,15 @@ pub(crate) fn import_source(
         }
     }
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
-    for (story, start, end, value) in patches {
-        story.format(
-            &mut txn,
-            start,
-            end - start,
-            Attrs::from([(attribute.into(), value)]),
-        );
+    for (story, ranges) in patches {
+        for (start, end, value) in ranges {
+            story.format(
+                &mut txn,
+                start,
+                end - start,
+                Attrs::from([(attribute.into(), value)]),
+            );
+        }
     }
     let meta = txn
         .get_map(META)
@@ -277,7 +272,7 @@ impl RecoveryCache {
             #[cfg(feature = "test-counters")]
             crate::test_counters::bump(|work| work.replay_seeds += 1);
             let replay = crate::doc_with_client_id(BOOTSTRAP_CLIENT_ID);
-            crate::deck::seed_doc(&replay, package, "")?;
+            crate::deck::seed_with_links(&replay, package, "", false)?;
             let state = replay.transact().state_vector();
             self.replay = Some((replay, Snapshot::new(state, IdSet::new())));
         }
@@ -510,7 +505,7 @@ fn recover_story(
     let value = |unit: &Unit| property.value(&story.styles[unit.style]);
     let mut ranges = Vec::new();
     let mut unresolved = Vec::new();
-    if let Some(positions) = exact_positions(story, replayed, source) {
+    if let Some(positions) = exact_positions(story, replayed, source.iter().map(|s| s.token)) {
         let mut from = 0;
         let mut gap = Vec::new();
         for (unit, position) in story.units.iter().zip(positions) {
@@ -691,16 +686,10 @@ fn common_pairs(window: &[SourceToken], stretch: &[&Unit]) -> Option<Vec<(usize,
 fn exact_positions(
     story: &Story,
     replayed: Option<&Replayed>,
-    source: &[SourceToken],
+    source: impl Iterator<Item = Token>,
 ) -> Option<Vec<Option<usize>>> {
     let replayed = replayed?;
-    if replayed.tokens.len() != source.len()
-        || replayed
-            .tokens
-            .iter()
-            .zip(source)
-            .any(|(token, source)| *token != source.token)
-    {
+    if replayed.tokens.iter().copied().ne(source) {
         return None;
     }
     let bootstrap = ClientID::new(BOOTSTRAP_CLIENT_ID);
@@ -721,6 +710,10 @@ fn exact_positions(
 
 fn push_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, candidate: &SourceToken) {
     let value = candidate.value.clone().unwrap_or(Any::Null);
+    append_range(ranges, unit, value);
+}
+
+fn append_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, value: Any) {
     match ranges.last_mut() {
         Some((_, end, last)) if *end == unit.start && *last == value => *end = unit.end,
         _ => ranges.push((unit.start, unit.end, value)),
@@ -798,6 +791,137 @@ fn collect_stories<'a>(
     }
 }
 
+struct LinkToken {
+    token: Token,
+    mark: Option<Any>,
+}
+
+fn link_tokens(
+    body: &pptx_parse::TextBody,
+    key: &str,
+) -> (Vec<LinkToken>, HashMap<String, String>) {
+    let mut tokens = Vec::new();
+    let mut empty = HashMap::new();
+    for (index, paragraph) in body.paragraphs.iter().enumerate() {
+        let mut fields = Vec::new();
+        for run in &paragraph.runs {
+            let mark = Link::from_run(&run.properties);
+            if run.text.is_empty() && run.field_type.as_deref() == Some("slidenum") {
+                fields.push(mark);
+                continue;
+            }
+            let mark = mark.map(|link| link.attribute());
+            tokens.extend(run.text.chars().map(|ch| LinkToken {
+                token: Token::Char(ch),
+                mark: mark.clone(),
+            }));
+        }
+        if fields.iter().any(Option::is_some) {
+            empty.insert(
+                format!("para:{key}:{index}"),
+                serde_json::to_string(&fields).unwrap(),
+            );
+        }
+        tokens.push(LinkToken {
+            token: Token::Paragraph(index),
+            mark: None,
+        });
+    }
+    (tokens, empty)
+}
+
+pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>) -> EditResult<()> {
+    if links::filled(&session.doc.transact()) {
+        return Ok(());
+    }
+    let package = import.source;
+    let snapshot = session.snapshot()?;
+    let parts: HashMap<_, _> = package
+        .slides
+        .iter()
+        .map(|part| (part.part_path.as_str(), part))
+        .collect();
+    let mut patches = Vec::new();
+    let mut fields = Vec::new();
+    for slide in &snapshot.slides {
+        let Some(part) = slide
+            .source_part_path
+            .as_deref()
+            .and_then(|path| parts.get(path))
+        else {
+            continue;
+        };
+        links::visit(&slide.shapes, &mut |shape, live| {
+            let Some(body) = crate::target::slide_body(part, slide, shape, &live.id) else {
+                return Ok(());
+            };
+            if !body
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .any(|run| Link::from_run(&run.properties).is_some())
+            {
+                return Ok(());
+            }
+            let key = crate::table::storage_key(&session.doc.transact(), &live.id)?;
+            let (tokens, empty) = link_tokens(body, &key);
+            let Some((story, replayed)) =
+                import
+                    .recovery
+                    .story(&session.doc, session.package(), &key)?
+            else {
+                return Ok(());
+            };
+            if !empty.is_empty() {
+                let txn = session.doc.transact();
+                for diff in story.text.diff(&txn, YChange::identity) {
+                    if let Out::YMap(marker) = diff.insert
+                        && let Some(id) = map_string(&marker, &txn, PARA_ID)
+                        && let Some(value) = empty.get(&id)
+                    {
+                        fields.push((marker, value.clone()));
+                    }
+                }
+            }
+            let mut positions = exact_positions(story, replayed, tokens.iter().map(|s| s.token))
+                .unwrap_or_else(|| vec![None; story.units.len()]);
+            if story
+                .units
+                .iter()
+                .map(|u| u.token)
+                .eq(tokens.iter().map(|s| s.token))
+            {
+                for (i, position) in positions.iter_mut().enumerate() {
+                    position.get_or_insert(i);
+                }
+            }
+            let mut ranges = Vec::new();
+            for (unit, position) in story.units.iter().zip(positions) {
+                if let Some(mark) = position.and_then(|i| tokens[i].mark.as_ref()) {
+                    append_range(&mut ranges, unit, mark.clone());
+                }
+            }
+            patches.push((story.text.clone(), ranges));
+            Ok(())
+        })?;
+    }
+    if patches.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    merge_package(import, &json, &["hyperlinkTextColor", "underlineNoFill"])?;
+    let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
+    for (story, ranges) in patches {
+        links::apply_links(&story, &mut txn, ranges);
+    }
+    for (marker, value) in fields {
+        marker.insert(&mut txn, links::EMPTY_FIELDS, value);
+    }
+    txn.get_or_insert_map(META)
+        .insert(&mut txn, links::FILLED, true);
+    Ok(())
+}
+
 /// Tokenizes each source story whose values differ anywhere from what a legacy seed stored.
 fn collect_source_tokens(
     shapes: &[ShapeSnapshot],
@@ -849,6 +973,17 @@ fn token_values(story: &StorySnapshot, property: SourceProperty) -> Vec<Option<A
         values.push(None);
     }
     values
+}
+
+fn merge_package(import: &mut SourceImport<'_>, source: &Value, keys: &[&str]) -> EditResult<()> {
+    let mut package = serde_json::to_value(&import.package)
+        .map_err(|error| EditError::Json(error.to_string()))?;
+    for key in keys {
+        merge_property(&mut package, source, key);
+    }
+    import.package =
+        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    Ok(())
 }
 
 fn merge_property(target: &mut Value, source: &Value, key: &str) {

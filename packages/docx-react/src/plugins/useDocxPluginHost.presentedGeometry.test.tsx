@@ -16,7 +16,7 @@ import { PluginOverlays } from './PluginOverlays';
 import { useDocxPluginHost, type UseDocxPluginHostOptions } from './useDocxPluginHost';
 import { ViewerSelectionController } from '../components/DocxEditor/internals/viewerSelectionController';
 import { selectionClock } from '../../../../e2e/browser/plugin-host/selection-clock';
-import type { DocxAnchorGeometryResult } from './types';
+import type { DocxAnchorGeometryResult, DocxPluginDefinition } from './types';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -32,7 +32,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function setup(viewer = false) {
+function setup(viewer = false, overlay?: DocxPluginDefinition<null>['overlay']) {
   const updates = new Set<() => void>();
   const snapshot: DocxProposalSnapshot = { version: 'v1', previewVersion: 0, proposals: [] };
   const session = {
@@ -77,18 +77,20 @@ function setup(viewer = false) {
     hasPendingInput: () => false,
   } as unknown as PagedEditorRef;
   const events: boolean[] = [];
+  const viewportNulls: boolean[] = [];
   const settles: Array<DocxAnchorGeometryResult | null> = [];
   const plugin = defineDocxPlugin({
     id: 'test.presented-geometry',
     createState: () => null,
     onEvent(context, event) {
       if (event.type === 'layout-change' && event.layout) events.push(context.geometry !== null);
+      if (event.type === 'viewport-change') viewportNulls.push(event.viewport === null);
       if (event.type === 'selection-settle') settles.push(context.geometry?.getAnchorGeometry({ kind: 'selection' }) ?? null);
     },
-    overlay: ({ geometry }) =>
+    overlay: overlay ?? (({ geometry }) =>
       geometry.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 }) ? (
         <div data-testid="page-overlay" data-layout={geometry.layout.id} />
-      ) : null,
+      ) : null),
   });
   const options: UseDocxPluginHostOptions = {
     plugins: [plugin],
@@ -115,7 +117,7 @@ function setup(viewer = false) {
     { initialProps: options }
   );
   return {
-    events, settles,
+    events, viewportNulls, settles,
     remoteVersion(version: string) {
       snapshot.version = version;
       stampSourceVersion(queries, version);
@@ -131,7 +133,7 @@ function setup(viewer = false) {
     pages,
     layer,
     present: () => markPresented(pages, displayList),
-    attachLayer: () => result.current.overlayLayerRef(layer),
+    attachLayer: (element: HTMLDivElement = layer) => result.current.overlayLayerRef(element),
     emitDom: () =>
       result.current.onRenderedDomContext(createRenderedDomContext(pages, 1), queries),
   };
@@ -361,4 +363,112 @@ test('T4d: a new DV document version clears selection and settles once as none',
     await act(async () => { await clock.tick(700); });
     expect(view.settles).toHaveLength(1);
   } finally { stop(); controller.reset(); cleanup(); clock.restore(); }
+});
+
+test('geometry handed out on a zoom render answers once its pages are painted at that zoom', async () => {
+  const view = setup();
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(view.result.current.activations[0]?.context.geometry?.dom.zoom).toBe(1));
+  const handed = () => view.result.current.heldGeometry ?? view.result.current.activations[0]?.context.geometry ?? null;
+  const keyOf = (geometry: NonNullable<ReturnType<typeof handed>>) =>
+    `${geometry.layout.id}\u0000${geometry.layout.version}\u0000${geometry.layout.zoom}`;
+  const mismatched: string[] = [];
+  let kept = handed();
+  let keptKey = kept ? keyOf(kept) : null;
+  const observe = () => {
+    for (const candidate of [view.result.current.heldGeometry, view.result.current.activations[0]?.context.geometry]) {
+      if (candidate && candidate.dom.zoom !== candidate.layout.zoom) mismatched.push(`dom ${candidate.dom.zoom}, layout ${candidate.layout.zoom}`);
+    }
+    const current = handed();
+    if (current && keyOf(current) !== keptKey) {
+      kept = current;
+      keptKey = keyOf(current);
+    }
+  };
+  observe();
+  const viewportMark = view.viewportNulls.length;
+  await act(async () => view.rerender({ ...view.options, zoom: 2 }));
+  observe();
+  await act(async () => { await view.result.current.host.notificationsIdle(); });
+  expect(view.viewportNulls.slice(viewportMark).some((wasNull) => wasNull)).toBe(false);
+  await act(async () => {
+    view.result.current.onRenderedDomContext(createRenderedDomContext(view.pages, 2), view.queries);
+    view.present();
+  });
+  await waitFor(() => expect(view.result.current.activations[0]?.context.geometry?.dom.zoom).toBe(2));
+  observe();
+  expect(mismatched).toEqual([]);
+  expect(kept?.layout.zoom).toBe(2);
+  expect(kept?.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 }) !== null && kept?.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 }) !== undefined).toBe(true);
+});
+
+test('overlays keep their node when a layout error is shown and the zoom changes', async () => {
+  const view = setup(false, () => <div data-testid="page-overlay" />);
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(Boolean(view.result.current.activations[0]?.context.geometry)).toBe(true));
+  const overlays = () => (
+    <PluginOverlays
+      host={view.result.current.host}
+      activations={view.result.current.activations}
+      target={view.layer}
+      layerRef={() => {}}
+      heldGeometry={view.result.current.heldGeometry}
+    />
+  );
+  const rendered = render(overlays());
+  const marker = () => view.layer.querySelector('[data-testid="page-overlay"]');
+  const before = marker();
+  expect(before !== null).toBe(true);
+  const layoutError = new Error('x');
+  await act(async () => view.rerender({ ...view.options, layoutError }));
+  rendered.rerender(overlays());
+  expect(view.result.current.heldGeometry !== null).toBe(true);
+  expect(marker() === before).toBe(true);
+  await act(async () => view.rerender({ ...view.options, layoutError, zoom: 2 }));
+  rendered.rerender(overlays());
+  expect(view.result.current.heldGeometry !== null).toBe(true);
+  expect(marker() === before).toBe(true);
+  rendered.unmount();
+});
+
+test('geometry kept from before still answers when an equal context is published again', async () => {
+  const view = setup();
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(Boolean(view.result.current.activations[0]?.context.geometry)).toBe(true));
+  const kept = view.result.current.activations[0]!.context.geometry!;
+  const answers = () => {
+    const rect = kept.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 });
+    return rect !== null && rect !== undefined;
+  };
+  expect(answers()).toBe(true);
+  await act(async () => {
+    view.result.current.onRenderedDomContext(createRenderedDomContext(view.pages, 1), view.queries);
+    view.present();
+  });
+  expect(answers()).toBe(true);
+});
+
+test('geometry kept from before answers null when its layer was replaced and an equal context is published again', async () => {
+  const view = setup();
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(Boolean(view.result.current.activations[0]?.context.geometry)).toBe(true));
+  const kept = view.result.current.activations[0]!.context.geometry!;
+  const answers = (geometry: typeof kept | null) => {
+    const rect = geometry?.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 });
+    return rect !== null && rect !== undefined;
+  };
+  expect(answers(kept)).toBe(true);
+  const nextLayer = document.createElement('div');
+  nextLayer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 200);
+  view.layer.remove();
+  document.body.append(nextLayer);
+  await act(async () => {
+    view.attachLayer(nextLayer);
+    view.result.current.onRenderedDomContext(createRenderedDomContext(view.pages, 1), view.queries);
+    view.present();
+  });
+  await waitFor(() => expect(answers(view.result.current.activations[0]?.context.geometry ?? null)).toBe(true));
+  expect(answers(kept)).toBe(false);
+  expect(kept.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 }) === null).toBe(true);
+  nextLayer.remove();
 });

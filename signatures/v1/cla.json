@@ -221,6 +221,42 @@
       "id": 36266435,
       "signed_at": "2026-12-21T18:40:17Z",
       "pull_request_no": 3484
+    },
+    {
+      "name": "emmapereira",
+      "id": 47674911,
+      "signed_at": "2026-12-23T14:20:26Z",
+      "pull_request_no": 3543
+    },
+    {
+      "name": "arvinxx",
+      "id": 28616219,
+      "signed_at": "2026-12-23T15:09:39Z",
+      "pull_request_no": 3539
+    },
+    {
+      "name": "joshvanvliet",
+      "id": 155964554,
+      "signed_at": "2026-12-24T00:55:41Z",
+      "pull_request_no": 3561
+    },
+    {
+      "name": "sylvinus",
+      "id": 410452,
+      "signed_at": "2026-12-25T00:49:17Z",
+      "pull_request_no": 3617
+    },
+    {
+      "name": "Nezhinskiy",
+      "id": 103121580,
+      "signed_at": "2026-12-26T17:36:58Z",
+      "pull_request_no": 3661
+    },
+    {
+      "name": "feaio",
+      "id": 122511645,
+      "signed_at": "2026-12-29T09:24:15Z",
+      "pull_request_no": 3706
     }
   ]
 }

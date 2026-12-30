@@ -29,7 +29,7 @@ import type {
 } from '../edits';
 import type {
   CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange,
-  OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
+  FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
 } from '../wasm/loader';
 
 /** @internal */
@@ -107,6 +107,7 @@ export interface WorkbookSessionOpenOptions extends OpenWorkbookOptions {
 
 /** @experimental */
 export interface WorkbookInitialPaintRequest {
+  formatConventions?: FormatConventions;
   sheet?: number;
   width: number;
   height: number;
@@ -198,7 +199,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
   sheetView(sheet: number): WorkbookSheetView;
   cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
-  cellInputs(sheet: number, range: string): WorkbookCellInputs;
+  /** With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+  cellInputs(sheet: number, range: string, formatConventions?: FormatConventions): WorkbookCellInputs;
   /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
   translateFormulas(
     items: readonly { formula: string; from: CellPoint; to: CellPoint }[]

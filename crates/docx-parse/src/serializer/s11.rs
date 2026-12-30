@@ -18,6 +18,7 @@ use crate::xml::{ParseBudget, ParseError, ParseLimits, XmlElement, parse_xml};
 use super::context::SerializerContext;
 use super::paragraph::{serialize_inline_sdt, serialize_paragraph};
 use super::raw::CONTENT_FRAGMENT_PREFIX;
+use super::request::FamilyRequest;
 use super::run::{serialize_drawing_content, serialize_run, serialize_shape_content};
 use super::s10::{CanonicalXmlEvent, SerializerDeterminism, canonical_xml_events};
 use super::sdt::serialize_block_sdt;
@@ -54,6 +55,101 @@ pub enum S11SerializeRequest {
         determinism: SerializerDeterminism,
         sdt: BlockSdt,
     },
+}
+
+impl FamilyRequest for S11SerializeRequest {
+    const SKIPS_FIELDS: bool = false;
+
+    fn check_family(json: &str) -> serde_json::Result<()> {
+        wire::Family::deserialize(&mut serde_json::Deserializer::from_str(json)).map(drop)
+    }
+
+    fn read<'de, D: serde::Deserializer<'de>>(named: D) -> Result<Self, D::Error> {
+        wire::Request::deserialize(named)
+    }
+}
+
+/// The derived wire formats of [`S11SerializeRequest`].
+mod wire {
+    use serde::de::{Deserializer, Error, IgnoredAny};
+
+    use super::super::request::{as_block, as_inline, as_run, in_run};
+    use super::*;
+    use crate::inline::RunContent;
+
+    #[derive(Deserialize)]
+    #[serde(
+        tag = "family",
+        rename_all = "camelCase",
+        expecting = "internally tagged enum S11SerializeRequest"
+    )]
+    pub(super) enum Family {
+        Run(IgnoredAny),
+        Drawing(IgnoredAny),
+        Shape(IgnoredAny),
+        Paragraph(IgnoredAny),
+        Table(IgnoredAny),
+        InlineSdt(IgnoredAny),
+        BlockSdt(IgnoredAny),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "S11SerializeRequest",
+        rename_all = "camelCase",
+        deny_unknown_fields
+    )]
+    pub(super) enum Request {
+        Run {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_run")]
+            run: Run,
+        },
+        Drawing {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "image")]
+            image: Image,
+        },
+        Shape {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "shape")]
+            shape: Shape,
+        },
+        Paragraph {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_block")]
+            paragraph: Paragraph,
+        },
+        Table {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_block")]
+            table: Table,
+        },
+        InlineSdt {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_inline")]
+            sdt: InlineSdt,
+        },
+        BlockSdt {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_block")]
+            sdt: BlockSdt,
+        },
+    }
+
+    fn image<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Image, D::Error> {
+        match in_run(deserializer, "drawing", "image")? {
+            RunContent::Drawing { image, .. } => Ok(*image),
+            _ => Err(D::Error::custom("a drawing holds an image")),
+        }
+    }
+
+    fn shape<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Shape, D::Error> {
+        match in_run(deserializer, "shape", "shape")? {
+            RunContent::Shape { shape, .. } => Ok(*shape),
+            _ => Err(D::Error::custom("a shape holds a shape")),
+        }
+    }
 }
 
 impl S11SerializeRequest {
@@ -262,5 +358,21 @@ mod tests {
         assert_eq!(first.family, "run");
         assert_eq!(first.xml, "<w:r><w:t>safe &lt;&amp;&gt;</w:t></w:r>");
         assert_eq!(first.parse_back["type"], "run");
+    }
+
+    /// Does not compile while a kind of request is missing in [`wire::Family`].
+    #[test]
+    fn every_kind_of_request_is_a_family() {
+        use serde::de::IgnoredAny;
+        use wire::Family;
+        let _: fn(&S11SerializeRequest) -> Family = |request| match request {
+            S11SerializeRequest::Run { .. } => Family::Run(IgnoredAny),
+            S11SerializeRequest::Drawing { .. } => Family::Drawing(IgnoredAny),
+            S11SerializeRequest::Shape { .. } => Family::Shape(IgnoredAny),
+            S11SerializeRequest::Paragraph { .. } => Family::Paragraph(IgnoredAny),
+            S11SerializeRequest::Table { .. } => Family::Table(IgnoredAny),
+            S11SerializeRequest::InlineSdt { .. } => Family::InlineSdt(IgnoredAny),
+            S11SerializeRequest::BlockSdt { .. } => Family::BlockSdt(IgnoredAny),
+        };
     }
 }

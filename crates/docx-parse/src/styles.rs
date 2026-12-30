@@ -119,6 +119,15 @@ pub fn parse_styles(
     parse_style_map(document.root(), theme, part, budget)
 }
 
+pub(crate) fn word_paragraph_defaults() -> ParagraphFormatting {
+    ParagraphFormatting {
+        space_after: Some(160.0),
+        line_spacing: Some(278.0),
+        line_spacing_rule: Some("auto".to_owned()),
+        ..ParagraphFormatting::default()
+    }
+}
+
 pub fn parse_style_definitions(
     xml: &[u8],
     theme: Option<&Theme>,
@@ -135,12 +144,7 @@ pub fn parse_style_definitions(
     let defaults = root.child("w", "docDefaults");
     let mut doc_defaults = parse_doc_defaults(defaults, theme);
     if omits_paragraph_defaults(root, defaults) {
-        doc_defaults.get_or_insert_default().p_pr = Some(ParagraphFormatting {
-            space_after: Some(160.0),
-            line_spacing: Some(278.0),
-            line_spacing_rule: Some("auto".to_owned()),
-            ..ParagraphFormatting::default()
-        });
+        doc_defaults.get_or_insert_default().p_pr = Some(word_paragraph_defaults());
     }
     let latent_styles = root.child("w", "latentStyles").map(|element| LatentStyles {
         def_locked_state: element.parse_boolean_attribute(Some("w"), "defLockedState")
@@ -152,9 +156,15 @@ pub fn parse_style_definitions(
         def_q_format: element.parse_boolean_attribute(Some("w"), "defQFormat") == Some(true),
         count: element.parse_numeric_attribute(Some("w"), "count", 1.0),
     });
-    let styles = parse_style_map(Some(root), theme, part, budget)?
+    let styles: Vec<_> = parse_style_map(Some(root), theme, part, budget)?
         .into_values()
         .collect();
+    if styles.is_empty()
+        && let Some(defaults) = &mut doc_defaults
+        && defaults.r_pr == Some(TextFormatting::default())
+    {
+        defaults.r_pr = None;
+    }
     Ok(StyleDefinitions {
         doc_defaults,
         latent_styles,

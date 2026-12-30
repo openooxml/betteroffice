@@ -121,6 +121,7 @@ import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
 import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
 import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
+import { trackedChangeRevisionId } from './DocxEditor/internals/trackedChangeCardId';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -778,6 +779,11 @@ export interface DocxEditorRef {
   openPrintPreview: () => void;
   /** Print the document directly */
   print: () => void;
+  /**
+   * Update the page numbers in the table of contents as one undoable edit. `skipped` holds the
+   * text of the lines with a number that was not updated.
+   */
+  refreshPageNumbers: () => Promise<{ ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
   /** Load a pre-parsed document programmatically */
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */
@@ -1617,8 +1623,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleDocxFileChange,
     handleInsertImageClick,
     handleImageFileChange,
+    clearFailedSave,
   } = useFileIO({
     pagedEditorRef,
+    shared: !!collaboration,
     experimentalWorkerOpen: workerOpen,
     viewerSession,
     resolveImage: canvasRenderer.resolveImage,
@@ -1636,6 +1644,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadBuffer,
     focusActiveEditor,
   });
+  useEffect(clearFailedSave, [clearFailedSave, yrsSeedGeneration]);
 
   const handleZoomChange = useCallback((zoom: number) => {
     setState((prev) => ({ ...prev, zoom }));
@@ -1698,6 +1707,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
   const commandController = commands.controller;
+  useLayoutEffect(() => {
+    commandController.pasteEditor = () => pagedEditorRef.current;
+    return () => { delete commandController.pasteEditor; };
+  }, [commandController]);
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
       commandOutcome(commandBridgeRef.current?.command(command) ?? false),
@@ -2233,7 +2246,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (expandedSidebarItem.startsWith('tc-')) {
-      const revId = expandedSidebarItem.split('-')[1];
+      const revId = trackedChangeRevisionId(expandedSidebarItem);
       const tc = trackedChanges.find((c) => String(c.revisionId) === revId);
       if (!tc || (tc as { hfRid?: string }).hfRid) return null;
       const isDeletion = /deletion|deleted/i.test(tc.type);

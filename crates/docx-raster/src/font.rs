@@ -7,7 +7,7 @@ use docx_layout::text_placement::{
     FontSpecCache, PlacementEvent, PlacementGlyph, PreparedGlyphRun, PreparedText, place_glyph_run,
     place_text,
 };
-use ooxml_text::{FontId, FontStore, PathCmd, shape};
+use ooxml_text::{FontId, FontStore, PathCmd, SYNTHETIC_ITALIC_SHEAR, shape};
 use tiny_skia::{Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Rect, Transform};
 
 use crate::shadow::{self, Shadow, TextShadow};
@@ -15,6 +15,18 @@ use crate::{
     FRect, PageBudget, RenderResources, color_with_opacity, mask_bytes, number_f32,
     primitive_visual_transform, skip_effect,
 };
+
+/// Widens a text shadow's scratch rect so synthetic-italic shear overhang is not clipped.
+fn italic_shadow_rect(rect: FRect, size: f32) -> FRect {
+    let left = size * 0.4 * SYNTHETIC_ITALIC_SHEAR;
+    let right = size * SYNTHETIC_ITALIC_SHEAR;
+    FRect {
+        x: rect.x - left,
+        y: rect.y,
+        w: rect.w + left + right,
+        h: rect.h,
+    }
+}
 
 /// Measures one font run in pixels.
 pub fn measure_text(
@@ -173,7 +185,12 @@ fn paint_text_core(
         run.text_shadow.as_deref(),
         parsed.size(),
     );
-    context.paint_shadow(shadow, rect, transform, draw)?;
+    let shadow_rect = if parsed.italic() {
+        italic_shadow_rect(rect, parsed.size())
+    } else {
+        rect
+    };
+    context.paint_shadow(shadow, shadow_rect, transform, draw)?;
     draw(context, transform)
 }
 
@@ -265,7 +282,12 @@ fn paint_glyph_run_core(
         run.text_shadow.as_deref(),
         run.size as f32,
     );
-    context.paint_shadow(shadow, rect, transform, draw)?;
+    let shadow_rect = if run.synthetic_italic {
+        italic_shadow_rect(rect, run.size as f32)
+    } else {
+        rect
+    };
+    context.paint_shadow(shadow, shadow_rect, transform, draw)?;
     draw(context, transform)
 }
 
@@ -323,11 +345,19 @@ fn charge_placement(budget: &mut PageBudget, event: PlacementEvent<'_>) -> Resul
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct SegmentStyle {
+    font: FontId,
+    size: f32,
+    synthetic_bold: bool,
+    synthetic_italic: bool,
+}
+
 struct PlacementPainter<'a, 'b, 'c> {
     context: &'a mut PaintContext<'b, 'c>,
     paint: Paint<'static>,
     transform: Transform,
-    segment: Option<(FontId, f32, bool)>,
+    segment: Option<SegmentStyle>,
 }
 
 impl<'a, 'b, 'c> PlacementPainter<'a, 'b, 'c> {
@@ -352,22 +382,19 @@ impl<'a, 'b, 'c> PlacementPainter<'a, 'b, 'c> {
                 Ok(())
             }
             PlacementEvent::Segment(segment) => {
-                self.segment = Some((segment.font, segment.size, segment.synthetic_bold));
+                self.segment = Some(SegmentStyle {
+                    font: segment.font,
+                    size: segment.size,
+                    synthetic_bold: segment.synthetic_bold,
+                    synthetic_italic: segment.skew,
+                });
                 Ok(())
             }
             PlacementEvent::Glyph(glyph) => {
-                let (font, size, synthetic_bold) = self
+                let style = self
                     .segment
                     .ok_or_else(|| "glyph placement requires a segment".to_string())?;
-                paint_placed_glyph(
-                    self.context,
-                    font,
-                    &glyph,
-                    size,
-                    &self.paint,
-                    self.transform,
-                    synthetic_bold,
-                )
+                paint_placed_glyph(self.context, style, &glyph, &self.paint, self.transform)
             }
         }
     }
@@ -375,21 +402,19 @@ impl<'a, 'b, 'c> PlacementPainter<'a, 'b, 'c> {
 
 fn paint_placed_glyph(
     context: &mut PaintContext<'_, '_>,
-    font: FontId,
+    style: SegmentStyle,
     glyph: &PlacementGlyph,
-    size: f32,
     paint: &Paint<'_>,
     transform: Transform,
-    synthetic_bold: bool,
 ) -> Result<(), String> {
     let cached = cached_glyph(
         context.cache,
         context.resources.fonts,
-        font,
+        style.font,
         glyph.id,
-        synthetic_bold,
+        style.synthetic_bold,
     )?;
-    let path = if synthetic_bold {
+    let path = if style.synthetic_bold {
         cached.bold_path.as_ref().or(cached.path.as_ref())
     } else {
         cached.path.as_ref()
@@ -397,9 +422,21 @@ fn paint_placed_glyph(
     let Some(path) = path else {
         return Ok(());
     };
-    let scale = size / cached.upem;
+    let scale = style.size / cached.upem;
     let x = checked_coordinate(glyph.x, "glyph x")?;
     let y = checked_coordinate(glyph.y, "glyph y")?;
+    let transform = if style.synthetic_italic {
+        transform.pre_concat(Transform::from_row(
+            1.0,
+            0.0,
+            -SYNTHETIC_ITALIC_SHEAR,
+            1.0,
+            SYNTHETIC_ITALIC_SHEAR * y,
+            0.0,
+        ))
+    } else {
+        transform
+    };
     ooxml_raster::fill_glyph(
         context.pixmap,
         path,

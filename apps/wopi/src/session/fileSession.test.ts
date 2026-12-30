@@ -235,7 +235,7 @@ describe("leader handoff and explicit save", () => {
     }
   });
 
-  test("token expiring event fires five minutes before expiry", async () => {
+  test("token expiring fires five minutes before expiry without saving a clean file", async () => {
     const h = makeHarness();
     addToken(h, "tok-a", "user-a", { expiresAt: ttl(h.clock, 20 * 60000) });
     const a = await h.registry.join({ hostId: "testhost", wopiSrc: SRC, accessToken: "tok-a", accessTokenTtl: ttl(h.clock, 20 * 60000), mode: "edit" });
@@ -253,8 +253,180 @@ describe("leader handoff and explicit save", () => {
       await h.clock.advance(30000);
       expect(seen.length).toBe(1);
       expect((seen[0] as { userId?: string }).userId).toBe(a.user.id);
+      for (let i = 0; i < 10; i += 1) {
+        session.heartbeat(a.user.id);
+        await h.clock.advance(30000);
+      }
+      expect(h.putCount()).toBe(0);
     } finally {
       await session.leave(a.user.id).catch(() => {});
+    }
+  });
+});
+
+describe("autosave before token expiry", () => {
+  async function joinExpiring(h: Harness, canWrite = true) {
+    const expiresAt = ttl(h.clock, 301000);
+    addToken(h, "tok-a", "user-a", { expiresAt, canWrite });
+    return h.registry.join({ hostId: "testhost", wopiSrc: SRC, accessToken: "tok-a", accessTokenTtl: expiresAt, mode: "edit" });
+  }
+
+  test("the warning immediately saves pending edits with the editor's token", async () => {
+    const h = makeHarness();
+    const { session, user, joinPayload } = await joinExpiring(h);
+    const client = await clientFor(session, joinPayload);
+    try {
+      edit(session, user.id, client, "before-warning ");
+      await h.clock.advance(999);
+      expect(h.putCount()).toBe(0);
+      await h.clock.advance(1);
+      expect(h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-a"]);
+      expect(h.callsFor("PUT")[0]?.headers.get("X-COOL-WOPI-IsAutosave")).toBe("true");
+      expect(await savedContains(h, "before-warning")).toBe(true);
+      expect(session.dirty).toBe(false);
+    } finally {
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("typing every second after the warning reaches the host just before expiry", async () => {
+    const h = makeHarness();
+    const { session, user, joinPayload } = await joinExpiring(h);
+    const client = await clientFor(session, joinPayload);
+    const expiresAt = user.expiresAt!;
+    try {
+      edit(session, user.id, client, "before-warning ");
+      await h.clock.advance(1000);
+      const typing = h.scheduler.setInterval(() => {
+        const remaining = (expiresAt - h.clock.t) / 1000;
+        edit(session, user.id, client, `typing-${remaining}s`, remaining <= 15 ? 1 : 0);
+      }, 1000);
+      await h.clock.advance(284000);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(1000);
+      expect(h.putCount()).toBe(2);
+      await h.clock.advance(14000);
+      h.scheduler.clearInterval(typing);
+      expect(session.dirty).toBe(true);
+      await h.clock.advance(1000);
+      expect(user.isTokenValidAt(h.clock.t)).toBe(false);
+      expect(h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-a", "tok-a"]);
+      expect(await savedContains(h, "typing-16s")).toBe(true);
+    } finally {
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("a viewer's warning cannot trigger a save with another user's token", async () => {
+    const h = makeHarness();
+    const { session, user } = await joinExpiring(h, false);
+    const expiresAt = ttl(h.clock, 300000);
+    addToken(h, "tok-b", "user-b", { expiresAt });
+    const b = await h.registry.join({ hostId: "testhost", wopiSrc: SRC, accessToken: "tok-b", accessTokenTtl: expiresAt, mode: "edit" });
+    const client = await clientFor(session, b.joinPayload);
+    try {
+      expect(user.canWrite).toBe(false);
+      await h.clock.advance(0);
+      edit(session, b.user.id, client, "writer-edit ");
+      await h.clock.advance(1000);
+      expect(h.putCount()).toBe(0);
+      await h.clock.advance(29000);
+      expect(h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b"]);
+    } finally {
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("a longer-lived editor keeps the normal debounce across warning and expiry", async () => {
+    const h = makeHarness();
+    const { session, user } = await joinExpiring(h);
+    const expiresAt = ttl(h.clock, 3600000);
+    addToken(h, "tok-b", "user-b", { expiresAt });
+    const b = await h.registry.join({ hostId: "testhost", wopiSrc: SRC, accessToken: "tok-b", accessTokenTtl: expiresAt, mode: "edit" });
+    const client = await clientFor(session, b.joinPayload);
+    const heartbeat = h.scheduler.setInterval(() => {
+      session.heartbeat(user.id);
+      session.heartbeat(b.user.id);
+    }, 30000);
+    try {
+      edit(session, b.user.id, client, "at-warning ");
+      await h.clock.advance(29999);
+      expect(h.putCount()).toBe(0);
+      await h.clock.advance(1);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(255000);
+      edit(session, b.user.id, client, "near-end ");
+      await h.clock.advance(29999);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(1);
+      expect(h.putCount()).toBe(2);
+      expect(h.callsFor("PUT")[1]?.token).toBe("tok-b");
+      expect(await savedContains(h, "near-end")).toBe(true);
+    } finally {
+      h.scheduler.clearInterval(heartbeat);
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("a failed warning save reports the failure and retries the pending edits at the normal autosave time", async () => {
+    let fail = true;
+    const h = makeHarness({ beforePut: async () => {
+      if (fail) throw new Error("offline");
+    } });
+    const { session, user, joinPayload } = await joinExpiring(h);
+    const client = await clientFor(session, joinPayload);
+    const failures: unknown[] = [];
+    session.on("saveFailed", (event) => failures.push(event));
+    try {
+      edit(session, user.id, client, "retry-warning ");
+      await h.clock.advance(1000);
+      expect(failures).toEqual([{ kind: "network" }]);
+      expect(session.dirty).toBe(true);
+      expect(await savedContains(h, "retry-warning")).toBe(false);
+      fail = false;
+      await h.clock.advance(28999);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(1);
+      expect(h.putCount()).toBe(2);
+      expect(await savedContains(h, "retry-warning")).toBe(true);
+      expect(session.dirty).toBe(false);
+    } finally {
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("a failed save fifteen seconds before expiry leaves the autosave due five seconds before expiry", async () => {
+    let fail = true;
+    const h = makeHarness({ beforePut: async () => {
+      if (fail) throw new Error("offline");
+    } });
+    const { session, user, joinPayload } = await joinExpiring(h);
+    const client = await clientFor(session, joinPayload);
+    const heartbeat = h.scheduler.setInterval(() => session.heartbeat(user.id), 30000);
+    try {
+      await h.clock.advance(266000);
+      edit(session, user.id, client, "last-edit ");
+      await h.clock.advance(20000);
+      expect(h.putCount()).toBe(1);
+      expect(session.dirty).toBe(true);
+      await h.clock.advance(5000);
+      fail = false;
+      await h.clock.advance(4999);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(1);
+      expect(h.clock.t).toBe(user.expiresAt! - 5000);
+      expect(h.putCount()).toBe(2);
+      expect(await savedContains(h, "last-edit")).toBe(true);
+      expect(session.dirty).toBe(false);
+    } finally {
+      h.scheduler.clearInterval(heartbeat);
+      client.destroy();
+      await session.close();
     }
   });
 });
@@ -870,8 +1042,8 @@ describe("review fixes: expiry, fallback and departure races", () => {
     const session = [...h.registry.list()][0]!;
     const client = await clientFor(session, a.joinPayload);
     try {
-      await session.leave(b.user.id);
       edit(session, a.user.id, client, "revoked-edit ", 0);
+      await session.leave(b.user.id);
       const entry = h.host.tokens.get("tok-a");
       if (typeof entry === "object" && entry !== null) entry.expiresAt = h.clock.t - 1000;
       await session.leave(a.user.id);

@@ -7,7 +7,8 @@ import { CoEdit } from "./components/CoEdit";
 import { CopyButton } from "./components/CopyButton";
 import { FormatGlyph } from "./components/FormatGlyph";
 import { HeroBackdrop } from "./components/HeroBackdrop";
-import { Logo } from "./components/Logo";
+import { Logo } from "../../../shared/site/Logo";
+import { btnPrimary, btnGhost } from "../../../shared/site/classes";
 import { UsedBy } from "./components/UsedBy";
 import {
   AGENT_EVALS,
@@ -44,10 +45,6 @@ const small = "text-sm leading-[1.65] text-ink";
 const itemName = "text-[1.0625rem] leading-snug font-[560] tracking-[-0.015em]";
 const bodyLink =
   "text-fg underline decoration-faint underline-offset-[3px] transition-colors hover:decoration-fg";
-const btn =
-  "inline-flex h-11 items-center gap-2.5 border px-5 font-mono text-xs no-underline transition-colors";
-const btnPrimary = `${btn} border-fg bg-fg text-bg hover:bg-transparent hover:text-fg`;
-const btnGhost = `${btn} border-line text-fg hover:border-fg`;
 const miniLink =
   "inline-flex items-center gap-1 font-mono text-[0.6875rem] text-dim no-underline transition-colors hover:text-fg";
 const cells = "grid gap-px border border-line-soft bg-line-soft";

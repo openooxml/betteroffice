@@ -319,7 +319,7 @@ test.each([false, true])("xlsx Action_Save commits deferred text through version
   const captureSaveBarrier = mock(() => barrier);
   const connection = spyOn(wopiTransport, "createWopiTransport").mockReturnValue({
     connect() {}, disconnect() {}, send: () => true, onEvent: () => () => {},
-    hasPendingResync: () => false, hasUnacknowledgedUpdates: () => false, noteLocalUpdate() {},
+    hasPendingResync: () => false, hasUnacknowledgedUpdates: () => false, hasStopped: () => false, noteLocalUpdate() {},
     captureSaveBarrier,
   });
   const api = new SessionApi("xlsx-handle", async (input, init) => {

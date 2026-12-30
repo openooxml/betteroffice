@@ -1,6 +1,8 @@
-use crate::authority::snapshot::{Codec, EditedChart, StyledTable, edited_charts, styled_table};
+use crate::authority::snapshot::{
+    Codec, CreatedTableRecord, EditedChart, StyledTable, created_table, edited_charts, styled_table,
+};
 use crate::snapshot::SnapshotError;
-use xlsx_model::{CellFormat, Color, ErrorValue, Font, NumberFormat};
+use xlsx_model::{CellFormat, Color, ErrorValue, Font, NumberFormat, Table};
 use xlsx_ops::{BorderPatch, KeptFacets, PreservedCellFormat, StyleProperty};
 
 use super::*;
@@ -89,14 +91,14 @@ record_codec!(RecoveryAxes = 0 { rows, cols });
 record_codec!(RecoveryHistory = 0 { undo, sheet_order, preserved_undo, preserved_redo });
 impl Codec for RecoveryPreservedHistory {
     fn write(&self, w: &mut Writer) {
-        w.u8(if self.active_sheet.is_some() { 2 } else { 1 });
+        let recorded = self.active_sheet.and_then(|active| active.recorded);
+        w.u8(if recorded.is_some() { 2 } else { 1 });
         self.before.write(w);
         self.after.write(w);
         self.proposals_before.write(w);
         self.proposals_after.write(w);
-        if let Some(active) = self.active_sheet {
-            active.before.write(w);
-            active.after.write(w);
+        if let Some(pair) = recorded {
+            pair.write(w);
         }
     }
 
@@ -113,9 +115,11 @@ impl Codec for RecoveryPreservedHistory {
             proposals_before: if tag >= 1 { Codec::read(r)? } else { None },
             proposals_after: if tag >= 1 { Codec::read(r)? } else { None },
             active_sheet: if tag == 2 {
+                let (before, after) = Codec::read(r)?;
                 Some(ActiveSheetHistory {
-                    before: Codec::read(r)?,
-                    after: Codec::read(r)?,
+                    before,
+                    after,
+                    recorded: Some((before, after)),
                 })
             } else {
                 None
@@ -416,6 +420,31 @@ impl Codec for Stylesheet {
     }
 }
 
+type TableRecord = (Option<StyledTable>, Option<CreatedTableRecord>);
+
+fn write_tables(tables: &[Table], w: &mut Writer) {
+    let styled = |table: &Table| (table.clone(), table.style.clone());
+    tables
+        .iter()
+        .map(|table| match &table.created {
+            Some(created) => (None, Some((styled(table), created.style.clone()))),
+            None => (Some(styled(table)), None),
+        })
+        .collect::<Vec<TableRecord>>()
+        .write(w);
+}
+
+fn read_tables(r: &mut Reader<'_>) -> SnapshotResult<Vec<Table>> {
+    Vec::<TableRecord>::read(r)?
+        .into_iter()
+        .map(|entry| match entry {
+            (Some(table), None) => Ok(styled_table(table)),
+            (None, Some(table)) => Ok(created_table(table)),
+            _ => Err(SnapshotError::new("invalid recovery table")),
+        })
+        .collect()
+}
+
 impl Codec for Op {
     fn write(&self, w: &mut Writer) {
         match self {
@@ -675,7 +704,11 @@ impl Codec for Op {
                 name.write(w);
                 formulas.write(w);
             }
-            Self::SetTables { tables } if tables.iter().all(|table| table.style.is_empty()) => {
+            Self::SetTables { tables }
+                if tables
+                    .iter()
+                    .all(|table| table.style.is_empty() && table.created.is_none()) =>
+            {
                 w.u8(37);
                 tables.write(w);
             }
@@ -752,6 +785,32 @@ impl Codec for Op {
                 sheet.write(w);
                 anchor.write(w);
                 spill.write(w);
+            }
+            Self::AddTable {
+                sheet,
+                range,
+                name,
+                header_row,
+                totals_row,
+                style,
+            } => {
+                w.u8(45);
+                sheet.write(w);
+                range.write(w);
+                name.write(w);
+                header_row.write(w);
+                totals_row.write(w);
+                style.write(w);
+            }
+            Self::SetTables { tables } if tables.iter().any(|table| table.created.is_some()) => {
+                w.u8(46);
+                write_tables(tables, w);
+            }
+            Self::RestoreTable { name, index, table } => {
+                w.u8(47);
+                name.write(w);
+                index.write(w);
+                write_tables(table.as_slice(), w);
             }
             Self::SetTables { tables } => {
                 w.u8(44);
@@ -984,6 +1043,27 @@ impl Codec for Op {
                     .map(styled_table)
                     .collect(),
             },
+            45 => Self::AddTable {
+                sheet: Codec::read(r)?,
+                range: Codec::read(r)?,
+                name: Codec::read(r)?,
+                header_row: Codec::read(r)?,
+                totals_row: Codec::read(r)?,
+                style: Codec::read(r)?,
+            },
+            46 => Self::SetTables {
+                tables: read_tables(r)?,
+            },
+            47 => {
+                let name = Codec::read(r)?;
+                let index = Codec::read(r)?;
+                let mut tables = read_tables(r)?;
+                let table = tables.pop();
+                if !tables.is_empty() {
+                    return Err(SnapshotError::new("invalid recovery table"));
+                }
+                Self::RestoreTable { name, index, table }
+            }
             _ => return Err(SnapshotError::new("invalid recovery Op")),
         })
     }

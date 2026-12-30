@@ -15,19 +15,19 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
-    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
-    EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
-    MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
-    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
+    DeckSnapshot, EditCtx, EditError, EditOrigin, EditRequest, Error as CoreError,
+    ExportError as CoreExportError, FindRequest, FontPolicy, LineDraft, LineEnd,
+    MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot,
+    ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
-    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
-    snapshot_outcome_json,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
+    TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
+    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
+    outcome_json, oversized_request, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -146,6 +146,11 @@ fn export_options(options: &str) -> PyResult<PptxExportOptions> {
         .map_err(|error| PyValueError::new_err(format!("invalid export options: {error}")))
 }
 
+fn parse_markdown_options(options: &str) -> PyResult<PptxMarkdownOptions> {
+    serde_json::from_str(options)
+        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))
+}
+
 /// Keeps a headless export's refusal as data; unreadable bytes raise `ParseError`.
 fn refusal_as_data<T>(outcome: Result<T, CoreError>) -> PyResult<Result<T, CoreExportError>> {
     match outcome {
@@ -176,17 +181,22 @@ fn export_pptx_structured_json(
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
-/// `export_pptx_structured_json` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[pyfunction]
+#[pyo3(signature = (data, options, markdown_options = "{}"))]
 fn export_pptx_markdown_json(
     py: Python<'_>,
     data: &Bound<'_, PyBytes>,
     options: &str,
+    markdown_options: &str,
 ) -> PyResult<String> {
     let options = export_options(options)?;
+    let markdown = parse_markdown_options(markdown_options)?;
     let data = borrow_bytes(data);
     let data: &[u8] = &data;
-    let outcome = py.detach(move || betteroffice_pptx::export_pptx_markdown(data, &options));
+    let outcome = py.detach(move || {
+        betteroffice_pptx::export_pptx_markdown_with_options(data, &options, &markdown)
+    });
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
@@ -196,8 +206,7 @@ fn export_pptx_markdown_json(
 fn render_pptx_markdown_json(py: Python<'_>, content: &str, options: &str) -> PyResult<String> {
     let content: PptxStructuredContent = serde_json::from_str(content)
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
-    let options: PptxMarkdownOptions = serde_json::from_str(options)
-        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))?;
+    let options = parse_markdown_options(options)?;
     let outcome = py.detach(move || betteroffice_pptx::render_pptx_markdown(&content, &options));
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
@@ -320,6 +329,19 @@ fn table_width(width: Option<&str>) -> PyResult<TableColumnWidth> {
     }
 }
 
+fn parse_text_anchor(anchor: Option<&str>) -> PyResult<Option<TextVerticalAnchor>> {
+    anchor
+        .map(|value| match value {
+            "t" => Ok(TextVerticalAnchor::Top),
+            "ctr" => Ok(TextVerticalAnchor::Center),
+            "b" => Ok(TextVerticalAnchor::Bottom),
+            other => Err(PyValueError::new_err(format!(
+                "text_anchor must be t, ctr, or b, not {other:?}"
+            ))),
+        })
+        .transpose()
+}
+
 fn parse_autofit(autofit: Option<&str>) -> PyResult<Option<TextAutofitMode>> {
     autofit
         .map(|value| match value {
@@ -337,6 +359,19 @@ fn autofit_name(autofit: TextAutofitMode) -> &'static str {
         TextAutofitMode::Normal => "normal",
         TextAutofitMode::None => "none",
     }
+}
+
+fn parse_connector_side(side: Option<&str>, field: &str) -> PyResult<Option<ConnectorSide>> {
+    side.map(|value| match value {
+        "top" => Ok(ConnectorSide::Top),
+        "right" => Ok(ConnectorSide::Right),
+        "bottom" => Ok(ConnectorSide::Bottom),
+        "left" => Ok(ConnectorSide::Left),
+        other => Err(PyValueError::new_err(format!(
+            "{field} must be top, right, bottom, or left, not {other:?}"
+        ))),
+    })
+    .transpose()
 }
 
 fn parse_line_end(end: Option<&Bound<'_, PyDict>>, field: &str) -> PyResult<Option<LineEnd>> {
@@ -791,6 +826,8 @@ pub struct PyShape {
     #[pyo3(get)]
     media_path: Option<String>,
     #[pyo3(get)]
+    text_anchor: Option<&'static str>,
+    #[pyo3(get)]
     autofit: Option<&'static str>,
     #[pyo3(get)]
     text_insets: Option<BTreeMap<String, i64>>,
@@ -832,6 +869,7 @@ impl PyShape {
                 .as_ref()
                 .and_then(|placeholder| placeholder.placeholder_type.clone()),
             media_path: shape.media_part_path.clone(),
+            text_anchor: shape.text_anchor.map(TextVerticalAnchor::as_str),
             autofit: shape.autofit.map(autofit_name),
             text_insets: shape.text_insets.as_ref().map(text_insets_map),
             stories,
@@ -1270,6 +1308,40 @@ impl PyAdjustEdit {
     fn __repr__(&self) -> String {
         format!(
             "AdjustEdit(shape_id={:?}, after={:?})",
+            self.shape_id, self.after
+        )
+    }
+}
+
+/// Clockwise degrees, normalized into 0..360.
+#[pyclass(module = "betteroffice_pptx", name = "RotationEdit", frozen)]
+pub struct PyRotationEdit {
+    #[pyo3(get)]
+    slide_id: String,
+    #[pyo3(get)]
+    shape_id: String,
+    #[pyo3(get)]
+    before: f64,
+    #[pyo3(get)]
+    after: f64,
+}
+
+impl PyRotationEdit {
+    fn from_core(receipt: ShapeRotationReceipt) -> Self {
+        Self {
+            slide_id: receipt.slide_id,
+            shape_id: receipt.shape_id,
+            before: receipt.before,
+            after: receipt.after,
+        }
+    }
+}
+
+#[pymethods]
+impl PyRotationEdit {
+    fn __repr__(&self) -> String {
+        format!(
+            "RotationEdit(shape_id={:?}, after={})",
             self.shape_id, self.after
         )
     }
@@ -2013,7 +2085,7 @@ impl PyPresentation {
         bold = None, italic = None, font_size = None,
         color = None, font_family = None, underline = None, strike = None,
         spacing_pt = None, baseline_pct = None, kern_pt = None, caps = None,
-        autofit = None, text_insets = None
+        text_anchor = None, autofit = None, text_insets = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_text_box(
@@ -2036,6 +2108,7 @@ impl PyPresentation {
         baseline_pct: Option<f64>,
         kern_pt: Option<f64>,
         caps: Option<&str>,
+        text_anchor: Option<&str>,
         autofit: Option<&str>,
         text_insets: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyShapeEdit> {
@@ -2057,6 +2130,7 @@ impl PyPresentation {
                 kern_pt,
                 caps,
             )?,
+            text_anchor: parse_text_anchor(text_anchor)?,
             autofit: parse_autofit(autofit)?,
             text_insets: parse_text_insets(text_insets)?,
         };
@@ -2068,7 +2142,14 @@ impl PyPresentation {
         Ok(PyShapeEdit::from_core(receipt))
     }
 
-    #[pyo3(signature = (slide, geometry, *, x, y, width, height, fill = None, name = None))]
+    #[pyo3(signature = (
+        slide, geometry, *, x, y, width, height, fill = None, name = None,
+        text = None,
+        bold = None, italic = None, font_size = None,
+        color = None, font_family = None, underline = None, strike = None,
+        spacing_pt = None, baseline_pct = None, kern_pt = None, caps = None,
+        text_anchor = None
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn add_shape(
         &self,
@@ -2080,13 +2161,42 @@ impl PyPresentation {
         height: i64,
         fill: Option<String>,
         name: Option<String>,
+        text: Option<String>,
+        bold: Option<bool>,
+        italic: Option<bool>,
+        font_size: Option<f64>,
+        color: Option<String>,
+        font_family: Option<String>,
+        underline: Option<String>,
+        strike: Option<String>,
+        spacing_pt: Option<f64>,
+        baseline_pct: Option<f64>,
+        kern_pt: Option<f64>,
+        caps: Option<&str>,
+        text_anchor: Option<&str>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
+        let parsed_style = text_style(
+            bold,
+            italic,
+            font_size,
+            color,
+            font_family,
+            underline,
+            strike,
+            spacing_pt,
+            baseline_pct,
+            kern_pt,
+            caps,
+        )?;
         let draft = PresetShapeDraft {
             name: name.unwrap_or_else(|| geometry.clone()),
             geometry,
             rect: rect(x, y, width, height),
             fill,
+            text,
+            style: (parsed_style != TextStyle::default()).then_some(parsed_style),
+            text_anchor: parse_text_anchor(text_anchor)?,
         };
         let receipt = self.committed(self.presentation.add_shape(
             &self.edit_ctx(),
@@ -2099,7 +2209,8 @@ impl PyPresentation {
     #[pyo3(signature = (
         slide, *, from_x, from_y, to_x, to_y,
         geometry = None, name = None, color = None, width_pt = None,
-        dash = None, head_end = None, tail_end = None
+        dash = None, head_end = None, tail_end = None,
+        from_side = None, to_side = None, detour = None, adjust_values = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_line(
@@ -2116,10 +2227,16 @@ impl PyPresentation {
         dash: Option<String>,
         head_end: Option<&Bound<'_, PyDict>>,
         tail_end: Option<&Bound<'_, PyDict>>,
+        from_side: Option<&str>,
+        to_side: Option<&str>,
+        detour: Option<i64>,
+        adjust_values: Option<BTreeMap<String, f64>>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let head_end = parse_line_end(head_end, "head_end")?;
         let tail_end = parse_line_end(tail_end, "tail_end")?;
+        let from_side = parse_connector_side(from_side, "from_side")?;
+        let to_side = parse_connector_side(to_side, "to_side")?;
         let has_stroke = color.is_some()
             || width_pt.is_some()
             || dash.is_some()
@@ -2140,6 +2257,10 @@ impl PyPresentation {
                 head_end,
                 tail_end,
             }),
+            from_side,
+            to_side,
+            detour,
+            adjust_values,
         };
         let receipt = self.committed(self.presentation.add_line(
             &self.edit_ctx(),
@@ -2213,6 +2334,22 @@ impl PyPresentation {
             &adjustments,
         ))?;
         Ok(PyAdjustEdit::from_core(receipt))
+    }
+
+    fn set_shape_rotation(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        shape_id: &str,
+        degrees: f64,
+    ) -> PyResult<PyRotationEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_shape_rotation(
+            &self.edit_ctx(),
+            &slide_id,
+            shape_id,
+            degrees,
+        ))?;
+        Ok(PyRotationEdit::from_core(receipt))
     }
 
     fn remove_shape(&self, slide: &Bound<'_, PyAny>, shape_id: &str) -> PyResult<PyShapeEdit> {
@@ -3024,12 +3161,14 @@ impl PyPresentation {
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
 
-    /// `export_structured_json` rendered as Markdown from the same read.
-    fn export_markdown_json(&self, options: &str) -> PyResult<String> {
+    /// Exports the committed deck as Markdown with versioned anchors.
+    #[pyo3(signature = (options, markdown_options = "{}"))]
+    fn export_markdown_json(&self, options: &str, markdown_options: &str) -> PyResult<String> {
         let options = export_options(options)?;
+        let markdown = parse_markdown_options(markdown_options)?;
         let outcome = self
             .presentation
-            .export_markdown(&options)
+            .export_markdown_with_options(&options, &markdown)
             .map_err(map_error)?;
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
@@ -3189,6 +3328,7 @@ fn _betteroffice_pptx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFillEdit>()?;
     module.add_class::<PyStrokeEdit>()?;
     module.add_class::<PyAdjustEdit>()?;
+    module.add_class::<PyRotationEdit>()?;
     module.add_class::<PyTextEdit>()?;
     module.add_class::<PyComment>()?;
     module.add_class::<PyCommentEdit>()?;

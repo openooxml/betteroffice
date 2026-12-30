@@ -20,6 +20,7 @@ use super::parts::{
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_part, try_serialize_comments_with_info,
 };
+use super::request::FamilyRequest;
 use super::s10::{CanonicalXmlEvent, SerializerDeterminism, canonical_xml_events};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +58,83 @@ pub enum S12SerializeRequest {
         determinism: SerializerDeterminism,
         comments: Vec<Comment>,
     },
+}
+
+impl FamilyRequest for S12SerializeRequest {
+    const SKIPS_FIELDS: bool = true;
+
+    fn check_family(json: &str) -> serde_json::Result<()> {
+        wire::Family::deserialize(&mut serde_json::Deserializer::from_str(json)).map(drop)
+    }
+
+    fn read<'de, D: serde::Deserializer<'de>>(named: D) -> Result<Self, D::Error> {
+        wire::Request::deserialize(named)
+    }
+}
+
+/// The derived wire formats of [`S12SerializeRequest`].
+mod wire {
+    use serde::de::IgnoredAny;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(
+        tag = "family",
+        rename_all = "camelCase",
+        expecting = "internally tagged enum S12SerializeRequest"
+    )]
+    pub(super) enum Family {
+        Document(IgnoredAny),
+        HeaderFooter(IgnoredAny),
+        Footnotes(IgnoredAny),
+        Endnotes(IgnoredAny),
+        Comments(IgnoredAny),
+        CommentsExtended(IgnoredAny),
+        CommentsIds(IgnoredAny),
+        CommentsExtensible(IgnoredAny),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "S12SerializeRequest",
+        rename_all = "camelCase",
+        deny_unknown_fields
+    )]
+    pub(super) enum Request {
+        Document {
+            determinism: SerializerDeterminism,
+            body: DocumentBody,
+        },
+        HeaderFooter {
+            determinism: SerializerDeterminism,
+            story: HeaderFooter,
+        },
+        Footnotes {
+            determinism: SerializerDeterminism,
+            notes: Vec<Note>,
+        },
+        Endnotes {
+            determinism: SerializerDeterminism,
+            notes: Vec<Note>,
+        },
+        Comments {
+            determinism: SerializerDeterminism,
+            comments: Vec<Comment>,
+        },
+        CommentsExtended {
+            determinism: SerializerDeterminism,
+            comments: Vec<Comment>,
+        },
+        CommentsIds {
+            determinism: SerializerDeterminism,
+            comments: Vec<Comment>,
+        },
+        CommentsExtensible {
+            determinism: SerializerDeterminism,
+            comments: Vec<Comment>,
+        },
+    }
 }
 
 impl S12SerializeRequest {
@@ -395,5 +473,24 @@ mod tests {
         assert_eq!(first.family, "document");
         assert_eq!(first.parse_back["content"][0]["type"], "paragraph");
         assert!(first.canonical_xml_events.len() > 6);
+    }
+
+    /// Does not compile while a kind of request is missing in [`wire::Family`].
+    #[test]
+    fn every_kind_of_request_is_a_family() {
+        use serde::de::IgnoredAny;
+        use wire::Family;
+        let _: fn(&S12SerializeRequest) -> Family = |request| match request {
+            S12SerializeRequest::Document { .. } => Family::Document(IgnoredAny),
+            S12SerializeRequest::HeaderFooter { .. } => Family::HeaderFooter(IgnoredAny),
+            S12SerializeRequest::Footnotes { .. } => Family::Footnotes(IgnoredAny),
+            S12SerializeRequest::Endnotes { .. } => Family::Endnotes(IgnoredAny),
+            S12SerializeRequest::Comments { .. } => Family::Comments(IgnoredAny),
+            S12SerializeRequest::CommentsExtended { .. } => Family::CommentsExtended(IgnoredAny),
+            S12SerializeRequest::CommentsIds { .. } => Family::CommentsIds(IgnoredAny),
+            S12SerializeRequest::CommentsExtensible { .. } => {
+                Family::CommentsExtensible(IgnoredAny)
+            }
+        };
     }
 }

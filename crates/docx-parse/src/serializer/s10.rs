@@ -18,6 +18,7 @@ use super::foundation::{
 };
 use super::numbering::serialize_numbering_xml;
 use super::raw::CONTENT_FRAGMENT_PREFIX;
+use super::request::FamilyRequest;
 use super::section::serialize_section_properties;
 use super::watermark::serialize_watermark;
 
@@ -78,6 +79,79 @@ pub enum S10SerializeRequest {
         determinism: SerializerDeterminism,
         watermark: Watermark,
     },
+}
+
+impl FamilyRequest for S10SerializeRequest {
+    const SKIPS_FIELDS: bool = true;
+
+    fn check_family(json: &str) -> serde_json::Result<()> {
+        wire::Family::deserialize(&mut serde_json::Deserializer::from_str(json)).map(drop)
+    }
+
+    fn read<'de, D: serde::Deserializer<'de>>(named: D) -> Result<Self, D::Error> {
+        wire::Request::deserialize(named)
+    }
+}
+
+/// The derived wire formats of [`S10SerializeRequest`].
+mod wire {
+    use serde::de::IgnoredAny;
+
+    use super::super::request::as_block;
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(
+        tag = "family",
+        rename_all = "camelCase",
+        expecting = "internally tagged enum S10SerializeRequest"
+    )]
+    pub(super) enum Family {
+        Border(IgnoredAny),
+        ConditionalFormat(IgnoredAny),
+        TableGrid(IgnoredAny),
+        Section(IgnoredAny),
+        Numbering(IgnoredAny),
+        Watermark(IgnoredAny),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(
+        remote = "S10SerializeRequest",
+        rename_all = "camelCase",
+        deny_unknown_fields
+    )]
+    pub(super) enum Request {
+        Border {
+            determinism: SerializerDeterminism,
+            #[serde(default)]
+            border: Option<BorderSpec>,
+            side: String,
+        },
+        ConditionalFormat {
+            determinism: SerializerDeterminism,
+            #[serde(default)]
+            style: Option<ConditionalFormatStyle>,
+        },
+        TableGrid {
+            determinism: SerializerDeterminism,
+            #[serde(deserialize_with = "as_block")]
+            table: Table,
+        },
+        Section {
+            determinism: SerializerDeterminism,
+            #[serde(default)]
+            properties: Option<SectionProperties>,
+        },
+        Numbering {
+            determinism: SerializerDeterminism,
+            numbering: NumberingDefinitions,
+        },
+        Watermark {
+            determinism: SerializerDeterminism,
+            watermark: Watermark,
+        },
+    }
 }
 
 impl S10SerializeRequest {
@@ -514,5 +588,20 @@ mod tests {
                 .to_string()
                 .contains("unsupported serializer border side")
         );
+    }
+
+    /// Does not compile while a kind of request is missing in [`wire::Family`].
+    #[test]
+    fn every_kind_of_request_is_a_family() {
+        use serde::de::IgnoredAny;
+        use wire::Family;
+        let _: fn(&S10SerializeRequest) -> Family = |request| match request {
+            S10SerializeRequest::Border { .. } => Family::Border(IgnoredAny),
+            S10SerializeRequest::ConditionalFormat { .. } => Family::ConditionalFormat(IgnoredAny),
+            S10SerializeRequest::TableGrid { .. } => Family::TableGrid(IgnoredAny),
+            S10SerializeRequest::Section { .. } => Family::Section(IgnoredAny),
+            S10SerializeRequest::Numbering { .. } => Family::Numbering(IgnoredAny),
+            S10SerializeRequest::Watermark { .. } => Family::Watermark(IgnoredAny),
+        };
     }
 }

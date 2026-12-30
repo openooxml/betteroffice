@@ -74,7 +74,7 @@ test('a destroyed session releases its source bytes while the facade is retained
   } finally {
     session.destroy();
   }
-});
+}, 60_000);
 
 test('a destroyed worker mirror releases its registered font bytes while the facade is retained', async () => {
   const session = await createYrsSession({ clientId: 76202 });

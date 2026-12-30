@@ -543,6 +543,10 @@
     "tableDeleted": "已刪除表格"
   },
   "pasteOptions": {
+    "menu": "貼上選項",
+    "pasteTextOnly": "僅貼上文字",
+    "clipboardUnsupported": "此瀏覽器無法讀取剪貼簿。",
+    "clipboardDenied": "讀取剪貼簿的權限遭拒。",
     "button": "貼上選項 (Ctrl)",
     "keepSource": "保留來源格式",
     "merge": "合併格式",
@@ -567,7 +571,8 @@
     "addComment": "註解",
     "resizeImage": "調整圖片大小",
     "moveImage": "移動圖片",
-    "columnWidth": "欄寬"
+    "columnWidth": "欄寬",
+    "updatePageNumbers": "更新頁碼"
   },
   "documentOutline": {
     "ariaLabel": "文件大綱",
@@ -738,7 +743,7 @@
     "linkCopied": "已將連結複製到剪貼簿",
     "pasteFailed": "無法完成貼上。未做任何變更。",
     "cutRefused": "選取範圍包含無法剪下的物件。未做任何變更。",
-    "failedToSave": "無法儲存文件",
+    "failedToSave": "無法儲存文件。您的變更還在。",
     "documentInput": "文件輸入",
     "documentPreview": "文件預覽",
     "closeNote": "關閉附註",

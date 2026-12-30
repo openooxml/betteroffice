@@ -16,6 +16,7 @@ import {
 import { OutlineToggleButton } from './OutlineToggleButton';
 import { PageIndicator } from './PageIndicator';
 import { SIDEBAR_DOCUMENT_SHIFT } from '../sidebar/constants';
+import { trackedChangeRevisionId } from './internals/trackedChangeCardId';
 import { Z_INDEX } from '../../styles/zIndex';
 import type { HeadingInfo } from '@betteroffice/docx/utils';
 import type { DockPlacement } from '../../plugins/PluginPanels';
@@ -315,7 +316,7 @@ export function DocxEditorShell({
                             )}
                             {expandedSidebarItem?.startsWith('tc-') &&
                               (() => {
-                                const revId = expandedSidebarItem.split('-')[1];
+                                const revId = trackedChangeRevisionId(expandedSidebarItem);
                                 const tc = trackedChanges.find(
                                   (c) => String(c.revisionId) === revId
                                 );

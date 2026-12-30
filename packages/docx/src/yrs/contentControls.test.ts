@@ -151,6 +151,31 @@ print(json.dumps(out))`,
 describe('content controls', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
+  it('fills only the text inside a bookmarked plain control', async () => {
+    const control = '<w:bookmarkStart w:id="1" w:name="box"/><w:sdt><w:sdtPr><w:id w:val="21"/><w:text/></w:sdtPr>' +
+      '<w:sdtContent><w:r w:rsidR="00AA0002" w:rsidRPr="00AA0003"><w:rPr><w:rFonts w:ascii="MS Gothic" w:hint="eastAsia"/>' +
+      '<w:bCs/><w:noProof/><w:lang w:val="en-AU"/></w:rPr><w:t>old</w:t></w:r></w:sdtContent></w:sdt><w:bookmarkEnd w:id="1"/>';
+    const label = '<w:proofErr w:type="spellStart"/><w:r w:rsidR="00AA0004"><w:rPr><w:noProof/></w:rPr>' +
+      '<w:t xml:space="preserve"> Yess</w:t></w:r><w:proofErr w:type="spellEnd"/>';
+    const paragraph = '<w:p w:rsidR="00AA0001">' + control + label + '</w:p>';
+    const body = paragraph + '<w:p><w:r><w:t>End</w:t></w:r></w:p>';
+    const session = await open(bodyPackage(body));
+    try {
+      for (const [text, expected] of [['new', 'new'], ['Żółć & <A> 😀', 'Żółć &amp; &lt;A&gt; 😀']] as const) {
+        applied(session.applyEdits({
+          expectVersion: session.version(),
+          steps: [{ op: 'setContentControlText', target: { kind: 'ooxmlId', ooxmlId: '21' }, text }],
+        }));
+        const saved = await saveYrsDocx(session);
+        expect(part(saved.bytes, 'word/document.xml')).toEqual(
+          part(bodyPackage(body.replace('>old<', '>' + expected + '<')), 'word/document.xml')
+        );
+      }
+    } finally {
+      session.destroy();
+    }
+  });
+
   it('lists and finds controls from a session and from bytes', async () => {
     const session = await open();
     try {

@@ -1,9 +1,12 @@
 //! SUBTOTAL/AGGREGATE ignore cells in their references whose own formula
 //! contains a SUBTOTAL or AGGREGATE call, so a grand total over group
-//! subtotals does not double count.
+//! subtotals does not double count. both leave out rows that are not visible.
 
 use xlsx_calc::{EvalContext, evaluate, parse_formula, rebuild_and_recalc_all, recalc_after};
-use xlsx_model::{Cell, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId, Workbook};
+use xlsx_model::{
+    AutoFilter, Cell, CellRange, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId,
+    Workbook,
+};
 
 fn n(v: f64) -> CellValue {
     CellValue::Number { value: v }
@@ -348,6 +351,172 @@ fn aggregate_ranked_codes_need_exactly_an_array_and_a_k() {
             // two ranges it was given, largest first
             ("AGGREGATE(14,6,A1:A2)", e(ErrorValue::Div0)),
             ("AGGREGATE(14,6,A1:A2,B1:B2,1)", n(35.0)),
+        ],
+    );
+}
+
+/// 1 to 6 in B2:B7 and an error in B8; rows 3, 7 and 8 are hidden.
+fn hidden_rows(filter: Option<&str>) -> Workbook {
+    let mut wb = workbook(
+        "Data",
+        &[
+            ("B2", plain(n(1.0))),
+            ("B3", plain(n(2.0))),
+            ("B4", plain(n(3.0))),
+            ("B5", plain(n(4.0))),
+            ("B6", plain(n(5.0))),
+            ("B7", plain(n(6.0))),
+            ("B8", plain(e(ErrorValue::Div0))),
+        ],
+    );
+    let sheet = &mut wb.sheets[0];
+    for row in [2, 6, 7] {
+        sheet.row_heights.insert(row, 0.0);
+    }
+    sheet.auto_filter = filter.map(|criteria| AutoFilter {
+        range: CellRange::parse_a1("A1:B5").unwrap(),
+        raw_xml: Some(format!(
+            r#"<autoFilter ref="A1:B5">{criteria}</autoFilter>"#
+        )),
+        source_count: 1,
+        filter_columns: vec![1],
+        has_sort_state: false,
+    });
+    wb
+}
+
+const CHOSEN: &str =
+    r#"<filterColumn colId="1"><filters><filter val="1"/></filters></filterColumn>"#;
+
+#[test]
+fn the_100_series_and_odd_options_leave_out_every_hidden_row() {
+    for filter in [None, Some(CHOSEN)] {
+        check_in(
+            &hidden_rows(filter),
+            &[
+                ("SUBTOTAL(109,B2:B8)", n(13.0)),
+                ("SUBTOTAL(101,B2:B8)", n(3.25)),
+                ("SUBTOTAL(102,B2:B8)", n(4.0)),
+                ("SUBTOTAL(103,B2:B8)", n(4.0)),
+                ("SUBTOTAL(104,B2:B8)", n(5.0)),
+                ("SUBTOTAL(109,B:B)", n(13.0)),
+                ("SUBTOTAL(109,B3,B7:B8)", n(0.0)),
+                ("AGGREGATE(9,1,B2:B8)", n(13.0)),
+                ("AGGREGATE(9,3,B2:B8)", n(13.0)),
+                ("AGGREGATE(9,5,B2:B8)", n(13.0)),
+                ("AGGREGATE(9,7,B2:B8)", n(13.0)),
+                ("AGGREGATE(14,5,B2:B8,1)", n(5.0)),
+                ("AGGREGATE(16,7,B2:B8,1)", n(5.0)),
+            ],
+        );
+    }
+}
+
+#[test]
+fn even_options_count_hidden_rows() {
+    for filter in [None, Some(CHOSEN)] {
+        check_in(
+            &hidden_rows(filter),
+            &[
+                ("AGGREGATE(9,4,B2:B7)", n(21.0)),
+                ("AGGREGATE(9,0,B2:B7)", n(21.0)),
+                ("AGGREGATE(9,6,B2:B8)", n(21.0)),
+                ("AGGREGATE(9,4,B2:B8)", e(ErrorValue::Div0)),
+            ],
+        );
+    }
+}
+
+#[test]
+fn one_to_eleven_leave_out_only_rows_the_filter_hides() {
+    let button = r#"<filterColumn colId="1" hiddenButton="1"/>"#;
+    let sorted = r#"<sortState ref="A2:B5"><sortCondition ref="B2:B5" customList="filters,top10"/></sortState>"#;
+    for filter in [None, Some(button), Some(sorted)] {
+        check_in(
+            &hidden_rows(filter),
+            &[
+                ("SUBTOTAL(9,B2:B7)", n(21.0)),
+                ("SUBTOTAL(9,B2:B8)", e(ErrorValue::Div0)),
+            ],
+        );
+    }
+    check_in(
+        &hidden_rows(Some(CHOSEN)),
+        &[
+            ("SUBTOTAL(9,B2:B5)", n(8.0)),
+            ("SUBTOTAL(2,B2:B5)", n(3.0)),
+            ("SUBTOTAL(9,B2:B7)", n(19.0)),
+            ("SUBTOTAL(9,B7)", n(6.0)),
+        ],
+    );
+}
+
+#[test]
+fn a_hidden_column_and_a_computed_array_count() {
+    let mut wb = hidden_rows(None);
+    wb.sheets[0].col_widths.insert(1, 0.0);
+    check_in(
+        &wb,
+        &[
+            ("SUBTOTAL(109,B2:B7)", n(13.0)),
+            ("AGGREGATE(14,5,B2:B7*1,1)", n(6.0)),
+        ],
+    );
+}
+
+/// one recalculation of many totals reads the hidden rows of a sheet once.
+#[test]
+fn totals_over_parts_of_a_sheet_leave_out_their_own_hidden_rows() {
+    let mut wb = hidden_rows(None);
+    let cases = [
+        ("D1", "SUBTOTAL(109,B2:B3)", 1.0),
+        ("D2", "SUBTOTAL(109,B4:B6)", 12.0),
+        ("D3", "SUBTOTAL(109,B6:B8)", 5.0),
+        ("D4", "SUBTOTAL(109,B2,B7,B4)", 4.0),
+        ("D5", "SUBTOTAL(109,A2:B6)", 13.0),
+    ];
+    for (at, src, _) in cases {
+        wb.sheets[0].set_cell(a1(at), formula(CellValue::Empty, src));
+    }
+    rebuild_and_recalc_all(&mut wb, None);
+    for (at, src, want) in cases {
+        assert_eq!(wb.sheets[0].cell(a1(at)).unwrap().value, n(want), "{src}");
+    }
+}
+
+/// an error in A1, a number in a hidden row below it: nothing is left to add.
+#[test]
+fn aggregate_over_no_number_answers_as_the_function_itself() {
+    let mut wb = workbook(
+        "Data",
+        &[("A1", plain(e(ErrorValue::NA))), ("A2", plain(n(5.0)))],
+    );
+    wb.sheets[0].row_heights.insert(1, 0.0);
+    for (code, want) in [
+        (1, e(ErrorValue::Div0)),
+        (4, n(0.0)),
+        (5, n(0.0)),
+        (6, n(0.0)),
+        (7, e(ErrorValue::Div0)),
+        (9, n(0.0)),
+        (11, e(ErrorValue::Div0)),
+        (12, e(ErrorValue::Num)),
+        (13, e(ErrorValue::NA)),
+    ] {
+        check_in(&wb, &[(&format!("AGGREGATE({code},7,A1:A2)"), want)]);
+    }
+    for code in 14..=17 {
+        let formula = format!("AGGREGATE({code},7,A1:A2,1)");
+        check_in(&wb, &[(&formula, e(ErrorValue::Num))]);
+    }
+    // a range nobody can read is not an empty one, a list without a hit is
+    check_in(
+        &wb,
+        &[
+            ("AGGREGATE(9,7,Missing!A1:A2)", e(ErrorValue::Div0)),
+            ("AGGREGATE(14,7,Missing!A1:A2,1)", e(ErrorValue::Div0)),
+            ("AGGREGATE(9,6,A1:A2/0)", e(ErrorValue::Div0)),
+            ("AGGREGATE(15,6,A1:A2/(A1:A2=\"x\"),1)", e(ErrorValue::Num)),
         ],
     );
 }

@@ -57,7 +57,8 @@ struct Built {
 }
 
 fn build(fixture: &Fixture, runs: Value, attrs: Value, width: f64) -> Built {
-    let chains = json!({ "face|0|0": [fixture.face.to_u32(), fixture.latin.to_u32()] });
+    let chain = [fixture.face.to_u32(), fixture.latin.to_u32()];
+    let chains = json!({ "face|0|0": chain, "face|0|1": chain });
     let block = json!({ "kind": "paragraph", "id": 0, "runs": runs, "attrs": attrs, "pmStart": 1, "pmEnd": 200 });
     let mut measure_block = block.clone();
     for run in measure_block["runs"].as_array_mut().unwrap() {
@@ -496,6 +497,332 @@ fn a_field_and_a_tab_beside_arabic_keep_their_own_paint() {
     assert!((right_edge(&runs) - right_edge(&glyph_runs(&before))).abs() < 0.01);
 }
 
+fn field_result(fixture: &Fixture, kind: &str, text: &str, rtl: bool) -> Built {
+    build(
+        fixture,
+        json!([{
+            "kind": "field", "fieldType": kind, "fallback": text,
+            "fontFamily": "Face", "fontSize": 12.0, "pmStart": 1, "pmEnd": 2
+        }]),
+        json!({ "bidi": rtl }),
+        FRAG_WIDTH,
+    )
+}
+
+#[test]
+fn a_two_digit_page_number_reads_left_to_right_in_an_rtl_paragraph() {
+    let fixture = fixture(LATIN);
+    let mut built = field_result(&fixture, "PAGE", "12", true);
+    built.input["layout"]["pages"][0]["number"] = json!(12);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 1);
+    let run = runs[0];
+    assert_eq!(run.text, "12");
+    assert_eq!(ids(run), whole_ids(&fixture, "12", ShapeDirection::Ltr));
+    assert_eq!(run.attrs.bidi_level, Some(1));
+    assert_eq!(run.rtl, None);
+    let left = run.glyphs[0].x;
+    let right = left + built.measure["lines"][0]["width"].as_f64().unwrap();
+    assert!((right_edge(&runs) - right).abs() < 0.01);
+    assert!((caret_rect(&list, 1).unwrap().x - right).abs() < 0.01);
+    assert_eq!(caret_rect(&list, 2).unwrap().x, left);
+}
+
+#[test]
+fn rtl_dates_and_times_keep_the_digits_and_separators_in_order() {
+    let fixture = fixture(LATIN);
+    for (kind, text) in [
+        ("DATE", "23.12.2026"),
+        ("DATE", "12/2026"),
+        ("TIME", "10:45"),
+    ] {
+        let built = field_result(&fixture, kind, text, true);
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(ids(runs[0]), whole_ids(&fixture, text, ShapeDirection::Ltr));
+    }
+}
+
+fn assert_number_left_of_word(list: &DisplayList, text: &str, start: i64) {
+    let runs: Vec<_> = glyph_runs(list)
+        .into_iter()
+        .filter(|run| run.attrs.field.is_some())
+        .collect();
+    let source: String = runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(source, text);
+    for run in &runs {
+        assert_eq!(run.attrs.doc_start, Some(start));
+        assert_eq!(run.attrs.doc_end, Some(start + 1));
+    }
+    let number = runs.iter().find(|run| run.text == "12").unwrap();
+    assert_eq!(number.rtl, None);
+    assert_eq!((number.glyphs[0].cluster, number.glyphs[1].cluster), (0, 1));
+    let word = runs[0];
+    assert_eq!(word.rtl, Some(true));
+    assert!(number.glyphs[1].x < word.glyphs[0].x);
+    assert!(
+        word.glyphs
+            .windows(2)
+            .all(|pair| pair[0].cluster >= pair[1].cluster)
+    );
+}
+
+#[test]
+fn digits_paint_left_of_arabic_in_either_paragraph_direction_and_across_fonts() {
+    let mut fixture = fixture(NASKH);
+    for latin_first in [false, true] {
+        if latin_first {
+            std::mem::swap(&mut fixture.face, &mut fixture.latin);
+        }
+        for rtl in [false, true] {
+            let built = field_result(&fixture, "OTHER", "مرحبا 12", rtl);
+            let list = painted(&fixture, &built);
+            assert_number_left_of_word(&list, "مرحبا 12", 1);
+            let width = built.measure["lines"][0]["width"].as_f64().unwrap();
+            let rects = range_rects(&list, 1, 2);
+            assert_eq!(rects.len(), 1);
+            assert!((rects[0].width - width).abs() < 0.01);
+            let start = caret_rect(&list, 1).unwrap().x;
+            let end = caret_rect(&list, 2).unwrap().x;
+            assert_eq!(start > end, rtl);
+            assert!(((end - start).abs() - width).abs() < 0.01);
+            if latin_first {
+                let runs = glyph_runs(&list);
+                assert_ne!(runs[0].font_id, runs.last().unwrap().font_id);
+            }
+        }
+    }
+}
+
+#[test]
+fn scaled_pieces_of_a_reordered_field_touch_at_their_painted_edges() {
+    let fixture = fixture(LATIN);
+    for percent in [200.0, 50.0] {
+        let mut built = field_result(&fixture, "OTHER", "אבג 12", true);
+        built.input["measured"][0]["block"]["runs"][0]["horizontalScale"] = json!(percent);
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs.len(), 2);
+        let (word, number) = (runs[0], runs[1]);
+        let left = number.glyphs[0].x;
+        let split = word.glyphs[0].x;
+        let scale = percent / 100.0;
+        assert!((left + (right_edge(&[number]) - left) * scale - split).abs() < 0.01);
+        let right = split + (right_edge(&[word]) - split) * scale;
+        assert!((caret_rect(&list, 1).unwrap().x - right).abs() < 0.01);
+        assert_eq!(caret_rect(&list, 2).unwrap().x, left);
+    }
+}
+
+#[test]
+fn a_year_in_an_rtl_field_fits_its_measured_width_without_an_east_asian_gap() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let built = field_result(&fixture, "OTHER", "2026年", true);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    let glyphs = &runs[0].glyphs;
+    let width = built.measure["lines"][0]["width"].as_f64().unwrap();
+    let year = shape_with_direction(
+        &fixture.store,
+        fixture.face,
+        "年",
+        SIZE_PX,
+        &KERN_OFF,
+        ShapeDirection::Ltr,
+    )
+    .unwrap();
+    let end = glyphs.last().unwrap().x + f64::from(year[0].x_advance);
+    assert!((end - glyphs[0].x - width).abs() < 0.01);
+}
+
+#[test]
+fn estimated_lines_order_a_hebrew_field_once_and_keep_its_single_position() {
+    let fixture = fixture(LATIN);
+    let mut built = build(
+        &fixture,
+        json!([
+            text_run("א ", 1),
+            {"kind": "field", "fieldType": "OTHER", "fallback": "אבג 12",
+             "fontFamily": "Face", "fontSize": 12, "pmStart": 3, "pmEnd": 4},
+            text_run(" b", 4)
+        ]),
+        json!({}),
+        FRAG_WIDTH,
+    );
+    let line = built.input["measured"][0]["measure"]["lines"][0]
+        .as_object_mut()
+        .unwrap();
+    for key in ["bidiSlices", "clusterAdvances", "runAdvances", "glyphRuns"] {
+        line.remove(key);
+    }
+    let list = painted(&fixture, &built);
+    assert_number_left_of_word(&list, "אבג 12", 3);
+    let runs = glyph_runs(&list);
+    let before = runs.iter().find(|run| run.text == "א ").unwrap();
+    assert!(runs[0].glyphs[0].x < before.glyphs[0].x);
+    assert_eq!(runs.last().unwrap().text, " b");
+}
+
+/// Two fields in a row, each with text for three lines: measurement puts each on one line.
+fn assert_long_fields_answer_on_their_own_line(fixture: &Fixture, text: &str, rtl: bool) {
+    let attrs = json!({ "bidi": rtl });
+    let typed = build(fixture, json!([text_run(text, 1)]), attrs.clone(), 200.0);
+    assert!(typed.measure["lines"].as_array().unwrap().len() >= 3);
+    let field = |start: i64| {
+        json!({
+            "kind": "field", "fieldType": "OTHER", "rawType": "REF", "fallback": text,
+            "fontFamily": "Face", "fontSize": 12.0, "pmStart": start, "pmEnd": start + 1
+        })
+    };
+    // The words around a field decide its direction.
+    let (before, after) = if rtl { ("אב", "גד") } else { ("No", "end") };
+    let runs = json!([text_run(before, 1), field(3), field(4), text_run(after, 5)]);
+    let list = painted(fixture, &build(fixture, runs, attrs, 200.0));
+    let mut baselines = Vec::new();
+    for start in [3, 4] {
+        let glyphs: Vec<_> = glyph_runs(&list)
+            .into_iter()
+            .filter(|run| run.attrs.doc_start == Some(start))
+            .flat_map(|run| &run.glyphs)
+            .collect();
+        // Arabic letters hang a little below the baseline.
+        let y = glyphs.iter().map(|glyph| glyph.y).fold(f64::MAX, f64::min);
+        assert!(glyphs.iter().all(|glyph| glyph.y - y < 8.0));
+        let left = glyphs.iter().map(|glyph| glyph.x).fold(f64::MAX, f64::min);
+        let right = glyphs
+            .iter()
+            .map(|glyph| glyph.x + glyph.advance)
+            .fold(f64::MIN, f64::max);
+        let (first, last, inward) = if rtl {
+            (right, left, -2.0)
+        } else {
+            (left, right, 2.0)
+        };
+        assert_eq!(hit_test(&list, 0, first + inward, y - 4.0), Some(start));
+        assert_eq!(hit_test(&list, 0, last - inward, y - 4.0), Some(start + 1));
+        let caret = caret_rect(&list, start).unwrap();
+        assert!((caret.x - first).abs() < 0.01);
+        assert!(caret.y < y && y < caret.y + caret.height);
+        let rects = range_rects(&list, start, start + 1);
+        assert_eq!(rects.len(), 1);
+        assert!((rects[0].x - left).abs() < 0.01);
+        assert!((rects[0].width - (right - left)).abs() < 0.01);
+        assert!(rects[0].y < y && y < rects[0].y + rects[0].height);
+        baselines.push(y);
+    }
+    assert!(baselines[0] < baselines[1]);
+}
+
+#[test]
+fn long_latin_fields_answer_clicks_carets_and_selections_on_their_own_line() {
+    let text = "The quick brown fox jumps over the lazy dog and runs back to the river again";
+    assert_long_fields_answer_on_their_own_line(&fixture(LATIN), text, false);
+}
+
+#[test]
+fn long_hebrew_fields_with_numbers_answer_clicks_carets_and_selections_on_their_own_line() {
+    let text = "אבג דהו 12 זחט יכל 345 מנס עפצ 6 קרש תאב גדה 78 וזח טיכ למנ 90 סעפ צקר";
+    for rtl in [false, true] {
+        assert_long_fields_answer_on_their_own_line(&fixture(LATIN), text, rtl);
+    }
+}
+
+#[test]
+fn long_arabic_fields_in_two_fonts_answer_clicks_carets_and_selections_on_their_own_line() {
+    let mut fixture = fixture(NASKH);
+    std::mem::swap(&mut fixture.face, &mut fixture.latin);
+    let text = "بجد هوز 12 حطي كلم 345 نسع فصق 6 رشت بجد هوز 78 حطي كلم نسع 90 فصق رشت";
+    for rtl in [false, true] {
+        assert_long_fields_answer_on_their_own_line(&fixture, text, rtl);
+    }
+}
+
+#[test]
+fn single_direction_fields_keep_the_same_primitives_as_unsplit_text() {
+    for (font, text, rtl) in [(LATIN, "Page 12", false), (NASKH, "مرحبا", true)] {
+        let fixture = fixture(font);
+        let mut built = field_result(&fixture, "OTHER", text, rtl);
+        let mut list = painted(&fixture, &built);
+        let end = text.encode_utf16().count();
+        let measured = &mut built.input["measured"][0];
+        measured["block"]["runs"][0] = text_run(text, 1);
+        let line = &mut measured["measure"]["lines"][0];
+        line["tailChar"] = json!(end);
+        line["bidiSlices"][0]["endChar"] = json!(end);
+        let control = painted(&fixture, &built);
+        assert_eq!(glyph_runs(&list).len(), 1);
+        for primitive in &mut list.pages[0].primitives {
+            if let Primitive::GlyphRun(run) = primitive {
+                assert!(run.attrs.field.take().is_some());
+                run.attrs.doc_end = Some(1 + end as i64);
+            }
+        }
+        assert_eq!(list.pages[0].primitives, control.pages[0].primitives);
+    }
+}
+
+#[test]
+fn a_left_to_right_field_in_two_fonts_keeps_per_font_document_ranges() {
+    let mut fixture = fixture(&compressed(JAPANESE));
+    std::mem::swap(&mut fixture.face, &mut fixture.latin);
+    let built = field_result(&fixture, "OTHER", "中12", false);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0].font_id, runs[1].font_id);
+    assert_eq!(
+        runs.iter()
+            .map(|run| (run.text.as_str(), run.attrs.doc_start, run.attrs.doc_end))
+            .collect::<Vec<_>>(),
+        [("中", Some(1), Some(2)), ("12", Some(2), Some(2))]
+    );
+}
+
+#[test]
+fn browser_clusters_keep_a_two_digit_rtl_field_in_reading_order() {
+    let mut fixture = fixture(&compressed(JAPANESE));
+    let view = fixture
+        .store
+        .register_named_substitute(fixture.face, "MS Mincho")
+        .unwrap();
+    let mut built = field_result(&fixture, "OTHER", "12", true);
+    let run = &mut built.input["measured"][0]["block"]["runs"][0];
+    run["fontFamily"] = json!("MS Mincho");
+    run["textShadow"] = json!(true);
+    built.input["fontChains"] = json!({ "ms mincho|0|0": [view.to_u32()] });
+    let list = painted(&fixture, &built);
+    let Primitive::Text(run) = &list.pages[0].primitives[0] else {
+        panic!("expected browser text");
+    };
+    let clusters = run.attrs.canvas_clusters.as_ref().unwrap();
+    assert_eq!(clusters[0].text, "1");
+    assert_eq!(clusters[1].text, "2");
+    assert!(clusters[0].offset.as_f64() < clusters[1].offset.as_f64());
+}
+
+#[test]
+fn browser_text_draws_a_reordered_field_with_brackets_as_a_whole() {
+    for (rtl, clustered) in [(false, true), (true, false)] {
+        let mut fixture = fixture(&compressed(JAPANESE));
+        let view = fixture
+            .store
+            .register_named_substitute(fixture.face, "MS Mincho")
+            .unwrap();
+        let mut built = field_result(&fixture, "OTHER", "a(b)c", rtl);
+        let run = &mut built.input["measured"][0]["block"]["runs"][0];
+        run["fontFamily"] = json!("MS Mincho");
+        run["textShadow"] = json!(true);
+        built.input["fontChains"] = json!({ "ms mincho|0|0": [view.to_u32()] });
+        let list = painted(&fixture, &built);
+        let Primitive::Text(run) = &list.pages[0].primitives[0] else {
+            panic!("expected browser text");
+        };
+        assert_eq!(run.attrs.canvas_clusters.is_some(), clustered, "rtl {rtl}");
+    }
+}
+
 #[test]
 fn a_line_without_glyph_runs_reshapes_its_clusters() {
     let fixture = fixture(NASKH);
@@ -551,6 +878,35 @@ fn a_complex_script_size_paints_at_that_size() {
 }
 
 #[test]
+fn only_italic_text_on_an_upright_face_needs_synthetic_italic() {
+    let upright = fixture(LATIN);
+    let italic = fixture(include_bytes!(
+        "../../../packages/fonts/assets/LiberationSans-Italic.ttf"
+    ));
+    for (fixture, requested, expected) in [
+        (&upright, true, true),
+        (&italic, true, false),
+        (&upright, false, false),
+    ] {
+        let mut run = text_run("fi", 1);
+        run["ligatures"] = json!("standardContextual");
+        run["italic"] = json!(requested);
+        let built = build(fixture, json!([run]), json!({}), FRAG_WIDTH);
+        for list in [painted(fixture, &built), reshaped(fixture, &built)] {
+            let runs = glyph_runs(&list);
+            assert!(!runs.is_empty());
+            for run in runs {
+                assert_eq!(
+                    fixture.store.canonical_face(FontId::from_u32(run.font_id)),
+                    fixture.store.canonical_face(fixture.face)
+                );
+                assert_eq!(run.synthetic_italic, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn carets_and_ranges_resolve_inside_a_merged_run() {
     let fixture = fixture(NASKH);
     let built = build(
@@ -576,6 +932,38 @@ fn carets_and_ranges_resolve_inside_a_merged_run() {
     let width =
         |list: &DisplayList| -> f64 { range_rects(list, 2, 5).iter().map(|rect| rect.width).sum() };
     assert!((width(&list) - width(&before)).abs() < 1.0);
+}
+
+#[test]
+fn tabs_around_a_number_on_one_position_are_read_before_and_after_all_of_it() {
+    let fixture = fixture(LATIN);
+    let numbers = ["104", "\u{5d9}\u{5d0}", "\u{5e7}\u{5db}\u{5d2}"];
+    for (number, rtl) in numbers
+        .into_iter()
+        .flat_map(|number| [(number, false), (number, true)])
+    {
+        let tab = |at: i64| json!({ "kind": "tab", "pmStart": at, "pmEnd": at + 1 });
+        let mut run = text_run(number, 3);
+        run["pmEnd"] = json!(4);
+        let runs = json!([text_run("a", 1), tab(2), run, tab(4)]);
+        let list = painted(
+            &fixture,
+            &build(&fixture, runs, json!({ "bidi": rtl }), FRAG_WIDTH),
+        );
+        let mut read = glyph_runs(&list);
+        read.sort_by_key(|run| run.attrs.logical_order);
+        let read: String = read
+            .iter()
+            .flat_map(|run| {
+                [
+                    run.attrs.separator_before.as_ref().map_or("", |text| text),
+                    run.text.as_str(),
+                    run.attrs.separator_after.as_ref().map_or("", |text| text),
+                ]
+            })
+            .collect();
+        assert_eq!(read, format!("a\t{number}\t"), "right to left: {rtl}");
+    }
 }
 
 #[test]
@@ -1660,4 +2048,472 @@ fn latin_lines_paint_as_before_and_still_echo() {
     assert_eq!(glyph_runs(&list), glyph_runs(&before));
     assert_eq!(glyph_runs(&list).len(), "office AV Wave".chars().count());
     assert!(glyph_runs(&list).iter().all(|run| run.echo.is_some()));
+}
+
+fn capitals(text: &str, pm_start: i64) -> Value {
+    let mut run = text_run(text, pm_start);
+    run["allCaps"] = json!(true);
+    run
+}
+
+fn browser_text(list: &DisplayList) -> Vec<String> {
+    let texts = list.pages[0].primitives.iter();
+    texts
+        .filter_map(|primitive| match primitive {
+            Primitive::Text(run) => Some(run.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every text cluster of the measured first line starts and ends where it was measured.
+fn assert_measured_places(built: &Built, runs: &[&GlyphRunPrimitive], start: f64) {
+    for cluster in built.measure["lines"][0]["clusterAdvances"]
+        .as_array()
+        .unwrap()
+    {
+        let number = |key: &str| cluster[key].as_f64().unwrap();
+        let run_start = built.input["measured"][0]["block"]["runs"]
+            [cluster["runIndex"].as_u64().unwrap() as usize]["pmStart"]
+            .as_i64()
+            .unwrap();
+        let position = run_start + number("startChar") as i64;
+        let glyphs: Vec<_> = runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(move |glyph| (run, glyph)))
+            .filter(|(run, glyph)| {
+                let before = &run.text[..glyph.cluster as usize];
+                run.attrs.doc_start.unwrap() + before.encode_utf16().count() as i64 == position
+            })
+            .map(|(_, glyph)| glyph)
+            .collect();
+        assert!(!glyphs.is_empty(), "nothing at {position}");
+        let left = glyphs.iter().map(|glyph| glyph.x).fold(f64::MAX, f64::min);
+        let width: f64 = glyphs.iter().map(|glyph| glyph.advance).sum();
+        assert!(
+            (left - start - number("xOffset")).abs() < 0.01,
+            "{position}: {left}"
+        );
+        assert!(
+            (width - number("advance")).abs() < 0.01,
+            "{position}: {width}"
+        );
+    }
+}
+
+#[test]
+fn capitals_paint_the_glyphs_of_the_capitals_where_they_were_measured() {
+    let fixture = fixture(LATIN);
+    let text = "Booking stra\u{df}e, 13";
+    let built = build(&fixture, json!([capitals(text, 1)]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), Vec::<String>::new());
+    let runs = glyph_runs(&list);
+    let glyphs: Vec<u32> = runs.iter().flat_map(|run| ids(run)).collect();
+    assert_eq!(
+        glyphs,
+        whole_ids(&fixture, "BOOKING STRASSE, 13", ShapeDirection::Ltr)
+    );
+    let source: String = runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(source, text);
+    assert!(runs.iter().all(|run| run.all_caps && run.echo.is_none()));
+    assert_measured_places(&built, &runs, FRAG_X);
+}
+
+#[test]
+fn capitals_follow_the_language_and_the_final_sigma() {
+    let fixture = fixture(LATIN);
+    for (text, language, expected) in [
+        ("istanbul", "tr-TR", "\u{130}STANBUL"),
+        ("istanbul", "en-US", "ISTANBUL"),
+        (
+            "\u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c2}",
+            "el-GR",
+            "\u{39b}\u{38c}\u{393}\u{39f}\u{3a3}",
+        ),
+    ] {
+        let mut run = capitals(text, 1);
+        run["language"] = json!({ "latin": language });
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list), Vec::<String>::new());
+        let runs = glyph_runs(&list);
+        let glyphs: Vec<u32> = runs.iter().flat_map(|run| ids(run)).collect();
+        assert_eq!(
+            glyphs,
+            whole_ids(&fixture, expected, ShapeDirection::Ltr),
+            "{expected}"
+        );
+        assert_measured_places(&built, &runs, FRAG_X);
+    }
+}
+
+#[test]
+fn spaced_and_kerned_capitals_keep_their_measured_places() {
+    let fixture = fixture(LATIN);
+    for formatting in [
+        json!({ "letterSpacing": 3.0 }),
+        json!({ "letterSpacing": -1.0 }),
+        json!({ "kerningMinPt": 8.0 }),
+        json!({ "ligatures": "all", "contextualAlternates": true }),
+        json!({ "underline": true, "strike": true, "highlight": "#ffff00" }),
+    ] {
+        let mut run = capitals("Tavern fi\u{df}", 1);
+        run.as_object_mut()
+            .unwrap()
+            .extend(formatting.as_object().unwrap().clone());
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list), Vec::<String>::new(), "{formatting}");
+        let runs = glyph_runs(&list);
+        let glyphs: Vec<u32> = runs.iter().flat_map(|run| ids(run)).collect();
+        assert_eq!(
+            glyphs,
+            whole_ids(&fixture, "TAVERN FISS", ShapeDirection::Ltr),
+            "{formatting}"
+        );
+        assert_eq!(runs.len(), 10, "{formatting}");
+        assert_measured_places(&built, &runs, FRAG_X);
+    }
+}
+
+#[test]
+fn a_justified_line_of_capitals_reaches_its_end() {
+    let fixture = fixture(LATIN);
+    let text = "the band plays two sets of forty five minutes with a break";
+    let run = capitals(text, 1);
+    let built = build(
+        &fixture,
+        json!([run]),
+        json!({ "alignment": "justify" }),
+        300.0,
+    );
+    assert!(built.measure["lines"].as_array().unwrap().len() > 1);
+    let mut input = built.input.clone();
+    input["layout"]["pages"][0]["fragments"][0]["width"] = json!(300.0);
+    let list = list_of(&fixture, &input);
+    assert_eq!(browser_text(&list), Vec::<String>::new());
+    let runs = glyph_runs(&list);
+    let first = runs[0].glyphs[0].y;
+    let line: Vec<_> = runs
+        .into_iter()
+        .filter(|run| run.glyphs[0].y == first)
+        .collect();
+    let end = line
+        .iter()
+        .filter(|run| run.text != " ")
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| glyph.x + glyph.advance)
+        .fold(f64::MIN, f64::max);
+    assert!((end - FRAG_X - 300.0).abs() < 0.05, "{end}");
+}
+
+#[test]
+fn capitals_beside_arabic_a_tab_and_a_field_keep_their_order() {
+    let fixture = fixture(NASKH);
+    let field = json!({
+        "kind": "field", "fieldType": "MERGEFIELD", "fallback": "vii", "fontFamily": "Face",
+        "fontSize": 12.0, "allCaps": true, "pmStart": 17, "pmEnd": 18
+    });
+    let runs = json!([
+        capitals("page \u{633}\u{644}\u{627}\u{645} two", 1),
+        { "kind": "tab", "fontFamily": "Face", "fontSize": 12.0, "pmStart": 14, "pmEnd": 15 },
+        capitals("no", 15), field
+    ]);
+    let built = build(&fixture, runs, json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), Vec::<String>::new());
+    let runs = glyph_runs(&list);
+    let mut latin = String::new();
+    for run in runs.iter().filter(|run| run.text.is_ascii()) {
+        let upper = run.text.to_uppercase();
+        let font = FontId::from_u32(run.font_id);
+        let direction = ShapeDirection::Ltr;
+        let shaped =
+            shape_with_direction(&fixture.store, font, &upper, SIZE_PX, &KERN_OFF, direction);
+        let expected: Vec<u32> = shaped.unwrap().iter().map(|glyph| glyph.glyph_id).collect();
+        assert_eq!(ids(run), expected, "{upper}");
+        latin += upper.trim();
+    }
+    assert_eq!(latin, "PAGETWONOVII");
+    let arabic = runs.iter().find(|run| run.rtl == Some(true)).unwrap();
+    assert_eq!(
+        ids(arabic),
+        whole_ids(
+            &fixture,
+            "\u{633}\u{644}\u{627}\u{645}",
+            ShapeDirection::Rtl
+        )
+    );
+}
+
+#[test]
+fn a_capital_the_face_lacks_comes_from_the_next_face() {
+    let carlito = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    let fixture = fixture(carlito);
+    // Carlito draws U+0251 but not its capital, and only the letter of the capital of U+1E96.
+    let text = "b\u{251}\u{1e96}z";
+    let built = build(&fixture, json!([capitals(text, 1)]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), ["\u{1e96}"]);
+    let faces: Vec<_> = glyph_runs(&list)
+        .iter()
+        .map(|run| (run.text.as_str(), run.font_id))
+        .collect();
+    let (face, next) = (fixture.face.to_u32(), fixture.latin.to_u32());
+    assert_eq!(faces, [("b", face), ("\u{251}", next), ("z", face)]);
+    for run in glyph_runs(&list) {
+        assert!(run.glyphs.iter().all(|glyph| glyph.id != 0), "{}", run.text);
+    }
+}
+
+#[test]
+fn carets_clicks_and_ranges_follow_the_capitals() {
+    let fixture = fixture(LATIN);
+    let text = "wim stra\u{df}e";
+    let built = build(&fixture, json!([capitals(text, 1)]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    let clusters = built.measure["lines"][0]["clusterAdvances"]
+        .as_array()
+        .unwrap();
+    for cluster in clusters {
+        let position = 1 + cluster["startChar"].as_i64().unwrap();
+        let x = FRAG_X + cluster["xOffset"].as_f64().unwrap();
+        let caret = caret_rect(&list, position).unwrap();
+        assert!((caret.x - x).abs() < 0.01, "{position}: {} {x}", caret.x);
+        assert_eq!(hit_test(&list, 0, x + 0.5, caret.y + 5.0), Some(position));
+    }
+    let width: f64 = range_rects(&list, 1, 12)
+        .iter()
+        .map(|rect| rect.width)
+        .sum();
+    let measured: f64 = clusters
+        .iter()
+        .map(|cluster| cluster["advance"].as_f64().unwrap())
+        .sum();
+    assert!((width - measured).abs() < 0.05, "{width} {measured}");
+}
+
+#[test]
+fn small_capitals_and_capitals_with_an_effect_stay_with_the_browser() {
+    let fixture = fixture(LATIN);
+    for key in ["smallCaps", "hidden", "textShadow", "textOutline", "emboss"] {
+        let mut run = text_run("Word", 1);
+        run["allCaps"] = json!(key != "smallCaps");
+        run[key] = json!(true);
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list).concat(), "Word", "{key}");
+    }
+}
+
+#[test]
+fn a_letter_that_the_faces_of_the_capitals_lack_stays_with_the_browser() {
+    let mut fixture = fixture(LATIN);
+    let japanese = fixture.store.register(compressed(JAPANESE)).unwrap();
+    let mut run = capitals("a\u{6f22}", 1);
+    run["fontSlots"] = json!({ "ascii": "Face", "hAnsi": "Face", "eastAsia": "Kanji" });
+    let block = json!({ "kind": "paragraph", "id": 0, "runs": [run], "attrs": {}, "pmStart": 1, "pmEnd": 3 });
+    let chains = json!({ "face|0|0": [fixture.face.to_u32()], "kanji|0|0": [japanese.to_u32()] });
+    let mut built = build(&fixture, json!([capitals("a", 1)]), json!({}), FRAG_WIDTH);
+    let measure = ooxml_text::measure_paragraph_json(
+        &fixture.store,
+        &json!({
+            "block": block, "maxWidth": FRAG_WIDTH, "fontChains": chains,
+            "authoritativeShaping": true,
+            "defaults": { "fontSize": 12.0, "fontFamily": "Face" }
+        })
+        .to_string(),
+    );
+    built.input["measured"][0]["block"] = block;
+    built.input["measured"][0]["measure"] = serde_json::from_str(&measure.unwrap()).unwrap();
+    built.input["fontChains"] = chains;
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), ["\u{6f22}"]);
+    assert!(glyph_runs(&list).iter().all(|run| ids(run)[0] != 0));
+}
+
+#[test]
+fn capitals_with_optional_ligatures_paint_letter_by_letter() {
+    let carlito = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    let fixture = fixture(carlito);
+    let mut run = capitals("fi\u{1e96}t", 1);
+    run["ligatures"] = json!("all");
+    run["letterSpacing"] = json!(3.0);
+    let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), ["\u{1e96}"]);
+    let letters: Vec<_> = glyph_runs(&list)
+        .iter()
+        .map(|run| run.text.clone())
+        .collect();
+    assert_eq!(letters, ["f", "i", "t"]);
+}
+
+#[test]
+fn a_field_in_capitals_of_two_faces_keeps_its_one_position() {
+    let carlito = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    let fixture = fixture(carlito);
+    let field = json!({
+        "kind": "field", "fieldType": "MERGEFIELD", "fallback": "b\u{251}z", "fontFamily": "Face",
+        "fontSize": 12.0, "allCaps": true, "pmStart": 1, "pmEnd": 2
+    });
+    let runs = json!([field, text_run("next", 2)]);
+    let built = build(&fixture, runs, json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), ["b\u{251}z"]);
+    let runs = glyph_runs(&list);
+    assert!(runs.iter().all(|run| run.attrs.doc_start >= Some(2)));
+}
+
+#[test]
+fn a_scaled_letter_of_two_capitals_keeps_its_caret() {
+    let fixture = fixture(LATIN);
+    for text in ["\u{df}", "wim"] {
+        let mut run = capitals(text, 1);
+        run["horizontalScale"] = json!(25.0);
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        let mut x = FRAG_X;
+        for (index, cluster) in built.measure["lines"][0]["clusterAdvances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            x += cluster["advance"].as_f64().unwrap();
+            let caret = caret_rect(&list, index as i64 + 2).unwrap().x;
+            assert!((caret - x).abs() < 0.01, "{text} {index}: {caret} {x}");
+        }
+        assert_eq!(browser_text(&list).is_empty(), text == "wim");
+    }
+}
+
+#[test]
+fn a_field_in_capitals_reads_left_to_right_in_a_right_to_left_paragraph() {
+    let fixture = fixture(LATIN);
+    let field = json!({
+        "kind": "field", "fieldType": "MERGEFIELD", "fallback": "12", "fontFamily": "Face",
+        "fontSize": 12.0, "allCaps": true, "pmStart": 1, "pmEnd": 2
+    });
+    let attrs = json!({ "bidi": true });
+    for run in [field, capitals("12", 1)] {
+        let built = build(&fixture, json!([run]), attrs.clone(), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        let mut seen = browser_text(&list).concat();
+        for run in glyph_runs(&list) {
+            assert!(run.glyphs.is_sorted_by_key(|glyph| glyph.cluster));
+            seen += &run.text;
+        }
+        assert_eq!(seen, "12");
+    }
+}
+
+#[test]
+fn a_right_to_left_field_in_capitals_stays_one_text_of_the_browser() {
+    let fixture = fixture(LATIN);
+    for text in ["12", "אב 12"] {
+        let mut built = field_result(&fixture, "MERGEFIELD", text, true);
+        built.input["measured"][0]["block"]["runs"][0]["allCaps"] = json!(true);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list), [text]);
+        assert!(glyph_runs(&list).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_reordered_field_in_capitals_answers_only_at_its_outer_edges() {
+    let fixture = fixture(LATIN);
+    let fields: [(&str, &[&str]); 4] = [
+        ("Aא", &["A", "א"]),
+        ("ab אב", &["ab ", "אב"]),
+        ("אב 12", &["אב ", "12"]),
+        ("אבג", &["אבג"]),
+    ];
+    for (text, pieces) in fields {
+        let mut built = field_result(&fixture, "MERGEFIELD", text, false);
+        built.input["measured"][0]["block"]["runs"][0]["allCaps"] = json!(true);
+        let list = painted(&fixture, &built);
+        assert!(browser_text(&list).is_empty(), "{text}");
+        let runs = glyph_runs(&list);
+        let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(texts, pieces);
+        for run in &runs {
+            let direction = if run.rtl == Some(true) {
+                ShapeDirection::Rtl
+            } else {
+                ShapeDirection::Ltr
+            };
+            let painted = run.text.to_uppercase();
+            assert_eq!(ids(run), whole_ids(&fixture, &painted, direction));
+        }
+        let glyphs = runs.iter().flat_map(|run| &run.glyphs);
+        let left = glyphs.map(|glyph| glyph.x).fold(f64::MAX, f64::min);
+        let right = right_edge(&runs);
+        assert!(
+            (caret_rect(&list, 1).unwrap().x - left).abs() < 0.01,
+            "{text}"
+        );
+        assert!(
+            (caret_rect(&list, 2).unwrap().x - right).abs() < 0.01,
+            "{text}"
+        );
+        let selection = &range_rects(&list, 1, 2)[0];
+        assert!((selection.width - (right - left)).abs() < 0.01, "{text}");
+    }
+}
+
+#[test]
+fn one_letter_of_a_field_in_capitals_follows_the_language_in_right_to_left_text() {
+    let fixture = fixture(LATIN);
+    let mut built = field_result(&fixture, "MERGEFIELD", "i", true);
+    let run = &mut built.input["measured"][0]["block"]["runs"][0];
+    run["allCaps"] = json!(true);
+    run["language"] = json!({ "latin": "tr-TR", "bidi": "tr-TR" });
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        ids(runs[0]),
+        whole_ids(&fixture, "\u{130}", ShapeDirection::Ltr)
+    );
+}
+
+#[test]
+fn a_joining_letter_that_every_face_lacks_stays_with_the_browser() {
+    let fixture = fixture(NASKH);
+    let run = capitals("\u{645}\u{717}\u{645}", 1);
+    let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    assert_eq!(browser_text(&list), ["\u{717}"]);
+    assert_eq!(glyph_runs(&list).len(), 2);
+}
+
+#[test]
+fn scaled_capitals_of_two_faces_stay_together() {
+    let carlito = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    let fixture = fixture(carlito);
+    let mut run = capitals("b\u{251}z", 1);
+    run["horizontalScale"] = json!(150.0);
+    let mut built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let line = &mut built.input["measured"][0]["measure"]["lines"][0];
+    for places in ["clusterAdvances", "bidiSlices"] {
+        line.as_object_mut().unwrap().remove(places);
+    }
+    assert_eq!(browser_text(&painted(&fixture, &built)), ["b\u{251}z"]);
+}
+
+#[test]
+fn typed_and_made_capitals_have_one_size() {
+    let fixture = fixture(LATIN);
+    let mut run = capitals("Aa", 1);
+    let complex = json!({ "ligatures": "all", "complexScript": true, "fontSizeCs": 24.0 });
+    run.as_object_mut()
+        .unwrap()
+        .extend(complex.as_object().unwrap().clone());
+    let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].size, runs[1].size);
 }

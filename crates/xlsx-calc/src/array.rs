@@ -2,8 +2,9 @@
 //! builtins. only cells the file marks `<f t="array">` take this path, and
 //! anything without an array-aware implementation falls back to `evaluate`.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use hashbrown::HashMap;
+use hashbrown::hash_map::Entry;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use xlsx_model::{CellRange, CellRef, CellValue, ErrorValue, MAX_SPILL_CELLS};
@@ -13,7 +14,7 @@ use crate::eval::{
     evaluate, normalize_provider_value, num, text, to_bool, to_text,
 };
 use crate::functions::Func;
-use crate::functions::lookups::{comparable, exact_hit};
+use crate::functions::lookups::{comparable, exact_hit, lookup_key, lookup_pattern, pattern_hit};
 use crate::parser::Expr;
 
 #[cfg(test)]
@@ -64,6 +65,11 @@ impl Array {
             return Err(ErrorValue::Num);
         }
         Ok(Self { rows, cols, values })
+    }
+
+    /// whether it is one row or one column.
+    pub(crate) fn is_line(&self) -> bool {
+        self.rows == 1 || self.cols == 1
     }
 
     pub fn rows(&self) -> usize {
@@ -575,8 +581,8 @@ fn area_argument(area: Area, ctx: &EvalContext<'_>) -> Result<Array, ErrorValue>
     block_of(area_values(&used_extent(area, ctx), ctx))
 }
 
-/// `argument` for an exact lookup, with whether its value was read from a
-/// reference, whose blank cells the lookup passes by. the answer comes from
+/// `argument` with whether its value was read from a reference: an exact
+/// lookup passes its blank cells by, `MMULT` refuses them. the answer comes from
 /// that one evaluation, so a reference an argument computes resolves once.
 fn lookup_argument(
     args: &[Expr],
@@ -605,10 +611,15 @@ fn lookup_argument(
         {
             Ok((argument(args, ctx, index)?, true))
         }
-        // a plain or LET-held reference resolves without evaluating anything
+        // a call resolves a second time here, which a block of numbers spares:
+        // where they were read makes no difference to either caller
         _ => {
             let block = argument(args, ctx, index)?;
-            Ok((block, as_area(arg, ctx).is_some()))
+            let asked = !matches!(arg, Expr::FuncCall { .. })
+                || block.values.iter().any(|value| {
+                    !matches!(value, CellValue::Number { .. } | CellValue::Error { .. })
+                });
+            Ok((block, asked && as_area(arg, ctx).is_some()))
         }
     }
 }
@@ -1924,7 +1935,10 @@ fn index_one(args: &[Expr], ctx: &EvalContext<'_>, reference: bool) -> Value {
             None if data.rows == 1 && data.cols > 1 => (0.0, first),
             None => (first, 0.0),
         };
-        if row < 0.0 || col < 0.0 || row > data.rows as f64 || col > data.cols as f64 {
+        if row < 0.0 || col < 0.0 {
+            return Err(ErrorValue::Value);
+        }
+        if row > data.rows as f64 || col > data.cols as f64 {
             return Err(ErrorValue::Ref);
         }
         Ok(match (row as usize, col as usize) {
@@ -2257,7 +2271,8 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
         let mut cells = Vec::with_capacity(count);
         for row in 0..rows {
             for col in 0..cols {
-                let (position, visits) = match_position(&data, &keys.broadcast(row, col), kind);
+                let key = lookup_key(keys.broadcast(row, col));
+                let (position, visits) = match_position(&data, &key, kind);
                 charge_search(ctx, &mut first, visits)?;
                 cells.push(match position {
                     Some(position) => num(position as f64),
@@ -2275,17 +2290,20 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
 fn match_position(data: &Array, target: &CellValue, kind: f64) -> (Option<usize>, usize) {
     let mut best = None;
     let mut visits = 0;
+    let pattern = lookup_pattern(target).filter(|_| kind == 0.0 && data.is_line());
     for (position, value) in data.values.iter().enumerate() {
         visits += 1;
         step();
         if kind != 0.0 && !comparable(value, target) {
             continue;
         }
-        let ordering = cmp_values(value, target);
         let hit = match kind {
-            0.0 => ordering == std::cmp::Ordering::Equal,
-            k if k > 0.0 => ordering != std::cmp::Ordering::Greater,
-            _ => ordering != std::cmp::Ordering::Less,
+            0.0 => match pattern {
+                Some(pattern) => pattern_hit(value, pattern),
+                None => exact_hit(value, target, false),
+            },
+            k if k > 0.0 => cmp_values(value, target) != std::cmp::Ordering::Greater,
+            _ => cmp_values(value, target) != std::cmp::Ordering::Less,
         };
         if !hit {
             // an ordered search reads the data as sorted and ends where it
@@ -2317,70 +2335,101 @@ fn charge_search(ctx: &EvalContext<'_>, first: &mut bool, visits: usize) -> Resu
 /// the position `key` takes in a lookup vector, honouring excel's match and
 /// search modes. `None` is `#N/A`.
 /// excel's lookup modes: match 0, -1, 1 or 2; search 1, -1, 2 or -2.
-fn lookup_modes(mode: f64, search: f64) -> Result<(), ErrorValue> {
+pub(crate) fn lookup_modes(mode: f64, search: f64) -> Result<(), ErrorValue> {
     if !matches!(mode as i64, -1..=2) || !matches!(search as i64, 1 | -1 | 2 | -2) {
         return Err(ErrorValue::Value);
     }
     Ok(())
 }
 
-/// the position, and the values visited finding it.
-fn lookup_position(
+/// the position among the `count` values `value` reads, and the values visited
+/// finding it.
+pub(crate) fn lookup_position<'v>(
+    count: usize,
+    value: impl Fn(usize) -> Result<Cow<'v, CellValue>, ErrorValue>,
+    key: &CellValue,
+    mode: f64,
+    search: f64,
+    reference: bool,
+) -> Result<(Option<usize>, usize), ErrorValue> {
+    use std::cmp::Ordering;
+    let reverse = search < 0.0;
+    // a wildcard describes text: a number or boolean is looked up exactly
+    let pattern = match key {
+        CellValue::Text { value } if mode == 2.0 => Some(value.as_str()),
+        CellValue::Empty if mode == 2.0 => Some(""),
+        CellValue::Error { .. } if mode == 2.0 => return Ok((None, count)),
+        _ => None,
+    };
+    let position = |visited: usize| {
+        if reverse {
+            count - 1 - visited
+        } else {
+            visited
+        }
+    };
+    // -1 keeps the largest value below the key, 1 the smallest above it
+    let wanted = match (mode, &pattern) {
+        (-1.0, _) => Ordering::Less,
+        (1.0, _) => Ordering::Greater,
+        (_, None) => {
+            for visited in 0..count {
+                step();
+                if exact_hit(value(position(visited))?.as_ref(), key, reference) {
+                    return Ok((Some(position(visited)), visited + 1));
+                }
+            }
+            return Ok((None, count));
+        }
+        (_, Some(pattern)) => {
+            for visited in 0..count {
+                step();
+                let hit = match value(position(visited))?.as_ref() {
+                    CellValue::Text { value } => {
+                        crate::functions::criteria::wildcard_match(pattern, value)
+                    }
+                    value => pattern.is_empty() && blank(value),
+                };
+                if hit {
+                    return Ok((Some(position(visited)), visited + 1));
+                }
+            }
+            return Ok((None, count));
+        }
+    };
+    let mut approximate: Option<(usize, Cow<'v, CellValue>)> = None;
+    for visited in 0..count {
+        step();
+        let position = position(visited);
+        let value = value(position)?;
+        if !comparable(&value, key) {
+            continue;
+        }
+        match cmp_values(&value, key) {
+            Ordering::Equal => return Ok((Some(position), visited + 1)),
+            ordering if ordering == wanted => {}
+            _ => continue,
+        }
+        let better = approximate
+            .as_ref()
+            .is_none_or(|(_, best)| cmp_values(&value, best) == wanted.reverse());
+        if better {
+            approximate = Some((position, value));
+        }
+    }
+    Ok((approximate.map(|(position, _)| position), count))
+}
+
+/// [`lookup_position`] in a block already read.
+fn block_position(
     lookup: &Array,
     key: &CellValue,
     mode: f64,
     search: f64,
     reference: bool,
-) -> (Option<usize>, usize) {
-    use std::cmp::Ordering;
-    let count = lookup.values.len();
-    let reverse = search < 0.0;
-    let mut approximate: Option<(usize, &CellValue)> = None;
-    for visited in 0..count {
-        step();
-        let position = if reverse {
-            count - 1 - visited
-        } else {
-            visited
-        };
-        let value = &lookup.values[position];
-        if mode == 2.0 {
-            let (Ok(pattern), Ok(text)) = (to_text(key), to_text(value)) else {
-                continue;
-            };
-            if crate::functions::criteria::wildcard_match(
-                &pattern.to_lowercase(),
-                &text.to_lowercase(),
-            ) {
-                return (Some(position), visited + 1);
-            }
-            continue;
-        }
-        if mode != 0.0 && !comparable(value, key) {
-            continue;
-        }
-        let ordering = cmp_values(value, key);
-        if exact_hit(value, key, reference) {
-            return (Some(position), visited + 1);
-        }
-        // -1 keeps the largest value below the key, 1 the smallest above it
-        let wanted = match mode {
-            m if m < 0.0 => Ordering::Less,
-            m if m > 0.0 => Ordering::Greater,
-            _ => continue,
-        };
-        if ordering != wanted {
-            continue;
-        }
-        let better = approximate.is_none_or(|(_, best)| match wanted {
-            Ordering::Less => cmp_values(value, best) == Ordering::Greater,
-            _ => cmp_values(value, best) == Ordering::Less,
-        });
-        if better {
-            approximate = Some((position, value));
-        }
-    }
-    (approximate.map(|(position, _)| position), count)
+) -> Result<(Option<usize>, usize), ErrorValue> {
+    let value = |position: usize| Ok(Cow::Borrowed(&lookup.values[position]));
+    lookup_position(lookup.values.len(), value, key, mode, search, reference)
 }
 
 /// how a lookup vector addresses a result block: a column down its rows, a
@@ -2524,14 +2573,14 @@ fn xlookup_over(
                 )
                 .clone()
         };
-        let slice = |key: &CellValue| {
-            let (position, visits) = lookup_position(&lookup, key, mode, search, reference);
+        let slice = |key: &CellValue| -> Result<_, ErrorValue> {
+            let (position, visits) = block_position(&lookup, key, mode, search, reference)?;
             let picked = match position {
                 Some(position) if down => rows_of(&data, position),
                 Some(position) => column_of(&data, position),
                 None => vec![missing()],
             };
-            (picked, visits)
+            Ok((picked, visits))
         };
         // one key against a vector answers per key; a block result needs one
         if (down && data.cols == 1) || (!down && data.rows == 1) {
@@ -2540,14 +2589,14 @@ fn xlookup_over(
             let mut cells = Cells::reserve(ctx, rows, cols)?;
             for row in 0..rows {
                 for col in 0..cols {
-                    let (picked, visits) = slice(&keys.broadcast(row, col));
+                    let (picked, visits) = slice(&keys.broadcast(row, col))?;
                     charge_search(ctx, &mut first, visits)?;
                     cells.push(picked.into_iter().next().unwrap_or(err(ErrorValue::NA)))?;
                 }
             }
             return Ok(cells.block(rows, cols));
         }
-        let (picked, _) = slice(&keys.broadcast(0, 0));
+        let (picked, _) = slice(&keys.broadcast(0, 0))?;
         let (rows, cols) = if down {
             (1, picked.len())
         } else {
@@ -2583,7 +2632,7 @@ fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
         for row in 0..rows {
             for col in 0..cols {
                 let (position, visits) =
-                    lookup_position(&lookup, &keys.broadcast(row, col), mode, search, reference);
+                    block_position(&lookup, &keys.broadcast(row, col), mode, search, reference)?;
                 charge_search(ctx, &mut first, visits)?;
                 cells.push(match position {
                     Some(position) => num(position as f64 + 1.0),
@@ -2630,8 +2679,6 @@ fn indices(args: &[Expr], ctx: &EvalContext<'_>, name: &str, by_row: bool) -> Va
     reserved(rows, cols, cells)
 }
 
-/// MMULT(a, b): matrix product; the inner dimensions must agree and every cell
-/// must be numeric.
 /// LINEST(known_y, [known_x], [const], [stats]): least squares over one or
 /// more predictors. coefficients come back in reverse column order with the
 /// intercept last, which is excel's layout; `stats` adds four more rows.
@@ -3076,13 +3123,21 @@ fn least_squares(ys: &[f64], xs: &[Vec<f64>], intercept: bool) -> Option<Fit> {
     })
 }
 
+/// MMULT(a, b): matrix product; the inner dimensions must agree. of cells it
+/// takes numbers only, not even a blank one; a computed block reads as numbers.
 fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
+    let number = |value: CellValue, cell: bool| match value {
+        CellValue::Empty | CellValue::Text { .. } | CellValue::Bool { .. } if cell => {
+            Err(ErrorValue::Value)
+        }
+        value => ctx.array_number(&value),
+    };
     result((|| {
         if args.len() != 2 {
             return Err(ErrorValue::Value);
         }
-        let left = argument(args, ctx, 0)?;
-        let right = argument(args, ctx, 1)?;
+        let (left, left_cells) = lookup_argument(args, ctx, 0)?;
+        let (right, right_cells) = lookup_argument(args, ctx, 1)?;
         if left.cols != right.rows {
             return Err(ErrorValue::Value);
         }
@@ -3093,8 +3148,8 @@ fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
             for col in 0..right.cols {
                 let mut total = 0.0;
                 for inner in 0..left.cols {
-                    total += ctx.array_number(&left.at(row, inner))?
-                        * ctx.array_number(&right.at(inner, col))?;
+                    total += number(left.at(row, inner), left_cells)?
+                        * number(right.at(inner, col), right_cells)?;
                 }
                 cells.push(num(total));
             }

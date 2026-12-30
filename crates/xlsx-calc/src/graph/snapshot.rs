@@ -15,7 +15,7 @@ pub struct SnapshotGraphBuilder {
     reverse_growth: MapGrowth<SheetId, SheetEdges>,
     volatile_growth: SetGrowth<NodeKey>,
     spills_growth: MapGrowth<NodeKey, CellRange>,
-    spill_sheets_growth: MapGrowth<SheetId, Vec<(NodeKey, CellRange)>>,
+    spill_sheets_growth: MapGrowth<SheetId, SheetSpills>,
     asts_growth: MapGrowth<String, Arc<Expr>>,
     migrated_entries: usize,
     phase: u8,
@@ -45,8 +45,8 @@ struct Formula {
     seen: BTreeSet<(SheetId, u32, u32, u32, u32)>,
     names: LinkedList<DefinedNameUse>,
     volatile_names: LinkedList<DefinedNameUse>,
-    expanded: BTreeSet<(SheetId, String)>,
-    volatile_expanded: BTreeSet<(SheetId, String)>,
+    expanded: BTreeSet<(SheetId, String, bool)>,
+    volatile_expanded: BTreeSet<(SheetId, String, bool)>,
     tables: LinkedList<(String, TableSpec)>,
     root_tables: LinkedList<(String, TableSpec)>,
     volatile: bool,
@@ -239,7 +239,8 @@ impl SnapshotGraphBuilder {
                     max_bytes,
                 )?;
                 if let Some((sheet, defined)) = resolved {
-                    let key = (sheet, name.2.to_ascii_lowercase());
+                    let placed = name.3;
+                    let key = (sheet, name.2.to_ascii_lowercase(), placed);
                     let owner = defined.local_sheet.unwrap_or(sheet);
                     if formula.expanded.insert(key)
                         && let Some(expression) =
@@ -247,7 +248,13 @@ impl SnapshotGraphBuilder {
                                 .parse_definition(&self.graph.asts, owner, defined)
                     {
                         formula.names.pop_front();
-                        formula.expression(&self.graph, owner, &expression);
+                        let mut places = Vec::new();
+                        for read in definition_reads(owner, &expression, placed, &mut places) {
+                            formula.expression(&self.graph, owner, read);
+                        }
+                        for place in places {
+                            formula.names.push_front(place);
+                        }
                         return Ok((false, 1, bytes));
                     }
                 }
@@ -270,7 +277,7 @@ impl SnapshotGraphBuilder {
                     && let Some((sheet, defined)) = resolved
                     && formula
                         .volatile_expanded
-                        .insert((sheet, name.2.to_ascii_lowercase()))
+                        .insert((sheet, name.2.to_ascii_lowercase(), false))
                     && let Some(expression) = self.graph.parse_definition(
                         &self.graph.asts,
                         defined.local_sheet.unwrap_or(sheet),
@@ -289,7 +296,7 @@ impl SnapshotGraphBuilder {
                 }
                 return Ok((false, 1, bytes));
             }
-            if let Some((_, name)) = formula
+            if let Some((_, name, _)) = formula
                 .expanded
                 .last()
                 .or_else(|| formula.volatile_expanded.last())
@@ -384,8 +391,16 @@ impl SnapshotGraphBuilder {
                         continue;
                     };
                     if self.table.is_none() {
+                        let style = table
+                            .created
+                            .as_ref()
+                            .and_then(|created| created.style.as_ref());
                         let bytes = admit(
-                            table.name.len().saturating_add(size_of::<Table>()),
+                            table
+                                .name
+                                .len()
+                                .saturating_add(style.map_or(0, String::len))
+                                .saturating_add(size_of::<Table>()),
                             max_bytes,
                         )?;
                         let mut columns = Vec::new();
@@ -400,6 +415,7 @@ impl SnapshotGraphBuilder {
                             totals_rows: table.totals_rows,
                             columns,
                             style: Vec::new(),
+                            created: table.created.clone(),
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));
@@ -509,7 +525,8 @@ impl SnapshotGraphBuilder {
                                 .spills
                                 .pop_first()
                                 .ok_or_else(|| "snapshot spill edges are missing".to_owned())?;
-                            self.graph.spills_by_sheet.insert(sheet, edges.finish()?);
+                            let spills = self.graph.spills_by_sheet.entry(sheet).or_default();
+                            *spills.edges_mut() = edges.finish()?;
                         }
                         return Ok((false, 1, bytes));
                     }

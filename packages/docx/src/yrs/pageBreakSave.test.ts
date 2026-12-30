@@ -8,7 +8,7 @@ import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../docx/wasm';
 import { preloadEditWasm } from '../wasm/edit';
 import { documentToYrs } from './documentToYrs';
-import { createYrsSession, type YrsSession } from './index';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
@@ -124,6 +124,50 @@ describe('page break save projection', () => {
     expect(through).toContain('<w:widowControl w:val="0"/>');
     expect(control).toContain('<w:br w:type="page"/>');
   });
+
+  const TWO_EMOJI = '<w:r><w:t>ab\u{1F600}</w:t></w:r><w:r><w:rPr><w:lang w:val="de-DE"/></w:rPr><w:t>\u{1F44D}cd</w:t></w:r>';
+  const emoji: Array<[string, string, (session: YrsSession, paraId: string) => void, string]> = [
+    [
+      'on both sides of an emoji and a break',
+      `<w:r><w:t>ab\u{1F600}</w:t></w:r>${PAGE_BREAK}<w:r><w:t>cd</w:t></w:r>`,
+      (session, paraId) => {
+        session.insertText({ story: 'body', paraId, offset: 0 }, 'x');
+        session.insertText({ story: 'body', paraId, offset: 7 }, 'y');
+      },
+      'xab\u{1F600}cdy',
+    ],
+    [
+      'when the first of two emoji is deleted',
+      TWO_EMOJI,
+      (session, paraId) => session.deleteRange({ story: 'body', start: { paraId, offset: 2 }, end: { paraId, offset: 4 } }),
+      'ab\u{1F44D}cd',
+    ],
+    [
+      'ahead of an emoji and an element of another namespace',
+      '<w:r><w:t>ab\u{1F600}</w:t></w:r><x:mark xmlns:x="urn:made-up"/><w:r><w:t>cd</w:t></w:r>',
+      (session, paraId) => session.insertText({ story: 'body', paraId, offset: 0 }, 'x'),
+      'xab\u{1F600}cd',
+    ],
+  ];
+  for (const [name, content, edit, text] of emoji) {
+    it(`saves a paragraph that changed ${name}`, async () => {
+      const body = `<w:p>${content}</w:p>`;
+      const change = (session: YrsSession) => edit(session, session.paragraphs('body')[0]!.paraId);
+      const saved = [(await save(body, change))[0]];
+      const session = await createYrsSession({ clientId: (clientId += 1) });
+      try {
+        session.openDocx(fixture(body), true);
+        change(session);
+        saved.push(savedBody((await saveYrsDocx(session)).bytes.buffer as ArrayBuffer));
+      } finally {
+        session.destroy();
+      }
+      for (const xml of saved) {
+        expect(xml.replace(/<[^>]*>/g, '')).toBe(text);
+        expect(xml.match(/<w:br w:type="page"\/>/g) ?? []).toHaveLength(content.includes('<w:br') ? 1 : 0);
+      }
+    });
+  }
 
   it('records the same breaks through the projector and the engine', async () => {
     const bytes = fixture(

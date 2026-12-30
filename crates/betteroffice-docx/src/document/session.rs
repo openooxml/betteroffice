@@ -28,7 +28,7 @@ use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
-    write_docx_s13_parts_with_report,
+    write_docx_s13_parts_with_complete_changes,
 };
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
@@ -38,7 +38,7 @@ use super::{
     SAVE_SEED_MAX_PARAGRAPHS, body_part, collect_paragraphs, part_path, plain_run_template,
     story_paragraph_range, visit_paragraphs_mut,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, SaveReport};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -391,6 +391,7 @@ struct PreparedSave {
     write_body: Option<DocumentBody>,
     empty_insertions: BTreeMap<u32, EmptyInsertion>,
     authored_ids: BTreeMap<usize, (String, String)>,
+    issued_ids: Vec<(String, Option<String>)>,
 }
 
 fn resolve_context() -> EditCtx {
@@ -418,6 +419,39 @@ impl EmptyInsertion {
             .position(|child| child.matches_name("w", "hyperlink"))?;
         Some(&self.xml[element_span(&self.xml, &[index as u32])?])
     }
+}
+
+fn tracked_marks_in_part(
+    part: &str,
+    xml: &[u8],
+    budget: &mut ParseBudget<'_>,
+    exclude_fallback: bool,
+) -> Result<BTreeSet<u32>> {
+    let mut marks = BTreeSet::new();
+    if !String::from_utf8_lossy(xml).contains("rPrChange") {
+        return Ok(marks);
+    }
+    budget.record_source_ordinals();
+    let document = parse_xml(xml, part, budget)?;
+    let mut pending = document
+        .root()
+        .into_iter()
+        .map(|node| (node, false))
+        .collect::<Vec<_>>();
+    while let Some((node, in_fallback)) = pending.pop() {
+        let in_fallback = in_fallback || node.matches_name("mc", "Fallback");
+        if !(exclude_fallback && in_fallback)
+            && let Some(id) = node.paragraph_ordinal
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            marks.insert(id);
+        }
+        pending.extend(node.child_elements().map(|child| (child, in_fallback)));
+    }
+    Ok(marks)
 }
 
 impl Document {
@@ -522,6 +556,56 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn tracked_mark_ordinals(&mut self) -> Result<&BTreeSet<u32>> {
+        if self.dirty == Dirty::ModelChanged {
+            static EMPTY: BTreeSet<u32> = BTreeSet::new();
+            return Ok(&EMPTY);
+        }
+        if let Some(ref mut marks) = self.tracked_marks {
+            return Ok(marks);
+        }
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget)?;
+        let marks = match self
+            .original_parts
+            .iter()
+            .find(|(part, _)| part.eq_ignore_ascii_case(&path))
+        {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, false)?,
+            None => BTreeSet::new(),
+        };
+        Ok(self.tracked_marks.insert(marks))
+    }
+
+    pub(super) fn marks_before_box_edit(&mut self) -> Option<usize> {
+        let cached = self.tracked_marks.is_some();
+        if self.tracked_mark_ordinals().ok()?.is_empty() {
+            return Some(0);
+        }
+        if !cached {
+            self.tracked_marks = None;
+        }
+        self.saved_mark_count(self.save_report())
+    }
+
+    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Option<usize> {
+        let report = saved.ok()?;
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget).ok()?;
+        let parts = ooxml_opc::unzip_parts_where(
+            &report.bytes,
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            |part| part.eq_ignore_ascii_case(&path),
+        )
+        .ok()?;
+        match parts.first() {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, true)
+                .ok()
+                .map(|marks| marks.len()),
+            None => Some(0),
+        }
+    }
+
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let mut budget = ParseBudget::new(&self.parse_limits);
@@ -594,7 +678,8 @@ impl Document {
         })
     }
 
-    /// The Yrs update a peer at `remote_state_vector` lacks.
+    /// The Yrs update a peer at `remote_state_vector` lacks. A peer whose library version seeded
+    /// this file differently is refused.
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         let mut clients = BTreeSet::new();
         let mut reserved = BTreeSet::new();
@@ -668,6 +753,10 @@ impl Document {
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
     /// adopted only when it integrates completely and the session save can write the result;
     /// otherwise the error is returned and the document is unchanged.
+    /// An update is refused when it shows that another library version seeded the file differently,
+    /// or that its sender holds only part of the seed.
+    /// An update that only names shared positions does not show it: pass the peer's state vector to
+    /// [`Self::encode_diff_v1`] first. A relay's merge of both versions cannot be recognised.
     pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
         let Some(client_id) = self.client_id else {
             return Err(Error::NotCollaborative);
@@ -683,6 +772,31 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             read(&self.replica(self.client_id())?)
         })
+    }
+
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn remember_paragraph_ids(&mut self) {
+        self.issued_ids.get_or_insert_default();
+    }
+
+    /// Runs `read` on a private editing session of the current state. Its second argument turns
+    /// a story's session paragraph id into the id the model shows.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_session<T, E: From<Error>>(
+        &self,
+        read: impl FnOnce(&EditingDoc, &dyn Fn(&str, &str) -> String) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.read_session(|replica| {
+            Ok(read(&replica.doc, &|story, id| {
+                let ids = replica.model_ids.0.get(story);
+                ids.and_then(|ids| ids.get(id)?.as_deref())
+                    .unwrap_or(id)
+                    .to_owned()
+            }))
+        })?
     }
 
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
@@ -820,6 +934,7 @@ impl Document {
                 write_body,
                 empty_insertions,
                 authored_ids,
+                issued_ids,
             }) = prepared
             else {
                 return Ok(outcome);
@@ -837,6 +952,11 @@ impl Document {
                 }
             }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
+            if !issued_ids.is_empty()
+                && let Some(known) = &mut self.issued_ids
+            {
+                Arc::make_mut(known).extend(issued_ids);
+            }
             self.authored_ids = authored_ids;
             let model = &mut self.model;
             model.body = request.document;
@@ -853,7 +973,7 @@ impl Document {
             self.session_plan = request.paragraph_ids;
             self.session_write_body = write_body;
             self.empty_insertions = empty_insertions;
-            self.session_checkpoint = Some((checkpoint, replica.base));
+            self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -895,7 +1015,7 @@ impl Document {
         if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
             write_request.determinism.now = "invalid clock".to_owned();
         }
-        let (bytes, report) = write_docx_s13_parts_with_report(
+        let (bytes, report) = write_docx_s13_parts_with_complete_changes(
             write_request,
             &self.original_parts,
             Some(&self.source),
@@ -985,11 +1105,25 @@ impl Document {
         )
         .unwrap_or_default();
         let write_body = apply_empty_insertions(&mut request.document, &empty_insertions);
+        let mut issued_ids = Vec::new();
+        if let Some(known) = &self.issued_ids {
+            for identity in identities.paragraphs {
+                if identity.source.is_none()
+                    && let ParagraphRef::Session { para_id, .. } = identity.paragraph
+                {
+                    let pair = (para_id, identity.ooxml_para_id);
+                    if !known.contains(&pair) {
+                        issued_ids.push(pair);
+                    }
+                }
+            }
+        }
         Ok(Some(PreparedSave {
             request,
             write_body,
             empty_insertions,
             authored_ids,
+            issued_ids,
         }))
     }
 
@@ -1010,7 +1144,7 @@ impl Document {
             }
             Some(client_id) => self.joined_replica(client_id)?,
         };
-        let base = match &self.session_checkpoint {
+        let base = match self.session_checkpoint.as_deref() {
             Some((checkpoint, base)) => {
                 doc.restore_checkpoint(checkpoint)?;
                 base.clone()
@@ -1026,6 +1160,12 @@ impl Document {
                 base
             }
         };
+        if self.reserve_ids
+            && let Some(known) = &self.issued_ids
+            && !known.is_empty()
+        {
+            doc.reserve_paragraph_ids(known);
+        }
         let mut model_ids = ModelIds::default();
         let aliases = self.record_paragraph_ids(&doc, &mut model_ids)?;
         Ok(Replica {
@@ -1043,7 +1183,7 @@ impl Document {
             self.seed_replica(&seeded)?;
         }
         let peer = EditingDoc::new(client_id);
-        peer.join_seeded(&seeded, self.source.clone().into(), client_id)
+        peer.join_seeded(&seeded, self.source.to_vec().into(), client_id)
             .map_err(|error| match error {
                 PeerMetadataError::InvalidState(ref message)
                     if message == "the replica's client ID is already in the seed" =>
@@ -1064,6 +1204,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            true,
         )
         .map_err(invalid_sync)
     }

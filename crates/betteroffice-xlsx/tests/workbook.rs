@@ -4008,6 +4008,67 @@ fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
     }
 }
 
+#[test]
+fn structural_edits_keep_omitted_arguments() {
+    // the arguments left out: rows of OFFSET, row of INDEX, the value of a
+    // failed IF, the answer XLOOKUP gives when nothing matches
+    let formulas = [
+        "=OFFSET(A1,,2)",
+        "=INDEX(A1:C1,,2)",
+        "=IF(A1>5,B1,)",
+        "=XLOOKUP(9,A1:C1,A1:C1,,0)",
+        "=IF(A1=1,\"\",)",
+        "=LET(a,A1,IF(a>5,a,))",
+        "=SUM(MAP(A1:C1,LAMBDA(x,INDEX(x,,1))))",
+    ];
+    let sheet = SheetId(0);
+    for formula in formulas {
+        for (op, address, refs) in [
+            (
+                Op::InsertRows {
+                    sheet,
+                    at: 0,
+                    count: 1,
+                },
+                "D2",
+                ["A2", "B2", "C2"],
+            ),
+            (
+                Op::InsertCols {
+                    sheet,
+                    at: 0,
+                    count: 1,
+                },
+                "E1",
+                ["B1", "C1", "D1"],
+            ),
+        ] {
+            let mut workbook = workbook_with_first_row(&["1", "2", "3", formula]);
+            let before = workbook.model().sheets[0].cell(cell("D1")).unwrap().clone();
+            workbook
+                .apply_ops(vec![op], CalculationOptions::default())
+                .unwrap();
+            let after = workbook.model().sheets[0]
+                .cell(cell(address))
+                .unwrap()
+                .clone();
+            let source = before.formula.as_deref().unwrap();
+            let shifted = source
+                .replace("C1", refs[2])
+                .replace("B1", refs[1])
+                .replace("A1", refs[0]);
+            assert_eq!(after.formula.as_deref(), Some(shifted.as_str()));
+            assert_eq!(after.value, before.value, "{formula} at {address}");
+            workbook.undo(CalculationOptions::default()).unwrap();
+            let undone = workbook.model().sheets[0].cell(cell("D1")).unwrap();
+            assert_eq!(
+                (&undone.formula, &undone.value),
+                (&before.formula, &before.value)
+            );
+        }
+    }
+}
+
 fn grouped_formula() -> impl Strategy<Value = String> {
     let operands = select(vec![
         ("A1", "B1"),
@@ -4822,6 +4883,7 @@ fn fill_range_refuses_a_table_in_the_filled_range() {
         totals_rows: 0,
         columns: vec!["A".into(), "B".into()],
         style: Vec::new(),
+        created: None,
     });
     assert_fill_refused(model, "A1", "A1:A3", "Excel tables");
 }

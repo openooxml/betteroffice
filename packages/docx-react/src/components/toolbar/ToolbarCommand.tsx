@@ -1,5 +1,7 @@
-import { useCallback, useContext, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ComponentType, ReactNode } from 'react';
+import { toast } from 'sonner';
+import type { DocxClipboardSlice } from '@betteroffice/docx/yrs';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
 import { toolbarValueToLayoutTarget } from '@betteroffice/docx/docx';
 import type { ColorValue, Theme } from '@betteroffice/docx/types/document';
@@ -34,6 +36,8 @@ import type {
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
 import { EditingModeDropdown } from '../DocxEditor/EditingModeDropdown';
+import { parseClipboardHtml } from '../DocxEditor/internals/clipboardHtml';
+import { clipboardFragmentPlainText } from '../DocxEditor/pasteOptions/pasteText';
 import { AlignmentButtons } from '../ui/AlignmentButtons';
 import { ColorPicker, STANDARD_COLORS } from '../ui/ColorPicker';
 import { FontPicker, type FontOption } from '../ui/FontPicker';
@@ -42,6 +46,7 @@ import { ImageTransformDropdown } from '../ui/ImageTransformDropdown';
 import { ImageWrapDropdown } from '../ui/ImageWrapDropdown';
 import { LineSpacingPicker } from '../ui/LineSpacingPicker';
 import { MaterialSymbol } from '../ui/MaterialSymbol';
+import { MenuDropdown } from '../ui/MenuDropdown';
 import { StylePicker, type StyleOption } from '../ui/StylePicker';
 import { TableBorderColorPicker } from '../ui/TableBorderColorPicker';
 import { TableBorderPicker } from '../ui/TableBorderPicker';
@@ -55,7 +60,12 @@ import { Button } from '../ui/Button';
 import { Tooltip } from '../ui/Tooltip';
 import { cn } from '../../lib/utils';
 import { restoreEditorFocus, restoreFocusAfterPointer } from './activation';
-import { ToolbarOverflowContext, useOverflowSource, type OverflowPrompt } from './overflowRegistry';
+import {
+  ToolbarHiddenUnitsContext,
+  ToolbarOverflowContext,
+  useOverflowSource,
+  type OverflowPrompt,
+} from './overflowRegistry';
 import { ToolbarButton } from './ToolbarPrimitives';
 import { useEditorChrome } from '../EditorToolbarContext';
 
@@ -929,6 +939,186 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
   );
 }
 
+function useClipboardDenied() {
+  const [denied, setDenied] = useState(false);
+  useEffect(() => {
+    if (!navigator.permissions?.query) return;
+    let active = true;
+    let status: PermissionStatus | undefined;
+    const update = () => setDenied(status?.state === 'denied');
+    const check = async () => {
+      status = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+      if (!active) return;
+      update();
+      status.addEventListener?.('change', update);
+    };
+    void check().catch(() => {});
+    return () => {
+      active = false;
+      status?.removeEventListener?.('change', update);
+    };
+  }, []);
+  return denied;
+}
+
+async function prepareToolbarPaste(plain: boolean, t: TFunction): Promise<DocxClipboardSlice | null> {
+  const denied = (error: unknown) => error instanceof DOMException && error.name === 'NotAllowedError';
+  try {
+    const clipboard = navigator.clipboard;
+    if (plain || typeof clipboard.read !== 'function') {
+      return { text: await clipboard.readText(), fragment: null };
+    }
+    const reader: { read(options: { unsanitized: ['text/html'] }): Promise<ClipboardItem[]> } = clipboard;
+    let items: ClipboardItem[];
+    try {
+      items = await reader.read({ unsanitized: ['text/html'] });
+    } catch (error) {
+      if (denied(error)) throw error;
+      try {
+        return { text: await clipboard.readText(), fragment: null };
+      } catch (textError) {
+        if (denied(textError)) throw textError;
+        return null;
+      }
+    }
+    const content = async (type: string) => {
+      const item = items.find(candidate => candidate.types.includes(type));
+      return item ? (await item.getType(type)).text() : '';
+    };
+    const [rich, text] = await Promise.allSettled([
+      content('text/html').then(html => html ? parseClipboardHtml(html) : null),
+      content('text/plain'),
+    ]);
+    const fragment = rich.status === 'fulfilled' ? rich.value : null;
+    if (fragment) {
+      return { fragment, text: (text.status === 'fulfilled' && text.value) || clipboardFragmentPlainText(fragment) };
+    }
+    if (text.status === 'rejected') throw text.reason;
+    if (!text.value && rich.status === 'rejected') throw rich.reason;
+    return { text: text.value, fragment: null };
+  } catch (error) {
+    toast(t(denied(error) ? 'pasteOptions.clipboardDenied' : 'editor.pasteFailed'));
+    return null;
+  }
+}
+
+function CommandPaste({ className }: { className?: string }) {
+  const store = useDocxCommands();
+  const paste = useDocxCommand('paste');
+  const plain = useDocxCommand('pasteAsPlainText');
+  const { t } = useTranslation();
+  const wrapper = useRef<HTMLSpanElement>(null);
+  const hidden = useContext(ToolbarHiddenUnitsContext);
+  const denied = useClipboardDenied();
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+  const canReadText = typeof clipboard?.readText === 'function';
+  const canRead = canReadText || typeof clipboard?.read === 'function';
+
+  const select = async (command: typeof paste | typeof plain): Promise<DocxCommandResult> => {
+    const controller = docxCommandController(store);
+    const pasteEditor = controller?.pasteEditor;
+    if (!controller || !pasteEditor) return command.execute();
+    const editor = pasteEditor();
+    if (!editor) {
+      return { ok: false, failure: { code: 'editor-unavailable', message: t('commands.reasons.editorUnavailable') } };
+    }
+    const prepare = () => prepareToolbarPaste(command.id === 'pasteAsPlainText', t);
+    let read: ReturnType<typeof prepare> | undefined;
+    if (editor.hasPendingInput()) {
+      const session = editor.getYrsSession();
+      read = prepare();
+      try {
+        await editor.flushPendingInput();
+      } catch {
+        return { ok: false, failure: { code: 'input-failed', message: t('commands.reasons.inputFailed') } };
+      }
+      if (pasteEditor()?.getYrsSession() !== session) {
+        return { ok: false, failure: { code: 'document-replaced', message: t('commands.reasons.documentReplaced') } };
+      }
+    }
+    const pending = controller.defer(command.id, null, 'paste');
+    const slice = await (read ?? prepare());
+    if (!slice || (!slice.text && !slice.fragment)) return { ok: true, status: 'noop' };
+    return pending.complete(() => {
+      pasteEditor()?.pasteContent(slice.text, slice.fragment);
+      return { ok: true, status: 'executed' };
+    });
+  };
+  const choice = (command: typeof paste | typeof plain, label: string, supported: boolean, run = () => select(command)) => {
+    const description = reasonOf(command.state) ?? (!supported
+      ? t('pasteOptions.clipboardUnsupported')
+      : denied ? t('pasteOptions.clipboardDenied') : undefined);
+    return {
+      kind: 'item' as const,
+      id: command.id,
+      label,
+      shortcut: command.shortcut ?? undefined,
+      ariaShortcut: command.ariaShortcut ?? undefined,
+      disabled: description !== undefined,
+      description,
+      onSelect: () => {
+        const active = document.activeElement;
+        void run().then(result => {
+          if (wrapper.current && !result.ok && result.failure.code === 'target-changed') {
+            toast(t('editor.pasteFailed'));
+          }
+          const current = document.activeElement;
+          if (wrapper.current && (current === active || wrapper.current.contains(current))) {
+            restoreFocusAfterPointer(store, result);
+          }
+        });
+      },
+    };
+  };
+  const main = choice(paste, paste.label, canRead);
+  const textOnly = choice(plain, t('pasteOptions.pasteTextOnly'), canReadText);
+  const controller = docxCommandController(store);
+  const pasteMerged = controller?.pasteMerged;
+  const merged = pasteMerged && {
+    ...choice(paste, t('pasteOptions.merge'), canRead, () => controller.defer('paste', null, 'paste').complete(pasteMerged)),
+    id: 'pasteMerged',
+    shortcut: undefined,
+    ariaShortcut: undefined,
+  };
+  const entries = [main, ...(merged ? [merged] : []), textOnly];
+  const disabled = main.disabled && textOnly.disabled;
+  const description = disabled ? main.description : undefined;
+  const menu = t('pasteOptions.menu');
+  useOverflowSource(wrapper, () => [
+    { kind: 'submenu', id: 'paste', label: paste.label, disabled, description, entries },
+  ]);
+  return (
+    <span ref={wrapper} className={cn('inline-flex flex-shrink-0 items-center', className)}>
+      <ToolbarOverflowContext.Provider value={null}>
+        <ToolbarButton
+          title={main.label}
+          shortcut={main.shortcut}
+          ariaShortcut={main.ariaShortcut}
+          disabled={main.disabled}
+          description={main.description}
+          onClick={main.onSelect}
+        >
+          <svg width={ICON_SIZE} height={ICON_SIZE} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+            <rect x="3" y="3" width="10" height="11" rx="1" />
+            <path d="M6 3V2a1 1 0 011-1h2a1 1 0 011 1v1M6 8h4M6 11h4" />
+          </svg>
+        </ToolbarButton>
+      </ToolbarOverflowContext.Provider>
+      <MenuDropdown
+        label={menu}
+        title={description ?? menu}
+        description={description}
+        disabled={disabled}
+        hiddenToolbarUnits={hidden}
+        trigger={<MaterialSymbol name="arrow_drop_down" size={14} />}
+        triggerClassName={cn('oox-toolbar-toggle !px-0', disabled && 'opacity-[0.38]')}
+        items={entries.map(entry => ({ ...entry, onClick: entry.onSelect }))}
+      />
+    </span>
+  );
+}
+
 function CommandColorPicker({ id }: { id: 'textColor' | 'highlightColor' }) {
   const store = useDocxCommands();
   const state = useDocxCommandState(id);
@@ -1139,6 +1329,8 @@ export function ToolbarCommand<K extends DocxCommandId | DocxPluginCommandId>(
   }
   if (args === undefined) {
     switch (id) {
+      case 'paste':
+        return <CommandPaste className={className} />;
       case 'paragraphStyle':
       case 'fontFamily':
       case 'fontSize':

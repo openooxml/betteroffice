@@ -8,11 +8,13 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { MaterialSymbol } from './MaterialSymbol';
+import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
 
 export interface MenuItem {
   icon?: string;
   label: string;
   shortcut?: string;
+  ariaShortcut?: string;
   checked?: boolean;
   onClick?: () => void;
   onPointerEnter?: () => void;
@@ -233,10 +235,10 @@ export function MenuDropdown({
   }, [resetMenu]);
 
   useLayoutEffect(() => {
-    if (isOpen && hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current))) {
+    if (isOpen && (disabled || hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current)))) {
       resetMenu();
     }
-  }, [hiddenToolbarUnits, isOpen, resetMenu]);
+  }, [disabled, hiddenToolbarUnits, isOpen, resetMenu]);
 
   const focusSubmenu = () => {
     submenuRef.current
@@ -297,12 +299,11 @@ export function MenuDropdown({
     if (!isOpen) return;
 
     function handleClickOutside(e: MouseEvent) {
-      const target = e.target as Node;
       if (
         triggerRef.current &&
-        !triggerRef.current.contains(target) &&
+        !happenedIn(triggerRef.current, e) &&
         dropdownRef.current &&
-        !dropdownRef.current.contains(target)
+        !happenedIn(dropdownRef.current, e)
       ) {
         closeMenu();
       }
@@ -327,8 +328,7 @@ export function MenuDropdown({
     }
 
     function handleFocusOutside(e: FocusEvent) {
-      const target = e.target as Node;
-      if (!triggerRef.current?.contains(target) && !dropdownRef.current?.contains(target)) {
+      if (!happenedIn(triggerRef.current, e) && !happenedIn(dropdownRef.current, e)) {
         closeMenu();
       }
     }
@@ -553,6 +553,7 @@ export function MenuDropdown({
                 <button
                   type="button"
                   role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+                  aria-keyshortcuts={item.ariaShortcut}
                   aria-checked={item.checked}
                   aria-haspopup={hasSubmenu ? item.submenuRole ?? 'menu' : undefined}
                   aria-expanded={hasSubmenu ? isSubmenuOpen : undefined}

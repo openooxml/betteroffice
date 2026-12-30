@@ -2031,6 +2031,7 @@ impl SnapshotValidation {
                             || left.header_rows != right.header_rows
                             || left.totals_rows != right.totals_rows
                             || left.style != right.style
+                            || left.created != right.created
                             || left.columns.len() != right.columns.len()
                         {
                             return Err(invalid());

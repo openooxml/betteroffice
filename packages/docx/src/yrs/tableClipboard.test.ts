@@ -3,14 +3,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
+import { unzipContainer } from '../docx/wasm';
 import { preloadEditWasm } from '../wasm/edit';
-import { createYrsSession, type YrsCellLoc, type YrsSession } from './index';
+import { createYrsSession, saveYrsDocx, type YrsCellLoc, type YrsSession } from './index';
 import { storyOffsetForLoc } from './storyPlainText';
 import {
   applyClipboardFragment,
   readClipboardSlice,
   validClipboardFragment,
   type ClipboardSliceTarget,
+  type DocxTableFragmentCell,
 } from './clipboardFragment';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
@@ -110,6 +112,38 @@ async function tableSession(cells: string[][], boldFirst = false): Promise<{ ses
 
 describe('table clipboard sessions', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
+
+  it('saves and reopens filtered table fragment text in the same cells', async () => {
+    const source = blankDocx();
+    const expected = ['A😀&B', ''];
+    const save = async (texts: string[]) => {
+      const session = await createYrsSession({ clientId: 52001 });
+      const reopened = await createYrsSession({ clientId: 52002 });
+      try {
+        session.openDocx(source, true);
+        const { paraId } = session.paragraphs('body')[0]!;
+        session.insertTableFragment({ story: 'body', paraId, offset: 0 }, {
+          tblPr: {}, grid: [],
+          rows: [{ trPr: {}, cells: texts.map<DocxTableFragmentCell>(text => ({
+            tcPr: {},
+            content: text ? [{ kind: 'text', text }, { kind: 'pilcrow' }] : [{ kind: 'pilcrow' }],
+          })) }],
+        });
+        expect(cellTexts(session, 'body', 0)).toEqual(expected);
+        const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+        for (const part of Object.values(unzipContainer(bytes))) {
+          expect(new TextDecoder().decode(part)).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/u);
+        }
+        reopened.openDocx(bytes, true);
+        expect(cellTexts(reopened, 'body', 0)).toEqual(expected);
+        return bytes;
+      } finally {
+        reopened.destroy();
+        session.destroy();
+      }
+    };
+    expect(await save(['A\u0001😀\f&\u001FB', '\u0008\uFFFE\uFFFF'])).toEqual(await save(expected));
+  });
 
   it('reads a whole table as text and a valid fragment', async () => {
     const { session } = await tableSession([['a', 'b'], ['c', 'd']], true);

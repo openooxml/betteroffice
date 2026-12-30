@@ -48,6 +48,7 @@ import { getPrimaryFontFamily } from '../../ui/fontPickerValue';
 import { normalizeFontFamilies } from '../../ui/normalizeFontFamilies';
 import { DEFAULT_STYLES } from '../../ui/StylePicker';
 import type { EditorMode } from '../internals/editing-modes';
+import { editorStyles } from '../internals/editorStyles';
 import { readSessionVersion } from '../internals/layoutProvenance';
 import type { PagedEditorRef } from '../PagedEditor';
 import {
@@ -187,6 +188,7 @@ interface EditorOrigin extends DocxCommandOrigin {
   readonly document: YrsSession;
   readonly selection: ReturnType<YrsSession['encodeSelection']> | null;
   readonly cells: readonly [string, string] | null;
+  readonly pasteTargetChanged?: (current: YrsSession | null) => boolean;
 }
 
 function sameCells(a: readonly [string, string] | null, b: readonly [string, string] | null) {
@@ -395,7 +397,7 @@ function selectionEnvironment(
       finiteNumber(size) ??
       (size && typeof size === 'object' ? finiteNumber((size as { size?: unknown }).size) : null);
   }
-  const styles = inputs.document?.package.styles;
+  const styles = editorStyles(inputs.document);
   if ((!fontFamily || halfPoints == null) && styles && context.styleId) {
     const resolved = inputs.getCachedStyleResolver(styles).resolveParagraphStyle(context.styleId);
     fontFamily ||=
@@ -466,6 +468,17 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
   const binding = useMemo<DocxCommandBinding>(() => {
     const bridge = () => latest.current.bridgeRef.current;
     const viewer = () => latest.current.viewerSession || latest.current.pagedEditorRef.current?.isWorkerViewer?.() === true;
+    const capturePasteTarget = (session: YrsSession | null) => {
+      const target = () =>
+        JSON.stringify([
+          documentVersion.current,
+          readSessionVersion(session),
+          session?.selection() ?? null,
+          session?.cellSelection() ?? null,
+        ]);
+      const opened = target();
+      return (current: YrsSession | null) => current !== session || target() !== opened;
+    };
 
     const environment = (executing: boolean): DocxCommandEnvironment => {
       const current = latest.current;
@@ -897,20 +910,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             fragmentRead.catch(() => {});
             textRead.catch(() => {});
             await paged.flushPendingInput().catch(() => {});
-            const session = paged.getYrsSession();
-            const target = () =>
-              JSON.stringify([
-                documentVersion.current,
-                session ? readSessionVersion(session) : null,
-                session?.selection() ?? null,
-                session?.cellSelection() ?? null,
-              ]);
-            const opened = target();
+            const pasteTargetChanged = capturePasteTarget(paged.getYrsSession());
             try {
               const fragment = await fragmentRead;
               const text = await textRead;
               if (!text && !fragment) return executed(false);
-              if (paged.getYrsSession() !== session || target() !== opened) {
+              if (pasteTargetChanged(paged.getYrsSession())) {
                 return {
                   ok: false,
                   failure: { code: 'target-changed', message: env.translate('commands.reasons.targetChanged') },
@@ -979,13 +984,15 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           document: session,
           selection: target === 'selection' ? session.encodeSelection() : null,
           cells: target === 'selection' ? yrsTableSelectionStories(session) : null,
+          pasteTargetChanged: target === 'paste' ? capturePasteTarget(session) : undefined,
         };
       },
       resume(origin) {
-        const { document, selection, cells } = origin as EditorOrigin;
+        const { document, selection, cells, pasteTargetChanged } = origin as EditorOrigin;
         const session = bridge()?.session() ?? null;
         if (!session) return 'editor-unavailable';
         if (session !== document) return 'document-replaced';
+        if (pasteTargetChanged) return pasteTargetChanged(session) ? 'target-changed' : null;
         if (selection) {
           const opened = session.resolveSelection(selection);
           if (!opened || !sameYrsSelection(opened, session.selection())) return 'target-changed';

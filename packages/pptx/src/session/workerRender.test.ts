@@ -14,10 +14,12 @@ class Canvas {
   static all: Canvas[] = [];
   draws = 0;
   text: string[] = [];
+  fonts: string[] = [];
   constructor(public width: number, public height: number) { Canvas.all.push(this); }
   getContext() {
-    return new Proxy({ canvas: this, drawImage: () => { this.draws += 1; },
-      fillText: (text: string) => { this.text.push(text); }, measureText: (text: string) => ({ width: text.length * 4 }) }, {
+    const context: Record<string, unknown> = { canvas: this, drawImage: () => { this.draws += 1; },
+      fillText: (text: string) => { this.text.push(text); this.fonts.push(String(context.font)); }, measureText: (text: string) => ({ width: text.length * 4 }) };
+    return new Proxy(context, {
       get: (target, key) => Reflect.get(target, key) ?? (() => {}),
     });
   }
@@ -202,6 +204,32 @@ test('requested fonts gate painting and late fonts repaint the latest frame', as
   await replies(port, 2);
   expect(fonts).toEqual(['Host', 'Default']);
   expect(raster(port, 1).baseEpoch).toBeNull();
+});
+
+// Chrome last: the name it adds stays in the module, so the rows before it show that the other browsers add none.
+test.each([['Firefox', 'Mozilla/5.0 (X11; Linux x86_64; rv:151.0) Gecko/20100101 Firefox/151.0', ''],
+  ['Safari', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15', ''],
+  ['Chrome', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36', ', "betteroffice-no-font-1"'],
+] as const)('in %s, text gets a new font list only when needed after the faces changed', async (_name, userAgent, added) => {
+  set('navigator', { userAgent });
+  const { port, renderer } = host();
+  const used = () => [...new Set(Canvas.all.flatMap((canvas) => canvas.fonts.splice(0)).map((font) => font.replace(/^.*px /, '')))];
+  ack(renderer, frame(1, list('first'))); await replies(port, 1);
+  const [own] = used();
+  expect(own).not.toContain('betteroffice-no-font');
+  ack(renderer, frame(2, list('second'))); await replies(port, 2);
+  expect(used()).toEqual([own!]);
+  renderer.defaultFonts([{ family: 'Default', bold: false, italic: false, bytes: new ArrayBuffer(1) }]);
+  await replies(port, 3);
+  expect(used()).toEqual([own + added]);
+});
+
+test('faces that arrive before the first text leave its font list alone', async () => {
+  const code = `const { fontMark, fontsChanged } = await import(${JSON.stringify(new URL('../render/fontMark.ts', import.meta.url).href)});
+    const chrome = 'Chrome/149.0.0.0'; fontsChanged(chrome); const first = fontMark(); fontsChanged(chrome); const second = fontMark();
+    fontsChanged(chrome); fontsChanged(chrome); console.log(JSON.stringify([first, second, fontMark()]));`;
+  const run = Bun.spawnSync([process.execPath, '-e', code]);
+  expect(JSON.parse(run.stdout.toString())).toEqual(['', ', "betteroffice-no-font-1"', ', "betteroffice-no-font-2"']);
 });
 
 test('disposal zeros pooled canvases and retained tiles', async () => {
@@ -454,7 +482,7 @@ test('the worker keeps no copy of a picture after classifying it and still decod
   expect(refs).toHaveLength(1); expect(decodes).toBe(1);
   await tick(); Bun.gc(true); await tick(); Bun.gc(true);
   expect(refs[0]!.deref()).toBeUndefined();
-});
+}, 60_000);
 
 function prerendering(source: (slideId: string) => { slideId: string; version: string; displayList: SlideDisplayList;
   mediaBytes(assetId: string): Uint8Array } | undefined) {

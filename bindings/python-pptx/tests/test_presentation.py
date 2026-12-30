@@ -215,6 +215,59 @@ def test_add_shape_applies_preset_defaults(deck):
     assert added.geometry == "roundRect"
     assert added.fill_color == "#123456"
     assert "adj" in added.adjustments
+    assert added.text_anchor is None
+
+
+def test_add_shape_and_text_box_support_embedded_text_and_anchor(deck):
+    card_edit = deck.add_shape(
+        0,
+        "roundRect",
+        x=100_000,
+        y=200_000,
+        width=2_000_000,
+        height=900_000,
+        fill="#EEF2FF",
+        name="Service Card",
+        text="Service Node",
+        bold=True,
+        font_size=14.0,
+        color="#1E1B4B",
+        text_anchor="ctr",
+    )
+    footer_edit = deck.add_text_box(
+        0,
+        x=100_000,
+        y=1_300_000,
+        width=2_000_000,
+        height=400_000,
+        text="Bottom",
+        name="Footer",
+        text_anchor="b",
+    )
+
+    card = deck[0].shapes[card_edit.index]
+    assert card.name == "Service Card"
+    assert card.fill_color == "#EEF2FF"
+    assert card.text == "Service Node"
+    assert card.stories[0].paragraphs[0].runs[0].bold is True
+    assert card.text_anchor == "ctr"
+
+    footer = deck[0].shapes[footer_edit.index]
+    assert footer.text_anchor == "b"
+
+    reopened = bo.Presentation.open(deck.save())
+    reloaded_card = next(s for s in reopened[0].shapes if s.name == "Service Card")
+    assert reloaded_card.text == "Service Node"
+    assert reloaded_card.text_anchor == "ctr"
+    reloaded_footer = next(s for s in reopened[0].shapes if s.name == "Footer")
+    assert reloaded_footer.text_anchor == "b"
+
+    with pytest.raises(ValueError, match="text_anchor"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_anchor="middle")
+    with pytest.raises(ValueError, match="require text"):
+        deck.add_shape(0, "rect", x=0, y=0, width=100, height=100, text_anchor="ctr")
+    with pytest.raises(ValueError, match="require text"):
+        deck.add_shape(0, "rect", x=0, y=0, width=100, height=100, bold=True)
 
 
 def test_remove_shape(deck):
@@ -286,12 +339,66 @@ def test_add_line_round_trips_direction_dash_and_ends(deck):
         deck.add_line(0, from_x=100, from_y=100, to_x=100, to_y=100)
 
 
+def test_add_line_supports_connector_side_routing_and_adjust_values(deck):
+    uturn = deck.add_line(
+        0,
+        from_x=400_000,
+        from_y=200_000,
+        to_x=600_000,
+        to_y=500_000,
+        from_side="right",
+        to_side="right",
+        detour=200_000,
+        name="Right UTurn",
+    )
+    uturn_shape = deck[0].shapes[uturn.index]
+    assert uturn_shape.geometry == "bentConnector3"
+    assert uturn_shape.rotation == pytest.approx(0.0)
+    assert uturn_shape.adjustments["adj1"] == pytest.approx(2.0)
+
+    override = deck.add_line(
+        0,
+        from_x=200_000,
+        from_y=200_000,
+        to_x=600_000,
+        to_y=500_000,
+        geometry="bentConnector3",
+        from_side="bottom",
+        to_side="top",
+        adjust_values={"adj1": 1.75},
+        name="Vertical Override",
+    )
+    override_shape = deck[0].shapes[override.index]
+    assert override_shape.rotation == pytest.approx(90.0)
+    assert override_shape.adjustments["adj1"] == pytest.approx(1.75)
+
+    reopened = bo.Presentation.open(deck.save())
+    assert reopened[0].shapes[uturn.index].adjustments["adj1"] == pytest.approx(2.0)
+    assert reopened[0].shapes[override.index].rotation == pytest.approx(90.0)
+
+    with pytest.raises(ValueError, match="from_side"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="center")
+    with pytest.raises(ValueError, match="both fromSide and toSide"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="right")
+
+
 def test_adjustments_are_clamped_not_rejected(deck):
     edit = deck.add_shape(0, "roundRect", x=0, y=0, width=1000, height=1000)
     adjust = deck.set_shape_adjust(0, edit.shape_id, {"adj": 0.9})
 
     assert adjust.after["adj"] == pytest.approx(0.5)
     assert deck[0].shapes[edit.index].adjustments["adj"] == pytest.approx(0.5)
+
+
+def test_rotation_is_normalized_and_saved(deck):
+    edit = deck.add_shape(0, "rect", x=0, y=0, width=1000, height=1000)
+    rotation = deck.set_shape_rotation(0, edit.shape_id, -45)
+
+    assert (rotation.before, rotation.after) == (0.0, 315.0)
+    saved = bo.Presentation.open(deck.save())
+    assert saved[0].shapes[edit.index].rotation == 315.0
+    with pytest.raises(ValueError, match="rotation"):
+        deck.set_shape_rotation(0, edit.shape_id, float("nan"))
 
 
 def test_slide_lifecycle(deck):

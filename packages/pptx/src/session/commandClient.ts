@@ -8,7 +8,7 @@ import { SessionFailure } from '../../../../shared/office-session/types';
 import { cancelWorkerEditTicket, createWorkerEditSession,
   sessionUnacknowledged } from '../../../../shared/office-session/commands/session';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
-import type { PptxFontFace } from '../types';
+import type { PptxFontFace, ShapeSnapshot } from '../types';
 import {
   HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
   type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
@@ -41,6 +41,34 @@ type CommandOpenInput = Omit<PresentationCommandOpenOptions, 'fonts' | 'fallback
   fonts?: readonly CommandFont[];
   fallbackFonts?: readonly CommandFont[];
 };
+
+type WireChange = NonNullable<PresentationCommandAck['change']> & {
+  media?: { added: [string, string][] };
+};
+
+function restoreChangeMedia(change: WireChange, texts: Map<string, string>): void {
+  if (!change.media) {
+    if (texts.size) texts.clear();
+    return;
+  }
+  for (const [id, text] of change.media.added) texts.set(id, text);
+  const live = new Set<string>();
+  function restore(shapes: ShapeSnapshot[]): void {
+    for (const shape of shapes) {
+      if (shape.pendingMedia) {
+        const id = shape.pendingMedia.base64;
+        const text = texts.get(id);
+        if (text === undefined) throw new SessionFailure('message', 'Missing presentation picture data');
+        shape.pendingMedia.base64 = text;
+        live.add(id);
+      }
+      if (shape.children.length) restore(shape.children);
+    }
+  }
+  for (const slide of change.snapshot.slides) restore(slide.shapes);
+  for (const id of texts.keys()) if (!live.has(id)) texts.delete(id);
+  delete change.media;
+}
 
 const familyKey = (family: string) => family.trim().toLowerCase();
 const faceKey = ({ family, bold = false, italic = false }: Omit<PptxFontFace, 'bytes'>) =>
@@ -128,16 +156,26 @@ async function createCommandClient(
       }
     },
     listen(listener) {
+      const texts = new Map<string, string>();
       const deliver = (message: unknown) => {
         if (isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')) {
+          const value = message.kind === 'event' ? message.payload : message.ok ? message.value : undefined;
           const output = (message as typeof message & { collabPipe?: PipeOutputBatch<PptxPresencePeer>[] }).collabPipe;
           const awaited = message.kind === 'event' || outstandingCalls.delete(message.id);
-          if (output) receivePipe(output, !awaited ? undefined
-            : message.kind === 'event' ? message.payload : message.ok ? message.value : undefined);
+          if (output) receivePipe(output, awaited ? value : undefined);
+          const ack = value as PresentationCommandAck | PresentationSharedAck | undefined;
+          const payload = ack && typeof ack === 'object' ? ('pptx' in ack ? ack.pptx : ack) : undefined;
+          if (payload?.change) {
+            try { restoreChangeMedia(payload.change, texts); }
+            catch (error) {
+              delete payload.change;
+              for (const report of [...transportErrors]) report(error);
+            }
+          }
         }
         listener(message);
       };
-      return svgTransport.listen((message) => {
+      const stop = svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
           const { id, ...request } = message.payload as FontFaceLoadRequest;
           const retry = () => {
@@ -178,6 +216,7 @@ async function createCommandClient(
           else void installDefaultFonts(faces, allowed).then((installed) => finish(installed ?? faces), () => finish([]));
         } catch { finish([]); }
       });
+      return () => { stop(); texts.clear(); };
     },
     onError(listener) {
       transportErrors.add(listener);
@@ -204,7 +243,8 @@ async function createCommandClient(
   try {
     const document = copyBytes(bytes);
     const transfer: Transferable[] = [document];
-    const input: PresentationCommandOpenOptions & FontPolicyOption = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+    const input: PresentationCommandOpenOptions & FontPolicyOption & { referenceChangeMedia: true } = {
+      ...wireOptions, referenceChangeMedia: true, ...(loadFontFace ? { hostFontFaces: true } : {}),
       ...(fontPolicy ? { fontPolicy } : {}),
       fonts: options.fonts?.map((face) => {
         const bytes = copyBytes(face.bytes);

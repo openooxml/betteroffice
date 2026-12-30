@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -211,10 +211,17 @@ test('missing styles refuses defaults atomically and keeps export and paragraph 
   const before = await JSZip.loadAsync(await doc.export());
   const original = await before.file('word/document.xml')!.async('string');
   const version = doc.list().version;
-  await expect(doc.edit({ version, edits: [
-    { op: 'set_language', paragraph: first(doc).ref, lang: 'de-DE' },
-    { op: 'set_language', defaults: true, lang: 'de-DE' },
-  ] })).rejects.toMatchObject({ code: 'UNSUPPORTED', message: expect.stringContaining('word/styles.xml') });
+  const model = doc.session.materializeDocx()!;
+  expect(model.package.styles?.docDefaults?.rPr).toEqual({});
+  expect(model.originalBuffer).toBeDefined();
+  for (const originalBuffer of [model.originalBuffer, undefined]) {
+    const materialize = spyOn(doc.session, 'materializeDocx').mockReturnValue({ ...model, originalBuffer });
+    await expect(doc.edit({ version, edits: [
+      { op: 'set_language', paragraph: first(doc).ref, lang: 'de-DE' },
+      { op: 'set_language', defaults: true, lang: 'de-DE' },
+    ] })).rejects.toMatchObject({ code: 'UNSUPPORTED', message: expect.stringContaining('word/styles.xml') });
+    materialize.mockRestore();
+  }
   expect(doc.list().version).toBe(version);
   expect(doc.session.styleLanguages()).toEqual({});
   await expect(doc.edit({ version, edits: [{ op: 'set_language', style: 'Normal', lang: 'de-DE' }] })).rejects.toMatchObject({ code: 'UNKNOWN_STYLE' });

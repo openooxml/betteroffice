@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Op, Page};
-use ooxml_text::{FontId, FontStore};
+use ooxml_text::{FontId, FontStore, SYNTHETIC_ITALIC_SHEAR};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
@@ -443,27 +443,31 @@ impl<'a, 'r> Painter<'a, 'r> {
             });
             return;
         }
-        let cores: Vec<usize> = (start..self.ops.len())
-            .filter(|&index| matches!(self.ops[index], Op::GlyphRun(_)))
-            .collect();
-        if cores.len() != 1 {
+        let mut cores = (start..self.ops.len()).filter_map(|index| match &self.ops[index] {
+            Op::GlyphRun(emitted) => Some((index, emitted)),
+            _ => None,
+        });
+        let (Some((op, emitted)), None) = (cores.next(), cores.next()) else {
             self.merge_events.push(MergeEvent::Barrier);
             return;
-        }
-        let op = cores[0];
+        };
         let context: Vec<Op> = self.ops[start..op]
             .iter()
             .filter(|op| matches!(op, Op::Clip { .. } | Op::Transform(_)))
             .cloned()
             .collect();
-        let empty_text = match &self.ops[op] {
-            Op::GlyphRun(emitted) => emitted.text.is_empty(),
-            _ => true,
-        };
+        let transforms = context.iter().filter_map(|op| match op {
+            Op::Transform(matrix) => Some(matrix.0),
+            _ => None,
+        });
+        let shear = SYNTHETIC_ITALIC_SHEAR;
+        let slant =
+            run.synthetic_italic
+                .then_some([1.0, 0.0, -shear, 1.0, shear * emitted.origin.y, 0.0]);
         let blocked = effects
             || linked_or_field
-            || empty_text
-            || context.iter().any(|op| matches!(op, Op::Transform(_)))
+            || emitted.text.is_empty()
+            || !transforms.eq(slant)
             || run.glyphs.iter().any(|glyph| glyph.id == 0);
         let index = self.glyph_candidates.len();
         self.glyph_candidates.push(GlyphCandidate {
@@ -617,8 +621,32 @@ impl<'a, 'r> Painter<'a, 'r> {
             pieces.push((start, end, text_len as i64, position));
         }
         let mut source_order = pieces.clone();
+        if rtl {
+            source_order.reverse();
+        }
         source_order.sort_by_key(|piece| piece.0);
-        if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+        let edges = |piece: &(i64, i64, i64, usize)| {
+            let MergeItem::Glyph(index) = &items[piece.3] else {
+                return None;
+            };
+            let Op::GlyphRun(run) = &self.ops[self.glyph_candidates[*index].op] else {
+                return None;
+            };
+            let (first, last) = (run.glyphs.first()?, run.glyphs.last()?);
+            Some((run.origin.x + first.x, run.origin.x + last.x + last.advance))
+        };
+        // the drawn pieces of a note mark share its one position; the texts of a repeated table
+        // header do too, but do not touch
+        let one_position = |left: &(i64, i64, i64, usize), right: &(i64, i64, i64, usize)| {
+            (left.0, left.1) == (right.0, right.1)
+                && edges(left).zip(edges(right)).is_some_and(|(left, right)| {
+                    (right.0 - left.1).abs() < 0.5 || (left.0 - right.1).abs() < 0.5
+                })
+        };
+        if source_order
+            .windows(2)
+            .any(|pair| pair[1].0 != pair[0].1 && !one_position(&pair[0], &pair[1]))
+        {
             return None;
         }
         if source_order.iter().enumerate().any(|(index, piece)| {
@@ -633,9 +661,9 @@ impl<'a, 'r> Painter<'a, 'r> {
             .collect();
         if candidate_starts.windows(2).any(|pair| {
             if rtl {
-                pair[1] >= pair[0]
+                pair[1] > pair[0]
             } else {
-                pair[1] <= pair[0]
+                pair[1] < pair[0]
             }
         }) {
             return None;

@@ -22,6 +22,7 @@ import { extractEmbeddedFontFaces, sanitizeHref, toArrayBuffer, type DocxInput }
 import { HyperlinkPopup, type HyperlinkPopupData } from '../../ui/HyperlinkPopup';
 import { Toaster, toast } from 'sonner';
 import {
+  ResidentWorkerOutOfMemoryError,
   residentCaretSnapshotForFrame,
   type DocxCommandFrame,
   type DocxCommandPageIdentity,
@@ -40,7 +41,8 @@ import { DocxEditorShell } from '../DocxEditorShell';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
 import { DefaultLoadingIndicator, DefaultPlaceholder, ParseError } from '../../DocxEditorHelpers';
-import { clampZoom } from '../../../commands/evaluate';
+import { clampZoom, refusalNotice } from '../../../commands/evaluate';
+import type { DocxCommandResult } from '../../../commands/types';
 import { PluginOverlays } from '../../../plugins/PluginOverlays';
 import { managedSidebarItems, mergeSidebarItems } from '../../../plugins/PluginSidebarItems';
 import { UnifiedSidebar } from '../../UnifiedSidebar';
@@ -53,6 +55,7 @@ import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevision
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
+import { hasOversizedPicture } from '../internals/pictureSize';
 import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
 import type { DocxClipboardFragment, DocxCommandSelection, DocxReservationsPayload } from '@betteroffice/docx/yrs';
@@ -87,7 +90,7 @@ import { fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncovere
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DocxFontEnvironment } from '@betteroffice/docx/yrs';
 import { PeerlessPagedEditor } from './PeerlessPagedEditor';
-import type { PeerlessPasteRecorder } from './PeerlessInput';
+import type { PeerlessInputProps, PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
 import { useWorkerCollaboration } from './useWorkerCollaboration';
 import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewIdentity } from './viewStore';
@@ -96,9 +99,12 @@ import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
 import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
+import { EditorLoadError } from '../../DocxEditorHelpers';
+import { isEngineLoadError, markEngineLoadError } from '../../../../../../shared/office-session/engineLoad';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
+const reloadPage = () => globalThis.location?.reload();
 const PREVIEW_CUT = { blocks: 200, paragraphBudget: 256 };
 const SIDEBAR_EDGE = 16;
 /** Quiet time after an edit that may need new fonts before the requirements are read again. */
@@ -296,7 +302,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (element) element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + rect.y * controller.ref.getZoom() - element.clientHeight / 2;
     });
     const pluginGeometry = createWorkerPluginGeometry(controller, () => host.current, () => overlayRef.current, () => redrawGeometry(value => value + 1),
-      (target, focus, expectVersion) => revealParagraph.current(target.paraId, target.story, focus, expectVersion), () => sentReservationsRef.current(),
+      (target, focus, expectVersion, alignment) => revealParagraph.current(target.paraId, target.story, focus, expectVersion, alignment), () => sentReservationsRef.current(),
       (overlay) => visibleViewport(scroller.current ?? overlay, container.current ?? overlay, overlay), () => pluginHost.flushSelection());
     const pluginHost: DocxPluginHost = createDocxPluginHost({
       readSelection: () => {
@@ -341,6 +347,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const { controller, search, pluginGeometry, pluginHost } = owned;
   const searchState = useSyncExternalStore(search.subscribe, search.getSnapshot, search.getSnapshot);
   const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null);
+  const { recovered: saveInterrupted, clearFailedSave } = fileIO;
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
   const { paragraphFlash } = navigation;
@@ -351,7 +358,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     navigation.scrollToBookmark(name).then(() => focus(), error => reportRecoverableError(error instanceof Error ? error : new Error(String(error))));
   };
   const inputCommand = useRef<ReturnType<typeof useWorkerContextMenu>['input']>(async () => ({ ok: false, failure: { code: 'editor-unavailable', message: '' } }));
-  useLayoutEffect(() => controller.update({ ...controllerOptions, imagePropertiesAvailable: propertyDialogs.imagePropertiesAvailable, image: propertyDialogs.imageState, onImageWrap: propertyDialogs.applyImageWrap, onImageTransform: propertyDialogs.applyImageTransform, search: search.host, pickImage: fileIO.pickImage, openSplitCell: propertyDialogs.openSplitCell, openTableProperties: propertyDialogs.openTableProperties, perform: async (id, _args, clipboardText) => {
+  useLayoutEffect(() => controller.update({ ...controllerOptions, imagePropertiesAvailable: propertyDialogs.imagePropertiesAvailable, image: propertyDialogs.imageState, onImageWrap: propertyDialogs.applyImageWrap, onImageTransform: propertyDialogs.applyImageTransform, search: search.host, pickImage: fileIO.pickImage, openSplitCell: propertyDialogs.openSplitCell, openTableProperties: propertyDialogs.openTableProperties, pasteMerged: () => inputCommand.current('paste', undefined, true), perform: async (id, _args, clipboardText) => {
     if (id === 'cut' || id === 'copy' || id === 'paste' || id === 'pasteAsPlainText' || id === 'selectAll') return inputCommand.current(id, clipboardText);
     if (id === 'pageSetup') return propertyDialogs.openPageSetup();
     if (id === 'paragraphSpacingDialog') return propertyDialogs.openParagraphSpacing();
@@ -692,7 +699,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     try {
       // Loads the font module, not a face, while the worker opens the file.
       if (!settings.current.measurementFontProvider && !hasConfiguredFontSource()) void resolveDefaultFontProvider(client.fontRuntime, true);
-      await client.prewarm();
+      await client.prewarm().catch((error: unknown) => {
+        throw error instanceof ResidentWorkerOutOfMemoryError ? error : markEngineLoadError(error);
+      });
       signal.throwIfAborted();
       const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
@@ -1180,10 +1189,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     },
     onRecovery: (event) => {
       if (event.phase === 'recovered') {
-        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment();
+        updateReadOnly(); updateRenderEnvironment(); updateFontEnvironment(); saveInterrupted();
       }
     },
-  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment]);
+  }), [source, openResident, updateReadOnly, updateRenderEnvironment, updateFontEnvironment, saveInterrupted]);
   const sessionOptions = useMemo<UsePeerlessEditSessionOptions | null>(() => source ? {
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
@@ -1234,26 +1243,36 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
     }
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
-  const notifyPasteRefused = useCallback(() => { toast(t('editor.pasteFailed')); }, [t]);
+  const notifyPasteRefused = useCallback((message?: string) => { toast(message ?? t('editor.pasteFailed')); }, [t]);
+  const refuseOversizedPaste = useCallback((fragment: DocxClipboardFragment) => {
+    if (!props.collaboration || !hasOversizedPicture(fragment)) return false;
+    notifyPasteRefused();
+    return true;
+  }, [props.collaboration, notifyPasteRefused]);
   const pasteRecorder = useRef<PeerlessPasteRecorder | null>(null);
-  const onPasteFragment = useCallback((fragment: DocxClipboardFragment, inputTime: number): boolean => {
+  const onPasteFragment = useCallback<NonNullable<PeerlessInputProps['onPasteFragment']>>((fragment, inputTime, queuedPaste, onSuggestionRefused) => {
     const current = active.current;
     if (!current) return false;
-    if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
-    const submission = submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    if (!isPasteFragmentAllowed(controller.commands.store, fragment, onSuggestionRefused)) return false;
+    if (refuseOversizedPaste(fragment)) return true;
+    const submission = queuedPaste
+      ? queuedPaste.pasteFragment(fragment, notifyPasteRefused)
+      : submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    if (queuedPaste && submission.status === 'ignored') return false;
     pasteRecorder.current?.(fragment, submission);
     props.onPaste?.();
     return true;
-  }, [controller, notifyPasteRefused, props.onPaste]);
+  }, [controller, notifyPasteRefused, props.onPaste, refuseOversizedPaste]);
   const onReplacePasteFragment = useCallback((fragment: DocxClipboardFragment, selection: DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false => {
     const current = active.current;
     if (!current) return false;
     if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
+    if (refuseOversizedPaste(fragment)) return false;
     return submitInputIntent(current.binding.admission, { kind: 'replacePasteFragment', payload: {
       fragment, selection, ...(variant === 'plain' ? { plain: true as const } : variant === 'merge' ? { merge: true as const } : {}),
     } },
       { inputTime: performance.now(), source: 'paste', fence: true });
-  }, [controller]);
+  }, [controller, refuseOversizedPaste]);
   const selectionAnchor = useCallback(() => {
     const frame = controller.getSnapshot().view?.geometry;
     const rect = frame?.selectionRects[0];
@@ -1262,8 +1281,19 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const bounds = pluginGeometry.geometry()?.dom.getPageBounds(page.page.pageIndex);
     return { y: (bounds?.y ?? page.bounds.y + 48 / zoom) + rect.y - page.bounds.y, right: bounds ? bounds.x + bounds.width : page.bounds.x + page.bounds.width };
   }, [controller, pluginGeometry, zoom]);
+  // A refused answer stays readable in its notice while its document is open: its card may be gone, and the box with it.
+  const answers = useRef(new Set<string | number>());
+  const notifyComment = useCallback((result: DocxCommandResult, answer?: string) => {
+    if (result.ok) return;
+    const notice = toast(refusalNotice(result.failure, t), answer === undefined ? undefined : { description: answer, duration: Infinity, closeButton: true });
+    if (answer !== undefined) answers.current.add(notice);
+  }, [t]);
+  useLayoutEffect(() => {
+    const told = answers.current;
+    return () => { told.forEach(notice => toast.dismiss(notice)); told.clear(); };
+  }, [shellState.view?.identity.session]);
   const workerComments = useWorkerComments({ controller, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
-    setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError });
+    setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError, notify: notifyComment });
   const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
   useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
   const pictureMoves = useMemo(() => ({
@@ -1284,9 +1314,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }), [controller, reportRecoverableError, props.collaboration]);
   const tableResize = useMemo(() => ({ canResize: pictureMoves.canMove, resize: pictureMoves.resize }), [pictureMoves]);
   const contextMenu = useWorkerContextMenu({ binding: () => active.current?.binding ?? null,
+    shared: !!props.collaboration,
     environment: controller.environment, commands: controller.commands.store, clipboard: onClipboard,
     submit: controller.submit, onWrapImage: (handle, wrap) => propertyDialogs.applyImageWrap(wrap, handle),
-    onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (fragment, submission) => pasteRecorder.current?.(fragment, submission), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus });
+    onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (...paste) => pasteRecorder.current?.(...paste), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus,
+    read: controller.read, updatePageNumbers: controller.ref.refreshPageNumbers });
   inputCommand.current = contextMenu.input;
   useLayoutEffect(() => {
     active.current?.clipboard?.dispose();
@@ -1296,8 +1328,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     linkGesture.current += 1;
     openedSource.current = sourceKey;
     pluginGeometry.clear();
+    clearFailedSave();
     if (hasSource) controller.opening(sourceGeneration); else controller.empty();
-  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry]);
+  }, [controller, sourceGeneration, source, sourceKey, hasSource, pluginGeometry, clearFailedSave]);
   useEffect(() => {
     const request = loadRequest.current;
     if (!request) return;
@@ -1316,10 +1349,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const section = 'final';
     const targets = geometry?.parts?.filter(part => part.pageId === page.page.pageId &&
       x >= part.x && x <= part.x + part.width && y >= part.y && y <= part.y + part.height) ?? [];
-    if (targets.some(part => part.kind === 'footnote' || part.kind === 'endnote')) {
-      void parts.openAtPoint(intent, section);
-      return true;
-    }
+    if (targets.some(part => part.kind === 'footnote' || part.kind === 'endnote')) return false;
     const body = page.displayPage?.contentBounds;
     const band = targets.find(part => part.kind === 'header' || part.kind === 'footer')?.kind ?? (body &&
       (y < body.y ? 'header' : y > body.y + body.height ? 'footer' : null));
@@ -1513,7 +1543,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         const revisionId = nativeIds.get(id);
         if (revisionId) {
           const result = await controller.commands.store.execute('reviewAccept', { revisionId });
-          if (!result.ok) throw new Error(result.failure.message);
+          // One decision can take a later one along, such as the rows of a deleted table.
+          if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
         }
       }
       const proposals = [...new Set(shown.flatMap(item => item.review!.proposalId ? [item.review!.proposalId] : []))];
@@ -1559,7 +1590,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       renderDock={(placement, available) => <PluginDock host={pluginHost} placement={placement}
         activations={activations.filter((activation) => activation.plugin.panel?.placement === placement)} available={available} />}
       overlays={<>{contextMenu.element}<PluginOverlays host={pluginHost} activations={activations} target={host.current}
-        layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
+        layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" toastOptions={{ closeButtonAriaLabel: t('common.close') }} /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
         initialSearchText={searchState.initialSearchText}
         onClose={(text, options) => { findRequest.current++; search.close(text, options); focus(); }} currentResult={searchState.result}
         onFind={(text, options) => { void search.find(text, options).catch((error) => reportRecoverableError(error)); return null; }}
@@ -1613,10 +1644,13 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         }}
         onEdit={(displayText, href) => { void propertyDialogs.applyPopupLink(displayText, href, hyperlinkPopup?.tooltip).then(applied => { if (applied) setHyperlinkPopup(null); }); }}
         onRemove={() => { void propertyDialogs.removeLinkAtCaret().then(applied => { if (applied) { setHyperlinkPopup(null); toast(t('editor.linkRemoved')); } }); }} />
-      {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
+      {shellState.status === 'failed' && shellState.error ? !shellState.recoveryFailed && isEngineLoadError(shellState.error)
+        ? <EditorLoadError message={shellState.error.message} onReload={reloadPage} />
+        : <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
-          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
+          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
+          pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>
             {partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} />
             {paragraphFlash && <div key={paragraphFlash.nonce} data-testid="canvas-paragraph-flash" aria-hidden

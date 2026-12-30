@@ -159,6 +159,7 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
     tablePatches?: Array<{ ordinal: number; before: unknown; after: unknown }>;
     inserted?: Array<{ before: number } | { after: number }>;
     removed?: number[];
+    replaced?: Array<[number, string]>;
     /** The changed paragraphs whose run formatting alone changed. */
     formatOnly?: number[];
   }>;

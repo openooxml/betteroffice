@@ -543,6 +543,10 @@
     "tableDeleted": "已删除表格"
   },
   "pasteOptions": {
+    "menu": "粘贴选项",
+    "pasteTextOnly": "仅粘贴文本",
+    "clipboardUnsupported": "此浏览器无法读取剪贴板。",
+    "clipboardDenied": "读取剪贴板的权限已被拒绝。",
     "button": "粘贴选项 (Ctrl)",
     "keepSource": "保留源格式",
     "merge": "合并格式",
@@ -567,7 +571,8 @@
     "addComment": "批注",
     "resizeImage": "调整图片大小",
     "moveImage": "移动图片",
-    "columnWidth": "列宽"
+    "columnWidth": "列宽",
+    "updatePageNumbers": "更新页码"
   },
   "documentOutline": {
     "ariaLabel": "文档大纲",
@@ -738,7 +743,7 @@
     "linkCopied": "链接已复制到剪贴板",
     "pasteFailed": "无法完成粘贴。未做任何更改。",
     "cutRefused": "所选内容包含无法剪切的对象。未做任何更改。",
-    "failedToSave": "保存文档失败",
+    "failedToSave": "无法保存文档。您的更改还在。",
     "documentInput": "文档输入",
     "documentPreview": "文档预览",
     "closeNote": "关闭注释",
