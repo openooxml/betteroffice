@@ -269,8 +269,8 @@ interface BreakRevision {
 interface OriginalRunBoundary {
   text: string;
   noteMarks?: string[];
-  /** Flow breaks the run held, at their offsets into `text`. */
-  breaks?: Array<{ offset: number; type: 'page' | 'column' }>;
+  /** Flow breaks the run or tracked change held, at their offsets into `text`. */
+  breaks?: Array<{ offset: number; type: 'page' | 'column'; change?: BreakRevision }>;
   marksKey?: string;
   formatting?: TextFormatting;
   propertyChanges?: Run['propertyChanges'];
@@ -283,6 +283,8 @@ interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
   leadingPage: boolean;
+  /** The changes the paragraph's own mark carries. */
+  mark: { insertion: unknown; deletion: unknown };
 }
 
 interface TableCellPayload {
@@ -2102,7 +2104,15 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   const recorded = paragraph && projectedBlocks.get(paragraph)?.sourceRuns;
   if (recorded) return recorded;
   const boundaries: OriginalRunBoundary[] = [];
-  for (const child of paragraph?.content ?? []) {
+  const content = paragraph?.content ?? [];
+  const tracked = content.some(holdsTrackedBreak);
+  for (const child of content) {
+    if (tracked && isTrackedWrapper(child)) {
+      const boundary = trackedBreakBoundary(child);
+      if (!boundary) return [];
+      boundaries.push(boundary);
+      continue;
+    }
     if (child.type !== 'run') {
       if (child.type === 'rawXml') {
         if (baseRawInlineUnits(child) > 0) boundaries.push({ text: '\uFFFC', formatsRun: false });
@@ -2126,11 +2136,42 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
       else if (entry.type === 'commentReference') text += '\uFFFC';
       else if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
         breaks.push({ offset: text.length, type: entry.breakType });
-      } else return [];
+      } else {
+        const units = tracked ? runEntryText(entry) : null;
+        if (units === null) return [];
+        text += units;
+      }
     }
     boundaries.push({ text, breaks });
   }
   return boundaries;
+}
+
+function holdsTrackedBreak(child: ParagraphContent): child is TrackedWrapper {
+  return isTrackedWrapper(child) &&
+    child.content.some((entry) => entry.type === 'run' && entry.content.some(isFlowBreak));
+}
+
+/** The units and flow breaks of a tracked change, or null when the units are not known. */
+function trackedBreakBoundary(wrapper: TrackedWrapper): OriginalRunBoundary | null {
+  let text = '';
+  const breaks: NonNullable<OriginalRunBoundary['breaks']> = [];
+  const change: BreakRevision = { type: wrapper.type, info: wrapper.info };
+  for (const child of wrapper.content as ParagraphContent[]) {
+    if (child.type !== 'run') {
+      const units = storyText(child);
+      if (units === null) return null;
+      text += units;
+      continue;
+    }
+    for (const entry of child.content) {
+      if (isFlowBreak(entry)) breaks.push({ offset: text.length, type: entry.breakType, change });
+      const units = runEntryText(entry);
+      if (units === null) return null;
+      text += units;
+    }
+  }
+  return { text, breaks, inline: true };
 }
 
 function inlineSpanText(child: ParagraphContent): string | null {
@@ -2244,13 +2285,17 @@ function restoreRecordedBreaks(
   boundaries: OriginalRunBoundary[],
   liveBreaks: LiveParagraphBreaks
 ): ParagraphContent[] {
-  const breaks: { offset: number; type: BlockBreakKind }[] = [];
+  const breaks: RecordedBreak[] = [];
   let start = 0;
   for (const boundary of boundaries) {
     let cursor = 0;
     for (const entry of noteMarkContent(boundary) ? [] : (boundary.breaks ?? [])) {
       cursor = Math.min(Math.max(entry.offset, cursor), boundary.text.length);
-      breaks.push({ offset: start + cursor, type: entry.type });
+      breaks.push({
+        offset: start + cursor,
+        type: entry.type,
+        ...(entry.change ? { change: entry.change, from: start, to: start + boundary.text.length } : {}),
+      });
     }
     start += boundary.text.length;
   }
@@ -2270,24 +2315,72 @@ function restoreRecordedBreaks(
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
   if (
     boundaries.some((boundary) => boundary.inline) &&
-    !breakPlacesAreCertain(kept.map(({ offset }) => offset), recorded, live, content, alignment, length)
+    !breakPlacesAreCertain(kept, recorded, live, content, alignment, length)
   ) {
     return content;
   }
-  const placed = insertBoundaries(
+  const changes = kept.map((entry) =>
+    entry.change && liveBreakChange(entry, entry.change, recorded, live, content, alignment, liveBreaks.mark));
+  if (changes.includes(null)) return content;
+  const separate = insertBoundaries(
     content,
     kept.map(({ offset }, id) => {
       const mapped = mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
-    (boundary) => ({ type: 'run', content: [{ type: 'break', breakType: kept[boundary.id]!.type }] })
+    (boundary) => {
+      const change = changes[boundary.id];
+      return trackedBreakContent(kept[boundary.id]!.type, change ? [change] : undefined);
+    }
   );
+  const placed = changes.some(Boolean) ? coalesceTrackedContent(separate) : separate;
   const placedTrailing = trailingBlockBreaks({ type: 'paragraph', content: placed });
   return placedTrailing.length === trailing.length &&
     placedTrailing.every((kind, index) => kind === trailing[index]) &&
     paragraphBreaksAreLive(placed, liveBreaks)
     ? placed
     : content;
+}
+
+interface RecordedBreak {
+  offset: number;
+  type: BlockBreakKind;
+  change?: BreakRevision;
+  /** The recorded units `change` spans. */
+  from?: number;
+  to?: number;
+}
+
+/**
+ * The change a break recorded in `change` stands in now: undefined when its content is no longer
+ * in one, null when the paragraph does not tell. The story holds a break without its change, so
+ * the unit beside it in that change decides, or the paragraph's mark for a break alone in one.
+ */
+function liveBreakChange(
+  { offset, from = offset, to = offset }: RecordedBreak,
+  change: BreakRevision,
+  recorded: string,
+  live: string,
+  content: readonly ParagraphContent[],
+  first: TextAlignment,
+  mark: LiveParagraphBreaks['mark']
+): BreakRevision | undefined | null {
+  if (from === to) {
+    const info = change.type === 'insertion' || change.type === 'deletion' ? trackedInfo(mark[change.type]) : null;
+    return info?.author === change.info.author && info.date === change.info.date ? change : null;
+  }
+  const last = textAlignment(recorded, live, false);
+  for (const unit of [offset - 1, offset]) {
+    if (unit < from || unit >= to) continue;
+    if ([first, last].some(({ prefix, suffix }) => unit >= prefix && unit < recorded.length - suffix)) continue;
+    const at = unit < first.prefix ? unit : unit + live.length - recorded.length;
+    let end = 0;
+    const holder = content.find((child) => (end += paragraphContentLength(child)) > at);
+    if (!holder) return null;
+    if (!isTrackedWrapper(holder)) return undefined;
+    return holder.type === change.type ? { type: holder.type, info: holder.info } : null;
+  }
+  return null;
 }
 
 interface TextAlignment {
@@ -2348,7 +2441,7 @@ function atChildBoundaries(content: ParagraphContent[], offsets: number[]): bool
 }
 
 function breakPlacesAreCertain(
-  offsets: number[],
+  breaks: readonly RecordedBreak[],
   recorded: string,
   live: string,
   content: ParagraphContent[],
@@ -2360,13 +2453,21 @@ function breakPlacesAreCertain(
   const inside = (offset: number, { prefix, suffix }: TextAlignment): boolean =>
     prefix < offset && offset < recorded.length - suffix;
   const mapped: number[] = [];
-  for (const offset of offsets) {
+  const inChanges: number[] = [];
+  for (const { offset, change } of breaks) {
     if (inside(offset, first) || inside(offset, last)) return false;
     const place = mapRecordedOffset(offset, recorded, live, first);
     if (place !== mapRecordedOffset(offset, recorded, live, last)) return false;
-    mapped.push(place);
+    (change ? inChanges : mapped).push(place);
   }
-  return atChildBoundaries(content, mapped.sort((left, right) => left - right));
+  const ascending = (left: number, right: number) => left - right;
+  return atChildBoundaries(content, mapped.sort(ascending)) && (
+    inChanges.length === 0 ||
+    atChildBoundaries(
+      content.flatMap((child) => isTrackedWrapper(child) ? child.content as ParagraphContent[] : [child]),
+      inChanges.sort(ascending)
+    )
+  );
 }
 
 function restoreOriginalRuns(
@@ -5572,7 +5673,12 @@ class SaveContext {
             boundaries,
             rawMarks,
             baseParagraph,
-            { leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true },
+            {
+              leading: breaks,
+              trailing: liveTrailing,
+              leadingPage: segment.properties.pageBreakBeforeRun === true,
+              mark: { insertion: segment.properties.pPrIns, deletion: segment.properties.pPrDel },
+            },
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
