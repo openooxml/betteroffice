@@ -149,11 +149,66 @@ test('a header is taken for removed only when the list lacks it, its text is gon
   const headers = (...ids: string[]) => ({ headers: new Map(ids.map(id => [id, null])) });
   const names = (...ids: string[]) => ({ headerReferences: ids.map(rId => ({ type: 'default' as const, rId })) });
   const removed = (listed: Parameters<typeof removedHeadersFooters>[1], sections: ReturnType<typeof names>[], texts: string[] = []) =>
-    [...removedHeadersFooters(headers('one', 'alias', 'kept'), listed, sections, id => id === 'alias' ? 'one' : id, story => texts.includes(story))];
+    [...removedHeadersFooters(headers('one', 'alias', 'kept'), listed, () => sections, id => id === 'alias' ? 'one' : id, story => texts.includes(story))];
   expect(removed(headers('kept'), [names('one'), names('kept')])).toEqual(['one', 'alias']);
   expect(removed(headers('kept'), [])).toEqual(['one', 'alias']);
   expect(removed(headers('kept'), [names('one'), names('alias')])).toEqual([]);
   expect(removed(headers('kept'), [names('one')], ['one'])).toEqual([]);
   expect(removed({}, [names('one')])).toEqual([]);
   expect(removed({ footers: new Map() }, [names('one')])).toEqual([]);
+});
+
+const none: SectionReferences = { headerReferences: [], footerReferences: [] };
+const withHeader = (saved: ArrayBuffer, sections: (SectionReferences | null)[]) => read(withoutMissingHeadersFooters(saved, new Set(), new Set(), sections.map(entry => entry ?? none)))['word/document.xml'];
+const newHeader: SectionReferences = { ...none, headerReferences: [{ type: 'default', rId: 'rIdNew' }] };
+const withNew = (parts: Record<string, string>) => build({ 'word/header9.xml': header('New'),
+  'word/_rels/document.xml.rels': relationships(relationship('rIdNew', 'header', 'header9.xml'), relationship('headerReference1', 'footer', 'footer1.xml'), relationship('rId1', 'header', 'header1.xml')),
+  'word/header1.xml': header('One'), 'word/footer1.xml': header('Foot'), ...parts });
+
+test('the settings of the opened sections are only read for a header the list lacks', () => {
+  const kept = { headers: new Map([['one', null]]) };
+  expect(removedHeadersFooters(kept, kept, () => { throw new Error('read'); }, id => id, () => false).size).toBe(0);
+});
+
+test('a new header takes the place of a header, not of a footer whose id sounds like one', () => {
+  const footer = '<w:footerReference w:type="default" r:id="headerReference1"/>';
+  expect(withHeader(withNew({ 'word/document.xml': document(paragraph('One', section(footer, reference('rId1'))), section()) }), [newHeader]))
+    .toBe(document(paragraph('One', section(reference('rIdNew'), footer)), section()));
+});
+
+test('comments, instructions and character data are no paragraphs, sections or references', () => {
+  const fake = [`<!-- <w:p/> -->`, `<!-- ${paragraph('No', section(reference('rId1')))} -->`, `<?x <w:p><w:pPr><w:sectPr/></w:pPr></w:p> ?>`, `<w:p><w:r><w:t><![CDATA[<w:p><w:pPr><w:sectPr/>]]></w:t></w:r></w:p>`];
+  const xml = (first: string) => document(`<w:p><w:pPr>${fake[0]}${first}</w:pPr></w:p>`, paragraph('Two', section(reference('rId1'))), ...fake.slice(1), section());
+  expect(withHeader(withNew({ 'word/document.xml': xml(section()) }), [newHeader, null])).toBe(xml(section(reference('rIdNew'))));
+  expect(read(withoutMissingHeadersFooters(withNew({ 'word/document.xml': xml(section()) }), new Set(), new Set(['rId1'])))['word/document.xml'])
+    .toBe(xml(section()).replace(paragraph('Two', section(reference('rId1'))), paragraph('Two', section())));
+});
+
+test('a removed header is found when its reference writes the id with a character code', () => {
+  const before = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rI&#100;1'), reference('rI&#x64;New', 'first'))), section()) });
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(paragraph('One', section(reference('rI&#x64;New', 'first'))), section()));
+  expect(after['word/header1.xml']).toBeUndefined();
+});
+
+test('a reference declares its own prefix where the usual one means something else further down', () => {
+  const inner = `<w:sectPr xmlns:r="urn:other" r:note="1"><w:pgSz w:w="1"/></w:sectPr>`;
+  expect(withHeader(withNew({ 'word/document.xml': document(paragraph('One', inner), section()) }), [newHeader]))
+    .toBe(document(paragraph('One', inner.replace('<w:pgSz', `<w:headerReference xmlns:r="${R}" w:type="default" r:id="rIdNew"/><w:pgSz`)), section()));
+});
+
+test('a removed header that the glossary or another part uses as well keeps its part', () => {
+  const glossary = { 'word/glossary/document.xml': document(section(reference('rId7'))), 'word/glossary/_rels/document.xml.rels': relationships(relationship('rId7', 'header', '../header1.xml')) };
+  const before = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rId1'))), section()), ...glossary });
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(paragraph('One', section()), section()));
+  expect(after['word/_rels/document.xml.rels']).not.toContain('"rId1"');
+  expect(after['word/header1.xml']).toBe(header('One'));
+  expect(after['[Content_Types].xml']).toContain('/word/header1.xml');
+  expect(after['word/glossary/_rels/document.xml.rels']).toBe(glossary['word/glossary/_rels/document.xml.rels']);
+});
+
+test('a document whose tags do not pair stays as it is', () => {
+  const before = withNew({ 'word/document.xml': document(paragraph('One', `<w:sectPr>${reference('rId1')}<w:headerReference r:id="rId1"></w:sectPr>`), section()) });
+  expect(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1']))).toBe(before);
 });

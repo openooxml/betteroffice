@@ -10,25 +10,70 @@ export type SectionReferences = Required<Pick<SectionProperties, 'headerReferenc
 /** The headers and footers of a package by relationship id; unknown when absent. @internal */
 export type HeadersFooters = { [kind in 'headers' | 'footers']?: ReadonlyMap<string, unknown> };
 
-const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*?(?:/>|>\\s*</(?:[\\w.-]+:)?(?:${name})\\s*>)`, 'g');
-const RELATIONSHIP = element('Relationship');
-const OVERRIDE = element('Override');
-const REFERENCE = element('headerReference|footerReference');
-/** Finds every tag with attributes that `REFERENCE` finds, without stopping at every tag of a long document. */
+interface XmlElement {
+  name: string;
+  /** With its colon, empty without one. */
+  prefix: string;
+  tag: string;
+  start: number;
+  /** Where the start tag ends. */
+  inner: number;
+  /** Where the end tag starts; `inner` without one. */
+  close: number;
+  end: number;
+  parent: XmlElement | undefined;
+}
+
+/** Finds every tag with attributes that is a reference, without stopping at every tag of a long document. */
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
-const SECTION_CHANGE = /<((?:[\w.-]+:)?sectPrChange)(?=[\s>])(?:[^>"']|"[^"]*"|'[^']*')*(?<!\/)>[\s\S]*?<\/\1\s*>/g;
-const PARAGRAPH_OR_SECTION = /<(\/?)((?:[\w.-]+:)?)(p|sectPr)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+const REFERENCES = 'headerReference|footerReference';
+const ATTRIBUTE = /([\w.-]+(?::[\w.-]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const PLAIN_ID = /^[\w.-]+$/;
-const ROOT = /<[\w.-]+(?::[\w.-]+)?(?:[^>"']|"[^"]*"|'[^']*')*>/;
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const STRICT_RELATIONSHIPS = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
-const RELATIONSHIPS_PREFIX = new RegExp(`xmlns:([\\w.-]+)\\s*=\\s*["'](?:${RELATIONSHIPS}|${STRICT_RELATIONSHIPS})["']`);
-const ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&amp;': '&' };
+const STRICT_WORD = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+const ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
 
-const attribute = (tag: string, name: string) => {
-  const match = new RegExp(`[\\s:]${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
-  return (match?.[1] ?? match?.[2] ?? '').replace(/&(?:lt|gt|quot|apos|amp);/g, entity => ENTITIES[entity]!);
-};
+const decoded = (value: string) => value.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(lt|gt|quot|apos|amp));/gi, (entity, hex?: string, decimal?: string, name?: string) => {
+  if (name) return ENTITIES[name] ?? entity;
+  const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+});
+
+/** The attributes of the start tag `tag`, by the names as written. */
+const attributes = (tag: string) => Array.from(tag.matchAll(ATTRIBUTE), ([, name, double, single]) => [name!, decoded(double ?? single ?? '')] as const);
+const attribute = (tag: string, name: string) => attributes(tag).find(([written]) => written.slice(written.indexOf(':') + 1) === name)?.[1] ?? '';
+
+/** `xml` with comments, instructions and character data blanked: what is left of it stands where it stood. */
+const markup = (xml: string) => xml.replace(/<!--[^]*?-->|<\?[^]*?\?>|<!\[CDATA\[[^]*?\]\]>/g, skipped => ' '.repeat(skipped.length));
+
+/** The elements of `xml` with one of the local `names`, in order; null when their tags do not pair. */
+function elements(xml: string, names: string): XmlElement[] | null {
+  const found: XmlElement[] = [], open: XmlElement[] = [];
+  for (const { 0: tag, 1: slash, 2: prefix, 3: name, index } of markup(xml).matchAll(new RegExp(`<(/?)((?:[\\w.-]+:)?)(${names})(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>`, 'g'))) {
+    const end = index + tag.length;
+    if (slash) {
+      const element = open.pop();
+      if (element?.name !== name) return null;
+      Object.assign(element, { close: index, end });
+      continue;
+    }
+    const element = { name: name!, prefix: prefix!, tag, start: index, inner: end, close: end, end, parent: open.at(-1) };
+    found.push(element);
+    if (!tag.endsWith('/>')) open.push(element);
+  }
+  return open.length ? null : found;
+}
+
+/** `xml` without the elements `gone`. */
+function without(xml: string, gone: readonly XmlElement[]): string {
+  let kept = '', from = 0;
+  for (const { start, end } of gone) {
+    kept += xml.slice(from, start);
+    from = end;
+  }
+  return kept + xml.slice(from);
+}
 
 /** The relationships part of the part at `path`. */
 const relationshipsOf = (path: string) => path.replace(/([^/]*)$/, '_rels/$1.rels');
@@ -51,11 +96,12 @@ function mainDocument(saved: ArrayBuffer) {
     } catch { return undefined; }
   };
 
-  const main = (text('_rels/.rels').match(RELATIONSHIP) ?? []).find(tag => attribute(tag, 'Type').endsWith('/officeDocument'));
-  const document = (main && targetOf('_rels/.rels', main)) ?? 'word/document.xml';
+  const relationshipsIn = (path: string) => elements(text(path), 'Relationship') ?? [];
+  const main = relationshipsIn('_rels/.rels').find(({ tag }) => attribute(tag, 'Type').endsWith('/officeDocument'));
+  const document = (main && targetOf('_rels/.rels', main.tag)) ?? 'word/document.xml';
   const relationships = relationshipsOf(document);
-  const present = () => new Set((text(relationships).match(RELATIONSHIP) ?? []).filter(tag => targetOf(relationships, tag)).map(tag => attribute(tag, 'Id')));
-  return { parts, document, xml: text(document), present, names, relationships, text, targetOf };
+  const present = () => new Set(relationshipsIn(relationships).filter(({ tag }) => targetOf(relationships, tag)).map(({ tag }) => attribute(tag, 'Id')));
+  return { parts, document, xml: text(document), present, names, relationships, relationshipsIn, text, targetOf };
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */
@@ -67,34 +113,42 @@ export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<st
 }
 
 /**
- * The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have,
- * and without the headers and footers in `removed`. Its sections name those of `lacking` as well.
+ * The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have, `missing` when there
+ * was one, and without the headers and footers in `removed`. Its sections name those of `lacking` as well. Nothing changes in a document whose
+ * tags do not pair.
  */
-export function withoutMissingHeadersFooters(
+export function correctedHeadersFooters(
   saved: ArrayBuffer, ids: ReadonlySet<string>, removed: ReadonlySet<string> = new Set(), lacking: readonly SectionReferences[] | null = null,
-): ArrayBuffer {
-  const { parts, document, xml, present, names, relationships, text, targetOf } = mainDocument(saved), held = present();
-  const dropped = !removed.size && [...ids].every(id => held.has(id)) ? xml : xml.replace(REFERENCE, tag => {
-    const id = attribute(tag, 'id');
-    return removed.has(id) || (ids.has(id) && !held.has(id)) ? '' : tag;
-  });
+): { file: ArrayBuffer; missing: boolean } {
+  const { parts, document, xml, present, names, relationships, relationshipsIn, text, targetOf } = mainDocument(saved), held = present();
+  const absent = [...ids].some(id => !held.has(id));
+  const references = absent || removed.size ? elements(xml, REFERENCES) : [];
+  if (!references) return { file: saved, missing: false };
+  const lost = references.filter(({ tag }) => ids.has(attribute(tag, 'id')) && !held.has(attribute(tag, 'id')));
+  const dropped = without(xml, references.filter(reference => lost.includes(reference) || removed.has(attribute(reference.tag, 'id'))));
   const after = lacking ? withReferences(dropped, lacking, held) : dropped;
-  const tags = removed.size ? text(relationships).match(RELATIONSHIP) ?? [] : [];
-  const gone = tags.filter(tag => removed.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
-  if (after === xml && !gone.length) return saved;
+  const related = removed.size ? relationshipsIn(relationships) : [];
+  const gone = related.filter(({ tag }) => removed.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
+  if (after === xml && !gone.length) return { file: saved, missing: false };
   const next = parts();
   if (after !== xml) next.set(document, toBytes(after));
   if (gone.length) {
-    const kept = new Set(tags.filter(tag => !gone.includes(tag)).map(tag => targetOf(relationships, tag)));
-    const unused = new Set(gone.map(tag => targetOf(relationships, tag)).filter(name => name !== undefined && !kept.has(name)));
-    const types = names.get('[content_types].xml')!;
+    // A part the glossary or another part leads to as well stays.
+    const kept = new Set(related.filter(relationship => !gone.includes(relationship)).map(({ tag }) => targetOf(relationships, tag)));
+    for (const path of names.values()) {
+      if (path !== relationships && path !== '_rels/.rels' && /\.rels$/i.test(path)) for (const { tag } of relationshipsIn(path)) kept.add(targetOf(path, tag));
+    }
+    const unused = new Set(gone.map(({ tag }) => targetOf(relationships, tag)).filter(name => name !== undefined && !kept.has(name)));
+    const types = names.get('[content_types].xml')!, listed = text(types);
     const paths = new Set([...unused].map(name => `/${name}`.toLowerCase()));
-    next.set(types, toBytes(text(types).replace(OVERRIDE, tag => paths.has(attribute(tag, 'PartName').toLowerCase()) ? '' : tag)));
-    next.set(relationships, toBytes(text(relationships).replace(RELATIONSHIP, tag => gone.includes(tag) ? '' : tag)));
+    next.set(types, toBytes(without(listed, (elements(listed, 'Override') ?? []).filter(({ tag }) => paths.has(attribute(tag, 'PartName').toLowerCase())))));
+    next.set(relationships, toBytes(without(text(relationships), gone)));
     for (const name of unused) for (const part of [name!, names.get(relationshipsOf(name!).toLowerCase())]) if (part) next.delete(part);
   }
-  return rezipPartsToArrayBuffer(next);
+  return { file: rezipPartsToArrayBuffer(next), missing: lost.length > 0 };
 }
+
+export const withoutMissingHeadersFooters = (...input: Parameters<typeof correctedHeadersFooters>): ArrayBuffer => correctedHeadersFooters(...input).file;
 
 /**
  * The headers and footers of `opened` that `listed` lacks and whose text is gone. One that several of the opened `sections` name themselves
@@ -103,16 +157,18 @@ export function withoutMissingHeadersFooters(
 export function removedHeadersFooters(
   opened: HeadersFooters,
   listed: HeadersFooters,
-  sections: readonly (SectionProperties | null | undefined)[],
+  sections: () => readonly (SectionProperties | null | undefined)[],
   storyOf: (rId: string) => string,
   hasStory: (story: string) => boolean,
 ): Set<string> {
   const removed = new Set<string>();
+  let named: ReturnType<typeof sections> | undefined;
   for (const [kind, key] of [['headers', 'headerReferences'], ['footers', 'footerReferences']] as const) {
     for (const id of listed[kind] ? opened[kind]?.keys() ?? [] : []) {
       const story = storyOf(id);
       if (listed[kind]!.has(id) || hasStory(story)) continue;
-      if (sections.filter(section => section?.[key]?.some(({ rId }) => storyOf(rId) === story)).length < 2) removed.add(id);
+      named ??= sections();
+      if (named.filter(section => section?.[key]?.some(({ rId }) => storyOf(rId) === story)).length < 2) removed.add(id);
     }
   }
   return removed;
@@ -142,45 +198,35 @@ export function lackingReferences(
   return lacking.some(({ headerReferences, footerReferences }) => headerReferences.length || footerReferences.length) ? lacking : null;
 }
 
-/** The settings `xml` has on paragraphs, in order, without what they were before a tracked change. */
-function closingSections(xml: string) {
-  const plain = xml.replace(SECTION_CHANGE, change => ' '.repeat(change.length));
-  const sections: { at: number; tag: string; prefix: string; end: number }[] = [];
-  let inParagraph = false;
-  for (const match of plain.matchAll(PARAGRAPH_OR_SECTION)) {
-    const [tag, close, prefix, name] = match as unknown as [string, string, string, string];
-    if (name === 'p') inParagraph = !close && !tag.endsWith('/>');
-    else if (!close && inParagraph) {
-      const start = match.index! + tag.length;
-      sections.push({ at: match.index!, tag, prefix, end: tag.endsWith('/>') ? start : plain.indexOf(`</${prefix}sectPr`, start) });
-    }
-  }
-  return sections;
-}
-
 /**
  * `xml` with each section that a paragraph closes naming its headers and footers of `sections` as well, in place of one of the same kind and
  * type, and every other character as it is. One that is not in `held` is left out, and all are when `xml` does not have as many such sections.
  */
 function withReferences(xml: string, sections: readonly SectionReferences[], held: ReadonlySet<string>): string {
-  const closing = closingSections(xml);
+  const found = elements(xml, `p|pPr|sectPr|sectPrChange|${REFERENCES}`) ?? [];
+  const closing = found.filter(({ name, parent }) => name === 'sectPr' && parent?.name === 'pPr' && parent.parent?.name === 'p');
   if (closing.length !== sections.length) return xml;
-  const root = ROOT.exec(xml)?.[0] ?? '';
-  const bound = RELATIONSHIPS_PREFIX.exec(root)?.[1];
-  const declared = bound ? '' : ` xmlns:r="${root.includes('http://purl.oclc.org/ooxml/wordprocessingml/main') ? STRICT_RELATIONSHIPS : RELATIONSHIPS}"`;
+  const plain = markup(xml), root = /<[\w.-]+(?::[\w.-]+)?(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(plain)?.[0] ?? '';
+  const namespaces = attributes(root).filter(([, uri]) => uri === RELATIONSHIPS || uri === STRICT_RELATIONSHIPS);
+  const bound = namespaces.find(([name, uri]) => name.startsWith('xmlns:') &&
+    attributes((plain.match(new RegExp(`${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'g')) ?? []).join(' ')).every(([, other]) => other === uri))?.[0].slice('xmlns:'.length);
+  const declared = bound ? '' : ` xmlns:r="${root.includes(STRICT_WORD) ? STRICT_RELATIONSHIPS : RELATIONSHIPS}"`;
   let after = '', from = 0;
-  for (const [index, { at, tag, prefix, end }] of closing.entries()) {
+  for (const [index, section] of closing.entries()) {
+    const { prefix, tag, start, inner, close } = section;
     const added = (['header', 'footer'] as const).flatMap(kind =>
-      sections[index]![`${kind}References`].filter(({ rId }) => held.has(rId) && PLAIN_ID.test(rId)).map(({ type, rId }) => ({ kind, type, rId })));
-    if (!added.length || !prefix || end < 0 || !bound && prefix === 'r:') continue;
-    const start = at + tag.length;
-    const settings = xml.slice(start, end).replace(REFERENCE, reference => {
-      const type = attribute(reference, 'type') || 'default';
-      return added.some(ref => ref.type === type && reference.includes(`${ref.kind}Reference`)) ? '' : reference;
-    });
-    const named = added.map(({ kind, type, rId }) => `<${prefix}${kind}Reference${declared} ${prefix}type="${type}" ${bound ?? 'r'}:id="${rId}"/>`).join('');
-    after += xml.slice(from, at) + (tag.endsWith('/>') ? `${tag.slice(0, -2)}>${named}</${prefix}sectPr>` : tag + named + settings);
-    from = end;
+      sections[index]![`${kind}References`].filter(({ rId }) => held.has(rId) && PLAIN_ID.test(rId)).map(({ type, rId }) => ({ name: `${kind}Reference`, type, rId })));
+    if (!added.length || !prefix || !bound && prefix === 'r:') continue;
+    const named = added.map(({ name, type, rId }) => `<${prefix}${name}${declared} ${prefix}type="${type}" ${bound ?? 'r'}:id="${rId}"/>`).join('');
+    after += xml.slice(from, start) + (tag.endsWith('/>') ? `${tag.slice(0, -2)}>${named}</${prefix}sectPr>` : tag + named);
+    from = inner;
+    for (const reference of found) {
+      if (reference.parent !== section || !added.some(ref => ref.name === reference.name && ref.type === (attribute(reference.tag, 'type') || 'default'))) continue;
+      after += xml.slice(from, reference.start);
+      from = reference.end;
+    }
+    after += xml.slice(from, close);
+    from = close;
   }
   return after + xml.slice(from);
 }

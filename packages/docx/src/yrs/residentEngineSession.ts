@@ -428,36 +428,41 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   /**
    * What `save` writes, with every section naming the new headers and footers the page shows in it, without references to those whose part is
-   * gone, and without removed ones. Later saves start from what `save` wrote.
+   * gone, and without removed ones. When the parts or the sections change while it writes, only the references without a part go. Later saves
+   * start from what `save` wrote.
    */
   const withHeadersAndFooters = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    const saved = await save();
-    if (!partBase) return saved;
-    // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
+    // Page setup of the last section alone leaves `sections: null` in the metadata.
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
     const partIds = ({ headers, footers }: HeadersFooters) => [...headers?.keys() ?? [], ...footers?.keys() ?? []];
-    const opened = new Set([...listed(partBase.package.document), ...partIds(partBase.package)]);
-    const stored = JSON.parse(session.part_metadata_json()) as ResidentPartMetadata;
-    const current = stored.body ? withPartMetadata(partBase, stored).package : partBase.package;
-    const added = new Set(partIds(current).filter(id => !opened.has(id)));
+    const opened = partBase && new Set([...listed(partBase.package.document), ...partIds(partBase.package)]);
+    const metadata = session.part_metadata_json(), stored = JSON.parse(metadata) as ResidentPartMetadata;
+    const current = partBase && (stored.body ? withPartMetadata(partBase, stored).package : partBase.package);
+    const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
+    // Reading all paragraphs is dear in a long document, and only a new header before the last section needs their order.
+    const shown = added.size ? partDocument().package.document.sections ?? [] : [];
+    const early = shown.slice(0, -1).some(({ properties }) => named(properties).some(id => added.has(id)));
+    const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
+    const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
+    const sections = early ? readSections() : [], revision = session.resident_section_revision();
+    const saved = await save();
+    if (!partBase || !opened || !current) return saved;
     for (const id of added) savedParts.add(id);
+    const same = session.part_metadata_json() === metadata &&
+      (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
     const { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
-    const removed = removedHeadersFooters(partBase.package, current, [
-      ...[...seededSectionMarks.values()].map(mark => JSON.parse(mark) as SectionProperties), partBase.package.document.finalSectionProperties,
-    ], storyOf, hasStory);
-    for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
-    const document = added.size ? partDocument().package.document : current.document;
-    const early = added.size > 0 && (document.sections ?? []).slice(0, -1).some(({ properties }) => named(properties).some(id => added.has(id)));
-    // Reading all paragraphs is dear in a long document, and only a file with such a reference or a new header before the last section needs it.
-    if (!early && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
-    const sections = JSON.parse(session.list_sections_json()) as SectionInfo[];
-    const unopened = new Set([...sections.flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
-    const lacking = early ? lackingReferences(sections.slice(0, -1), new Map(document.sections?.map(({ id, properties }) => [id, properties])),
+    const removed = same ? removedHeadersFooters(partBase.package, current, () => [
+      ...[...seededSectionMarks.values()].map(mark => JSON.parse(mark) as SectionProperties), partBase!.package.document.finalSectionProperties,
+    ], storyOf, hasStory) : new Set<string>();
+    if (same) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
+    const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
       added, id => hasStory(storyOf(id))) : null;
+    if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
+    const unopened = new Set([...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
     return unopened.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, unopened, removed, lacking) : saved;
   };
   const partLayoutInput = (input: string): string => {

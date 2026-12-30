@@ -1213,13 +1213,62 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 
       { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     const read = await savedParts(server);
-    // The last section always follows the page; the first keeps naming the header, and the last takes it over.
-    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual([twice, false]);
+    // The last section always follows the page, and held nothing but the reference; the first keeps naming the header.
+    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual(twice ? [true] : [false, false]);
     expect(read('word/header1.xml') !== '').toBe(twice);
     expect(read('word/_rels/document.xml.rels').includes('rIdH1')).toBe(twice);
     expect(read('[Content_Types].xml').includes('header1.xml')).toBe(twice);
     expect(read('word/document.xml')).toContain('Section one');
   } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('a_header_named_by_a_section_in_a_content_control_too_stays_in_the_server_file', async () => {
+  const reference = '<w:headerReference w:type="default" r:id="rIdH1"/>';
+  const closing = (text: string) => `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const files = unzipContainer(documentBytes('Header', `${closing('Section one')}<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${closing('Section two')}</w:sdtContent></w:sdt><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
+  const xml = new TextDecoder().decode(files['word/document.xml']);
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files), ['word/document.xml', toBytes(xml.replace(`<w:sectPr>${reference}</w:sectPr></w:body>`, '<w:sectPr/></w:body>'))]])));
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    expect((await page.session.submit('removePart' as 'insertText',
+      { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    expect(read('word/document.xml').split('w:headerReference')).toHaveLength(3);
+    expect(read('word/header1.xml')).not.toBe('');
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+for (const saver of ['server', 'page'] as const) test(`a_section_that_changes_place_while_the_${saver}_saves_keeps_its_own_header`, async () => {
+  const bytes = documentBytes('Header', '<w:p><w:r><w:t>Intro text</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr></w:pPr><w:r><w:t>Section two</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
+  let kept = 0;
+  // The page gives other work a turn while it saves: change the sections after more and more of its steps.
+  for (const steps of saver === 'server' ? [0] : [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]) {
+    const server = await openServer(bytes);
+    const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+    try {
+      const [intro, one, two, tail] = page.engine.paragraphs('body').map(({ paraId }) => paraId);
+      expect((await page.session.submit('ensurePart' as 'insertText',
+        { kind: 'header', section: one, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+      server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+      const pending = saver === 'server' ? saveYrsDocx(server).then(saved => saved.bytes) : page.client.save({ comments: [] }).then(saved => new Uint8Array(saved.bytes));
+      for (let step = 0; step < steps; step++) await Promise.resolve();
+      // As many sections as before: a new one in front, and the second joined with the last.
+      const session = saver === 'server' ? server : page.engine as unknown as YrsSession;
+      session.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
+      session.deleteRange({ story: 'body', start: { paraId: two!, offset: 11 }, end: { paraId: tail!, offset: 0 } });
+      const xml = new TextDecoder().decode(unzipContainer(await pending)['word/document.xml']);
+      const closing = Array.from(xml.matchAll(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?<w:sectPr\b(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g), ([paragraph]) => ({
+        text: Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''), ids: Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!) }));
+      for (const { text, ids } of closing) expect([steps, text, ids.filter(id => id === 'rIdH1' ? text !== 'Section two' : text !== 'Section one')]).toEqual([steps, text, []]);
+      const second = closing.find(({ text }) => text === 'Section two');
+      if (second) expect([steps, second.ids]).toEqual([steps, ['rIdH1']]);
+      kept += Number(!!second);
+    } finally { page.session.dispose(); server.destroy(); }
+  }
+  expect(kept).toBeGreaterThan(0);
 }, TIMEOUT);
 
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {
