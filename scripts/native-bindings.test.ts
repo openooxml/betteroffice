@@ -1231,13 +1231,12 @@ describe('native package release wiring', () => {
       '.github/workflows/publish-native.yml'
     ]);
     expect(packages.permissions).toEqual({ contents: 'read' });
-    expect(packages.concurrency.group).toBe(
-      '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
-    );
     expect(packages.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}"
     );
     const job = packages.jobs.dist;
+    expect(job.needs).toBe('newest');
+    expect(job.if).toBe("${{ !cancelled() && needs.newest.outputs.superseded != 'true' }}");
     expect(job.strategy.matrix.binding).toEqual(NATIVE_FORMATS);
     expect(job.uses).toBe('./.github/workflows/native-dist.yml');
     expect(job.with).toEqual({
@@ -1394,7 +1393,7 @@ describe('native package public names', () => {
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBe('route');
-    expect(hooks.if).toBe('${{ !cancelled() }}');
+    expect(hooks.if).toBe("${{ !cancelled() && needs.route.outputs.superseded != 'true' }}");
     expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
         version: '1.31.0',
