@@ -891,10 +891,12 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     let dirty_section = plan
         .break_indices
         .partition_point(|&index| index < dirty_index);
-    let restart = if section_balances_columns(&plan, dirty_section)
-        || previous_checkpoints.iter().any(|checkpoint| {
-            checkpoint.section_index == dirty_section && checkpoint.flow.balanced_section
-        }) {
+    let first = previous_checkpoints
+        .partition_point(|checkpoint| checkpoint.section_index < dirty_section);
+    let balanced = previous_checkpoints.get(first).is_some_and(|checkpoint| {
+        checkpoint.section_index == dirty_section && checkpoint.flow.balanced_section
+    });
+    let restart = if balanced || section_balances_columns(&plan, dirty_section) {
         restart.min(section_start(&plan, dirty_section))
     } else {
         restart
@@ -953,7 +955,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     // alone decides what follows: one column throughout, before the edit too, no
     // reserved note space, no later section break that changed and none that ends
     // on a section mark.
-    let skippable = dirty.as_ref().is_some_and(|dirty| !dirty.is_empty())
+    let skippable = changed.as_ref().is_some_and(|changed| changed.len() > 1)
         && plan
             .section_configs
             .iter()
