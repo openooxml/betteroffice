@@ -452,6 +452,12 @@ impl<'a> Parser<'a> {
                 scope: None,
                 name: format!("[0]!{name}"),
             }),
+            // a call would hide the link in its name
+            _ if self.mode == ParseMode::Rewrite
+                && self.source[token.end..].trim_start().starts_with('(') =>
+            {
+                Err(err())
+            }
             // no edit of this workbook moves it, so a rewrite keeps the text
             _ if self.mode == ParseMode::Rewrite => Ok(TokKind::Name {
                 scope: None,

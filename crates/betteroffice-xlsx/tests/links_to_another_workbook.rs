@@ -92,3 +92,57 @@ fn links_keep_their_text_and_saved_result_through_edits_history_and_saving() {
     again.recalculate_all(options);
     assert_eq!(formulas(&again), moved);
 }
+
+/// A1:A3 filled by an array formula, and `formula` in C9.
+fn beside_an_array(formula: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&package(&[("C9", formula)])).unwrap();
+    let (_, sheet) = parts
+        .iter_mut()
+        .find(|(path, _)| path.ends_with("sheet1.xml"))
+        .unwrap();
+    let xml = String::from_utf8(std::mem::take(sheet)).unwrap();
+    let (head, rest) = xml.split_once("<sheetData>").unwrap();
+    let last = &rest[rest.find(r#"<row r="9""#).unwrap()..];
+    let array = r#"<row r="1"><c r="A1"><f t="array" ref="A1:A3">_xlfn.SEQUENCE(3)</f><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>"#;
+    *sheet = format!("{head}<sheetData>{array}{last}").into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// 0.8.1 refused these edits. The ones taken now lose nothing beside an array formula.
+#[test]
+fn an_array_beside_a_link_keeps_its_results() {
+    let options = CalculationOptions::default();
+    let column = |workbook: &Workbook| {
+        let sheet = &workbook.model().sheets[0];
+        ["A1", "A2", "A3", "A4"].map(|a1| sheet.cell(at(a1)).map(|cell| cell.value.clone()))
+    };
+    let delete = Op::DeleteRows {
+        sheet: SHEET,
+        at: 0,
+        count: 3,
+    };
+    let inside = Op::InsertRows {
+        sheet: SHEET,
+        at: 1,
+        count: 1,
+    };
+    for (formula, taken) in [
+        ("[1]Budget!$A$1", true),
+        ("SUM([1]!Rate,1)", true),
+        ("[1]Macro1!Tax(D1)", false),
+    ] {
+        let mut workbook = Workbook::open(&beside_an_array(formula)).unwrap();
+        let before = column(&workbook);
+        assert_eq!(before[2], Some(CellValue::Number { value: 3.0 }));
+        workbook
+            .apply_ops(vec![inside.clone()], options)
+            .unwrap_err();
+        assert_eq!(column(&workbook), before, "{formula}");
+        let deleted = workbook.apply_ops(vec![delete.clone()], options);
+        assert_eq!(deleted.is_ok(), taken, "{formula}");
+        if taken {
+            workbook.undo(options).unwrap();
+        }
+        assert_eq!(column(&workbook), before, "{formula}");
+    }
+}

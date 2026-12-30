@@ -406,88 +406,31 @@ fn a_sheet_that_took_a_deleted_sheets_name_renames_without_capturing_its_referen
     }
 }
 
-/// Rows inserted here move no reference into another workbook, not even into a
-/// sheet of the same name, and the rest of the formula still follows.
+/// Only a link in a cell stays as it is written. One in a validation refuses the edit as before.
 #[test]
-fn an_inserted_row_leaves_links_to_another_workbook_as_they_are_written() {
-    let cf = "AND([1]Data!$A$1>[1]!Rate,SUM([1]Jan:Mar!A1:B2)>1)";
-    let dv = "IF(Data!$A$5=1,[1]Data!$A$1:$A$3,[1]Data!A:A)";
-    let source = book("Data", "Budget", cf, dv);
-    let mut workbook = Workbook::open(&source).unwrap();
-    let insert = |sheet| Op::InsertRows {
-        sheet: SheetId(sheet),
-        at: 0,
-        count: 1,
-    };
-    apply(&mut workbook, insert(1)).unwrap();
-    assert_eq!(
-        saved_formulas(&workbook.save().unwrap()),
-        [cf, dv, cf, dv].map(str::to_owned)
-    );
-    apply(&mut workbook, insert(0)).unwrap();
-    let moved = [cf, dv, cf, dv].map(|text| text.replace("Data!$A$5", "Data!$A$6"));
-    let saved = workbook.save().unwrap();
-    assert_eq!(saved_formulas(&saved), moved);
-    assert_eq!(
-        saved_formulas(&Workbook::open(&saved).unwrap().save().unwrap()),
-        moved
-    );
-    workbook.undo(CalculationOptions::default()).unwrap();
-    assert_eq!(
-        saved_formulas(&workbook.save().unwrap()),
-        [cf, dv, cf, dv].map(str::to_owned)
-    );
-}
-
-/// A validation's formula is written for its first cell. When that cell is deleted, a link with a
-/// part that counts from it cannot stay as it is; one with `$` throughout, or to a name, can.
-#[test]
-fn a_validation_with_a_link_loses_its_first_cell_only_when_nothing_in_the_link_shifts() {
-    let sheet = SheetId(2);
-    let delete = Op::DeleteRows {
-        sheet,
-        at: 1,
-        count: 1,
-    };
-    let insert = Op::InsertRows {
-        sheet,
-        at: 0,
-        count: 1,
-    };
-    let mut wrong = Vec::new();
-    for (link, stays) in [
-        ("[1]Data!A2", false),
-        ("[1]Data!$A2", false),
-        ("[1]Data!A$2", false),
-        ("[1]Data!$A$2:$A4", false),
-        ("[1]Data!A:$A", false),
-        ("[1]Jan:Mar!A2", false),
-        ("[1]Data!$A$2", true),
-        ("[1]Data!$A$2:$A$4", true),
-        ("[1]Data!$A:$A", true),
-        ("[1]Data!$2:$2", true),
-        ("[1]Jan:Mar!$A$2", true),
-        ("[1]!Rate", true),
-        ("[1]Data!#REF!", true),
-        ("[0]!Rate", true),
+fn a_validation_with_a_link_to_another_workbook_still_refuses_rows() {
+    for (formula, applies) in [
+        ("SUM([1]Data!$A$2)>0", false),
+        ("[1]!Rate>Data!$A$5", false),
+        ("[0]!Rate>0", true),
     ] {
-        let formula = format!("SUM({link})>0");
         let other = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}"><sheetData/><dataValidations count="1"><dataValidation type="custom" sqref="B2:B4"><formula1>{}</formula1></dataValidation></dataValidations></worksheet>"#,
             formula.replace('>', "&gt;")
         );
         let source = package("Data", "Budget", other);
-        for (op, applies, area) in [(&delete, stays, "B2:B3"), (&insert, true, "B3:B5")] {
+        for sheet in 0..3 {
             let mut workbook = Workbook::open(&source).unwrap();
-            let done = apply(&mut workbook, op.clone());
-            if done.is_ok() != applies {
-                wrong.push(format!("{link} under {op:?}"));
-            } else if applies {
-                let saved = part(&workbook.save().unwrap(), OTHER);
-                assert!(saved.contains(&format!(r#"sqref="{area}""#)), "{saved}");
-                assert_eq!(texts(&saved, "formula1"), [formula.as_str()]);
+            let model = workbook.model().clone();
+            let op = Op::InsertRows {
+                sheet: SheetId(sheet),
+                at: 0,
+                count: 1,
+            };
+            assert_eq!(apply(&mut workbook, op).is_ok(), applies, "{formula}");
+            if !applies {
+                assert_eq!(workbook.model(), &model);
             }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }

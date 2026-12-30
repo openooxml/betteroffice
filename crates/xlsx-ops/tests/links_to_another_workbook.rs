@@ -249,16 +249,15 @@ fn a_name_that_uses_a_name_of_its_own_workbook_follows_the_edit() {
     );
 }
 
-/// A rule made in this session refuses an edit its formula may read, and a
-/// link reads nothing here.
+/// Only a link in a cell stays as it is written. One in a rule made in this session
+/// refuses the edit as before, like a name.
 #[test]
-fn a_rule_with_a_link_does_not_refuse_the_edit() {
-    for (formula, allowed) in [
-        ("[1]Data!$A$1>1", true),
-        ("AND([1]!Rate>1,[1]Jan:Mar!A1)", true),
-        ("[0]!Rate>1", false),
-        ("Rate>1", false),
-        ("[1]Data!$A$1>Data!$A$5", false),
+fn a_rule_with_a_link_still_refuses_the_edit() {
+    for formula in [
+        "[1]Data!$A$1>1",
+        "AND([1]!Rate>1,[1]Jan:Mar!A1)",
+        "[0]!Rate>1",
+        "Rate>1",
     ] {
         let mut wb = book("1");
         let rule = Op::AddConditionalFormat {
@@ -276,14 +275,21 @@ fn a_rule_with_a_link_does_not_refuse_the_edit() {
             at: 0,
             count: 1,
         };
-        assert_eq!(apply(&mut wb, &op).is_ok(), allowed, "{formula}");
+        assert!(apply(&mut wb, &op).is_err(), "{formula}");
     }
 }
 
-/// Index 0 is this workbook, so its cells do move and the text cannot stay.
+/// Index 0 is this workbook, so its cells do move and the text cannot stay. A call of a
+/// function on a sheet of another workbook is refused as before.
 #[test]
-fn a_reference_with_index_0_still_refuses_the_edit() {
-    for source in ["[0]Data!A5", "[0]Jan:Mar!A5", "[0]!Rate:[0]!Other"] {
+fn a_reference_with_index_0_and_a_call_on_a_sheet_still_refuse_the_edit() {
+    for source in [
+        "[0]Data!A5",
+        "[0]Jan:Mar!A5",
+        "[0]!Rate:[0]!Other",
+        "[1]Macro1!Tax(D1)",
+        "1+[1]Macro1!Tax (D1)",
+    ] {
         let mut wb = book(source);
         let before = wb.clone();
         let op = Op::InsertRows {
