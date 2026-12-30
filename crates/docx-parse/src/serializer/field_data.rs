@@ -239,6 +239,17 @@ impl Groups {
     }
 }
 
+/// Whether `written` plainly holds all field data of `source`: the same in the same order, in as
+/// many fields, so that a copy cannot stand in for a lost one.
+pub(super) fn all_there(source: &str, written: &str) -> bool {
+    fn data(xml: &str) -> impl Iterator<Item = Option<&str>> {
+        let behind = xml.split("fldData").skip(1);
+        behind.map(|rest| rest.split('<').next())
+    }
+    let fields = |xml: &str| xml.matches("fldChar").count() + xml.matches("fldSimple").count();
+    data(source).eq(data(written)) && fields(source) == fields(written)
+}
+
 /// `written` with the field data of `source` in each paragraph nobody touched: the one that has
 /// its ID, which the save may have `assigned`, or without IDs its place among the `ordinals` of
 /// the written body, that `edited` does not name and that reads as before. The ones beside it
@@ -905,6 +916,22 @@ mod tests {
         ]);
         let lost = vec![(1, true)];
         assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
+    }
+
+    #[test]
+    fn data_that_is_all_there_is_not_looked_for() {
+        let (one, two) = (cite("[1]", "MTEx"), cite("[2]", "MjIy"));
+        let source = part(&[(1, one.clone()), (2, two.clone()), (3, text("Three"))]);
+        let written = |lines: &[(u32, String)]| all_there(&source, &part(lines));
+        assert!(written(&[
+            (1, one.clone()),
+            (2, two.clone()),
+            (3, text("Threex"))
+        ]));
+        // One stands bare, two changed places, and a copy makes up for the one that is bare.
+        assert!(!written(&[(1, one.clone()), (2, cite("[2]", ""))]));
+        assert!(!written(&[(1, two.clone()), (2, one.clone())]));
+        assert!(!written(&[(1, one), (2, cite("[2]", "")), (4, two)]));
     }
 
     #[test]
