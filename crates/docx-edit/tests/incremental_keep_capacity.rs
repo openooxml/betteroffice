@@ -236,7 +236,10 @@ fn changing_the_following_break_reflows_columns_that_spill_onto_a_second_page() 
 fn a_keep_or_space_before_can_push_a_page_opener_past_a_header_band() {
     let options = json!({"sectionPageFloatBands": [{"default": [{"top": 40, "bottom": 60}]}]});
     for (columns, count) in [(1, 7), (2, 15)] {
-        for attrs in [json!({"keepNext": true}), json!({"spacing": {"before": 15}})] {
+        for attrs in [
+            json!({"keepNext": true}),
+            json!({"spacing": {"before": 15}}),
+        ] {
             let mut blocks: Vec<_> = (0..count).map(|id| paragraph(id, 1, json!({}))).collect();
             blocks.push(paragraph(15, 2, attrs));
             blocks.push(paragraph(16, 2, json!({})));

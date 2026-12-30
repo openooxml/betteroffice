@@ -6531,7 +6531,10 @@ mod pagination_rule_tests {
     fn a_continuous_section_balances_columns_only_when_it_shares_the_page_size() {
         for (height, pages) in [(120.49, 1), (120.5, 2)] {
             let mut value = balanced_columns(vec![paragraph(1, 6, 10.0, json!({}))], 2);
-            value.options.final_page_size = Some(Size { w: 200.0, h: height });
+            value.options.final_page_size = Some(Size {
+                w: 200.0,
+                h: height,
+            });
             let result = layout_document(&mut value).unwrap();
             assert_eq!(result.pages.len(), pages);
             let expected = if pages == 1 {
