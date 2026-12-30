@@ -2346,7 +2346,9 @@ fn ticked_checkboxes_save_in_the_body_and_in_a_cell() {
 fn a_tick_leaves_the_checkbox_beside_it_alone() {
     let font = r#"w:ascii="Segoe UI Symbol""#;
     let beside = checkbox(12, false).replace(r#"w:ascii="MS Gothic""#, font);
-    let boxes = [checkbox(11, false), beside].concat();
+    // A paragraph without text would be read back from the saved file.
+    let label = "<w:r><w:t>Yes</w:t></w:r>".to_owned();
+    let boxes = [checkbox(11, false), label, beside].concat();
     let cell = boxes
         .replace(r#"w:id w:val="11""#, r#"w:id w:val="21""#)
         .replace(r#"w:id w:val="12""#, r#"w:id w:val="22""#);

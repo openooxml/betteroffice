@@ -237,7 +237,9 @@ fn set_boxes(
         if checkbox_font(&next).is_some()
             && let Some(family) = was.get_mut("fontFamily").and_then(Value::as_object_mut)
         {
-            FONT_SLOTS.map(|(slot, _)| family.remove(slot));
+            for (slot, _) in FONT_SLOTS {
+                family.remove(slot);
+            }
         }
         let place = match child(*run, "rPr")? {
             Some(at) => xml.nodes[at].span.clone(),
