@@ -5107,9 +5107,10 @@ impl Workbook {
             self.ensure_table_formulas_stay(model, op)?;
             let cut = |sheet: &Sheet, filled| cuts(filled, op) && !closes_up(sheet, filled, op);
             ensure_arrays_stay_whole(model, op, cut, refused)?;
-            match validate_insert_capacity(model, op) {
-                Err(error) if refused() => return Err(error),
-                _ => {}
+            if let Err(error) = validate_insert_capacity(model, op)
+                && refused()
+            {
+                return Err(error);
             }
             Ok(refused_before.unwrap_or_else(|| edited_tracks_sheet(op).is_some() && refused()))
         };
