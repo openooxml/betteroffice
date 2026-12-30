@@ -458,9 +458,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
-    // Of the opened file, because who joins later finds sections that others have split or joined since.
-    const removed = same ? removedHeadersFooters(partBase.package, current,
-      () => partBase!.originalBuffer ? namedReferences(partBase!.originalBuffer) : [], storyOf, hasStory) : new Set<string>();
+    // Of the opened document, because who joins later finds sections that others have split or joined since.
+    const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
+      : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
+    const removed = same ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
     if (same) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
       added, id => hasStory(storyOf(id))) : null;
