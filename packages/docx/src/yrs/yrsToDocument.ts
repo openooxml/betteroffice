@@ -282,6 +282,8 @@ interface OriginalRunBoundary {
 interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
+  /** Whether the paragraph behind `trailing` is new: a break typed with it stands before the source's own. */
+  trailingAdded: boolean;
   leadingPage: boolean;
   /** The changes the paragraph's own mark carries. */
   mark: { insertion: unknown; deletion: unknown };
@@ -2319,8 +2321,10 @@ function restoreRecordedBreaks(
   ) {
     return content;
   }
-  const changes = kept.map((entry) =>
-    entry.change && liveBreakChange(entry, entry.change, recorded, live, content, alignment, liveBreaks.mark));
+  const changes = kept.map((entry) => entry.change && (
+    liveBreaks.trailingAdded && breaks.indexOf(entry) >= hoisted ? null
+      : liveBreakChange(entry, entry.change, recorded, live, content, alignment, liveBreaks.mark)
+  ));
   if (changes.includes(null)) return content;
   const separate = insertBoundaries(
     content,
@@ -4583,6 +4587,8 @@ interface ProjectedBlockMemo {
   /** The breaks of a projected paragraph that seeding moves behind it as block embeds. */
   trailing?: readonly BlockBreakKind[];
   sourceRuns?: OriginalRunBoundary[];
+  /** Whether the paragraph is not one of the source. */
+  added?: boolean;
 }
 
 interface ProjectedStory {
@@ -4611,7 +4617,7 @@ function cloneProjectedParagraph(
   const clone: Paragraph = { ...paragraph, ...changes };
   const memo = projectedBlocks.get(identity);
   if (memo?.sessionKey) {
-    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, sourceRuns: memo.sourceRuns });
+    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, sourceRuns: memo.sourceRuns, added: memo.added });
   }
   return clone;
 }
@@ -5513,12 +5519,20 @@ class SaveContext {
     const paragraphIds = this.session.storyParagraphIds(storyId);
     const segments = this.session.storySegments(storyId);
     const trailingByParagraph = new Map<string, BlockBreakKind[]>();
+    const beforeAdded = new Set<string>();
+    const isAdded = (paraId: string): boolean => {
+      const base = this.baseParagraphs.get(paraId);
+      return base === undefined || projectedBlocks.get(base)?.added === true;
+    };
+    let broken: string | undefined;
     const spanningEmbeds = new Map<string, Attrs[]>();
     let hasSpanningFieldProjection = false;
     let paragraphSpanning: Attrs[] = [];
     let closing: string | undefined;
     for (const segment of segments) {
       if (segment.kind === 'pilcrow') {
+        if (broken !== undefined && isAdded(segment.paraId)) beforeAdded.add(broken);
+        broken = undefined;
         closing = segment.paraId;
         trailingByParagraph.set(closing, []);
         if (paragraphSpanning.length > 0) spanningEmbeds.set(segment.paraId, paragraphSpanning);
@@ -5529,8 +5543,13 @@ class SaveContext {
           if (segment.payload.spanningFieldProjection !== undefined) hasSpanningFieldProjection = true;
         }
         const kind = segment.kind === 'embed' ? blockBreakKind(segment.embedKind) : null;
-        if (kind && closing !== undefined) trailingByParagraph.get(closing)!.push(kind);
-        else closing = undefined;
+        if (kind && closing !== undefined) {
+          trailingByParagraph.get(closing)!.push(kind);
+          broken = closing;
+        } else {
+          closing = undefined;
+          if (segment.kind === 'embed' && (segment.embedKind === 'table' || segment.embedKind === 'blockSdt')) broken = undefined;
+        }
       }
     }
     let items: InlineItem[] = [];
@@ -5641,6 +5660,7 @@ class SaveContext {
       }
       if (segment.kind === 'pilcrow') {
         const liveTrailing = trailingByParagraph.get(segment.paraId)!;
+        const trailingAdded = beforeAdded.has(segment.paraId);
         const savedParaId = paragraphIds[paragraphIndex] ?? '';
         const baseParagraph = this.baseParagraphs.get(segment.paraId);
         if (baseParagraph) precedingBaseParagraphs.push(baseParagraph);
@@ -5659,6 +5679,7 @@ class SaveContext {
           liveTrailing,
           sourceRuns,
           rawMarks,
+          trailingAdded,
         ] as const;
         const priorMemo =
           baseParagraph !== undefined ? projectedBlocks.get(baseParagraph) : undefined;
@@ -5685,6 +5706,7 @@ class SaveContext {
             {
               leading: breaks,
               trailing: liveTrailing,
+              trailingAdded,
               leadingPage: segment.properties.pageBreakBeforeRun === true,
               mark: { insertion: segment.properties.pPrIns, deletion: segment.properties.pPrDel },
             },
@@ -5708,7 +5730,9 @@ class SaveContext {
               ],
             });
           }
-          projectedBlocks.set(paragraph, { inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns });
+          projectedBlocks.set(paragraph, {
+            inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns, added: isAdded(segment.paraId),
+          });
           witnesses = [...trailing];
         }
         blocks.push(paragraph);
