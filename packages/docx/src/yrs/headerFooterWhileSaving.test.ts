@@ -55,24 +55,33 @@ const closing = (xml: string) => Object.fromEntries(Array.from(xml.matchAll(/<w:
   Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''),
   Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!)]));
 
-test('a section that changes place while the page saves leaves the others their headers', async () => {
+/** The text of each paragraph that closes a section, and the header that section shows: its own, or the one of the section before. */
+const shown = (xml: string) => {
+  let header: string | undefined;
+  return Object.entries(closing(xml)).map(([text, ids]) => [text, header = ids[0] ?? header]);
+};
+
+// Both leave as many sections as before.
+for (const [name, gone, change, after] of [
+  ['a new section in front while the second goes', 'Section two', (engine, [intro, , middle, two]) => {
+    engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
+    engine.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: two!, offset: 11 } });
+  }, [['Intro', NEW], ['Section one', NEW]]],
+  ['a new section behind while the first goes', 'Section one', (engine, [intro, one, , , tail]) => {
+    engine.insertSectionBreak({ story: 'body', paraId: tail!, offset: 2 }, 'nextPage');
+    engine.deleteRange({ story: 'body', start: { paraId: intro!, offset: 10 }, end: { paraId: one!, offset: 11 } });
+  }, [['Section two', 'rIdOwn'], ['Ta', 'rIdOwn']]],
+] as [string, string, (engine: ResidentEngineSession, paragraphs: string[]) => void, [string, string][]][]) test(`${name}, and every section keeps its header while the page saves`, async () => {
   const { pauses } = await saveWith(-1, () => {});
-  let written = 0;
+  let before = 0;
   for (let turn = 0; turn < pauses; turn++) {
-    const { first, second } = await saveWith(turn, engine => {
-      const [intro, , middle, two] = engine.paragraphs('body').map(({ paraId }) => paraId);
-      // As many sections as before: a new one in front, and the second gone.
-      engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
-      engine.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: two!, offset: 11 } });
-    });
-    const sections = closing(first.text('word/document.xml')), old = 'Section two' in sections;
-    written += Number(old);
-    // Written before the change: at worst the new header waits for the next save.
-    if (old) expect([turn, sections['Section two']]).toEqual([turn, ['rIdOwn']]);
-    expect([turn, Object.entries(sections).filter(([text, ids]) => ids.includes(NEW) && text === 'Section two')]).toEqual([turn, []]);
-    expect([turn, closing(second.text('word/document.xml'))['Section one']]).toEqual([turn, [NEW]]);
+    const { first, second } = await saveWith(turn, engine => change(engine, engine.paragraphs('body').map(({ paraId }) => paraId)));
+    const sections = shown(first.text('word/document.xml'));
+    before += Number(sections.some(([text]) => text === gone));
+    expect([turn, sections.filter(([text, header]) => text === 'Section two' && header !== 'rIdOwn')]).toEqual([turn, []]);
+    expect([turn, shown(second.text('word/document.xml'))]).toEqual([turn, after]);
   }
-  expect(written).toBeGreaterThan(0);
+  expect(before).toBeGreaterThan(0);
 }, TIMEOUT);
 
 test('a footnote added while the page saves leaves the new header in its section', async () => {
