@@ -1,5 +1,8 @@
 ---
+'@betteroffice/docx': patch
+'@betteroffice/docx-native': patch
+'@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-Shapes text through harfrust 0.16.2 instead of rustybuzz in `ooxml-text`, so every text-bearing crate uses one font stack and repeated runs reuse a compiled shaping plan.
+In DOCX files, Hebrew vowel points now sit under their letters and stacked accents above them, as in Word.
