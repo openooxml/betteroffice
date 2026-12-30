@@ -5135,7 +5135,7 @@ impl EditingDoc {
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
                                     || joined
-                                    || context.may_double_break()
+                                    || context.may_misplace_mark()
                                 {
                                     return Err(legacy);
                                 }
@@ -5515,6 +5515,21 @@ pub(crate) fn holds_break(xml: &str) -> bool {
         })
     };
     ["page", "column"].into_iter().any(typed)
+}
+
+/// Whether the paragraph `xml` holds the end of a comment's range without its reference, or the
+/// reference without that end.
+pub(crate) fn splits_comment(xml: &str) -> bool {
+    let ids = |name| -> BTreeSet<&str> {
+        xml.split(name)
+            .skip(1)
+            .filter_map(|rest| {
+                let (_, id) = rest.split('>').next()?.split_once(":id=")?;
+                id.get(1..)?.split(['"', '\'']).next()
+            })
+            .collect()
+    };
+    ids("commentRangeEnd") != ids("commentReference")
 }
 
 /// Whether a comment, a permission or a page or column break stands in the part. A line written on

@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,14 +36,16 @@ pub(crate) struct PatchContext<'a> {
 }
 
 impl PatchContext<'_> {
-    /// Whether a page or column break of the paragraph may stand in the file twice: the model
-    /// keeps it with the next paragraph, and a line saved on its own keeps it too.
-    pub(crate) fn may_double_break(&self) -> bool {
-        self.next_changes
-            && self
-                .source_paragraph
-                .and_then(|source| source())
-                .is_some_and(crate::identity::holds_break)
+    /// Whether a mark of the paragraph may stand in the file twice or nowhere when only this line
+    /// is saved on its own. The model keeps a page or column break with the next paragraph, and a
+    /// comment's reference with the end of its range.
+    pub(crate) fn may_misplace_mark(&self) -> bool {
+        self.source_paragraph
+            .and_then(|source| source())
+            .is_some_and(|xml| {
+                (self.next_changes && crate::identity::holds_break(xml))
+                    || crate::identity::splits_comment(xml)
+            })
     }
 
     fn legacy(&self, code: PatchErrorCode, detail: impl Into<String>) -> LegacyParagraphV1 {
@@ -662,12 +664,13 @@ fn alignment(
             if !homogeneous_replacement(
                 &before[shared_prefix..old_end],
                 &after[shared_prefix..new_end],
-            ) || !context
-                .source_paragraph
-                .and_then(|load| load())
-                .is_some_and(|source| {
-                    homogeneous_source_replacement(source, before, shared_prefix..old_end)
-                })
+            ) || (before[..old_end].iter().any(field_atom) && context.may_misplace_mark())
+                || !context
+                    .source_paragraph
+                    .and_then(|load| load())
+                    .is_some_and(|source| {
+                        homogeneous_source_replacement(source, before, shared_prefix..old_end)
+                    })
             {
                 return Err("ambiguous: nonunique content alignment");
             }
@@ -773,6 +776,9 @@ fn homogeneous_replacement(before: &[Token], after: &[Token]) -> bool {
         && !subsequence(after, before)
 }
 
+/// The longest text one placed edit may replace: each of its runs is looked up in the source.
+const REPLACED_TEXT: usize = 1_024;
+
 /// Whether `inserted` gets the same run properties from each source run it may continue: those of
 /// the text it replaces at `range`, and the one before it where that has its formatting.
 fn replaces_one_format(
@@ -780,7 +786,11 @@ fn replaces_one_format(
     mut range: Range<usize>,
     inserted: &[Token],
     context: &PatchContext<'_>,
+    parsed: &OnceCell<Option<docx_parse::xml::XmlDocument>>,
 ) -> bool {
+    if range.len() > REPLACED_TEXT {
+        return false;
+    }
     if let Some(before) = range.start.checked_sub(1).and_then(|at| old.get(at))
         && before.is_text()
         && inserted
@@ -792,11 +802,32 @@ fn replaces_one_format(
     context
         .source_paragraph
         .and_then(|load| load())
-        .is_some_and(|source| homogeneous_source_replacement(source, old, range))
+        .is_some_and(|source| {
+            parsed
+                .get_or_init(|| parse_paragraph(source))
+                .as_ref()
+                .is_some_and(|document| one_source_format(source, document, old, range))
+        })
+}
+
+fn parse_paragraph(source: &str) -> Option<docx_parse::xml::XmlDocument> {
+    let limits = docx_parse::xml::ParseLimits::default();
+    let mut budget = docx_parse::xml::ParseBudget::new(&limits);
+    docx_parse::xml::parse_xml(source.as_bytes(), "", &mut budget).ok()
 }
 
 fn homogeneous_source_replacement(
     source: &str,
+    before: &[Token],
+    range: std::ops::Range<usize>,
+) -> bool {
+    parse_paragraph(source)
+        .is_some_and(|document| one_source_format(source, &document, before, range))
+}
+
+fn one_source_format(
+    source: &str,
+    document: &docx_parse::xml::XmlDocument,
     before: &[Token],
     range: std::ops::Range<usize>,
 ) -> bool {
@@ -923,11 +954,6 @@ fn homogeneous_source_replacement(
         }
         Some(())
     }
-    let limits = docx_parse::xml::ParseLimits::default();
-    let mut budget = docx_parse::xml::ParseBudget::new(&limits);
-    let Ok(document) = docx_parse::xml::parse_xml(source.as_bytes(), "", &mut budget) else {
-        return false;
-    };
     let Some(root) = document.root() else {
         return false;
     };
@@ -1746,14 +1772,18 @@ fn plan_paragraph(
     let field_edge = Cell::new(false);
     let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof, &field_edge)
         .map_err(|legacy| {
-            // Refused as text at a field's edge, the save keeps the other paragraphs.
-            if field_edge.get() && writes_whole_part(&legacy) {
-                context.legacy(
-                    PatchErrorCode::UnsupportedStructure,
-                    "field: insertion at field edge",
-                )
+            if !writes_whole_part(&legacy) {
+                return legacy;
+            }
+            // Declined for its field, the save keeps the other paragraphs.
+            let field = if field_edge.get() {
+                Some("field: insertion at field edge".to_owned())
             } else {
-                legacy
+                simple_field_reason(seeded, live, &context)
+            };
+            match field {
+                Some(detail) => context.legacy(PatchErrorCode::UnsupportedStructure, detail),
+                None => legacy,
             }
         });
     if planned.is_err()
@@ -1765,6 +1795,22 @@ fn plan_paragraph(
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
     planned
+}
+
+/// Why a paragraph with a simple field is declined where such a field is not one unit.
+fn simple_field_reason(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: &PatchContext<'_>,
+) -> Option<String> {
+    let context = PatchContext {
+        loose_marks: Some(&|| true),
+        ..*context
+    };
+    let (before, after) = (snapshot(seeded).ok()?, snapshot(live).ok()?);
+    let control_fill = pure_control_fill(&before, &after).is_some();
+    unsupported(&before, &context, control_fill)
+        .or_else(|| unsupported(&after, &context, control_fill))
 }
 
 /// Whether a save writes the whole part from the model for this refusal.
@@ -2028,6 +2074,7 @@ fn plan_paragraph_inner(
     let mut run_edits: Vec<RunEditV1> = Vec::new();
     let mut replay = Vec::new();
     let mut previous_run: Option<(usize, usize)> = None;
+    let parsed = OnceCell::new();
     let mut run_changes = Vec::new();
     let mut previous = (0, 0);
     let end = (old.len(), new.len());
@@ -2062,7 +2109,7 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
-                if context.may_double_break() {
+                if context.may_misplace_mark() {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedStructure,
                         "field: insertion at field edge",
@@ -2088,7 +2135,7 @@ fn plan_paragraph_inner(
                 && recorded_donor.is_none()
                 && !removed.is_empty()
                 && !inserted.is_empty()
-                && !replaces_one_format(&old, previous.0..i, inserted, &context)
+                && !replaces_one_format(&old, previous.0..i, inserted, &context, &parsed)
             {
                 return Err(unproven_paragraph(context.ordinal));
             }

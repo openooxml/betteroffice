@@ -640,7 +640,7 @@ pub(crate) struct ProvenEdit {
 const STORY_WALKS: u32 = 64;
 
 /// The edits of one paragraph found by position before its text is written from the model, as text
-/// too long to align is: planning each one reads the paragraph's source again.
+/// too long to align is: planning each one walks through the paragraph's source again.
 const POSITIONED_EDITS: usize = 256;
 
 /// Where the units of a document's stories stand, by their ids.

@@ -145,6 +145,30 @@ describe('with a page break in the document', () => {
     expect(saved).toContain('CiXted');
   });
 
+  test.each<[string, Edit]>([
+    ['paragraphs are given IDs', (session) => void session.persistParagraphIds()],
+    ['a paragraph is added', (session, at) => void session.splitParagraph(at(2, 2))],
+  ])('field data stays when %s and another line loses a line break beside a simple field', async (_name, change) => {
+    const saved = await save(lines(`${text('ab')}${LINE}${SIMPLE}`, CITED, text('Next')), change, remove(0, 2), type(1, 2));
+    expect(count(saved).data).toBe(1);
+    expect(saved).toContain('CiXted');
+  });
+
+  test('a letter typed twice leaves a comment its reference in the next line', async () => {
+    const twice: Edit = (session, at) => void session.insertText(at(0, 2), 'b');
+    const saved = await save(lines(`${START}${text('abc')}${END}`, `${REFERENCE}${text('cd')}${SIMPLE}`), twice, type(1, 2));
+    expect(marks(saved)).toEqual([['abbc', 'cXd77'], '[]*']);
+  });
+
+  test('two letters swapped after a field leave the page break behind them once', async () => {
+    const swap: Edit = (session, at) => {
+      session.deleteRange({ story: 'body', start: at(0, 1), end: at(0, 3) });
+      session.insertText(at(0, 1), 'ba');
+    };
+    const saved = await save(lines(`${FIELD}${text('ab')}${LINE}${PAGE}`, `${CENTERED}${text('Next')}`), swap, restyle(1));
+    expect(marks(saved)).toEqual([['77ba', 'Next'], '~|']);
+  });
+
   test('letters in two lines leave each page break once', async () => {
     const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
     expect(count(saved).breaks).toBe(2);
