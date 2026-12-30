@@ -466,7 +466,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
       added, id => hasStory(storyOf(id))) : null;
     if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
-    const unopened = new Set([...savedParts, ...(same && early ? sections : readSections()).flatMap(({ authored }) => named(authored)),
+    const unopened = new Set([...(same && early ? sections : readSections()).flatMap(({ authored }) => named(authored)),
       ...listed(same && shownBody || partDocument().package.document)].filter(id => !opened.has(id)));
     return unopened.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, unopened, removed, lacking) : saved;
   };

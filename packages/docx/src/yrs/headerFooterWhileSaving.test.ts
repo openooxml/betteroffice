@@ -74,13 +74,18 @@ const cut = (engine: ResidentEngineSession, start: string, offset: number, end: 
   engine.deleteRange({ story: 'body', start: { paraId: start, offset }, end: { paraId: end, offset: last } });
 const own = { 'Section zero': undefined, 'Section two': 'rIdOwn' } as Record<string, string | undefined>;
 
-// Both leave as many sections as before.
+// All leave as many sections as before.
 for (const [name, gone, change, after] of [
   ['a new section in front while the last goes', 'Section two', engine => {
     const [, , intro, , middle, two] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
     cut(engine, middle!, 6, two!, 11);
   }, [['Section zero', undefined], ['Intro', NEW], ['Section one', NEW]]],
+  ['a new section without a header in front while the last goes', 'Section two', engine => {
+    const [start, , , , middle, two] = ids(engine);
+    engine.insertSectionBreak({ story: 'body', paraId: start!, offset: 2 }, 'nextPage');
+    cut(engine, middle!, 6, two!, 11);
+  }, [['St', undefined], ['Section zero', undefined], ['Section one', NEW]]],
   ['a new section behind while the first goes', 'Section zero', engine => {
     const [start, zero, , , , , tail] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: tail!, offset: 2 }, 'nextPage');
