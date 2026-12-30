@@ -27,6 +27,8 @@ mod outline_gradients;
 #[cfg(test)]
 mod owner_lookup_tests;
 pub mod paragraph;
+#[cfg(all(test, feature = "engine"))]
+mod pasted_lines_tests;
 mod peer;
 mod proposal_diff;
 mod proposals;
