@@ -618,7 +618,11 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
 fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
     let properties = child(element, "spPr")?;
     let fill = match chart.local_name() {
-        "pieChart" | "pie3DChart" | "ofPieChart" | "doughnutChart" | "bubbleChart" => {
+        // A shape without a fill keeps its outline's colour: white, as Office writes it, it stays
+        // unseen on the page, where an automatic colour would show.
+        "pieChart" | "pie3DChart" | "ofPieChart" | "doughnutChart" | "bubbleChart"
+            if child(properties, "noFill").is_none() =>
+        {
             child(properties, "solidFill")
         }
         _ => first_deep(properties, "solidFill", 0),
@@ -1605,6 +1609,41 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].index, Some(1.0));
         assert_eq!(red_wedges(&space), 1);
+    }
+
+    #[test]
+    fn a_slice_without_a_fill_does_not_take_an_automatic_color() {
+        let color = |fill: Node| {
+            let outline = Node::el(
+                "a:ln",
+                vec![Node::el(
+                    "a:solidFill",
+                    vec![Node::val("a:srgbClr", "FFFFFF")],
+                )],
+            );
+            let slice = Node::el(
+                "c:dPt",
+                vec![
+                    Node::val("c:idx", "1"),
+                    Node::el("c:spPr", vec![fill, outline]),
+                ],
+            );
+            let space = parse_chart_space(&pie_with(vec![slice])).unwrap();
+            let points = space.plot_groups[0].series[0].points.clone().unwrap();
+            (points[0].color.clone(), points[0].line.clone().unwrap())
+        };
+        let white = ChartLine {
+            none: false,
+            color: Some("#FFFFFF".to_owned()),
+            width_emu: None,
+        };
+        let empty = Node::el("a:noFill", Vec::new());
+        assert_eq!(color(empty), ("#FFFFFF".to_owned(), white.clone()));
+        let gradient = Node::el("a:gradFill", Vec::new());
+        assert_eq!(
+            color(gradient),
+            (DEFAULT_SERIES_COLORS[0].to_owned(), white)
+        );
     }
 
     #[test]
