@@ -185,6 +185,45 @@ describe('with a page break in the document', () => {
     expect(count(saved).breaks).toBe(1);
   });
 
+  const twice: Edit = (session, at) => void session.insertText(at(0, 3), 'b');
+  const undone = (edit: Edit): Edit => (session, at) => {
+    session.beginUndoCapture();
+    edit(session, at);
+    session.addUndoBoundary();
+    session.undo();
+  };
+  const join: Edit = (session, at) => void session.deleteRange({ story: 'body', start: at(1, 4), end: at(2, 0) });
+  test.each<[string, number, Edit[]]>([
+    ['a letter typed twice', 1, [twice]],
+    ['one of two equal letters deleted', 1, [remove(0, 2)]],
+    ['a second space', 1, [(session, at) => void session.insertText(at(0, 5), ' ')]],
+    ['letters in two lines', 1, [twice, type(1, 1)]],
+    ['a paragraph joined and brought back', 0, [undone(join), twice]],
+  ])('%s is saved alike by whoever saves', async (_name, data, edits) => {
+    const source = lines(`${text('abb  ')}${CITED}`, text('Next'), text('End'));
+    const [opener, joined, loaded] = [await createYrsSession({ clientId: 7 }), await createYrsSession({ clientId: 8 }), await createYrsSession({ clientId: 9 })];
+    try {
+      opener.openDocx(source, true);
+      for (const edit of edits) {
+        edit(opener, (paragraph, offset) => ({ story: 'body', paraId: opener.paragraphs('body')[paragraph]!.paraId, offset }));
+      }
+      const state = opener.encodeState();
+      joined.bootstrapPeerWithProvenance(state, opener.encodePeerMetadata(), source, joined.openDocx(source, false), opener.encodeEditProvenanceForTransfer(state));
+      loaded.openDocx(source, false);
+      loaded.loadState(state);
+      const saved: string[] = [];
+      for (const session of [opener, joined, loaded]) {
+        const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+        saved.push(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']!));
+      }
+      expect(saved[1]).toBe(saved[0]!);
+      expect(saved[2]).toBe(saved[0]!);
+      expect(count(saved[0]!).data).toBeGreaterThanOrEqual(data);
+    } finally {
+      for (const session of [opener, joined, loaded]) session.destroy();
+    }
+  });
+
   test('letters in two lines leave each page break once', async () => {
     const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
     expect(count(saved).breaks).toBe(2);

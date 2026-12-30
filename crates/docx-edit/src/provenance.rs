@@ -768,29 +768,41 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     }
 }
 
+/// Whether the pilcrows a story still has from its source stand where one fill wrote them. `kept`
+/// gives the place of each in the source, and its story and map in the shared document.
+pub(crate) fn one_fill<'a, T: ReadTxn>(
+    txn: &T,
+    story_id: &str,
+    mut kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
+) -> bool {
+    let origin = crate::story_text(txn, story_id).map(|text| AsRef::<Branch>::as_ref(&text).id());
+    let mut start = None;
+    kept.all(
+        |(end, story, pilcrow)| match (&origin, AsRef::<Branch>::as_ref(pilcrow).id()) {
+            (Some(BranchID::Nested(origin)), BranchID::Nested(mark)) => {
+                story == story_id
+                    && mark.client == origin.client
+                    && mark.clock.checked_sub(end).is_some_and(|first| {
+                        first > origin.clock && *start.get_or_insert(first) == first
+                    })
+            }
+            _ => false,
+        },
+    )
+}
+
 /// The edits of a seeded paragraph, read from which of its seeded units are left and where.
 pub(crate) fn positioned_edits<T: ReadTxn>(
     positions: &UnitPositions<'_, T>,
     story_id: &str,
-    (clock, len): (u32, u32),
     pilcrow: &MapRef,
     (seed_width, live_width): (u32, u32),
 ) -> Option<Proof> {
     let story = &crate::story_text(positions.txn, story_id)?;
-    let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(story).id() else {
-        return None;
-    };
     let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(pilcrow).id() else {
         return None;
     };
     let first = mark.clock.checked_sub(seed_width)?;
-    if mark.client != origin.client
-        || origin.clock >= clock
-        || first < clock
-        || mark.clock >= clock.checked_add(len)?
-    {
-        return None;
-    }
     let offset = |clock| positions.offset(story_id, story, ID::new(mark.client, clock));
     let start = offset(mark.clock)?.checked_sub(live_width)?;
     let live_offset = |clock| offset(clock)?.checked_sub(start);

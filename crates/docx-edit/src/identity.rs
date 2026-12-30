@@ -1375,10 +1375,18 @@ impl StoryStateCache {
 }
 
 /// One paragraph's segments in a story, or the segments after its last pilcrow.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct UnitState {
     projection: Arc<UnitProjection>,
     segments: Option<Vec<crate::StorySegment>>,
+    /// Where its pilcrow stands in the story, which is not a part of what the unit holds.
+    end: u32,
+}
+
+impl PartialEq for UnitState {
+    fn eq(&self, other: &Self) -> bool {
+        self.projection == other.projection && self.segments == other.segments
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1436,6 +1444,7 @@ impl UnitState {
         projection: UnitProjection,
         segments: Vec<crate::StorySegment>,
         seeded: Option<&UnitIndex<'_>>,
+        end: u32,
     ) -> Self {
         let seed = seeded
             .and_then(|seeded| projection.key.as_deref().and_then(|key| seeded.get(key)))
@@ -1460,6 +1469,7 @@ impl UnitState {
         Self {
             projection,
             segments,
+            end,
         }
     }
 
@@ -2345,6 +2355,7 @@ impl<'a> StoryFingerprint<'a> {
                         },
                         std::mem::take(&mut self.unit_segments),
                         seeded_units,
+                        self.position - 1,
                     ));
                 }
                 crate::SegmentContent::OtherEmbed { kind, .. }
@@ -2463,6 +2474,7 @@ impl<'a> StoryFingerprint<'a> {
                 },
                 self.unit_segments,
                 seeded_units,
+                self.position,
             ));
         }
         let mut hasher = Sha256::new();
@@ -5026,6 +5038,21 @@ impl EditingDoc {
                 .collect::<BTreeMap<_, _>>()
         };
         let positions = OnceCell::new();
+        // The shared document and the source decide this, never what this session knows, so that
+        // whoever saves writes the same.
+        let one_fill = OnceCell::new();
+        let one_fill = || {
+            *one_fill.get_or_init(|| {
+                by_key.len() == scan.pilcrows.len()
+                    && opened.iter().all(|(story, state)| {
+                        let kept = state.units.iter().filter_map(|unit| {
+                            let pilcrow = by_key.get(unit.key.as_deref()?)?;
+                            Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
+                        });
+                        crate::provenance::one_fill(&txn, story, kept)
+                    })
+            })
+        };
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
@@ -5276,6 +5303,7 @@ impl EditingDoc {
                                     || story != live_story
                                     || joined
                                     || context.may_misplace_mark()
+                                    || !one_fill()
                                 {
                                     return Err(legacy);
                                 }
@@ -5285,7 +5313,6 @@ impl EditingDoc {
                                             crate::provenance::UnitPositions::new(&txn)
                                         }),
                                         story,
-                                        metadata.as_ref()?.seed_identity(story)?,
                                         &by_key.get(key.as_str())?.map,
                                         widths,
                                     )
@@ -5609,6 +5636,7 @@ fn with_numbers(
     UnitState {
         projection: Arc::new(projection),
         segments: Some(renumbered),
+        end: was.end,
     }
 }
 
