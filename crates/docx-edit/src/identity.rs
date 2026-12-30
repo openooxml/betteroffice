@@ -545,6 +545,10 @@ pub(crate) struct SourceIndex {
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
     mirror_margins: OnceLock<bool>,
+    /// `(root story, part)` of the headers and footers the peer that filled the document did not
+    /// read: no story holds them, so a save keeps their bytes.
+    #[serde(skip)]
+    unread_headers: Vec<(String, String)>,
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
@@ -643,6 +647,7 @@ impl SourceIndex {
         self.bytes = bytes;
         self.render_theme = OnceLock::new();
         self.mirror_margins = OnceLock::new();
+        self.unread_headers = self.headers_without_a_part();
         Ok(())
     }
 
@@ -668,6 +673,54 @@ impl SourceIndex {
                 .and_then(crate::bridge::package_font_theme)
                 .unwrap_or_default()
         })
+    }
+
+    /// The internal relationships of the main document part and the parts they name.
+    fn main_relationships(&self) -> Vec<(docx_parse::relationships::Relationship, String)> {
+        use docx_parse::relationships::{
+            RelationshipTarget, parse_relationships, resolve_relationship_target,
+        };
+
+        let limits = docx_parse::ParseLimits::default();
+        let main = self.body_part_path().unwrap_or("word/document.xml");
+        let rels = main.rsplit_once('/').map_or_else(
+            || format!("_rels/{main}.rels"),
+            |(directory, name)| format!("{directory}/_rels/{name}.rels"),
+        );
+        let mut budget = docx_parse::ParseBudget::new(&limits);
+        self.read_part(&rels)
+            .and_then(|bytes| parse_relationships(&bytes, &rels, &mut budget).ok())
+            .into_iter()
+            .flat_map(|relationships| relationships.into_values())
+            .filter_map(|relationship| {
+                match resolve_relationship_target(&rels, &relationship).ok()? {
+                    RelationshipTarget::Internal(path) => Some((relationship, path)),
+                    RelationshipTarget::External(_) => None,
+                }
+            })
+            .collect()
+    }
+
+    fn read_part(&self, path: &str) -> Option<Vec<u8>> {
+        let limits = docx_parse::ParseLimits::default();
+        let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
+        let position = package.parts().position(|(name, size)| {
+            name.eq_ignore_ascii_case(path) && size <= limits.max_xml_bytes as u64
+        })?;
+        package.read(position).ok()
+    }
+
+    fn headers_without_a_part(&self) -> Vec<(String, String)> {
+        use docx_parse::relationships::relationship_types::{FOOTER, HEADER};
+
+        self.main_relationships()
+            .into_iter()
+            .filter(|(relationship, path)| {
+                matches!(relationship.relationship_type.as_str(), HEADER | FOOTER)
+                    && !self.parts.iter().any(|part| part.path() == path)
+            })
+            .map(|(relationship, path)| (format!("hf:{}", relationship.id), path))
+            .collect()
     }
 
     pub(crate) fn mirror_margins(&self) -> bool {
@@ -942,6 +995,7 @@ impl SourceIndex {
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
             mirror_margins: OnceLock::new(),
+            unread_headers: Vec::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),
@@ -4915,6 +4969,14 @@ impl EditingDoc {
             if seeded.is_empty() {
                 continue;
             }
+            // A version that did not read this header or footer filled the shared document.
+            if matches!(part.kind, SourceStoryKind::Header | SourceStoryKind::Footer)
+                && part_stories(&live, part).is_empty()
+            {
+                plan.patched_parts
+                    .push((part.path().to_owned(), Vec::new()));
+                continue;
+            }
             let patch_source = OnceCell::new();
             let load_source = || {
                 patch_source
@@ -5220,6 +5282,11 @@ impl EditingDoc {
                 }
             }
             plan.patched_parts.push((part.path().to_owned(), patches));
+        }
+        for (root, path) in &source.unread_headers {
+            if !live.values().any(|state| state.root == *root) {
+                plan.patched_parts.push((path.clone(), Vec::new()));
+            }
         }
         crate::sort::sort_by(&mut plan.touched_parts, &|left, right| left.0.cmp(&right.0));
         drop(live_units);
