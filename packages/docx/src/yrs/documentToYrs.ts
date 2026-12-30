@@ -53,6 +53,7 @@ import { RAW_INLINE_KIND, linkedPageReference, noteYrsStoriesDirty, unlinkedTocE
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -1274,6 +1275,13 @@ function trackedMark(
   };
 }
 
+/** Whether the session being seeded holds the fields inside tracked changes; one that others can join reads its source without them. */
+let fieldsInChanges = false;
+
+function seedsFieldInChange(child: { type: string }): boolean {
+  return fieldsInChanges && (child.type === 'simpleField' || child.type === 'complexField');
+}
+
 function trackedToUnits(
   content: Extract<ParagraphContent, { type: 'insertion' | 'deletion' | 'moveFrom' | 'moveTo' }>,
   styleFormatting: TextFormatting | undefined,
@@ -1295,7 +1303,7 @@ function trackedToUnits(
       if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || child.type === 'inlineSdt' || child.type === 'simpleField' || child.type === 'complexField' || hasTrackedControlContent(child)) {
+    } else if (inControl || child.type === 'inlineSdt' || seedsFieldInChange(child) || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1793,7 +1801,7 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
     ) {
       for (const child of item.content) {
         if (child.type === 'run') runTokens(child, tokens);
-        else if (child.type === 'simpleField' || child.type === 'complexField') tokens.push('visible');
+        else if (seedsFieldInChange(child)) tokens.push('visible');
       }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
@@ -2671,6 +2679,8 @@ export function documentToYrs(
   const restoreGroups = recoverGroupedStorySeeds(document, () => sessionMaterializedSource(session));
   const digests = new Map<ComplexField, string | undefined>();
   let restore = () => {};
+  const outer = fieldsInChanges;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   try {
     const untouched = untouchedFieldRuns(document);
     const fonts = seedFontNames(document);
@@ -2678,6 +2688,7 @@ export function documentToYrs(
     restampFieldRuns(untouched, digests);
     seedDocument(session, document, fonts.textBoxes, options);
   } finally {
+    fieldsInChanges = outer;
     for (const [field, digest] of digests) if (field.sourceRunDigest !== digest) field.sourceRunDigest = digest;
     restore();
     restoreGroups();

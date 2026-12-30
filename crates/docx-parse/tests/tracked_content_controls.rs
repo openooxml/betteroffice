@@ -286,10 +286,6 @@ fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
         run("41", true)
     );
-    let simple = format!(
-        r#"<w:fldSimple w:instr=" SEQ Figure ">{}</w:fldSimple>"#,
-        run("41", true)
-    );
     let control = format!(
         "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
         run("41", true)
@@ -297,7 +293,7 @@ fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
     let marked = format!(
         r#"<w:bookmarkStart w:id="3" w:name="Mark"/>{complex}<w:bookmarkEnd w:id="3"/><w:r><w:commentReference w:id="5"/></w:r>"#
     );
-    for held in [complex, simple, control, marked] {
+    for held in [complex, control, marked] {
         let link = format!(
             r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
             run("Linked", true)
@@ -309,6 +305,25 @@ fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
         assert!(!xml.contains("</w:instrText>"), "{xml}");
         assert_eq!(xml.contains("SEQ"), held.contains("SEQ"), "{xml}");
     }
+}
+
+/// Whoever opens the file with others, or with an earlier version, reads no deleted text in it.
+#[test]
+fn a_deleted_link_holding_a_simple_field_writes_its_text_as_before() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}<w:fldSimple w:instr=" REF a ">{}</w:fldSimple></w:hyperlink>"#,
+        run("Linked", true),
+        run("Chapter", true)
+    );
+    let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+    docx_parse::xml::read_fields_in_changes(false);
+    assert!(xml.contains("Linked</w:t>"), "{xml}");
+    assert!(xml.contains("Chapter</w:t>"), "{xml}");
+    let saved = xml.split_once("<w:p>").unwrap().1;
+    let shared = parse(&package(saved.split_once("</w:p>").unwrap().0)).to_string();
+    assert!(shared.contains("Linked"), "{shared}");
+    assert!(shared.contains("Chapter"), "{shared}");
 }
 
 fn without_source_drawings(value: &mut Value) {

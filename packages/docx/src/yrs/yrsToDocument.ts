@@ -2155,9 +2155,9 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
  * Whether a line that lost all it showed with a field in a change keeps the break it began with:
  * one outside every change, or in a change that still stands or held nothing but breaks. Word
  * cuts one change into several at a bookmark, so those of one author and time count as one, and
- * without a time those of one number.
+ * without a time those of one number. One of them can stand elsewhere when the others are resolved.
  */
-function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[]): boolean {
+function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[], stands: (revisionId: string) => boolean): boolean {
   const opening = source?.content.find(child => flowTokens([child]).length > 0);
   if (!source || !opening || flowTokens(content).length > 0) return false;
   if (!source.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField))) return false;
@@ -2166,7 +2166,7 @@ function leavesItsBreak(source: Paragraph | undefined, content: readonly Paragra
   const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
     child.info.author === opening.info.author && child.info.date === opening.info.date &&
     (!!opening.info.date || child.info.id === opening.info.id);
-  return content.some(ofOne) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
+  return content.some(ofOne) || stands(String(opening.info.id)) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
 }
 
 function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
@@ -2977,7 +2977,8 @@ function paragraphFromStory(
   recovery: ChartRecovery,
   format: RunFormatter,
   revisionIds?: RevisionIds,
-  inherited?: ParagraphFormatting
+  inherited?: ParagraphFormatting,
+  stands: (revisionId: string) => boolean = () => false
 ): Paragraph {
   const attrs = paragraphAttrs(properties);
   if (baseParagraph && attrs._originalFormatting) {
@@ -3026,7 +3027,7 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  if (holdsKeptElement || leavesItsBreak(baseParagraph, content)) content = withLiveLeadingPage(content, liveBreaks);
+  if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
@@ -5554,7 +5555,8 @@ class SaveContext {
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
-            this.inheritedFormatting(storyId, segment.properties, baseParagraph)
+            this.inheritedFormatting(storyId, segment.properties, baseParagraph),
+            revisionId => this.session.listRevisions().some(revision => revision.revisionId === revisionId)
           ), segment.properties);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);

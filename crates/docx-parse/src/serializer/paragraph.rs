@@ -740,7 +740,8 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
 }
 
 /// Whether a link holds only what a reopened file reads the deleted text of back: runs of text,
-/// and marks, fields and controls where the fields inside changes are read.
+/// and marks, fields and controls where the fields inside changes are read. A simple field is
+/// left out: whoever opens the file with others, or with an earlier version, reads its text as `w:t`.
 fn holds_only_text(link: &Hyperlink) -> bool {
     let fields = crate::xml::reads_fields_in_changes();
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
@@ -759,7 +760,6 @@ fn holds_only_text(link: &Hyperlink) -> bool {
         }),
         InlineNode::BookmarkStart(_)
         | InlineNode::BookmarkEnd(_)
-        | InlineNode::SimpleField(_)
         | InlineNode::ComplexField(_)
         | InlineNode::InlineSdt(_) => fields,
         _ => false,

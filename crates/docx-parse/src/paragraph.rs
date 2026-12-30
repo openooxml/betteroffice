@@ -674,6 +674,7 @@ fn parse_paragraph_contents(
                 if budget.reads_fields_in_changes()
                     && !whole
                     && let Some(parts) = link_inside_its_changes(child)
+                    && !holds_flow_break(element)
                 {
                     output.extend(parse_paragraph_contents(
                         &parts,
@@ -1269,6 +1270,17 @@ fn closes_its_fields(element: &XmlElement, open: &mut usize) -> bool {
     element
         .child_elements()
         .all(|child| closes_its_fields(child, open))
+}
+
+/// Whether `element` holds a page or column break, whose place is told from the runs of its
+/// paragraph and of the links directly in it.
+fn holds_flow_break(element: &XmlElement) -> bool {
+    let is_flow_break = element.local_name() == "br"
+        && matches!(
+            element.attribute(Some("w"), "type"),
+            Some("page" | "column")
+        );
+    is_flow_break || element.child_elements().any(holds_flow_break)
 }
 
 fn holds_field(element: &XmlElement) -> bool {

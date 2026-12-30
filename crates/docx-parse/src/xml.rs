@@ -91,7 +91,7 @@ thread_local! {
 /// Off, they are left out, as earlier versions leave them out: a shared document can be open in
 /// both, and the one that saves takes what it does not find there for deleted. Only a document
 /// that nobody else can hold may turn it on, for its opening and for every later reading of its
-/// source.
+/// source; its state may not be handed on either, since the two save different files.
 #[doc(hidden)]
 pub fn read_fields_in_changes(enabled: bool) -> bool {
     FIELDS_IN_CHANGES.replace(enabled)

@@ -9,6 +9,7 @@ import * as editEngine from '../wasm/engineEdit';
 import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
+import { documentToYrs } from './documentToYrs';
 import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, type YrsChangeTarget } from './index';
 import { closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
@@ -40,10 +41,9 @@ async function opened(options: Options, bytes = SOURCE) {
   sessions.push(session);
   const host = session.openSourceDocx(bytes.slice(), options);
   const paragraph = (index: number) => ({ story: 'body', paraId: session.paragraphs('body')[index]!.paraId, offset: 0 });
-  const body = async () => new TextDecoder().decode(unzipContainer(
-    new Uint8Array(await session.save(bytes.slice(), host, undefined, [], { full: false }))
-  )['word/document.xml']);
-  return { session, paragraph, body };
+  const saved = async () => new Uint8Array(await session.save(bytes.slice(), host, undefined, [], { full: false }));
+  const body = async () => new TextDecoder().decode(unzipContainer(await saved())['word/document.xml']);
+  return { session, paragraph, body, saved };
 }
 
 const fields = (session: ResidentEngineSession) => session.storySegments('body').filter(segment => segment.kind === 'embed' && segment.embedKind === 'field').length;
@@ -379,6 +379,52 @@ test('a session a program opens itself, whose state it may share, reads as earli
   sessions.push(session);
   session.openDocx(SOURCE.slice(), true);
   expect(session.storySegments('body').some(segment => segment.kind === 'embed' && segment.embedKind === 'field')).toBe(false);
+});
+
+alone('a document read alone fills a session a program shares as earlier versions do', async () => {
+  readFieldsInChanges!(true);
+  const document = await parseDocx(SOURCE.slice().buffer, { preloadFonts: false }).finally(() => readFieldsInChanges!(false));
+  const session = await createYrsSession({ clientId: 74 });
+  sessions.push(session);
+  documentToYrs(session, document);
+  expect(session.paragraphs('body').map(({ text }) => text)).toEqual(['See  first.', 'Last']);
+  expect(session.storySegments('body').some(segment => segment.kind === 'embed' && segment.embedKind === 'field')).toBe(false);
+});
+
+alone('a field in a link that one person deletes alone comes back for those who open the saved file together', async () => {
+  const link = `<w:hyperlink w:anchor="a">${run('Look at ')}<w:fldSimple w:instr=" REF a ">${run('Chapter')}</w:fldSimple></w:hyperlink>`;
+  const { session, paragraph, saved } = await opened(ALONE, makeDocx(`<w:p>${link}</w:p><w:p>${run('Last')}</w:p>`));
+  const { length } = session.geometryReader.paragraphSpans('body')[0]!;
+  session.deleteRange({ story: 'body', start: paragraph(0), end: { ...paragraph(0), offset: length } }, { name: 'Bea', date: '2026-02-02T00:00:00Z' });
+  const together = await opened({ collaboration: { clientId: 76 } }, await saved());
+  for (const { revisionId } of together.session.proposalEngine.listRevisions()) together.session.rejectChange({ revisionId });
+  const xml = await together.body();
+  expect(xml).toContain('Look at ');
+  expect(xml).toContain('Chapter');
+  expect(xml).not.toContain('<w:del');
+});
+
+alone('a page break in front of a link that holds an insertion stays when its line is edited', async () => {
+  const added = change('ins', 7, 'Ada', run('two'));
+  const link = (content: string) => `<w:hyperlink w:anchor="a">${content}</w:hyperlink>`;
+  for (const line of [`${MARK}${link(`${run('one ')}${added}`)}${run('tail')}`, `${MARK}${link(added)}${run('tail')}`]) {
+    const { session, paragraph, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
+    const { length } = session.geometryReader.paragraphSpans('body')[0]!;
+    session.insertText({ ...paragraph(0), offset: length }, 'X');
+    const xml = await body();
+    expect(xml.split('w:type="page"')).toHaveLength(2);
+    expect(xml.indexOf('w:type="page"') < xml.indexOf('tail')).toBe(true);
+  }
+});
+
+alone('a page break of a change that stands elsewhere stays when another of the same person and time is resolved', async () => {
+  const field = '<w:fldSimple w:instr=" PAGE "><w:r><w:delText>7</w:delText></w:r></w:fldSimple>';
+  const { session, body } = await opened(ALONE, makeDocx(`<w:p>${change('del', 7, 'Ada', MARK)}${change('del', 8, 'Ada', field)}</w:p>` +
+    `<w:p>${run('Kept ')}${change('del', 7, 'Ada', '<w:r><w:delText>tail</w:delText></w:r>')}</w:p><w:p>${run('Last')}</w:p>`));
+  session.acceptChange({ revisionId: '8' });
+  expect(await body()).toContain('w:type="page"');
+  session.acceptChange({ revisionId: '7' });
+  expect(await body()).not.toContain('w:type="page"');
 });
 
 const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
