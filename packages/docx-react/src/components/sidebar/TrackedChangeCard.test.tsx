@@ -111,8 +111,8 @@ test('summary orientations count changes, cap distinct avatars and accept every 
   expect(view.container.querySelector('.docx-review-summary')?.getAttribute('data-orientation')).toBe('horizontal');
   expect(view.container.querySelectorAll('.docx-review-avatar')).toHaveLength(3);
   expect(view.container.querySelector('.docx-review-summary__count')?.textContent).toBe('2 changes');
-  expect(view.getByRole('button', { name: 'Accept all changes' }).textContent).toBe('Accept all');
-  fireEvent.click(view.getByRole('button', { name: 'Accept all changes' }));
+  expect(view.getByRole('button', { name: 'Accept all' }).title).toBe('Accept all changes');
+  fireEvent.click(view.getByRole('button', { name: 'Accept all' }));
   expect(accepted).toEqual([7, 8, 9, 10, 11]);
   expect(reviewRevisionIds(change)).toEqual([7, 8, 9]);
   view.rerender(<ReviewSummary authors={authors} count={2} orientation="vertical" acceptAll={acceptAll} />);

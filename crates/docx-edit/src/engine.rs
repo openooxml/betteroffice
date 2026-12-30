@@ -28229,6 +28229,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     fn resident_stateful_preview_matches_cold_full(kind: &str) {
+        docx_parse::xml::read_fields_in_changes(true);
         use super::lowering_fixture::{Package, para, run};
 
         for instruction in ["REF mark", "PAGEREF mark"] {
@@ -28283,7 +28284,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &request,
                         &format!("{kind} {instruction} preview enabled={enabled}"),
                     );
-                    local_patch_paragraph_edits(&engine, &request, 1, content == &field);
+                    local_patch_paragraph_edits(&engine, &request, 1, false);
                     local_patch_paragraph_edits(&engine, &request, 0, false);
                     local_patch_paragraph_edits(&engine, &request, 2, true);
                 }

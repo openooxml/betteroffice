@@ -16,6 +16,7 @@ mod geometry;
 mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod merge_overlap;
+mod own_values;
 mod preserved_fragments;
 mod proposal_preview;
 mod proposals;
@@ -366,6 +367,7 @@ struct PreservedStateHistory {
     closed: bool,
     /// The step has a row or column edit that this workbook used to refuse.
     refused_before: bool,
+    own_values: Option<own_values::OwnValues>,
 }
 
 #[derive(Clone, Copy)]
@@ -3656,6 +3658,7 @@ impl Workbook {
         )?;
         let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
+        let (arrays, calculated) = self.make_room(&ops, self.preserved_undo.last(), options);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
             .then(|| CalculationInputs::of(&self.model, &reached).into_owned());
@@ -3663,7 +3666,13 @@ impl Workbook {
             .preserved_undo
             .last()
             .map_or(&self.preserved, |history| &history.before);
-        let staged_calculation = if self.needs_alternate_preview_in(&preserved.origins) {
+        let alternate = self.needs_alternate_preview_in(&preserved.origins);
+        let staged_calculation = if let Some(calculated) = calculated {
+            if alternate {
+                self.validate_alternate_preview(&calculated.0, preserved)?;
+            }
+            Some(calculated)
+        } else if alternate {
             let mut preview = self.model.clone();
             let mut batch =
                 xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
@@ -3706,14 +3715,18 @@ impl Workbook {
         };
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
+        let own_values = self.note_replayed(&ops, self.preserved_undo.last(), &delta);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| undo.undo(model))?;
+        own_values::clear(&arrays, &mut self.model);
+        self.apply_model_history(deferred, |undo, model| undo.undo(model))
+            .inspect_err(|_| own_values::put_back(&arrays, &mut self.model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
         self.edited_since_open = true;
         self.update_sheet_info_cache(&ops, &prior_styles);
         if let Some(mut history) = self.preserved_undo.pop() {
+            history.own_values = own_values;
             self.restore_rebased_proposals(
                 rebased,
                 &history.proposals_before,
@@ -3773,6 +3786,7 @@ impl Workbook {
         )?;
         let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
+        let (arrays, calculated) = self.make_room(&ops, self.preserved_redo.last(), options);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
             .then(|| CalculationInputs::of(&self.model, &reached).into_owned());
@@ -3780,7 +3794,13 @@ impl Workbook {
             .preserved_redo
             .last()
             .map_or(&self.preserved, |history| &history.after);
-        let staged_calculation = if self.needs_alternate_preview_in(&preserved.origins) {
+        let alternate = self.needs_alternate_preview_in(&preserved.origins);
+        let staged_calculation = if let Some(calculated) = calculated {
+            if alternate {
+                self.validate_alternate_preview(&calculated.0, preserved)?;
+            }
+            Some(calculated)
+        } else if alternate {
             let mut preview = self.model.clone();
             let mut batch =
                 xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
@@ -3823,14 +3843,18 @@ impl Workbook {
         };
         let prior_styles = self.pre_edit_cell_styles(&ops);
         let delta = self.geometry_delta(&ops);
+        let own_values = self.note_replayed(&ops, self.preserved_redo.last(), &delta);
         let rebased = self.rebased_proposals(&ops);
-        self.apply_model_history(deferred, |undo, model| undo.redo(model))?;
+        own_values::clear(&arrays, &mut self.model);
+        self.apply_model_history(deferred, |undo, model| undo.redo(model))
+            .inspect_err(|_| own_values::put_back(&arrays, &mut self.model))?;
         self.rebase_answers(&names_before, &ops);
         self.bump_model_epoch();
         self.queue_geometry_delta(delta);
         self.edited_since_open = true;
         self.update_sheet_info_cache(&ops, &prior_styles);
         if let Some(mut history) = self.preserved_redo.pop() {
+            history.own_values = own_values;
             self.restore_rebased_proposals(
                 rebased,
                 &history.proposals_after,
@@ -5856,7 +5880,12 @@ impl Workbook {
     /// to publish once the caller has recalculated.
     fn commit_user(&mut self, ops: &[Op]) -> Result<Option<Vec<u8>>> {
         let delta = self.geometry_delta(ops);
-        let preserved_before = (!self.is_collaborative()).then(|| self.preserved.clone());
+        let preserved_before = (!self.is_collaborative()).then(|| {
+            (
+                self.preserved.clone(),
+                self.note_own_values(ops, &[], &delta),
+            )
+        });
         let names_before = self.sheet_names();
         let prior_styles = self.pre_edit_cell_styles(ops);
         let update = if self.is_collaborative() {
@@ -5897,9 +5926,10 @@ impl Workbook {
             update
         };
         self.apply_preserved_state_ops(&names_before, ops);
-        if let Some(before) = preserved_before {
+        if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
                 before,
+                own_values,
                 after: self.preserved.clone(),
                 proposals_before: None,
                 proposals_after: None,

@@ -22,7 +22,7 @@ use yrs::{
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
 use crate::ops::{SuggestionEnds, paragraph_content_before, utf16_len};
-use crate::seed::{any_from_value, border_side_sources};
+use crate::seed::{any_from_value, border_side_sources, same_any};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
     DEL, EditCtx, EditingDoc, HYPERLINK, INS, KIND_KEY, PARA_ID, PILCROW_KIND, ParagraphIdOrigin,
@@ -390,6 +390,25 @@ fn authored_border(value: &Any) -> Any {
             _ => value.clone(),
         },
         _ => value.clone(),
+    }
+}
+
+/// The bottom side a command writes on a merged cell that was opened with the side `opened`, while
+/// its last row drew another line. It never equals `opened`, so that line no longer counts.
+fn written_bottom(value: Option<&Any>, opened: &Any) -> Any {
+    let none = || to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))]));
+    let value = value.filter(|value| !matches!(value, Any::Null));
+    let value = value.cloned().unwrap_or_else(none);
+    match &value {
+        Any::Map(side) if same_any(&value, opened) => {
+            let mut side = side.as_ref().clone();
+            let space = side.remove("space");
+            if any_number(space.as_ref()) != Some(0.0) {
+                side.insert("space".to_owned(), Any::Number(0.0));
+            }
+            to_any_map(side)
+        }
+        _ => value,
     }
 }
 
@@ -3303,11 +3322,20 @@ impl EditingDoc {
             })
             .collect();
 
-        for (anchor, edges) in &resolved {
+        let source = self.source_metadata();
+        let mut write = |cell: &CellAnchor, edge: &'static str, value: &Option<Any>| {
+            let source = source.as_ref().filter(|_| edge == "bottom");
+            let opened = source.and_then(|source| source.opened_merge_bottom(&cell.cell.story));
+            let written = opened.map(|opened| Some(written_bottom(value.as_ref(), &opened)));
             merge_cell_borders(
-                &mut data.rows[anchor.row].cells[anchor.cell_index],
-                edges.iter().map(|(edge, value)| (*edge, value)),
+                &mut data.rows[cell.row].cells[cell.cell_index],
+                std::iter::once((edge, written.as_ref().unwrap_or(value))),
             );
+        };
+        for (anchor, edges) in &resolved {
+            for (edge, value) in edges {
+                write(anchor, edge, value);
+            }
         }
 
         // Keep shared edges symmetric. A resolved edge is mirrored onto the
@@ -3315,7 +3343,7 @@ impl EditingDoc {
         // the selection.
         for (anchor, edges) in &resolved {
             for (edge, value) in edges {
-                let (facing, slots): (&str, Vec<(usize, usize)>) = match *edge {
+                let (facing, slots): (&'static str, Vec<(usize, usize)>) = match *edge {
                     "top" if anchor.row > 0 => (
                         "bottom",
                         (anchor.column..anchor.column + anchor.colspan)
@@ -3350,10 +3378,7 @@ impl EditingDoc {
                     if !neighbors.insert(neighbor.cell.story.clone()) {
                         continue;
                     }
-                    merge_cell_borders(
-                        &mut data.rows[neighbor.row].cells[neighbor.cell_index],
-                        std::iter::once((facing, value)),
-                    );
+                    write(neighbor, facing, value);
                 }
             }
         }

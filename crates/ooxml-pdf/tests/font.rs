@@ -121,10 +121,13 @@ fn rejects_malformed_sfnt() {
 }
 
 #[test]
-fn cff_is_whole_and_cff2_is_forbidden() {
+fn cid_cff_allows_subsets_and_cff2_is_forbidden() {
     let mut bytes = repo_font("crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
     let (row, _, _) = table(&bytes, b"CFF ");
-    assert_eq!(font_embedding(&font(bytes.clone(), 0)), Ok(Embedding::Full));
+    assert_eq!(
+        font_embedding(&font(bytes.clone(), 0)),
+        Ok(Embedding::Subset)
+    );
     bytes[row..row + 4].copy_from_slice(b"CFF2");
     assert_eq!(font_embedding(&font(bytes, 0)), Ok(Embedding::Forbidden));
 

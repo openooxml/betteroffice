@@ -1961,7 +1961,9 @@ function applyBlockSdtAttrs(el: HTMLElement, sdt: SdtAttrs | undefined): void {
   if (!el.hasAttribute('aria-label') && (sdt.alias || sdt.tag)) {
     el.setAttribute('aria-label', sdt.alias || sdt.tag || '');
   }
-  if (sdt.lock) el.setAttribute('aria-readonly', 'true');
+  const role = el.getAttribute('role');
+  const contentLocked = sdt.lock === 'contentLocked' || sdt.lock === 'sdtContentLocked';
+  if (contentLocked && (role === 'checkbox' || role === 'combobox')) el.setAttribute('aria-readonly', 'true');
 }
 
 function applyInlineSdtWidgetAttrs(el: HTMLElement, widget: DocAttrs['inlineSdtWidget']): void {

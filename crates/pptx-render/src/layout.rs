@@ -24,9 +24,9 @@ use ooxml_text::{
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ListMarker, ParagraphCascade, SlideParents, field_spans, find_placeholder,
-    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
-    table_style_text_body, table_text_levels,
+    ListCounters, ListMarker, OwnParagraph, OwnParagraphs, ParagraphCascade, SlideParents,
+    field_spans, find_placeholder, normalize_placeholder_type, slide_number_insertions,
+    slide_number_run_texts, source_paragraph, table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -1420,7 +1420,8 @@ fn union_extent(known: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
     [left, top, right - left, bottom - top]
 }
 
-fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f32)> {
+/// `past` is the offset behind the line and the break that ends it.
+fn line_range(line: &PositionedTextLine, past: u32, start: u32, end: u32) -> Option<(f32, f32)> {
     let stops = &line.caret_stops;
     let stop_at_or_after =
         |position| stops.get(stops.partition_point(|stop| stop.position < position));
@@ -1433,7 +1434,7 @@ fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f
             .contains(&start)
             .then(|| caret(start));
     }
-    if start >= line.end || end <= line.start {
+    if start >= past || end <= line.start {
         return None;
     }
     let spans = line.runs.iter().filter_map(|run| {
@@ -4078,6 +4079,7 @@ impl<'a> LayoutBuilder<'a> {
         });
         let story_id = content.story_id;
         let lines = laid_out.lines;
+        let breaks = line_break_offsets(&display_paragraphs);
         let placeholder_type = cascade.placeholder.map(|placeholder| {
             normalize_placeholder_type(placeholder.placeholder_type.as_deref()).to_owned()
         });
@@ -4106,6 +4108,7 @@ impl<'a> LayoutBuilder<'a> {
             rect: text_rect,
             transform: text_transform,
             lines,
+            breaks,
             table: None,
         }))
     }
@@ -4592,6 +4595,10 @@ impl<'a> BodyCascade<'a> {
         level: u32,
         authored: Option<&Bullet>,
     ) -> ParagraphProperties {
+        self.paragraphs().properties(index, level, authored)
+    }
+
+    fn paragraphs(&self) -> ParagraphCascade<'a> {
         ParagraphCascade {
             primary: self.primary,
             layout: self.layout,
@@ -4602,7 +4609,6 @@ impl<'a> BodyCascade<'a> {
             placeholder: self.placeholder,
             style_color: self.style_color,
         }
-        .properties(index, level, authored)
     }
 }
 
@@ -4622,11 +4628,16 @@ fn cascade_value<T: Copy>(
 struct TextContent {
     story_id: String,
     refit_autofit: bool,
+    /// A slide number is shown with another length than the text holds, so the
+    /// offsets of the lines are not those of the text.
+    renumbered: bool,
     paragraphs: Vec<ContentParagraph>,
 }
 
 #[derive(Clone)]
 struct ContentParagraph {
+    /// Set for a paragraph of a story, whose line may have moved since the file was read.
+    own: Option<OwnParagraph>,
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
@@ -5148,6 +5159,7 @@ fn content_from_story(
     links: Option<TextLinkScope<'_, '_>>,
     marks: &SlideLinks,
 ) -> TextContent {
+    let renumbered = Cell::new(false);
     TextContent {
         story_id: story.id.clone(),
         refit_autofit: false,
@@ -5164,6 +5176,7 @@ fn content_from_story(
             } else {
                 Vec::new()
             };
+            let mut owns = OwnParagraphs::default();
             story
                 .paragraphs
                 .iter()
@@ -5177,6 +5190,9 @@ fn content_from_story(
                     let insertions = source_para
                         .map(|source| slide_number_insertions(source, &live))
                         .unwrap_or_default();
+                    if source_para.is_some_and(|source| renumbers(source, slide_number)) {
+                        renumbered.set(true);
+                    }
                     let sources: Vec<&pptx_parse::TextParagraph> =
                         if paragraph.source_paragraphs.len() > 1
                             || (source_para.is_none() && !paragraph.source_paragraphs.is_empty())
@@ -5306,6 +5322,7 @@ fn content_from_story(
                         }
                     };
                     ContentParagraph {
+                        own: Some(owns.of(&story.id, paragraph)),
                         links: ranges,
                         mirror_languages,
                         alignment: paragraph.alignment.clone(),
@@ -5322,6 +5339,7 @@ fn content_from_story(
                 })
                 .collect()
         },
+        renumbered: renumbered.get(),
     }
 }
 
@@ -5465,6 +5483,15 @@ fn field_text(run: &pptx_parse::TextRun, slide_number: i64) -> String {
     }
 }
 
+/// Whether a slide number is shown with another length than the text holds.
+fn renumbers(paragraph: &pptx_parse::TextParagraph, slide_number: i64) -> bool {
+    let shown = utf16_len(&slide_number.to_string());
+    paragraph
+        .runs
+        .iter()
+        .any(|run| run.field_type.as_deref() == Some("slidenum") && utf16_len(&run.text) != shown)
+}
+
 fn content_from_body(
     story_id: &str,
     body: &TextBody,
@@ -5475,10 +5502,15 @@ fn content_from_body(
     TextContent {
         story_id: format!("inherited:{story_id}"),
         refit_autofit: false,
+        renumbered: body
+            .paragraphs
+            .iter()
+            .any(|paragraph| renumbers(paragraph, slide_number)),
         paragraphs: body
             .paragraphs
             .iter()
             .map(|paragraph| ContentParagraph {
+                own: None,
                 mirror_languages: source_language_runs(paragraph, slide_number),
                 links: source_links(paragraph, slide_number, links),
                 alignment: paragraph.properties.alignment.clone(),
@@ -5533,6 +5565,9 @@ struct ResolvedParagraph {
     bullet_style: Option<ResolvedStyle>,
     /// `a:pPr/@rtl`: margins, indent, bullet and run order mirror.
     rtl: bool,
+    /// A break stays the last place of its line: where a slide number shifts the
+    /// offsets, and right to left, where that place marks the edge of the line.
+    keeps_breaks: bool,
     runs: Vec<ResolvedRun>,
     languages: Vec<TextLanguage>,
     links: Vec<TextLink>,
@@ -5601,17 +5636,21 @@ fn paragraph_sources<'a>(
             "more than {MAX_TEXT_RUNS} text runs"
         )));
     }
+    let paragraphs = cascade.paragraphs();
     Ok(content
         .paragraphs
         .iter()
         .enumerate()
         .map(move |(index, paragraph)| {
-            let properties =
-                cascade.paragraph_properties(index, paragraph.level, paragraph.bullet.as_ref());
-            let end_properties = if paragraph.runs.is_empty() {
-                cascade.end_run_properties(index)
-            } else {
-                None
+            let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
+            let properties = match &paragraph.own {
+                Some(own) => paragraphs.story_properties(index, level, bullet, own),
+                None => cascade.paragraph_properties(index, level, bullet),
+            };
+            let end_properties = match &paragraph.own {
+                _ if !paragraph.runs.is_empty() => None,
+                Some(own) => paragraphs.story_end_properties(index, own),
+                None => cascade.end_run_properties(index),
             };
             ParagraphSource {
                 paragraph,
@@ -5780,6 +5819,7 @@ fn resolve_content(
             bullet_style,
             marker,
             rtl: properties.rtl.unwrap_or(false),
+            keeps_breaks: content.renumbered || properties.rtl == Some(true),
             runs,
         });
         story_offset = story_offset.saturating_add(1);
@@ -6424,6 +6464,7 @@ fn text_layout_key(
             marker,
             bullet_style,
             rtl,
+            keeps_breaks,
             runs,
             languages: _,
             links: _,
@@ -6449,6 +6490,7 @@ fn text_layout_key(
         }
         key_f32(&mut key, *default_tab_px);
         key.push(u8::from(*rtl));
+        key.push(u8::from(*keeps_breaks));
         key_opt_str(&mut key, marker);
         match bullet_style {
             Some(style) => {
@@ -6787,7 +6829,7 @@ fn layout_paragraph(
         let slot = offset.abs().max(bullet_width);
         (offset.min(0.0) + slot, slot)
     };
-    let ranges = if stacked {
+    let mut ranges = if stacked {
         // A hard break shapes to no glyph, so stacking it would leave a blank cell.
         (0..clusters.len())
             .filter(|index| !clusters[*index].glyphs.is_empty())
@@ -6803,6 +6845,12 @@ fn layout_paragraph(
             paragraph.default_tab_px,
         )
     };
+    if paragraph.keeps_breaks
+        && ranges.len() > 1
+        && ranges[ranges.len() - 1] == ranges[ranges.len() - 2]
+    {
+        ranges.pop();
+    }
     let line_count = ranges.len();
     let mut output = Vec::with_capacity(line_count);
     let mut line_y = y;
@@ -6854,12 +6902,20 @@ fn layout_paragraph(
             spaced_line_box(natural, paragraph, line_font_size_px(slice, scale)),
             extents,
         );
+        // A break belongs to no line, as the end of a paragraph does: the caret
+        // stands before it on the line it ends, and behind it on the next one.
+        let broken = slice
+            .last()
+            .filter(|cluster| cluster.text == "\n" && !paragraph.keeps_breaks);
+        let opened = broken.filter(|_| line_index + 1 == line_count);
+        let start = opened.map_or(slice[0].start, |cluster| cluster.end);
+        let held = slice.len() - usize::from(broken.is_some());
         let mut caret_stops = vec![CaretStop {
-            position: slice[0].start,
+            position: start,
             x: line_x,
         }];
         let mut cursor_x = line_x;
-        for (cluster, advance) in slice.iter().zip(&advances) {
+        for (cluster, advance) in slice[..held].iter().zip(&advances) {
             cursor_x += advance;
             caret_stops.push(CaretStop {
                 position: cluster.end,
@@ -6880,11 +6936,8 @@ fn layout_paragraph(
             width: line_width,
             height: line_box.height(),
             baseline: line_y + line_box.ascent,
-            start: slice[0].start,
-            end: slice
-                .last()
-                .map(|cluster| cluster.end)
-                .unwrap_or(slice[0].start),
+            start,
+            end: slice[..held].last().map_or(start, |cluster| cluster.end),
             runs,
             caret_stops,
         });
@@ -7414,12 +7467,14 @@ fn wrap_clusters(
     }
     // A paragraph ending in `a:br` keeps the empty line the break opened, the
     // way PowerPoint does; a centred or bottom-anchored body is half a line
-    // out without it (#797).
+    // out without it (#797). That line is the last range, and holds the break
+    // for its height.
     if clusters.last().is_some_and(|cluster| cluster.text == "\n")
         && let Some(last) = ranges.last_mut()
-        && last.1 - last.0 > 1
     {
-        last.1 -= 1;
+        if last.1 - last.0 > 1 {
+            last.1 -= 1;
+        }
         ranges.push((clusters.len() - 1, clusters.len()));
     }
     ranges
@@ -8137,6 +8192,7 @@ struct TextHit {
     rect: PxRect,
     transform: Transform,
     lines: Vec<PositionedTextLine>,
+    breaks: Vec<u32>,
     table: Option<(PxRect, Transform)>,
 }
 
@@ -8147,26 +8203,34 @@ impl TextHit {
     }
 
     fn range_bounds(&self, start: u32, end: u32) -> impl Iterator<Item = [f32; 4]> + '_ {
-        self.lines.iter().filter_map(move |line| {
-            let (left, right) = line_range(line, start, end)?;
-            let range = PxRect {
-                x: left,
-                y: line.y,
-                w: right - left,
-                h: line.height,
-            };
-            let Some((frame, transform)) = self.table else {
-                return Some(rotated_extent(range, self.rect, self.transform));
-            };
-            let range = if self.overflow {
-                range
-            } else {
-                clip_text_range(range, self.rect)?
-            };
-            let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
-            let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
-            Some(rotated_extent(clipped, frame, transform))
-        })
+        self.lines
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, line)| {
+                // A break that lies between two lines is marked at the end of the first.
+                let next = self.lines.get(index + 1).map(|next| next.start);
+                let broken =
+                    next == Some(line.end + 1) && self.breaks.binary_search(&line.end).is_ok();
+                let past = line.end + u32::from(broken);
+                let (left, right) = line_range(line, past, start, end)?;
+                let range = PxRect {
+                    x: left,
+                    y: line.y,
+                    w: right - left,
+                    h: line.height,
+                };
+                let Some((frame, transform)) = self.table else {
+                    return Some(rotated_extent(range, self.rect, self.transform));
+                };
+                let range = if self.overflow {
+                    range
+                } else {
+                    clip_text_range(range, self.rect)?
+                };
+                let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
+                let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
+                Some(rotated_extent(clipped, frame, transform))
+            })
     }
 }
 
@@ -8204,6 +8268,22 @@ fn local_point(rect: PxRect, transform: Transform, x: f32, y: f32) -> (f32, f32)
         local_y = -local_y;
     }
     (center_x + local_x, center_y + local_y)
+}
+
+/// Offsets of the line breaks inside paragraphs; paragraphs are one offset apart.
+fn line_break_offsets(paragraphs: &[TextParagraph]) -> Vec<u32> {
+    let mut breaks = Vec::new();
+    let mut offset = 0;
+    for paragraph in paragraphs {
+        for character in paragraph.runs.iter().flat_map(|run| run.text.chars()) {
+            if character == '\n' {
+                breaks.push(offset);
+            }
+            offset += character.len_utf16() as u32;
+        }
+        offset += 1;
+    }
+    breaks
 }
 
 fn nearest_line(lines: &[PositionedTextLine], x: f32, y: f32) -> Option<&PositionedTextLine> {
@@ -10760,6 +10840,7 @@ mod tests {
             overflow: true,
             story_id: "story".to_owned(),
             lines: vec![line(80.0, 40.0), line(120.0, 40.0)],
+            breaks: Vec::new(),
             table: None,
         };
         let grown = rect_covering_text(rect, Some(&text));
@@ -10774,6 +10855,7 @@ mod tests {
             overflow: false,
             story_id: "story".to_owned(),
             lines: vec![line(104.0, 12.0)],
+            breaks: Vec::new(),
             table: None,
         };
         let same = rect_covering_text(rect, Some(&fitting));
@@ -11491,6 +11573,7 @@ mod tests {
             marker: None,
             bullet_style: None,
             rtl: false,
+            keeps_breaks: false,
             runs: vec![ResolvedRun {
                 text: text.to_owned(),
                 start: 0,
@@ -11786,6 +11869,7 @@ mod tests {
                 marker: None,
                 bullet_style: None,
                 rtl: false,
+                keeps_breaks: false,
                 runs: [style.clone(), changed.clone(), style.clone()]
                     .into_iter()
                     .enumerate()
@@ -11873,6 +11957,7 @@ mod tests {
                 marker: None,
                 bullet_style: None,
                 rtl: false,
+                keeps_breaks: false,
                 runs: parts
                     .iter()
                     .map(|text| {
@@ -11954,6 +12039,7 @@ mod tests {
                 marker: None,
                 bullet_style: None,
                 rtl: false,
+                keeps_breaks: false,
                 runs: vec![ResolvedRun {
                     text: text.to_owned(),
                     start: 0,
@@ -13717,6 +13803,7 @@ mod tests {
                 text: Some(TextHit {
                     fit: [0.0; 3],
                     overflow: false,
+                    breaks: Vec::new(),
                     table: None,
                     story_id: "story".to_owned(),
                     rect: PxRect {
@@ -13803,6 +13890,7 @@ mod tests {
                 text: Some(TextHit {
                     fit: [0.0; 3],
                     overflow: false,
+                    breaks: Vec::new(),
                     table: None,
                     story_id: "story".to_owned(),
                     rect: TextFlow::Vert270.layout_rect(rect),
@@ -14279,6 +14367,111 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_belongs_to_no_line_and_always_opens_the_next_one() {
+        let renderer = renderer();
+        for align in ["l", "ctr", "r", "just"] {
+            let lines = |text: &str| {
+                let paragraph = paragraph(&renderer, align, text);
+                layout_paragraph(
+                    &renderer.fonts,
+                    &paragraph,
+                    20.0,
+                    30.0,
+                    200.0,
+                    1.0,
+                    false,
+                    true,
+                )
+                .unwrap()
+            };
+            let places = |text: &str| -> Vec<Vec<u32>> {
+                let lines = lines(text);
+                for line in &lines {
+                    assert_eq!(line.start, line.caret_stops[0].position, "{text:?}");
+                    assert_eq!(line.end, line.caret_stops.last().unwrap().position);
+                    assert_eq!(line.height, lines[0].height);
+                }
+                let stops = lines.iter().map(|line| &line.caret_stops);
+                stops
+                    .map(|stops| stops.iter().map(|stop| stop.position).collect())
+                    .collect()
+            };
+            assert_eq!(places("ab\ncd"), [vec![0, 1, 2], vec![3, 4, 5]]);
+            assert_eq!(places("ab\n"), [vec![0, 1, 2], vec![3]]);
+            assert_eq!(places("ab\n\n"), [vec![0, 1, 2], vec![3], vec![4]]);
+            assert_eq!(places("ab\n\ncd"), [vec![0, 1, 2], vec![3], vec![4, 5, 6]]);
+            assert_eq!(places("\n"), [vec![0], vec![1]]);
+            assert_eq!(places("\nab"), [vec![0], vec![1, 2, 3]]);
+            assert_eq!(lines("ab\ncd")[0].width, lines("ab")[0].width);
+        }
+        let mut shifted = paragraph(&renderer, "l", "");
+        shifted.keeps_breaks = true;
+        for (text, expected) in [
+            ("10\n", vec![(0, 2), (2, 3)]),
+            ("10\n\n", vec![(0, 3), (3, 4)]),
+            ("10\ncd", vec![(0, 3), (3, 5)]),
+        ] {
+            shifted.runs[0].text = text.to_owned();
+            let lines =
+                layout_paragraph(&renderer.fonts, &shifted, 0.0, 0.0, 200.0, 1.0, false, true)
+                    .unwrap();
+            let places = lines.iter().map(|line| (line.start, line.end));
+            assert_eq!(
+                places.collect::<Vec<_>>(),
+                expected,
+                "a longer slide number"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_empty_line_finds_the_place_behind_its_break() {
+        let mut body = text_columns_body();
+        body.num_col = None;
+        body.paragraphs[0].runs[0].text = "i\n\n".to_owned();
+        let rendered = text_columns_slide(body);
+        let lines = text_columns_lines(&rendered);
+        assert_eq!(lines.len(), 3);
+        for (line, expected) in lines.iter().zip([1, 2, 3]) {
+            let hit = rendered.hit_test(line.x + 60.0, line.y + line.height / 2.0);
+            assert!(
+                matches!(hit, Some(HitTestResult::Text { position, .. }) if position == expected),
+                "{hit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_line_break_has_a_place_at_the_end_of_its_line() {
+        let mut body = text_columns_body();
+        body.num_col = None;
+        body.paragraphs[0].runs[0].text = "ab\ncd\n".to_owned();
+        body.paragraphs.push(body.paragraphs[0].clone());
+        let rendered = text_columns_slide(body);
+        let first = &text_columns_lines(&rendered)[0];
+        let story = match rendered.hit_test(first.x, first.y + 1.0) {
+            Some(HitTestResult::Text { story_id, .. }) => story_id,
+            hit => panic!("{hit:?}"),
+        };
+        let places = |start, end| {
+            let bounds = rendered.story_bounds(&story, start, end);
+            bounds
+                .iter()
+                .map(|[_, y, width, _]| (*y, *width == 0.0))
+                .collect::<Vec<_>>()
+        };
+        let rows: Vec<_> = text_columns_lines(&rendered)
+            .iter()
+            .map(|line| line.y)
+            .collect();
+        assert_eq!(places(2, 3), [(rows[0], true)]);
+        assert_eq!(places(5, 6), [(rows[1], true)]);
+        assert_eq!(places(0, 3), [(rows[0], false)]);
+        assert_eq!(places(2, 4), [(rows[0], true), (rows[1], false)]);
+        assert_eq!(places(6, 7), []);
+    }
+
+    #[test]
     fn single_column_hit_testing_keeps_the_row_right_of_a_short_line() {
         let mut body = text_columns_body();
         body.num_col = None;
@@ -14286,7 +14479,7 @@ mod tests {
         let rendered = text_columns_slide(body);
         let lines = text_columns_lines(&rendered);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].end, 2);
+        assert_eq!(lines[0].end, 1);
         let x = lines[0].x + 150.0;
         let y = lines[0].y + lines[0].height / 2.0;
         assert!(matches!(

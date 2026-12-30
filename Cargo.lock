@@ -2882,7 +2882,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=5349f4e11ec46a5ad842f08415b315cb6d5c53af#5349f4e11ec46a5ad842f08415b315cb6d5c53af"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=98179f6230f7e887dbd574611cf9de2826caa1e3#98179f6230f7e887dbd574611cf9de2826caa1e3"
 dependencies = [
  "arc-swap",
  "async-lock",

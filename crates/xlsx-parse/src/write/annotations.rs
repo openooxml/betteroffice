@@ -618,6 +618,10 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            // a link to another workbook
+            Expr::Name { name, .. } if name.starts_with('[') && !name.starts_with("[0]!") => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
     }

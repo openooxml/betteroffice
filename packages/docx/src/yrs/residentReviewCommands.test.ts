@@ -166,3 +166,72 @@ test('review navigation steps from the selection in document order and wraps lik
   expect(step(caret(12), 'next', [two!])).toBe(one);
   expect(step(caret(12), 'next', [one!, two!])).toBeUndefined();
 }, TIMEOUT);
+
+const by = (id: number, author: string) => `w:id="${id}" w:author="${author}" w:date="2026-01-0${id}T00:00:00Z"`;
+const added = (id: number, value: string, author = 'Ada') => `<w:ins ${by(id, author)}>${text(value)}</w:ins>`;
+const struck = (id: number, value: string, author = 'Ada') => `<w:del ${by(id, author)}><w:r><w:delText xml:space="preserve">${value}</w:delText></w:r></w:del>`;
+const line = (...parts: string[]) => `<w:p>${parts.join('')}</w:p>`;
+test.each([
+  ['one alone', [line(text('Plain '), added(1, 'one'), text(' end'))]],
+  ['two insertions by two people', [line(text('Plain '), added(1, 'one'), added(2, 'two', 'Bob'), text(' end'))]],
+  ['a word replaced by another', [line(text('Plain '), struck(1, 'old'), added(2, 'new'), text(' end'))]],
+  ['an insertion before a deletion', [line(text('Plain '), added(1, 'new'), struck(2, 'old', 'Bob'), text(' end'))]],
+  ['three in a row', [line(text('Plain '), added(1, 'one'), struck(2, 'two', 'Bob'), added(3, 'three'), text(' end'))]],
+  ['letters in a row', [line(text('Plain '), added(1, 'a'), added(2, 'b', 'Bob'), added(3, 'c'), text(' end'))]],
+  ['a whole line', [line(added(1, 'one'), added(2, 'two', 'Bob')), line(text('End'))]],
+  ['across two lines', [line(text('Plain '), added(1, 'one')), line(added(2, 'two', 'Bob'), text(' end'))]],
+  ['a new look inside an insertion', [line(text('Plain '), `<w:ins ${by(1, 'Ada')}>${text('He')}<w:r><w:rPr><w:b/><w:rPrChange ${by(2, 'Bob')}><w:rPr/></w:rPrChange></w:rPr><w:t>ll</w:t></w:r>${text('o')}</w:ins>`, text(' end'))]],
+])('stepping stops at every change once, and a decision takes the one it stopped at (%s)', async (shape, lines) => {
+  const bodyXml = [line(text('First')), ...lines, line(added(9, 'last'))].join('');
+  for (const [direction, kind] of [['next', 'acceptRevision'], ['next', 'rejectRevision'], ['previous', 'acceptRevision']] as const) {
+    const arm = await openCommandEngine([], { bodyXml });
+    const reader = arm.resident.geometryReader;
+    const ids = [...new Set(reader.listRevisions().map(({ revisionId }) => revisionId))].sort();
+    const step = () => {
+      const id = readAdjacentRevision(reader, arm.state.selection, direction, new Set())!.revisionId;
+      const { story, range } = reader.listRevisions().find(({ revisionId }) => revisionId === id)!;
+      execute(arm, command(arm, 'select', { selection: { anchor: { story, ...range.end }, focus: { story, ...range.start } } }));
+      expect(projectDocxEditState(arm.engine, arm.state).currentRevisionId).toBe(id);
+      return id;
+    };
+    const reached = ids.map(step);
+    expect(reached).toEqual(direction === 'next' ? ids : [...ids].reverse());
+    expect(step()).toBe(reached[0]!);
+    const left = new Set(ids);
+    while (left.size) {
+      const revisionId = left.size === ids.length ? reached[0]! : step();
+      expect(left.delete(revisionId)).toBe(true);
+      // Text that is taken away takes along the look somebody suggested for it.
+      if (shape === 'a new look inside an insertion' && kind === 'rejectRevision' && revisionId === '1') left.delete('2');
+      expect(execute(arm, command(arm, kind, { revisionId, expectVersion: arm.engine.proposalEngine.version() })).status).toBe('applied');
+      expect(new Set(reader.listRevisions().map((revision) => revision.revisionId))).toEqual(left);
+    }
+  }
+}, TIMEOUT);
+
+test('a selection by hand over two changes means the one at its focus, and a caret between them the first', async () => {
+  const arm = await openCommandEngine([], { bodyXml: line(text('Plain '), added(1, 'one'), added(2, 'two', 'Bob'), text(' end')) });
+  const { paraId } = arm.engine.paragraphs('body')[0]!;
+  const current = (anchor: number, focus: number) => {
+    execute(arm, command(arm, 'select', { selection: { anchor: { story: 'body', paraId, offset: anchor }, focus: { story: 'body', paraId, offset: focus } } }));
+    return projectDocxEditState(arm.engine, arm.state).currentRevisionId;
+  };
+  expect([current(6, 12), current(12, 6), current(7, 11), current(9, 9), current(0, 5)]).toEqual(['2', '1', '2', '1', undefined]);
+}, TIMEOUT);
+
+test('stepping by place goes on from a change without a length', async () => {
+  const arm = await openCommandEngine([], { bodyXml: [line(text('Plain '), added(1, 'one')), `<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange ${by(2, 'Bob')}><w:pPr/></w:pPrChange></w:pPr></w:p>`].join('') });
+  const reader = arm.resident.geometryReader;
+  const { story, range } = reader.listRevisions().find(({ revisionId }) => revisionId === '2')!;
+  const at = { story, ...range.start };
+  expect(range.end).toEqual(range.start);
+  expect(readAdjacentRevision(reader, { anchor: at, focus: at }, 'next', new Set())?.revisionId).toBe('1');
+}, TIMEOUT);
+
+test('a selection by hand between two places of one change means the change it holds', async () => {
+  const arm = await openCommandEngine([], { bodyXml: line(text('Plain '), added(1, 'a'), text('x'), added(2, 'b', 'Bob'), added(1, 'c'), text(' end')) });
+  expect(arm.resident.geometryReader.listRevisions().filter(({ revisionId }) => revisionId === '1')).toHaveLength(2);
+  const { paraId } = arm.engine.paragraphs('body')[0]!;
+  execute(arm, command(arm, 'select', { selection: { anchor: { story: 'body', paraId, offset: 7 }, focus: { story: 'body', paraId, offset: 9 } } }));
+  expect(projectDocxEditState(arm.engine, arm.state).currentRevisionId).toBe('2');
+}, TIMEOUT);
