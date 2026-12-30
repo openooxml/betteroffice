@@ -20,6 +20,11 @@ other copy can be lost. XLSX, PPTX, and VSDX bootstrap shared identities for imp
 file. Use **one opening state per room** for every format so all peers start from the same
 snapshot. Pass the same bytes as `initialUpdate` to every editor joining that room.
 
+Give every peer the same file as well: the bytes the room was opened with, not a version saved while
+the room is live. With another file, DOCX and PPTX first show the opening state, not that file, and
+PPTX cannot save; XLSX refuses the file. Once the room has ended, make a new opening state from the
+saved file. With the old state, DOCX and PPTX would show the old content again.
+
 Build-time seeds are one way to create that snapshot, as the demo does with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
 For uploads, this page proposes a host-side claim and publish handshake. The Node example
@@ -181,6 +186,11 @@ expected version, and handle a conflict if it changed. The Node example leaves f
 broadcasting them. A client requests a save with a JSON barrier. The server waits until it has applied
 updates through that barrier, then saves from its replica. The final flush can fail, and a crash
 without the optional journal can lose unsaved edits. See the [WOPI guide](./wopi).
+
+To start a room with a document that already has unsaved edits, save it first. Then pass the saved
+bytes as the editor's new file and turn collaboration on in the same render, without `initialUpdate`
+or with one made from those bytes. Turning it on alone opens the file the editor was given before,
+without those edits and without an error.
 
 Persist the Office file and its backups separately from the updates the relay retains.
 

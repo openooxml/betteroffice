@@ -254,6 +254,39 @@ fn rewrite_host(source: &[u8]) -> String {
     save(source, &model)
 }
 
+/// Groups whose boxes are counted right by their lines, or were never read.
+#[test]
+fn an_untouched_group_with_unusual_text_boxes_is_written_byte_for_byte() {
+    let whole = group("group");
+    let line = "<w:p><w:r><w:t>Inner</w:t></w:r></w:p>";
+    assert!(whole.contains(line), "{whole}");
+    let both = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="w14">{line}</mc:Choice><mc:Fallback>{line}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let shape = |text: &str| {
+        format!(
+            "<wps:wsp><wps:cNvSpPr/><wps:spPr/><wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"
+        )
+    };
+    let alternate = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="w14">{}</mc:Choice><mc:Fallback/></mc:AlternateContent></wpg:wgp>"#,
+        shape(line)
+    );
+    let prefixed = shape("<w:p/>")
+        .replace("<wps:txbx>", r#"<x:txbx xmlns:x="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#)
+        .replace("</wps:txbx>", "</x:txbx>");
+    for drawing in [
+        whole.replace(line, &both),
+        whole.replace(line, "").replace("</wpg:wgp>", &alternate),
+        whole.replace("</wpg:wgp>", &format!("{prefixed}</wpg:wgp>")),
+    ] {
+        let xml = rewrite_host(&fixture(&format!(
+            r#"<w:p><w:r><w:t>Host</w:t></w:r><w:r>{drawing}</w:r></w:p>"#
+        )));
+        assert!(xml.contains(&drawing), "{drawing}\n{xml}");
+    }
+}
+
 #[test]
 fn a_replayed_group_keeps_prefixes_declared_on_its_wrapper() {
     let a = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;

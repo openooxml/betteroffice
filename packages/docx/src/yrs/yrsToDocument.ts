@@ -4951,11 +4951,20 @@ class SaveContext {
         });
       }
     }
-    for (const cell of cells) {
+    // A new grid has a style but no look and no source cells: its paragraphs inherit from the style.
+    const { _originalFormatting: opened, look, styleId } = payload.tblPr ?? {};
+    const grid = opened || look || !asString(styleId) ? [] : this.inheritance().tableAttributes({
+      type: 'table', formatting: { styleId: asString(styleId) },
+      columnWidths: payload.grid?.filter((width): width is number => typeof width === 'number'),
+      rows: (payload.rows ?? []).map((row) => ({
+        type: 'tableRow', cells: (row.cells ?? []).map(() => ({ type: 'tableCell', content: [] })),
+      })),
+    }).rows.flat();
+    for (const [index, cell] of cells.entries()) {
       if (typeof cell.story !== 'string') continue;
       this.memo.parents.set(cell.story, parent);
       const source = asString(cell.tcPr?._sourceCellStory) ?? cell.story;
-      this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? undefined);
+      this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? grid[index]?.paragraphFormatting ?? undefined);
       this.cellRuns.set(cell.story, this.sourceCells.get(source)?.runFormatting ?? undefined);
     }
   }

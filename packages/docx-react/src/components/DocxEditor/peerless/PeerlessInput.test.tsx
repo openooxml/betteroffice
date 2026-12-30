@@ -1099,8 +1099,39 @@ test('keys, input and pointer interactions disarm Escape before Tab', () => {
   }
 });
 
-test('Shift Tab in a body paragraph allows backward focus navigation', () => {
+test('Shift Tab in a body paragraph keeps the focus, changes nothing and admits following text', async () => {
   const input = mount();
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+  act(() => { input.textarea.dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true);
+  expect(input.admission.getSnapshot().tail).toBeFalsy();
+  fireEvent.keyUp(input.textarea, { key: 'Tab' });
+  beforeinput(input.textarea, 'insertText', 'b');
+  await input.waitForSubmitted(1);
+  expect(input.submitted).toEqual(['insertText']);
+  expect(input.entries[0]!.payload).toEqual({ text: 'b' });
+});
+
+test('the document input is described by how to leave it, without announcing it while typing', async () => {
+  const description = ({ textarea }: { textarea: HTMLTextAreaElement }) => {
+    const id = textarea.getAttribute('aria-describedby');
+    return id === null ? null : document.getElementById(id);
+  };
+  const input = mount();
+  const hint = description(input)!;
+  expect(hint.textContent).toBe('To move focus out of the document, press and release Escape, then press Tab, or Shift and Tab together to go back.');
+  expect(hint.hidden).toBe(true);
+  expect(hint.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull();
+  beforeinput(input.textarea, 'insertText', 'a');
+  await input.waitForSubmitted(1);
+  expect(description(input)).toBe(hint);
+  input.unmount();
+  expect(description(mount(true))).toBeNull();
+});
+
+test('Escape then Shift Tab in a body paragraph allows backward focus navigation', () => {
+  const input = mount();
+  fireEvent.keyDown(input.textarea, { key: 'Escape' });
   const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
   act(() => { input.textarea.dispatchEvent(tab); });
   expect(tab.defaultPrevented).toBe(false);
