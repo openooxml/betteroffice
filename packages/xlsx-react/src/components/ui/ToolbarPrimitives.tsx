@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
 import { ToolbarIcon } from './ToolbarIcon';
 import {
@@ -34,6 +34,8 @@ export interface ToolbarButtonProps {
 export interface ToolbarButtonBaseProps extends Omit<ToolbarButtonProps, 'active'> {
   unavailable?: boolean;
   active?: boolean | 'mixed';
+  /** The value the button shows, added to its name. */
+  value?: string | number;
   /** Always exposes the pressed state, also when not pressed. */
   toggle?: boolean;
   shortcut?: string | null;
@@ -52,6 +54,7 @@ export function ToolbarButtonBase({
   unavailable = false,
   description,
   title,
+  value,
   shortcut,
   ariaShortcut,
   onClick,
@@ -96,7 +99,7 @@ export function ToolbarButtonBase({
         disabled={disabled && (!reason || unavailable)}
         aria-disabled={reason ? true : undefined}
         aria-describedby={reason ? id : undefined}
-        aria-label={title}
+        aria-label={value ? `${title}: ${value}` : title}
         aria-pressed={pressed}
         aria-expanded={ariaExpanded}
         aria-keyshortcuts={ariaShortcut ?? undefined}
@@ -217,13 +220,10 @@ function placeBelowOrAbove(
   return { top: Math.max(VIEWPORT_MARGIN, top), left, maxHeight };
 }
 
-/**
- * A button with a popup. Content made only of menu items is a menu with arrow
- * keys, Home/End and typeahead; other content is a non-modal dialog. Escape
- * returns focus to the button.
- */
-export function ToolbarDropdown({
+/** {@link ToolbarDropdown} for the package's own controls, which can add the shown value to the name. */
+export function ToolbarDropdownBase({
   title,
+  value,
   trigger,
   children,
   disabled = false,
@@ -232,7 +232,7 @@ export function ToolbarDropdown({
   menuWidth = 220,
   style,
   testId,
-}: ToolbarDropdownProps) {
+}: ToolbarDropdownProps & { /** The value the button shows, added to its name. */ value?: string | false | null }) {
   const [open, setOpen] = useState<OpenMode | null>(null);
   const [kind, setKind] = useState<'menu' | 'dialog'>('menu');
   const [hovered, setHovered] = useState(false);
@@ -325,7 +325,7 @@ export function ToolbarDropdown({
         disabled={disabled && !reason}
         aria-disabled={reason ? true : undefined}
         aria-describedby={reason ? descriptionId : undefined}
-        aria-label={title}
+        aria-label={value ? `${title}: ${value}` : title}
         aria-haspopup={kind}
         aria-expanded={open !== null}
         aria-controls={open ? popupId : undefined}
@@ -401,6 +401,13 @@ export function ToolbarDropdown({
     </div>
   );
 }
+
+/**
+ * A button with a popup. Content made only of menu items is a menu with arrow
+ * keys, Home/End and typeahead; other content is a non-modal dialog. Escape
+ * returns focus to the button.
+ */
+export const ToolbarDropdown: (props: ToolbarDropdownProps) => JSX.Element = ToolbarDropdownBase;
 
 export interface ToolbarMenuItemProps {
   label: string;
