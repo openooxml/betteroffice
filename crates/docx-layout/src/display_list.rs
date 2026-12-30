@@ -8589,8 +8589,14 @@ fn emit_line<'a>(
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
     let usable_width = (band_width - inline_advance).max(0.0);
+    let picture_outside = |run: &RunIn| {
+        matches!(run, RunIn::Image(image) if is_floating_image_run(image)
+            || image.wrap_type.as_deref() == Some("topAndBottom")
+            || image.display_mode.as_deref() == Some("block"))
+    };
     if ctx.field_widths.is_some()
         && !geom.is_rtl
+        && !block.runs.iter().any(picture_outside)
         && let Some(items) = &mut authoritative_items
     {
         let stops = attrs
