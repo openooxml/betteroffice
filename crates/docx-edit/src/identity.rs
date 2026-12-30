@@ -30,7 +30,7 @@ use docx_parse::paragraph_identity::{
     ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
     parse_paragraph_id,
 };
-use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
+use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
     ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
 };
@@ -1425,7 +1425,7 @@ impl EditingDoc {
         self.save_story_states.lock().unwrap().clear();
         story_states(self);
         let mut numbers = None;
-        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers));
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers), false);
         let cache = self.save_story_states.lock().unwrap();
         let body = &cache.entries["body"];
         let kept = body
@@ -4706,7 +4706,7 @@ impl EditingDoc {
     /// exactly what it gave as seeded (see [`StoryState`]), so that its source
     /// bytes are what a save would write, IDs aside.
     pub fn paragraph_save_plan(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(false, &mut 0, None)
+        self.paragraph_save_plan_with_local_provenance(false, &mut 0, None, false)
     }
 
     pub(crate) fn capture_comparison_save_seed(&self) {
@@ -4805,7 +4805,7 @@ impl EditingDoc {
 
     #[doc(hidden)]
     pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(true, &mut 0, None)
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, None, false)
     }
 
     pub(crate) fn paragraph_save_plan_with_local_provenance(
@@ -4813,6 +4813,7 @@ impl EditingDoc {
         use_local_provenance: bool,
         provenance_net: &mut u32,
         page_numbers: Option<&mut Option<S13PageNumbers>>,
+        checkboxes: bool,
     ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
             return ParagraphSavePlan::default();
@@ -5056,6 +5057,7 @@ impl EditingDoc {
                             seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
+                            checkboxes,
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5098,6 +5100,20 @@ impl EditingDoc {
                                 seeded, live, context,
                             ),
                         };
+                        let patch = patch.and_then(|patch| {
+                            let written = cfg!(target_family = "wasm")
+                                || !checkboxes
+                                || patch.control_text.is_none()
+                                || source_at(ordinal).is_some_and(|(source, start)| {
+                                    let depth = self.package_depth.get();
+                                    source.patched(start, &patch, depth).is_some()
+                                });
+                            written.then_some(patch).ok_or_else(|| LegacyParagraphV1 {
+                                ordinal,
+                                code: PatchErrorCode::UnsupportedStructure,
+                                detail: "sdt: the control cannot be set in place".to_owned(),
+                            })
+                        });
                         match patch {
                             Ok(patch) => {
                                 if equal.is_some() {
@@ -7023,6 +7039,7 @@ mod tests {
                 use_local_provenance,
                 &mut provenance_net,
                 None,
+                false,
             );
             PART_XML_READS.with(|count| assert_eq!(count.get(), 1));
             assert_eq!(provenance_net, if use_local_provenance { 3 } else { 0 });

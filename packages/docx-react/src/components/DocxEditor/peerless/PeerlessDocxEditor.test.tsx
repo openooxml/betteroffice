@@ -812,10 +812,10 @@ test('real review cards update their data, replies, expansion and positions inde
   expect(counts).toEqual(before);
   fireEvent.click(view.container.querySelector('[data-revision-id="7"] .docx-review-accept')!);
   await waitFor(() => expect(h.submit.mock.calls.filter(call => call[0] === 'acceptRevision').at(-1)?.[1])
-    .toEqual({ revisionId: '7', expectVersion: h.snapshot().version }));
+    .toEqual({ revisionId: '7', expectVersion: 'worker-version' }));
   fireEvent.click(view.container.querySelector('[data-revision-id="7"] .docx-review-reject')!);
   await waitFor(() => expect(h.submit.mock.calls.filter(call => call[0] === 'rejectRevision').at(-1)?.[1])
-    .toEqual({ revisionId: '7', expectVersion: h.snapshot().version }));
+    .toEqual({ revisionId: '7', expectVersion: 'worker-version' }));
   view.unmount(); h.controller.dispose();
 });
 
@@ -858,9 +858,9 @@ test('worker tracked change cards accept and reject through worker review comman
   fireEvent.click(view.container.querySelector('.docx-tracked-change-card')!);
   const reviewed = (kind: string) => h.submit.mock.calls.filter(call => call[0] === kind).map(call => call[1]);
   fireEvent.click(await view.findByTitle('Accept change'));
-  await waitFor(() => expect(reviewed('acceptRevision')).toEqual([{ revisionId: '7', expectVersion: 'native-0' }]));
+  await waitFor(() => expect(reviewed('acceptRevision')).toEqual([{ revisionId: '7', expectVersion: 'worker-version' }]));
   fireEvent.click(await view.findByTitle('Reject change'));
-  await waitFor(() => expect(reviewed('rejectRevision')).toEqual([{ revisionId: '7', expectVersion: 'native-0' }]));
+  await waitFor(() => expect(reviewed('rejectRevision')).toEqual([{ revisionId: '7', expectVersion: 'worker-version' }]));
   view.unmount();
   h.controller.dispose();
 });
@@ -979,6 +979,83 @@ test('dots review includes proposals as agent dots and accepts them through prop
   await waitFor(() => expect(h.snapshot().proposals.every(proposal => proposal.state === 'accepted')).toBe(true));
   view.unmount();
   h.controller.dispose();
+});
+
+const changedNotice = 'The content this action was opened for changed before it could be applied.';
+const goneNotice = 'That tracked change no longer exists.';
+/** An editor that shows insertions with these ids; `answer` gives the reason to refuse a decision, and none is answered before `release`. */
+async function reviewEditor(ids: number[], answer: (revisionId: string) => string | undefined, props: Pick<DocxEditorProps, 'showToolbar' | 'toolbar'> = {}) {
+  const h = proposalHost({ automatic: false });
+  h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 },
+    bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] as const }];
+  const base = await h.readAt({ kind: 'reviewSnapshot', expectPreviewVersion: 0 }, h.snapshot().version) as { value: yrs.DocxReviewSnapshot };
+  const review = { ...base.value, revisions: ids.map(id => ({ revisionId: String(id), kind: 'pPrIns', story: 'body', author: 'Editor', date: '2026-10-01T09:00:00Z', preview: `Change ${id}`,
+    range: { story: 'body', start: { paraId: 'p0', offset: id }, end: { paraId: 'p0', offset: id + 1 } } })),
+    revisionGeometry: Object.fromEntries(ids.map(id => [id, [{ pageIndex: 0, x: 30, y: id * 20, width: 50, height: 12 }]])) };
+  const sidebar = { comments: [], revisions: ids.map(id => ({ key: `revision-${id}`, start: { story: 'body', position: id } })), trackedChanges: {
+    entries: ids.map(id => ({ revisionId: id, type: 'insertion', text: `Change ${id}`, author: 'Editor', from: id, to: id + 1 })), commentToRevision: [] } };
+  const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation((async (request: { kind: string }, version: string) =>
+    ({ status: 'ok', version, value: request.kind === 'sidebar' ? sidebar : request.kind === 'reviewSnapshot' ? review
+      : request.kind === 'toolbarMetadata' ? { styles: [], fontFamilies: [] } : null })) as never);
+  restorers.push(() => readAt.mockRestore());
+  const released = Promise.withResolvers<void>();
+  const decided: string[] = [];
+  const submit = h.submit.getMockImplementation()!;
+  h.submit.mockImplementation((kind, payload, metadata) => {
+    if (kind !== 'acceptRevision' && kind !== 'rejectRevision') return submit(kind, payload, metadata);
+    const { revisionId } = payload as { revisionId: string };
+    decided.push(`${kind === 'acceptRevision' ? 'accept' : 'reject'} ${revisionId}`);
+    const reason = answer(revisionId);
+    if (reason) h.refuse(reason);
+    const ticket = submit(kind, payload, metadata);
+    return { ...ticket, ack: released.promise.then(() => ticket.ack) };
+  });
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} {...props} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+  await waitFor(() => expect(view.container.querySelectorAll('.docx-tracked-change-card')).toHaveLength(ids.length));
+  const before = toast.getHistory().length;
+  return { view, decided, release: () => act(async () => { released.resolve(); }),
+    press: (id: number, button: 'accept' | 'reject') => fireEvent.click(view.container.querySelectorAll(`.docx-review-${button}`)[ids.indexOf(id)]!),
+    told: () => toast.getHistory().slice(before).map(entry => 'title' in entry ? entry.title : undefined),
+    close() { view.unmount(); h.controller.dispose(); } };
+}
+
+test('a refused press on a card is told, and a double click counts once', async () => {
+  const editor = await reviewEditor([7, 8, 9], id => ({ 7: 'changed-revision', 8: 'unknown-revision' })[id]);
+  editor.press(7, 'accept');
+  editor.press(7, 'accept');
+  editor.press(8, 'reject');
+  editor.press(9, 'accept');
+  await editor.release();
+  await waitFor(() => expect(editor.told()).toEqual([changedNotice, goneNotice]));
+  expect(editor.decided).toEqual(['accept 7', 'reject 8', 'accept 9']);
+  editor.close();
+});
+
+test.each(['changed-revision', 'stale-version'])('a press in the toolbar that is refused as %s is told', async (reason) => {
+  const editor = await reviewEditor([7], () => reason, { showToolbar: undefined, toolbar: <ToolbarCommandButton id="reviewReject" args={{ revisionId: '7' }} /> });
+  await editor.release();
+  fireEvent.click(editor.view.getAllByRole('button', { name: /reject/i }).find(button => !button.closest('.docx-tracked-change-card'))!);
+  await waitFor(() => expect(editor.told()).toEqual([changedNotice]));
+  expect(editor.decided).toEqual(['reject 7']);
+  editor.close();
+});
+
+test.each([
+  ['its editor is closed', (view: ReturnType<typeof render>) => view.unmount()],
+  ['another document is open', (view: ReturnType<typeof render>) => view.rerender(<DocxEditor documentBuffer={Uint8Array.of(7, 8)} showToolbar={false} />)],
+])('a refused press is not told once %s', async (_what, leave) => {
+  const editor = await reviewEditor([7], () => 'changed-revision');
+  editor.press(7, 'accept');
+  await waitFor(() => expect(editor.decided).toHaveLength(1));
+  leave(editor.view);
+  for (const step of [() => {}, editor.release]) {
+    await step();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  }
+  expect(editor.told()).toEqual([]);
+  editor.close();
 });
 
 test('worker shell draws unmanaged plugin overlays under the managed overlay layer', async () => {
