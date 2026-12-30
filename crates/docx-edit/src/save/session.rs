@@ -753,11 +753,20 @@ impl EditingDoc {
         }
         let keys = self.body_keys()?;
         if !cfg!(target_family = "wasm") {
-            set_model_boxes(
-                &mut output.document.package.document.content,
-                &source_body.content,
-                &written.boxes,
-            );
+            let content = &mut output.document.package.document.content;
+            let set = set_model_boxes(content, &source_body.content, &written.boxes);
+            let mut boxes = written.boxes.iter();
+            if let Some((key, _)) = boxes.find(|(_, (ordinal, _))| !set.contains(ordinal)) {
+                return Err(match keys.iter().position(|live| live == key) {
+                    Some(paragraph) => Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "sdt".to_owned(),
+                        paragraph,
+                    },
+                    None => Unsupported::NestedParagraph,
+                }
+                .into());
+            }
         }
         let closers: Vec<_> = output
             .deferred
@@ -2569,21 +2578,24 @@ fn set_boxes(patch: &ParagraphPatchV1) -> Option<Vec<Option<Attrs>>> {
     checkbox.then_some(boxes)
 }
 
-/// Gives the paragraphs with `boxes` the content of their source with those boxes set.
+/// Gives the paragraphs with `boxes` the content of their source with those boxes set, but for
+/// those in a control that locks its content or takes it from data. The ordinals of the set ones.
 fn set_model_boxes(
     blocks: &mut [BlockContent],
     source: &[BlockContent],
     boxes: &BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
-) {
+) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
     let of =
         |ordinal| (boxes.values()).find_map(|(at, boxes)| (Some(*at) == ordinal).then_some(boxes));
     for block in blocks {
         match block {
-            _ if boxes.is_empty() => return,
+            _ if boxes.is_empty() => break,
             BlockContent::Paragraph(paragraph) => {
                 let Some(boxes) = of(paragraph.source_ordinal) else {
                     continue;
                 };
+                set.extend(paragraph.source_ordinal);
                 let paragraph = Arc::make_mut(paragraph);
                 let source = (paragraph.source_ordinal).and_then(|at| source_paragraph(source, at));
                 if let Some(source) = source {
@@ -2604,16 +2616,26 @@ fn set_model_boxes(
             BlockContent::Table(table) => {
                 for row in &mut Arc::make_mut(table).rows {
                     for cell in &mut row.cells {
-                        set_model_boxes(&mut cell.content, source, boxes);
+                        set.extend(set_model_boxes(&mut cell.content, source, boxes));
                     }
                 }
             }
-            BlockContent::BlockSdt(control) => {
-                set_model_boxes(&mut Arc::make_mut(control).content, source, boxes);
+            // The lock of a group is for what stands around its controls.
+            BlockContent::BlockSdt(control)
+                if control.properties.data_binding.is_none()
+                    && (control.properties.sdt_type == "group"
+                        || !matches!(
+                            control.properties.lock.as_deref(),
+                            Some("contentLocked" | "sdtContentLocked")
+                        )) =>
+            {
+                let content = &mut Arc::make_mut(control).content;
+                set.extend(set_model_boxes(content, source, boxes));
             }
-            BlockContent::RawXml(_) => {}
+            BlockContent::BlockSdt(_) | BlockContent::RawXml(_) => {}
         }
     }
+    set
 }
 
 fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {

@@ -257,6 +257,18 @@ pub fn checkbox_glyph(payload: &Attrs) -> Option<char> {
     (run["kind"] == "text" && text.next().is_none()).then_some(glyph)
 }
 
+/// The font a checkbox's state names for its character.
+pub(crate) fn checkbox_font(payload: &Attrs) -> Option<String> {
+    let properties: Value = serde_json::from_str(payload.get("propertiesJson")?.as_str()?).ok()?;
+    let state = if payload.get("checked")?.as_bool()? {
+        "checkedState"
+    } else {
+        "uncheckedState"
+    };
+    let font = properties.get(state)?.get("font")?.as_str()?;
+    (!font.is_empty()).then(|| font.to_owned())
+}
+
 /// The payload of a checkbox once it is ticked or cleared, as a `setCheckbox` step writes it:
 /// its `w14:checked`, and the character and the font of its one run. `None` for a box whose
 /// content is locked or whose payload does not say how it would look.

@@ -2377,6 +2377,35 @@ fn a_tick_leaves_the_checkbox_beside_it_alone() {
 }
 
 #[test]
+fn a_ticked_checkbox_names_the_font_its_style_gave_it() {
+    let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic" w:eastAsia="MS Gothic"/></w:rPr></w:style>"#;
+    let plain = checkbox(11, false)
+        .split("<w:rPr>")
+        .next()
+        .unwrap()
+        .to_owned();
+    let body = format!(
+        r#"<w:p w14:paraId="1A000070">{plain}<w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+    );
+    let mut document = Document::open(&package_with_styles(&body, Some(styles))).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": "11" },
+            "checked": true,
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert!(document_xml(&saved).contains(r#"w:eastAsia="MS Gothic""#));
+    assert_eq!(
+        document.model().body.content,
+        Document::open(&saved).unwrap().model().body.content
+    );
+}
+
+#[test]
 fn a_ticked_checkbox_that_shows_a_symbol_is_refused() {
     let symbol = checkbox(11, false)
         .replace("MS Gothic", "Wingdings")

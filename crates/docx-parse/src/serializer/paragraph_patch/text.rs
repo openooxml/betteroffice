@@ -4,7 +4,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use crate::content_control::{
-    FONT_SLOTS, checkbox_glyph, checkbox_showing, is_checkbox, set_checkbox_checked_xml,
+    FONT_SLOTS, checkbox_font, checkbox_glyph, checkbox_showing, is_checkbox,
+    set_checkbox_checked_xml,
 };
 use crate::paragraph_patch::{
     Attrs, DonorV1, ParagraphPatchV1, PatchErrorCode, TextEditV1, UnitV1,
@@ -152,6 +153,14 @@ fn fill_control(
     ))
 }
 
+/// Whether `patch` sets checkboxes, which only the native save plans.
+pub(super) fn sets_boxes(patch: &ParagraphPatchV1) -> bool {
+    !cfg!(target_family = "wasm")
+        && patch.control_text.is_some()
+        && (patch.seed.units.iter())
+            .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
+}
+
 /// Sets the paragraph's checkboxes to show the characters of `shown`, one for each.
 fn set_boxes(
     source: &str,
@@ -224,13 +233,11 @@ fn set_boxes(
                 .collect()
         };
         let (mut was, now) = (look(payload), look(&next));
-        // A name that a theme resolved to is not in the source: it goes in with the theme gone.
-        if let Some(family) = was.get_mut("fontFamily").and_then(Value::as_object_mut) {
-            for (slot, theme) in FONT_SLOTS {
-                if family.get(theme) != now["fontFamily"].get(theme) {
-                    family.remove(slot);
-                }
-            }
+        // The font of the state goes in whole: a style or a theme may have given its name.
+        if checkbox_font(&next).is_some()
+            && let Some(family) = was.get_mut("fontFamily").and_then(Value::as_object_mut)
+        {
+            FONT_SLOTS.map(|(slot, _)| family.remove(slot));
         }
         let place = match child(*run, "rPr")? {
             Some(at) => xml.nodes[at].span.clone(),
@@ -260,11 +267,7 @@ pub(super) fn write(
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     if let Some(text) = &patch.control_text {
-        // Only the native save plans checkboxes.
-        if !cfg!(target_family = "wasm")
-            && (patch.seed.units.iter())
-                .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
-        {
+        if sets_boxes(patch) {
             return set_boxes(source, lowered, patch, text);
         }
         return fill_control(source, lowered, patch, text);

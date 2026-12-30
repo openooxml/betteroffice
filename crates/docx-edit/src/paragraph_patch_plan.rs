@@ -2191,7 +2191,8 @@ fn plan_paragraph_inner(
             "ambiguous: content replay differs",
         ));
     }
-    let language_only = text_edits.is_empty()
+    let language_only = !settled
+        && text_edits.is_empty()
         && run_edits
             .iter()
             .flat_map(|edit| &edit.deltas)

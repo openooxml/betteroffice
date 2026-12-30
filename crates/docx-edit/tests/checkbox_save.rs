@@ -129,16 +129,7 @@ fn tick(doc: &EditingDoc, undo: &UndoSession, way: Way, id: u32, checked: bool) 
     match way {
         Way::Value => {
             let (story, at) = place(doc, id);
-            let value = Any::from(HashMap::from([
-                ("kind".to_owned(), Any::from("checkbox")),
-                ("checked".to_owned(), Any::Bool(checked)),
-            ]));
-            doc.set_embed_attrs(
-                &EditCtx::local("", ""),
-                Position::new(story, at),
-                vec![("value".to_owned(), value)],
-            )
-            .unwrap();
+            tick_at(doc, &story, at, checked);
         }
         Way::Step => {
             let request: EditRequest = serde_json::from_value(json!({
@@ -155,6 +146,19 @@ fn tick(doc: &EditingDoc, undo: &UndoSession, way: Way, id: u32, checked: bool) 
                 .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         }
     }
+}
+
+fn tick_at(doc: &EditingDoc, story: &str, at: u32, checked: bool) {
+    let value = Any::from(HashMap::from([
+        ("kind".to_owned(), Any::from("checkbox")),
+        ("checked".to_owned(), Any::Bool(checked)),
+    ]));
+    doc.set_embed_attrs(
+        &EditCtx::local("", ""),
+        Position::new(story, at),
+        vec![("value".to_owned(), value)],
+    )
+    .unwrap();
 }
 
 /// The story and index of the control with `w:id` `id`.
@@ -486,5 +490,64 @@ fn a_box_with_locked_content_stays_refused() {
         let doc = open(&Package::new(&cell(&body)).bytes());
         tick(&doc, &UndoSession::new(), Way::Value, 11, true);
         assert_eq!(refusal(&doc), Unsupported::NestedParagraph);
+    }
+}
+
+#[test]
+fn a_control_around_the_box_that_locks_or_binds_its_content_refuses() {
+    let around = |properties: &str| {
+        let box_and_label = para("1B000001", &format!("{}{LABEL}", plain(11, false)));
+        format!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="70"/>{properties}</w:sdtPr><w:sdtContent>{box_and_label}</w:sdtContent></w:sdt>"#
+        )
+    };
+    for (properties, saves) in [
+        ("", true),
+        (r#"<w:lock w:val="sdtLocked"/>"#, true),
+        (r#"<w:lock w:val="sdtContentLocked"/><w:group/>"#, true),
+        (r#"<w:lock w:val="contentLocked"/>"#, false),
+        (r#"<w:lock w:val="sdtContentLocked"/>"#, false),
+        (
+            r#"<w:dataBinding w:xpath="/a" w:storeItemID="{0}"/>"#,
+            false,
+        ),
+    ] {
+        for body in [around(properties), cell(&around(properties))] {
+            let source = Package::new(&[body, para("1B000009", &run("End"))].concat()).bytes();
+            let doc = open(&source);
+            let (story, at) = (doc.list_stories().stories.into_iter())
+                .find_map(|story| {
+                    let segments = doc.story_segments(&story.story).ok()?;
+                    let [first, ..] = segments.as_slice() else {
+                        return None;
+                    };
+                    let id = Any::Number(11.0);
+                    matches!(&first.content, SegmentContent::OtherEmbed { payload, .. } if payload.get("id") == Some(&id))
+                        .then_some((story.story, 0))
+                })
+                .unwrap();
+            tick_at(&doc, &story, at, true);
+            if saves {
+                let saved = open(&doc.save_docx().unwrap().bytes);
+                assert_eq!(states(&saved), states(&doc), "{properties}");
+            } else {
+                assert_eq!(refusal(&doc), Unsupported::NestedParagraph, "{properties}");
+            }
+        }
+    }
+}
+
+#[test]
+fn suggested_formatting_in_the_paragraph_refuses() {
+    let change = r#"<w:rPrChange w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr>"#;
+    let label = LABEL.replace("</w:rPr>", change);
+    let own = plain(11, false).replace("</w:rPr>", change);
+    for content in [
+        format!("{}{label}", plain(11, false)),
+        format!("{own}{LABEL}"),
+    ] {
+        let doc = open(&Package::new(&para("1B000001", &content)).bytes());
+        tick(&doc, &UndoSession::new(), Way::Value, 11, true);
+        assert!(matches!(refusal(&doc), Unsupported::Paragraph { .. }));
     }
 }
