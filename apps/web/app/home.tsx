@@ -33,6 +33,7 @@ import {
   SITE,
   SUITE,
 } from "./content";
+import { FORMAT_SITES } from "../../../shared/sites";
 import { BLOG_PATH, FEED_URL, formatDate, latestPosts, postPath, publishedPosts } from "../lib/blog";
 import { softwareJsonLd } from "../lib/home-jsonld";
 import type { DownloadCounts } from "../lib/home-jsonld";
@@ -186,11 +187,18 @@ export function Home({ downloads = {} }: { downloads?: DownloadCounts }) {
                   <p className={small}>{editor.desc}</p>
                   <div className="mt-auto flex items-center justify-between gap-4 pt-4">
                     <span className="font-mono text-[0.6875rem] text-dim">.{editor.format}</span>
-                    {editor.demo && (
-                      <a href={`${DEMO}/${editor.format}`} className={miniLink}>
-                        demo <ArrowUpRight size={11} strokeWidth={2} />
-                      </a>
-                    )}
+                    <span className="flex flex-wrap justify-end gap-x-4 gap-y-1">
+                      {editor.demo && (
+                        <a href={`${DEMO}/${editor.format}`} className={miniLink}>
+                          demo <ArrowUpRight size={11} strokeWidth={2} />
+                        </a>
+                      )}
+                      {FORMAT_SITES[editor.format] && (
+                        <a href={FORMAT_SITES[editor.format]} className={miniLink}>
+                          {new URL(FORMAT_SITES[editor.format]).host} <ArrowUpRight size={11} strokeWidth={2} />
+                        </a>
+                      )}
+                    </span>
                   </div>
                 </div>
               </article>
