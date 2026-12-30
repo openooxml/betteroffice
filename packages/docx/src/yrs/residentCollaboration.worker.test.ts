@@ -1222,26 +1222,53 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-test('a_header_named_by_a_section_in_a_content_control_too_stays_in_the_server_file', async () => {
+const closingParagraphs = (xml: string) => Array.from(xml.matchAll(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?<w:sectPr\b(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g), ([paragraph]) => ({
+  text: Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''), ids: Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!) }));
+
+for (const saver of ['server', 'page'] as const) for (const act of ['removed', 'added'] as const) test(`a_header_${act}_before_a_section_in_a_content_control_leaves_that_section_its_own_in_the_${saver}_file`, async () => {
   const reference = '<w:headerReference w:type="default" r:id="rIdH1"/>';
-  const closing = (text: string) => `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
-  const files = unzipContainer(documentBytes('Header', `${closing('Section one')}<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${closing('Section two')}</w:sdtContent></w:sdt><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
+  const closing = (text: string, inner = reference) => `<w:p><w:pPr><w:sectPr>${inner}</w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const files = unzipContainer(documentBytes('Header', `${closing('Section one', act === 'removed' ? reference : '')}<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${closing('Section two')}</w:sdtContent></w:sdt><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
   const xml = new TextDecoder().decode(files['word/document.xml']);
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files), ['word/document.xml', toBytes(xml.replace(`<w:sectPr>${reference}</w:sectPr></w:body>`, '<w:sectPr/></w:body>'))]])));
   const server = await openServer(bytes);
   const page = await open(9292, server.encodeState().slice(), undefined, bytes);
   try {
-    expect((await page.session.submit('removePart' as 'insertText',
+    expect((await page.session.submit((act === 'removed' ? 'removePart' : 'ensurePart') as 'insertText',
       { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
-    const read = await savedParts(server);
-    expect(read('word/document.xml').split('w:headerReference')).toHaveLength(3);
-    expect(read('word/header1.xml')).not.toBe('');
+    const saved = unzipContainer(saver === 'server' ? (await saveYrsDocx(server)).bytes : new Uint8Array((await page.client.save({ comments: [] })).bytes));
+    const read = (name: string) => new TextDecoder().decode(saved[name]);
+    const [one, two, ...rest] = closingParagraphs(read('word/document.xml'));
+    expect([one!.text, one!.ids.length, one!.ids.includes('rIdH1')]).toEqual(['Section one', act === 'removed' ? 0 : 1, false]);
+    expect([two, rest]).toEqual([{ text: 'Section two', ids: ['rIdH1'] }, []]);
+    expect(read('word/header1.xml')).toContain('Header');
+    for (const id of [...one!.ids, 'rIdH1']) expect(read('word/_rels/document.xml.rels')).toContain(`"${id}"`);
+    expect(read('[Content_Types].xml')).toContain('/word/header1.xml');
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-const closingParagraphs = (xml: string) => Array.from(xml.matchAll(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?<w:sectPr\b(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g), ([paragraph]) => ({
-  text: Array.from(paragraph.matchAll(/<w:t\b[^>]*>([^<]*)/g), match => match[1]).join(''), ids: Array.from(paragraph.matchAll(/<w:headerReference\b[^>]*r:id="([^"]*)"/g), match => match[1]!) }));
+test('a_section_with_a_new_header_that_comes_while_the_server_saves_names_no_header_without_a_part', async () => {
+  const bytes = documentBytes('Header', '<w:p><w:r><w:t>Intro text</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const engine = page.engine, [intro, one] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    const baseline = { bytes: (await saveYrsDocx(server)).bytes, comments: [] };
+    expect((await page.session.submit('ensurePart' as 'insertText',
+      { kind: 'header', section: one, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
+    const update = engine.encodeStateAsUpdate(server.encodeStateVector()).slice();
+    const pending = saveYrsDocx(server, { commentBaseline: baseline });
+    server.applyUpdate(update);
+    for (const [turn, saved] of [(await pending).bytes, (await saveYrsDocx(server)).bytes].entries()) {
+      const files = unzipContainer(saved), read = (name: string) => new TextDecoder().decode(files[name]);
+      const ids = closingParagraphs(read('word/document.xml')).flatMap(section => section.ids);
+      expect([turn, ids.filter(id => !read('word/_rels/document.xml.rels').includes(`"${id}"`))]).toEqual([turn, []]);
+      if (turn) expect(ids).toHaveLength(1);
+    }
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
 
 for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const) test(`${change}_while_the_server_saves_and_every_section_keeps_its_header`, async () => {
   const bytes = documentBytes('Header', '<w:p><w:r><w:t>Intro text</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Middle</w:t></w:r></w:p>' +

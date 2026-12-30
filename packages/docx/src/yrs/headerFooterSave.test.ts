@@ -230,6 +230,34 @@ test('an element of another namespace that holds something is no reference', () 
   expect(read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])))['word/document.xml']).toBe(document(paragraph('One', section()), other, section()));
 });
 
+const control = (...content: string[]) => `<w:sdt><w:sdtContent>${content.join('')}</w:sdtContent></w:sdt>`;
+
+for (const [place, other] of [
+  ['a section in a content control', control(paragraph('Two', section(reference('rId1'))))],
+  ['what a section was before a tracked change', paragraph('Two', `<w:sectPr><w:sectPrChange w:id="1" w:author="A"><w:sectPr>${reference('rId1')}</w:sectPr></w:sectPrChange></w:sectPr>`)],
+  ['a reference with another id in front', paragraph('Two', section(reference('rId1').replace(' r:id', ' xml:id="x" r:id')))],
+] as const) test(`a removed header keeps its part while ${place} names it`, () => {
+  const before = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rId1'))), other, section()) }), source = read(before);
+  expect(read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])))).toEqual({ ...source, 'word/document.xml': document(paragraph('One', section()), other, section()) });
+});
+
+test('a removed header goes when comments stand inside its elements', () => {
+  const comment = (xml: string, element: string) => xml.replace(new RegExp(`(<${element}\\b[^>]*rId1"|<${element}\\b[^>]*header1[^>]*[^/])/>`), `$1><!-- note --></${element}>`);
+  const files = read(withNew({ 'word/document.xml': document(paragraph('One', section(comment(reference('rId1'), 'w:headerReference'))), section()) }));
+  const before = build({ ...files, '[Content_Types].xml': comment(files['[Content_Types].xml']!, 'Override') });
+  expect(read(before)['[Content_Types].xml']).toContain('<!-- note -->');
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(paragraph('One', section()), section()));
+  expect(after['word/header1.xml']).toBeUndefined();
+  expect(after['[Content_Types].xml'] + after['word/_rels/document.xml.rels']!).not.toContain('header1');
+});
+
+test('a new header finds its section next to one in a content control and leaves what is not of Word', () => {
+  const other = '<e:headerReference xmlns:e="urn:e" e:type="default">Keep</e:headerReference>', inside = control(paragraph('Two', section(reference('rId1'))));
+  const xml = (first: string) => document(paragraph('One', `<w:sectPr>${first}${other}</w:sectPr>`), inside, section());
+  expect(withHeader(withNew({ 'word/document.xml': xml('') }), [newHeader])).toBe(xml(reference('rIdNew')));
+});
+
 test('a document that calls Word by the usual prefix of relationships gets a reference with another one', () => {
   const xml = (first: string) => `<r:document xmlns:r="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:rel="${R}"><r:body><r:p xmlns:rel="urn:other"/><r:p><r:pPr><r:sectPr>${first}</r:sectPr></r:pPr></r:p><r:sectPr/></r:body></r:document>`;
   expect(withHeader(withNew({ 'word/document.xml': xml('') }), [newHeader])).toBe(xml(`<r:headerReference xmlns:rel="${R}" r:type="default" rel:id="rIdNew"/>`));

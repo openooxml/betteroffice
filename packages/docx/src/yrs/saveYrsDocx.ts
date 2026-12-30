@@ -860,12 +860,9 @@ async function writeSessionSaveInternal(
 const headerFooterReferences = (sections: readonly (SectionProperties | undefined)[]): string[] =>
   sections.flatMap((section) => [...(section?.headerReferences ?? []), ...(section?.footerReferences ?? [])].map(({ rId }) => rId));
 
-/** The settings each section of `document` has itself, in content controls too. */
-function authoredSections({ package: { document } }: Document): (SectionProperties | undefined)[] {
-  const closing = (blocks: readonly BlockContent[]): (SectionProperties | undefined)[] => blocks.flatMap((block) =>
-    block.type === 'blockSdt' ? closing(block.content) : block.type === 'paragraph' && block.sectionProperties ? [block.sectionProperties] : []);
-  return [...closing(document.content), document.finalSectionProperties];
-}
+/** The settings each section of the body of `document` has itself. */
+const authoredSections = ({ package: { document } }: Document): (SectionProperties | undefined)[] =>
+  [...document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
 
 /** The headers and footers the sections of `session` name and the opened `document` neither holds nor names. */
 function addedHeaderFooterReferences(session: YrsSession, source: Document): Set<string> {
@@ -984,8 +981,11 @@ export async function saveYrsDocx(
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
   // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, which has them.
-  const read = !options.commentBaseline || headerFooterList(sessionPartMetadata(session)) === headerFooterList(listed);
+  const now = options.commentBaseline ? sessionPartMetadata(session) : listed;
+  const read = now === listed || headerFooterList(now) === headerFooterList(listed);
   const changes = listed && read && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
+  // A header that came while the save waited has no part in the file.
+  const named = read || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
   const saved = await writeSessionSaveInternal(
     session,
     document,
@@ -996,9 +996,9 @@ export async function saveYrsDocx(
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
   );
-  if (!added?.size && !changes) return saved;
+  if (!named?.size && !changes) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;
-  const corrected = correctedHeadersFooters(file, added ?? new Set(), changes?.removed, changes?.lacking);
+  const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, changes?.lacking);
   if (corrected.missing) console.warn('Saved without an added header or footer whose part is missing');
   return corrected.file === file ? saved : { ...saved, bytes: new Uint8Array(corrected.file) };
 }

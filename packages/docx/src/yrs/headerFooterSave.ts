@@ -28,6 +28,8 @@ interface XmlElement {
 /** Finds every tag with attributes that is a reference, without stopping at every tag of a long document. */
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
 const REFERENCES = 'headerReference|footerReference';
+/** What holds sections that are none of the body, which the page does not list. */
+const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange';
 const ATTRIBUTE = /([\w.-]+(?::[\w.-]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const PLAIN_ID = /^[\w.-]+$/;
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -66,11 +68,13 @@ function elements(xml: string, names: string): XmlElement[] | null {
   return open.length ? null : found;
 }
 
-/** `xml` without those of the elements `gone` that hold nothing. */
+const inBody = ({ parent }: XmlElement): boolean => !parent || !OUTSIDE.split('|').includes(parent.name) && inBody(parent);
+
+/** `xml` without those of the elements `gone` that hold nothing but comments. */
 function without(xml: string, gone: readonly XmlElement[]): string {
   let kept = '', from = 0;
   for (const { start, inner, close, end } of gone) {
-    if (xml.slice(inner, close).trim()) continue;
+    if (markup(xml.slice(inner, close)).trim()) continue;
     kept += xml.slice(from, start);
     from = end;
   }
@@ -116,21 +120,23 @@ export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<st
 
 /**
  * The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have, `missing` when there
- * was one, and without the headers and footers in `removed`. Its sections name those of `lacking` as well. Nothing changes in a document whose
- * tags do not pair.
+ * was one, and with no section of the body naming a header or footer in `removed`, whose part goes when nothing else names it. Its sections name
+ * those of `lacking` as well. Nothing changes in a document whose tags do not pair.
  */
 export function correctedHeadersFooters(
   saved: ArrayBuffer, ids: ReadonlySet<string>, removed: ReadonlySet<string> = new Set(), lacking: readonly SectionReferences[] | null = null,
 ): { file: ArrayBuffer; missing: boolean } {
   const { parts, document, xml, present, names, relationships, relationshipsIn, text, targetOf } = mainDocument(saved), held = present();
   const absent = [...ids].some(id => !held.has(id));
-  const references = absent || removed.size ? elements(xml, REFERENCES) : [];
+  const references = absent || removed.size ? elements(xml, `${OUTSIDE}|sectPr|${REFERENCES}`)?.filter(({ name }) => name.endsWith('Reference')) : [];
   if (!references) return { file: saved, missing: false };
   const lost = references.filter(({ tag }) => ids.has(attribute(tag, 'id')) && !held.has(attribute(tag, 'id')));
-  const dropped = without(xml, references.filter(reference => lost.includes(reference) || removed.has(attribute(reference.tag, 'id'))));
+  const dropped = without(xml, references.filter(reference => lost.includes(reference) || removed.has(attribute(reference.tag, 'id')) &&
+    reference.parent?.name === 'sectPr' && reference.parent.prefix === reference.prefix && inBody(reference.parent)));
   const after = lacking ? withReferences(dropped, lacking, held) : dropped;
   const related = removed.size ? relationshipsIn(relationships) : [];
-  const gone = related.filter(({ tag }) => removed.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
+  const named = new Set(related.length ? Array.from(markup(after).matchAll(REFERENCE_NAME), ([, tag]) => attributes(tag!).map(([, value]) => value)).flat() : []);
+  const gone = related.filter(({ tag }) => removed.has(attribute(tag, 'Id')) && !named.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
   if (after === xml && !gone.length) return { file: saved, missing: false };
   const next = parts();
   if (after !== xml) next.set(document, toBytes(after));
@@ -208,13 +214,12 @@ export function lackingReferences(
 }
 
 /**
- * `xml` with each section that a paragraph closes naming its headers and footers of `sections` as well, in place of one of the same kind and
+ * `xml` with each section that a paragraph of the body closes naming its headers and footers of `sections` as well, in place of one of the same kind and
  * type, and every other character as it is. One that is not in `held` is left out, and all are when `xml` does not have as many such sections.
  */
 function withReferences(xml: string, sections: readonly SectionReferences[], held: ReadonlySet<string>): string {
-  const found = elements(xml, `tc|txbxContent|p|pPr|sectPr|sectPrChange|${REFERENCES}`) ?? [];
-  const inBody = (element: XmlElement): boolean => !element.parent || !['p', 'tc', 'txbxContent'].includes(element.parent.name) && inBody(element.parent);
-  const closing = found.filter(({ name, parent }) => name === 'sectPr' && parent?.name === 'pPr' && parent.parent?.name === 'p' && inBody(parent.parent));
+  const found = elements(xml, `${OUTSIDE}|p|pPr|sectPr|${REFERENCES}`) ?? [];
+  const closing = found.filter(({ name, parent }) => name === 'sectPr' && parent?.name === 'pPr' && parent.parent?.name === 'p' && inBody(parent));
   if (closing.length !== sections.length) return xml;
   const plain = markup(xml), root = /<[\w.-]+(?::[\w.-]+)?(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(plain)?.[0] ?? '';
   const namespaces = attributes(root).filter(([, uri]) => uri === RELATIONSHIPS || uri === STRICT_RELATIONSHIPS);
@@ -232,7 +237,7 @@ function withReferences(xml: string, sections: readonly SectionReferences[], hel
     after += xml.slice(from, start) + (tag.endsWith('/>') ? `${tag.slice(0, -2)}>${named}</${prefix}sectPr>` : tag + named);
     from = inner;
     for (const reference of found) {
-      if (reference.parent !== section || !added.some(ref => ref.name === reference.name && ref.type === (attribute(reference.tag, 'type') || 'default'))) continue;
+      if (reference.parent !== section || reference.prefix !== prefix || !added.some(ref => ref.name === reference.name && ref.type === (attribute(reference.tag, 'type') || 'default'))) continue;
       after += xml.slice(from, reference.start);
       from = reference.end;
     }

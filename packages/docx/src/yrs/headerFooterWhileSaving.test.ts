@@ -34,18 +34,24 @@ const withHeader = (document: Document): Document => ({ ...document, package: { 
   document: { ...document.package.document, sections: document.package.document.sections!.map((section, index) => index ? section
     : { ...section, properties: { ...section.properties, headerReferences: [{ type: 'default', rId: NEW }] } }) } } });
 
+const withoutHeader = (document: Document): Document => ({ ...document, package: { ...document.package,
+  headers: new Map([...document.package.headers ?? []].filter(([id]) => id !== NEW)), relationships: new Map([...document.package.relationships ?? []].filter(([id]) => id !== NEW)),
+  document: { ...document.package.document, sections: document.package.document.sections!.map(section => ({ ...section,
+    properties: { ...section.properties, headerReferences: section.properties.headerReferences?.filter(({ rId }) => rId !== NEW) } })) } } });
+
 /** Saves the document with the new header, runs `change` at pause `turn` of that save, and gives the file, the next one and the number of pauses. */
-async function saveWith(turn: number, change: (engine: ResidentEngineSession, before: Document) => void) {
+async function saveWith(turn: number, change: (engine: ResidentEngineSession) => void, ready?: (engine: ResidentEngineSession) => void) {
   const engine = await createResidentEngineSession(undefined, 9400);
   try {
-    const hostJson = engine.openSourceDocx(bytes.slice(), {}), before = engine.partDocument(), record = { full: false };
-    expect(engine.setPartDocument(withHeader(before))).toBe(true);
+    const hostJson = engine.openSourceDocx(bytes.slice(), {}), record = { full: false };
+    expect(engine.setPartDocument(withHeader(engine.partDocument()))).toBe(true);
+    ready?.(engine);
     let pauses = 0;
     const save = async (yieldSave?: () => Promise<void>) => {
       const files = unzipContainer(new Uint8Array(await engine.save(bytes.slice(), hostJson, undefined, [], record, undefined, yieldSave)));
       return { files, text: (name: string) => new TextDecoder().decode(files[name]) };
     };
-    const first = await save(async () => { if (pauses++ === turn) change(engine, before); });
+    const first = await save(async () => { if (pauses++ === turn) change(engine); });
     return { first, second: await save(), pauses };
   } finally { engine.destroy(); }
 }
@@ -95,14 +101,17 @@ test('a footnote added while the page saves leaves the new header in its section
   }
 }, TIMEOUT);
 
-test('a new header removed while the page saves leaves no part in the next file', async () => {
-  const { pauses } = await saveWith(-1, () => {});
+for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}removed while the page saves leaves no part in the next file`, async () => {
+  // A section break gives the section in front the header of the one it splits.
+  const ready = split ? (engine: ResidentEngineSession) => { engine.insertSectionBreak({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 5 }, 'nextPage'); } : undefined;
+  const { pauses } = await saveWith(-1, () => {}, ready);
   let written = 0;
   for (let turn = 0; turn < pauses; turn++) {
-    const { first, second } = await saveWith(turn, (engine, before) => { engine.setPartDocument(before, [engine.partStory(NEW)]); });
+    const { first, second } = await saveWith(turn, engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); }, ready);
     written += Number(Object.keys(first.files).some(name => name.includes('header-new')));
+    for (const file of [first, second]) for (const id of Object.values(closing(file.text('word/document.xml'))).flat()) expect([turn, file.text('word/_rels/document.xml.rels')]).toEqual([turn, expect.stringContaining(`"${id}"`)]);
     expect([turn, Object.keys(second.files).filter(name => name.startsWith('word/header'))]).toEqual([turn, ['word/header1.xml']]);
-    expect(second.text('[Content_Types].xml') + second.text('word/_rels/document.xml.rels')).not.toContain('header-new');
+    expect(second.text('word/document.xml') + second.text('[Content_Types].xml') + second.text('word/_rels/document.xml.rels')).not.toMatch(/header-new|rIdPartNew/);
   }
   expect(written).toBeGreaterThan(0);
 }, TIMEOUT);
