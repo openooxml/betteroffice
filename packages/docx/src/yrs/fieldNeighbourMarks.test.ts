@@ -173,10 +173,16 @@ describe('with a page break in the document', () => {
     expect(marks(await save(source, swap, restyle(1)))).toEqual([['77ba', ...cells, 'Next'], '~|']);
   });
 
-  test('a letter behind a field and a new margin leave the page break in front of a comment once', async () => {
+  test.each([
+    ['a comment', '1'],
+    ['a comment the file lacks', '9'],
+  ])('a letter behind a field and a new margin leave the page break in front of %s once', async (_name, id) => {
     const margin: Edit = (session) => session.setSectionProperties('final', { margins: { left: 1800 } });
-    const saved = await save(lines(`${FIELD}${text('ab')}${LINE}${PAGE}`, `${START}${text('Next')}${END}${REFERENCE}`), type(0, 1), margin);
-    expect(marks(saved)).toEqual([['77Xab', 'Next'], '~|[]*']);
+    const next = `${START}${text('Next')}${END}${REFERENCE}`.replaceAll('w:id="1"', `w:id="${id}"`);
+    const saved = await save(lines(`${FIELD}${text('ab')}${LINE}${PAGE}`, next), type(0, 1), margin);
+    expect(marks(saved)[0]).toEqual(['77Xab', 'Next']);
+    expect(saved).toContain(`<w:commentReference w:id="${id}"/>`);
+    expect(count(saved).breaks).toBe(1);
   });
 
   test('letters in two lines leave each page break once', async () => {

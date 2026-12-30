@@ -5076,9 +5076,10 @@ impl EditingDoc {
                                             return Some(true);
                                         }
                                         let key = part.backed.get(&at)?.first()?;
-                                        let (next, was) = seeded_units.get(key.as_str())?;
+                                        let (next, _) = seeded_units.get(key.as_str())?;
                                         (*next == story).then(|| {
-                                            !was.markers.is_empty()
+                                            source_paragraph(at)
+                                                .is_none_or(|xml| xml.contains(":comment"))
                                                 || live_units
                                                     .get(key.as_str())
                                                     .is_none_or(|(_, now)| !now.markers.is_empty())
