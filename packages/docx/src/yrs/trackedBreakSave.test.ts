@@ -240,6 +240,14 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session)).slice(1)).toEqual(['i(One One One)OK', '#Lastx']);
   });
 
+  it('does not take the break of the next line when its own is deleted in front of it', async () => {
+    const session = await opened(docx(ins(t('Own') + PAGE), undefined,
+      line(NEXT, ins(t('Own')) + PAGE) + line('1A2B3C04', t('Last'))));
+    session.deleteRange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: NEXT, offset: 0 } });
+    type(session, '1A2B3C04', 'x', 5);
+    expect((await saved(session)).slice(1)).toEqual(['#i(Own)', '#Lastx']);
+  });
+
   it('is not struck again behind a symbol when the deletion around it was rejected', async () => {
     const symbol = run('<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>\uf0b7</w:t>');
     const session = await opened(docx(symbol + del(dt('ABCD') + PAGE + dt('E'))));

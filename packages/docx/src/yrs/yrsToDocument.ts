@@ -5013,9 +5013,14 @@ class SaveContext {
       const at = this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
       return at && same(item(at), end.client, clock) ? at : undefined;
     };
-    // In front of the row stands the paragraph before, unless the mark is that of a joined one.
-    const front = placed(end.clock - text.length - 1);
-    if (!front || (front.paraId === paraId && front.offset !== hoisted - 1)) return undefined;
+    // In front of the row and of its hoisted breaks stands the mark of the paragraph before. Without it,
+    // the mark at `mark` can be that of a paragraph this one was joined to.
+    for (let before = 1; ; before += 1) {
+      const front = placed(end.clock - text.length - before);
+      if (!front) return undefined;
+      if (front.paraId !== paraId) break;
+      if (front.offset !== hoisted - before) return undefined;
+    }
     if (leading === 1 && (breaks[0]!.type !== 'page' || breaks[0]!.offset > 0)) return undefined;
     for (const [offset, kind] of live.trailing.entries()) {
       if (breaks[leading + offset]!.type !== kind || behind === undefined ||
