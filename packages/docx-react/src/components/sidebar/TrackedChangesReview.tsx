@@ -168,7 +168,10 @@ export function TrackedChangesReview({ children, items, options, collaboration, 
         return bounds;
       };
       const card = active && measure(cards.current.get(active.id));
-      const cardTops = new Map(dotsMode ? [] : [...cards.current].map(([id, element]) => [id, measure(element)!.top - parent.top] as const));
+      const cardTops = new Map(dotsMode ? [] : placements.flatMap(({ id }) => {
+        const bounds = measure(cards.current.get(id));
+        return bounds ? [[id, bounds.top - parent.top] as const] : [];
+      }));
       const linkedCards = Object.fromEntries(linked.flatMap(id => {
         const bounds = measure(cards.current.get(id));
         return bounds ? [[id, { x: bounds.left - parent.left, y: bounds.top - parent.top + 18 }] as const] : [];
@@ -190,14 +193,14 @@ export function TrackedChangesReview({ children, items, options, collaboration, 
         return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
       });
     };
-    // Scrolls and re-renders lay out in the next frame, never while React commits.
+    // Scrolls, finished card moves and re-renders lay out once in the next frame, never while React commits.
     let frame: number | null = null;
     const schedule = () => { if (frame === null) frame = requestAnimationFrame(() => { frame = null; update(); }); };
     if (laidOut.current) schedule(); else { laidOut.current = true; update(); }
     scroller.addEventListener('scroll', schedule, { passive: true });
     const view = host.ownerDocument.defaultView;
     view?.addEventListener('resize', update);
-    host.addEventListener('transitionend', update);
+    host.addEventListener('transitionend', schedule);
     const observer = new ResizeObserver(update);
     observer.observe(host); observer.observe(scroller);
     for (const card of cards.current.values()) observer.observe(card);
@@ -208,7 +211,7 @@ export function TrackedChangesReview({ children, items, options, collaboration, 
     return () => {
       live = false;
       if (frame !== null) cancelAnimationFrame(frame);
-      scroller.removeEventListener('scroll', schedule); view?.removeEventListener('resize', update); host.removeEventListener('transitionend', update);
+      scroller.removeEventListener('scroll', schedule); view?.removeEventListener('resize', update); host.removeEventListener('transitionend', schedule);
       observer.disconnect(); moves.disconnect();
     };
   }, [items, rects, pages, zoom, pageWidth, sidebarOpen, hostRef, scrollerRef, originRef, active, dotsMode, measurement, linked]);

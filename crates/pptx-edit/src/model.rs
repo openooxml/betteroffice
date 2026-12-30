@@ -604,6 +604,16 @@ pub struct ShapeAdjustReceipt {
     pub after: BTreeMap<String, f64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeRotationReceipt {
+    pub slide_id: String,
+    pub shape_id: String,
+    /// Clockwise degrees.
+    pub before: f64,
+    pub after: f64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateOrigin {
     Local,

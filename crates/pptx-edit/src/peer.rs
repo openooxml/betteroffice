@@ -1,7 +1,6 @@
 use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::{ReadTxn, Transact};
 
 use crate::{DeckSession, UndoCaptureMode, decode_update_v1, doc_with_client_id, hydrate_doc};
@@ -91,7 +90,7 @@ fn counter(value: &str) -> Result<u64, PeerError> {
 fn fingerprint(session: &DeckSession) -> Result<String, PeerError> {
     Ok(format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&session.snapshot()?)?)
+        crate::sha256::digest(serde_json::to_vec(&session.snapshot()?)?)
     ))
 }
 
@@ -228,7 +227,7 @@ impl DeckSession {
         initial_update: Option<&[u8]>,
     ) -> Result<Self, PeerError> {
         let identity = PeerIdentity::parse(identity)?;
-        if format!("{:x}", Sha256::digest(source)) != identity.source_fingerprint {
+        if format!("{:x}", crate::sha256::digest(source)) != identity.source_fingerprint {
             return Err(PeerError::new(
                 "sourceMismatch",
                 "source fingerprint differs",
@@ -303,6 +302,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{EditCtx, TextStyle};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
 
     pub(crate) fn source() -> Vec<u8> {
         let parts = [

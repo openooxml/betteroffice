@@ -2021,6 +2021,10 @@
         "italic": 0.636,
         "boldItalic": 0.711
       }
+    },
+    "aptos narrow": {
+      "family": "Calibri",
+      "digitAdvances": {}
     }
   },
   "emulatedSymbolFamilies": [

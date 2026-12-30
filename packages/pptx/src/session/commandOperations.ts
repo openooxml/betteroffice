@@ -104,6 +104,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['setShapeFill', ['slideId', 'shapeId', 'color']],
       ['setShapeStroke', ['slideId', 'shapeId', 'stroke']],
       ['setShapeAdjust', ['slideId', 'shapeId', 'adjustments']],
+      ['setShapeRotation', ['slideId', 'shapeId', 'degrees']],
       ['setSlideLayout', ['slideId', 'layoutPartPath', 'mapping']],
       ['setSlideBackground', ['slideId', 'background']],
       ['setSlideNotes', ['slideId', 'text']],
@@ -178,7 +179,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         } else if (edit.type === 'setParagraphAlignment') steps.push({ op: 'setParagraphAlignment', target, alignment: edit.alignment as 'l' | 'ctr' | 'r' | 'just' | null });
         else return null;
       } else {
-        if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setSlideNotes'].includes(edit.type)) return null;
+        if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
         if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
         if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
@@ -294,6 +295,11 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         Object.keys(adjustments).length <= 64 && Object.entries(adjustments).every(([key, value]) =>
           /^[a-zA-Z][a-zA-Z0-9]*$/.test(key) && Number.isFinite(value) && Math.abs(value) <= 1e6)
         ? () => handle.setShapeAdjust(slide.id, shape.id, adjustments) : null;
+    }
+    case 'setShapeRotation': {
+      const degrees = args[2];
+      return shape.kind !== 'graphicFrame' && typeof degrees === 'number' && Number.isFinite(degrees)
+        ? () => handle.setShapeRotation(slide.id, shape.id, degrees) : null;
     }
     case 'removeShape': return () => handle.removeShape(slide.id, shape.id);
     case 'bringShapeToFront': return () => handle.bringShapeToFront(slide.id, shape.id);

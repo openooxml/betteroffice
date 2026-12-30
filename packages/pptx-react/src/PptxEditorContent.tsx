@@ -1,4 +1,5 @@
 import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
+import { isEngineTrap } from '../../../shared/office-session/trap';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -14,6 +15,7 @@ import type {
 } from '@betteroffice/pptx';
 import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
+import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
 import { PlaceholderGuides } from './components/PlaceholderGuides';
@@ -643,9 +645,9 @@ export function PptxEditorContent({
   const reviewingRef = useRef(canvasReview.reviewing);
   reviewingRef.current = canvasReview.reviewing;
 
-  const reportError = useCallback((value: unknown) => {
+  const reportError = useCallback((value: unknown, shown?: string | null) => {
     const next = value instanceof Error ? value : new Error(String(value));
-    setError(next.message);
+    if (shown !== null) setError(shown ?? next.message);
     if (next !== workerRef.current?.owner.failure) onErrorRef.current?.(next);
   }, []);
 
@@ -2561,6 +2563,8 @@ export function PptxEditorContent({
    * then serializes after everything accepted by then.
    */
   const save = (): Promise<PptxSaveOutcome> => {
+    const failed = t('editor.failedToSave' as string as TranslationKey);
+    const saved = () => { setError((shown) => shown === failed ? null : shown); };
     if (backend) {
       const worker = workerRef.current;
       if (!worker) return Promise.resolve('replaced');
@@ -2570,9 +2574,14 @@ export function PptxEditorContent({
         const bytes = await worker.owner.saveAsync();
         worker.require();
         if (onSave) onSave(bytes);
+        saved();
         if (downloadOnSave ?? !onSave) downloadBytes(bytes, fileName ?? 'presentation.pptx', PPTX_MIME);
         return 'saved' as const;
-      })().catch((value) => { reportError(value); return 'failed' as const; });
+      })().catch((value) => {
+        const replaced = workerRef.current !== worker;
+        reportError(value, replaced ? null : worker.owner.failure ? undefined : failed);
+        return replaced ? 'replaced' as const : 'failed' as const;
+      });
     }
     if (pendingSaveRef.current) return pendingSaveRef.current;
     const handle = handleRef.current;
@@ -2588,6 +2597,7 @@ export function PptxEditorContent({
           if (pointerGestureRef.current || resizeRef.current) return 'gesture';
           const bytes = handle.save();
           if (onSave) onSave(bytes);
+          saved();
           if (downloadOnSave ?? !onSave) downloadBytes(bytes, fileName ?? 'presentation.pptx', PPTX_MIME);
           return 'saved';
         });
@@ -2595,7 +2605,7 @@ export function PptxEditorContent({
       .catch((value: unknown): PptxSaveOutcome => {
         if (value instanceof PptxInputFailure) return 'input-failed';
         if (value instanceof PptxInputStale || !current()) return 'replaced';
-        reportError(value);
+        reportError(value, isEngineTrap(value) ? undefined : failed);
         return 'failed';
       })
       .finally(() => {

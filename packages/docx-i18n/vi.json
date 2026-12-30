@@ -571,7 +571,8 @@
     "addComment": "Nhận xét",
     "resizeImage": "Đổi kích cỡ hình ảnh",
     "moveImage": "Di chuyển hình ảnh",
-    "columnWidth": "Độ rộng cột"
+    "columnWidth": "Độ rộng cột",
+    "updatePageNumbers": "Cập nhật số trang"
   },
   "documentOutline": {
     "ariaLabel": "Dàn ý tài liệu",
@@ -744,7 +745,7 @@
     "linkCopied": "Đã sao chép liên kết vào bảng tạm",
     "pasteFailed": "Không thể hoàn tất thao tác dán. Không có gì thay đổi.",
     "cutRefused": "Vùng chọn chứa đối tượng không thể cắt. Không có gì thay đổi.",
-    "failedToSave": "Không thể lưu tài liệu",
+    "failedToSave": "Không thể lưu tài liệu. Các thay đổi của bạn vẫn còn ở đây.",
     "documentInput": "Đầu vào tài liệu",
     "documentPreview": "Xem trước tài liệu",
     "closeNote": "Đóng ghi chú",

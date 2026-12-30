@@ -7,8 +7,8 @@
  * never embedded base64.
  *
  * Two ways a module becomes ready:
- *  - `preload()` (async): browsers and workers — passes the asset URL to the
- *    wasm-bindgen glue, which fetches and instantiates it. A `file:` asset is
+ *  - `preload()` (async): browsers and workers — downloads and compiles the
+ *    asset, which the wasm-bindgen glue then instantiates. A `file:` asset is
  *    read from disk instead, since `fetch` may reject that scheme.
  *  - `ensure()` (sync): Node/Bun/SSR — reads the asset from disk via
  *    `process.getBuiltinModule` (no static `node:fs` import, so browser

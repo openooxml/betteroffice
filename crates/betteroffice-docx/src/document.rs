@@ -925,6 +925,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            false,
         );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
@@ -1397,6 +1398,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     })
                     .collect(),
                 removed: part.removed,
+                replaced: part.replaced,
                 paragraph_patches: part.paragraph_patches,
                 legacy_paragraphs: part.legacy_paragraphs,
                 table_patches: part.table_patches,
@@ -1417,6 +1419,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
             .into_iter()
             .map(|(part, touched)| S13TouchedPart { part, touched })
             .collect(),
+        page_numbers: None,
     }
 }
 
