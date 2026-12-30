@@ -1058,14 +1058,18 @@ fn write_package(
 /// `wp:docPr` id no drawing of the document has. A group is put back from its source by that id,
 /// so two that share one are lost at the next save. An id the source part held twice stays.
 fn number_copied_groups(package: &mut Package) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
     let mut taken: Option<HashSet<u32>> = None;
-    let mut numbered = Vec::new();
-    for (path, bytes) in package.refs() {
-        let source = package.original_bytes(&path);
-        let Some(xml) = std::str::from_utf8(bytes)
-            .ok()
-            .filter(|_| source != Some(bytes))
-        else {
+    let mut written: Vec<usize> = package.overrides.keys().copied().collect();
+    written.sort_unstable();
+    for index in written {
+        let (Some(xml), Some(source)) = (
+            package.overrides.get(&index).and_then(|bytes| text(bytes)),
+            package.source(index).and_then(text),
+        ) else {
             continue;
         };
         let mut seen = HashSet::new();
@@ -1074,17 +1078,16 @@ fn number_copied_groups(package: &mut Package) {
         if copies.is_empty() {
             continue;
         }
-        let held = group_ids(
-            source
-                .and_then(|source| std::str::from_utf8(source).ok())
-                .unwrap_or_default(),
-        );
+        let held = group_ids(source);
         copies.retain(|(id, _)| held.iter().filter(|(held, _)| held == id).count() == 1);
+        if copies.is_empty() {
+            continue;
+        }
         let taken = taken.get_or_insert_with(|| {
             package
                 .refs()
                 .into_iter()
-                .filter_map(|(_, bytes)| std::str::from_utf8(bytes).ok())
+                .filter_map(|(_, bytes)| text(bytes))
                 .flat_map(|xml| drawing_ids(xml, |_| true))
                 .filter_map(|(id, _)| id.parse().ok())
                 .collect()
@@ -1105,10 +1108,7 @@ fn number_copied_groups(package: &mut Package) {
         for (range, number) in free.into_iter().rev() {
             xml.replace_range(range, &number);
         }
-        numbered.push((path, xml));
-    }
-    for (path, xml) in numbered {
-        package.set_text(path, xml);
+        package.overrides.insert(index, xml.into_bytes());
     }
 }
 
@@ -1128,16 +1128,19 @@ fn drawing_ids(xml: &str, kind: impl Fn(&str) -> bool) -> Vec<(String, std::ops:
     if !xml.contains("docPr") {
         return found;
     }
-    let mut open = None;
+    let mut properties = None;
     for tag in tags(xml).unwrap_or_default().iter().filter(|tag| !tag.end) {
         match tag.name.rsplit(':').next() {
-            Some("docPr") => {
-                open = attribute(tag, "id")
-                    .and_then(|range| Some((unescaped(xml, range.clone())?, range)));
+            Some("drawing") => properties = None,
+            Some("docPr") if properties.is_none() => {
+                properties = Some(
+                    attribute(tag, "id")
+                        .and_then(|range| Some((unescaped(xml, range.clone())?, range))),
+                );
             }
             Some("graphicData") => {
                 let uri = attribute(tag, "uri").map_or("", |range| &xml[range]);
-                found.extend(open.take().filter(|_| kind(uri)));
+                found.extend(properties.take().flatten().filter(|_| kind(uri)));
             }
             _ => {}
         }
