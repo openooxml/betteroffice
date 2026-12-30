@@ -8,7 +8,9 @@ import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 import { createDocxCommandConnection } from './residentCommandConnection';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import { createDocxWorkerEditSession } from './createDocxWorkerEditSession';
+import { mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { yrsToDocument } from './yrsToDocument';
 import { closeCommandEngines, openCommandEngine, TIMEOUT } from './residentCommandTestSupport';
 import { MAX_SYNC_CHUNKS_BYTES, MAX_UPDATE_BYTES } from './residentCommandActions';
 import { encodeUpdate, MAX_COLLABORATION_FRAME_BYTES, stateVectorClock } from '../collaboration/protocol';
@@ -1294,6 +1296,30 @@ for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const
     }
     const closing = closingParagraphs(new TextDecoder().decode(unzipContainer((await pending).bytes)['word/document.xml']));
     expect(closing.map(({ text, ids }) => [text, ids.map(id => id === 'rIdH1' ? 'its own' : 'new')])).toEqual([['Section one', ['new']], ['Section two', ['its own']]]);
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('the field data of a citation stays in every save after an earlier section got a header', async () => {
+  const run = (xml: string) => `<w:r>${xml}</w:r>`, mark = (kind: string, data = '') => run(`<w:fldChar w:fldCharType="${kind}">${data}</w:fldChar>`), text = (value: string) => run(`<w:t xml:space="preserve">${value}</w:t>`);
+  const cited = mark('begin', '<w:fldData xml:space="preserve">QUFB</w:fldData>') + run('<w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText>') + mark('separate') + text('(Doe, 2020)') + mark('end');
+  const files = unzipContainer(documentBytes(undefined, ['<w:pPr><w:sectPr/></w:pPr>' + text('Section one'), text('Cited ') + cited, text('Tail')].map((content, index) => `<w:p w14:paraId="0000000${index + 1}">${content}</w:p>`).join('')));
+  const xml = new TextDecoder().decode(files['word/document.xml']).replace('<w:document ', '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ');
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files), ['word/document.xml', toBytes(xml)]])));
+  const read = (file: Uint8Array) => { const saved = new TextDecoder().decode(unzipContainer(file)['word/document.xml']); return [saved.match(/<w:headerReference /g)?.length, ...[...saved.matchAll(/<w:fldData[^>]*>([^<]*)</g)].map(match => match[1]!.trim())]; };
+  const page = await open(9292, undefined, undefined, bytes), server = await createYrsSession({ clientId: 9293 });
+  try {
+    const [one, , tail] = page.engine.paragraphs('body').map(({ paraId }) => paraId);
+    expect((await page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: one, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    const save = async () => read(new Uint8Array((await page.client.save({ comments: [] })).bytes));
+    expect(await save()).toEqual([1, 'QUFB']);
+    page.engine.insertText({ story: 'body', paraId: tail!, offset: 1 }, 'x');
+    expect(await save()).toEqual([1, 'QUFB']);
+    server.openDocx(bytes.slice(), false); server.loadState(page.engine.encodeState().slice());
+    const saved = (await saveYrsDocx(server)).bytes;
+    expect(read(saved)).toEqual([1, 'QUFB']);
+    const base = server.materializeDocx()!;
+    const over = await saveEditorDocument(server, { ...yrsToDocument(server, mergeDocxHostMetadata(base, base)), originalBuffer: Uint8Array.from(saved).buffer }, []);
+    expect(read(new Uint8Array(over)).slice(1)).toEqual(['QUFB']);
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 

@@ -1047,5 +1047,8 @@ export async function saveYrsDocx(
   const file = Uint8Array.from(saved.bytes).buffer;
   const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, changes?.lacking);
   if (corrected.missing) console.warn('Saved without an added header or footer whose part is missing');
-  return corrected.file === file ? saved : { ...saved, bytes: new Uint8Array(corrected.file) };
+  if (corrected.file === file) return saved;
+  const digest = await fileDigest(corrected.file);
+  if (digest) writtenFiles(session).add(digest);
+  return { ...saved, bytes: new Uint8Array(corrected.file) };
 }
