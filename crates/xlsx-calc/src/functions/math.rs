@@ -21,6 +21,18 @@ pub(crate) fn sum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// PRODUCT of every numeric argument; no numbers -> 0 (excel).
 pub(crate) fn product(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    // excel leaves an omitted argument out here, where the others count a zero
+    let given: Vec<Expr>;
+    let args = if args.iter().any(super::omitted) {
+        given = args
+            .iter()
+            .filter(|arg| !super::omitted(arg))
+            .cloned()
+            .collect();
+        &given
+    } else {
+        args
+    };
     match collect_numbers(args, ctx) {
         Ok(nums) => super::stats::product_of(&nums),
         Err(e) => err(e),
@@ -1604,8 +1616,14 @@ pub(crate) fn mod_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// INT(number): down to a whole number, at fifteen digits as excel takes it.
+/// from 10^14 on those hold no decimals, and the number is cut as it is.
 pub(crate) fn int(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    unary(args, ctx, f64::floor)
+    unary(args, ctx, |x| {
+        let whole = x.abs() >= 1e14;
+        let x = if whole { x } else { at_fifteen_digits(x) };
+        x.floor()
+    })
 }
 
 /// every cell of the arguments as a number, refusing anything that is not one.
@@ -1857,13 +1875,19 @@ pub(super) fn at_fifteen_digits(value: f64) -> f64 {
     let size = value.abs();
     let whole = size.round();
     let gap = (size - whole).abs();
-    if size >= 1e15 || gap > 1e-14 * size {
+    if !beside_a_whole_number(value) {
         value
     } else if gap <= 5e-16 * size {
         whole.copysign(value)
     } else {
         fifteen(value)
     }
+}
+
+/// whether fifteen digits can make a whole number of `value`.
+fn beside_a_whole_number(value: f64) -> bool {
+    let size = value.abs();
+    size < 1e15 && (size - size.round()).abs() <= 1e-14 * size
 }
 
 /// `value` at fifteen significant digits.
@@ -1886,9 +1910,10 @@ fn unary(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
     }
 }
 
-/// scale by 10^digits, apply a rounding rule, unscale. a number already exact
-/// at `digits` is kept, one asked for more than fifteen digits keeps fifteen,
-/// and one too small to scale still rounds up.
+/// scale by 10^digits, apply a rounding rule, unscale. excel takes the number
+/// at fifteen digits before it scales, so 8.94 - 8 is 0.94. a number already
+/// exact at `digits` is kept, one asked for more than fifteen digits keeps
+/// fifteen, and one too small to scale rounds up.
 fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> CellValue {
     if args.is_empty() || args.len() > 2 {
         return err(ErrorValue::Value);
@@ -1916,6 +1941,11 @@ fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> Ce
     if digits >= 0 && scaled.abs() >= 1e15 {
         return num(fifteen(x));
     }
+    let scaled = if beside_a_whole_number(scaled) {
+        fifteen(x) * factor
+    } else {
+        scaled
+    };
     match rule(at_fifteen_digits(scaled)) {
         0.0 => num(0.0),
         steps => finite(steps / factor),
@@ -2020,31 +2050,38 @@ pub(crate) fn rand(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 /// 2^53: GCD/LCM refuse an argument or a result at or past it with `#NUM!`.
 const WHOLE_LIMIT: f64 = 9_007_199_254_740_992.0;
 
-/// the arguments of GCD/LCM as truncated whole numbers. a blank reads as 0,
-/// whether a cell, a cell in a range or an omitted argument; references
-/// refuse text or logicals; a negative value or one at or past 2^53 is
-/// `#NUM!`.
+/// the arguments of GCD and LCM as whole numbers. excel leaves out a blank cell
+/// that is an argument of its own and takes one inside a range for 0, reads
+/// numbers and dates written as text, and wants the first argument given.
 fn whole_arguments(args: &[Expr], ctx: &EvalContext<'_>) -> Result<Vec<u64>, ErrorValue> {
-    if args.is_empty() {
-        return Err(ErrorValue::Value);
+    if args.first().is_some_and(super::omitted) {
+        return Err(ErrorValue::NA);
     }
     let mut values = Vec::new();
     for arg in args {
         let (cells, from_sheet) = super::argument_cells(arg, ctx)?;
+        let alone = super::as_area(arg, ctx).map_or(!from_sheet || cells.len() == 1, |area| {
+            area.cell_count() == Some(1)
+        });
         for cell in cells {
             let value = match cell {
                 CellValue::Number { value } => value,
+                CellValue::Empty if alone => continue,
                 CellValue::Empty => 0.0,
                 CellValue::Error { value } => return Err(value),
                 CellValue::Bool { .. } => return Err(ErrorValue::Value),
-                CellValue::Text { .. } if from_sheet => return Err(ErrorValue::Value),
-                text @ CellValue::Text { .. } => super::coerce_number(&text, ctx)?,
+                // a date with a space around it is no date here
+                CellValue::Text { value: ref raw } if raw.trim() != raw => ctx.number(&cell)?,
+                CellValue::Text { .. } => super::coerce_number(&cell, ctx)?,
             };
             if !(0.0..WHOLE_LIMIT).contains(&value) {
                 return Err(ErrorValue::Num);
             }
             values.push(value.trunc() as u64);
         }
+    }
+    if values.is_empty() {
+        return Err(ErrorValue::Value);
     }
     Ok(values)
 }
@@ -2073,7 +2110,7 @@ pub(crate) fn lcm(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(values) => values,
         Err(e) => return err(e),
     };
-    if values.is_empty() || values.contains(&0) {
+    if values.contains(&0) {
         return num(0.0);
     }
     let mut acc: u128 = 1;
