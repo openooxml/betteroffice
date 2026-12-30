@@ -432,6 +432,29 @@ mod tests {
     }
 
     #[test]
+    fn a_slice_keeps_the_transparency_of_its_outline() {
+        let outline = |alpha: &str| {
+            let chart = parse(&format!(
+                r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="112233">{alpha}</a:srgbClr></a:solidFill></a:ln></c:spPr></c:dPt><c:val><c:numRef><c:numCache><c:pt><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ));
+            let points = chart.plot_groups[0].series[0].points.clone().unwrap();
+            points[0].line.clone().unwrap().color.unwrap()
+        };
+        assert_eq!(outline(""), "#112233");
+        assert_eq!(outline(r#"<a:alpha val="0"/>"#), "#11223300");
+        assert_eq!(outline(r#"<a:alpha val="50000"/>"#), "#11223380");
+    }
+
+    #[test]
+    fn a_slice_reads_an_outline_that_names_only_its_color() {
+        let point: ChartPoint =
+            serde_json::from_str(r##"{"color":"#112233","line":{"color":"#FF0000"}}"##).unwrap();
+        let line = point.line.unwrap();
+        assert!(!line.none);
+        assert_eq!(line.color.as_deref(), Some("#FF0000"));
+    }
+
+    #[test]
     fn preserves_normalization_branch_quirk_and_rejects_external_chart() {
         assert_eq!(
             normalize_chart_path("charts/a.xml").unwrap(),

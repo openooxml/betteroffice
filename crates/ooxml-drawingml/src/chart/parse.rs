@@ -11,6 +11,7 @@ use super::model::{
     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
     ChartSpace, ChartTextProperties,
 };
+use crate::{ColorTransform, ColorValue, resolve_color_value_alpha};
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
     "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#264478", "#9E480E",
@@ -616,18 +617,29 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
 }
 
 fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
-    let properties = child(element, "spPr")?;
-    let fill = match chart.local_name() {
-        // A shape without a fill keeps its outline's colour: white, as Office writes it, it stays
-        // unseen on the page, where an automatic colour would show.
+    if draws_shapes(chart) && !is_unfilled(element) {
+        child(child(element, "spPr")?, "solidFill")?.solid_fill_hex()
+    } else {
+        first_solid_color(element)
+    }
+}
+
+/// Whether a chart's points are closed shapes, each with an outline.
+fn draws_shapes<E: ChartXml>(chart: &E) -> bool {
+    matches!(
+        chart.local_name(),
         "pieChart" | "pie3DChart" | "ofPieChart" | "doughnutChart" | "bubbleChart"
-            if child(properties, "noFill").is_none() =>
-        {
-            child(properties, "solidFill")
-        }
-        _ => first_deep(properties, "solidFill", 0),
-    };
-    fill.and_then(E::solid_fill_hex)
+    )
+}
+
+/// A shape without a fill keeps an outline's colour, its own or its series': white, as Office
+/// writes it, it stays unseen on the page, where an automatic colour would show.
+fn is_unfilled<E: ChartXml>(element: &E) -> bool {
+    child(element, "spPr").is_some_and(|properties| child(properties, "noFill").is_some())
+}
+
+fn first_solid_color<E: ChartXml>(element: &E) -> Option<String> {
+    first_deep(child(element, "spPr")?, "solidFill", 0)?.solid_fill_hex()
 }
 
 /// A series or point the deck gives no `c:spPr` is drawn in the theme's
@@ -776,9 +788,10 @@ fn parse_series<E: ChartXml>(
                 Some(ChartPoint {
                     index: point_index,
                     explosion: parse_number(val_attr(child(point, "explosion"))),
-                    line: parse_line(child(point, "spPr")),
+                    line: parse_shape_line(chart, point),
                     color: explicit_fill(chart, point)
                         .or_else(|| series_fill.clone())
+                        .or_else(|| first_solid_color(series).filter(|_| is_unfilled(point)))
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {
                                 accent_color(point, point_index as usize)
@@ -848,7 +861,7 @@ fn parse_series<E: ChartXml>(
                 x_values: (!x_values.is_empty()).then_some(x_values),
                 bubble_sizes,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
-                line: parse_line(child(series, "spPr")),
+                line: parse_shape_line(chart, series),
             }
         })
         .collect::<Vec<_>>();
@@ -1124,6 +1137,37 @@ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
         none: child(line, "noFill").is_some(),
         color: child(line, "solidFill").and_then(E::solid_fill_hex),
         width_emu: parse_number(line.attribute(None, "w")),
+    })
+}
+
+/// A series' or point's line. A host may resolve a colour without its `a:alpha`, which would paint
+/// a clear outline around a shape solid.
+fn parse_shape_line<E: ChartXml>(chart: &E, element: &E) -> Option<ChartLine> {
+    let properties = child(element, "spPr")?;
+    let mut line = parse_line(Some(properties))?;
+    if draws_shapes(chart)
+        && let Some(color) = line.color.as_mut().filter(|color| color.len() == 7)
+    {
+        let alpha = child(properties, "ln")
+            .and_then(|line| child(line, "solidFill"))
+            .map_or(1.0, fill_alpha);
+        if alpha < 1.0 {
+            color.push_str(&format!("{:02X}", (alpha * 255.0).round() as u8));
+        }
+    }
+    Some(line)
+}
+
+fn fill_alpha<E: ChartXml>(fill: &E) -> f64 {
+    let transforms = fill
+        .child_elements()
+        .take(1)
+        .flat_map(|color| color.child_elements())
+        .filter_map(|change| ColorTransform::from_xml(change.local_name(), val_attr(Some(change))))
+        .collect();
+    resolve_color_value_alpha(&ColorValue {
+        transforms,
+        ..ColorValue::default()
     })
 }
 
@@ -1644,6 +1688,23 @@ mod tests {
             color(gradient),
             (DEFAULT_SERIES_COLORS[0].to_owned(), white)
         );
+    }
+
+    #[test]
+    fn a_slice_without_a_fill_keeps_the_color_of_its_series_outline() {
+        let slice = |index: &str, fill: Option<Node>| {
+            let mut children = vec![Node::val("c:idx", index)];
+            children.extend(fill.map(|fill| Node::el("c:spPr", vec![fill])));
+            Node::el("c:dPt", children)
+        };
+        let white = Node::el("a:solidFill", vec![Node::val("a:srgbClr", "FFFFFF")]);
+        let outline = Node::el("c:spPr", vec![Node::el("a:ln", vec![white])]);
+        let empty = Node::el("a:noFill", Vec::new());
+        let space = pie_with(vec![outline, slice("0", None), slice("1", Some(empty))]);
+        let space = parse_chart_space(&space).unwrap();
+        let points = space.plot_groups[0].series[0].points.clone().unwrap();
+        let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
+        assert_eq!(colors, [DEFAULT_SERIES_COLORS[0], "#FFFFFF"]);
     }
 
     #[test]

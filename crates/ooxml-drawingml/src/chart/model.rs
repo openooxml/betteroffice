@@ -167,6 +167,7 @@ pub enum ChartFill {
 #[serde(rename_all = "camelCase")]
 pub struct ChartLine {
     /// `a:ln/a:noFill`: the outline is declared and switched off.
+    #[serde(default)]
     pub none: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
