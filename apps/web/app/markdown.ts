@@ -23,6 +23,7 @@ import {
   SITE,
   SUITE,
 } from "./content";
+import { FORMAT_SITES } from "../../../shared/sites";
 import { usedByLine } from "./used-by";
 import { BLOG_MARKDOWN_URL, FEED_URL, formatDate, latestPosts, markdownUrl, type BlogPost } from "../lib/blog";
 
@@ -101,7 +102,7 @@ export function homepageMarkdown(
 ): string {
   const editors = EDITORS.map(
     (editor) =>
-      `- **${editor.name}** (\`.${editor.format}\`, ${editor.status}) — ${editor.desc}${editor.demo ? ` [Demo](${DEMO}/${editor.format})` : ""}`,
+      `- **${editor.name}** (\`.${editor.format}\`, ${editor.status}) — ${editor.desc}${editor.demo ? ` [Demo](${DEMO}/${editor.format})` : ""}${FORMAT_SITES[editor.format] ? ` [${new URL(FORMAT_SITES[editor.format]).host}](${FORMAT_SITES[editor.format]})` : ""}`,
   ).join("\n");
 
   const packages = PACKAGES.map(
