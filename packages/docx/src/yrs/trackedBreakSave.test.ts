@@ -1,0 +1,164 @@
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { preloadEditWasm } from '../wasm/edit';
+import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const OFFICE_DOC = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+const AUTHOR = 'w:author="Grace" w:date="2025-03-04T05:06:07Z"';
+
+const run = (inner: string) => `<w:r>${inner}</w:r>`;
+const t = (text: string) => run(`<w:t xml:space="preserve">${text}</w:t>`);
+const dt = (text: string) => run(`<w:delText xml:space="preserve">${text}</w:delText>`);
+const reference = (id: number) => run(`<w:commentReference w:id="${id}"/>`);
+const ins = (inner: string) => `<w:ins w:id="41" ${AUTHOR}>${inner}</w:ins>`;
+const del = (inner: string) => `<w:del w:id="42" ${AUTHOR}>${inner}</w:del>`;
+const PAGE = run('<w:br w:type="page"/>');
+const line = (id: string, inner: string, mark?: 'ins' | 'del') =>
+  `<w:p w14:paraId="${id}" w14:textId="77777777">${mark ? `<w:pPr><w:rPr><w:${mark} w:id="40" ${AUTHOR}/></w:rPr></w:pPr>` : ''}${inner}</w:p>`;
+
+const FIRST = '1A2B3C01';
+const OWN = '1A2B3C02';
+const NEXT = '1A2B3C03';
+
+function docx(own: string, mark?: 'ins' | 'del'): Uint8Array {
+  const body = line(FIRST, `<w:commentRangeStart w:id="5"/>${t('First')}<w:commentRangeEnd w:id="5"/><w:commentRangeStart w:id="6"/>`) +
+    line(OWN, own, mark) + line(NEXT, t('Next'));
+  const comment = (id: number) =>
+    `<w:comment w:id="${id}" ${AUTHOR} w:initials="G"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment>`;
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map([
+    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${OFFICE_DOC}.comments+xml"/></Types>`)],
+    ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)],
+    ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/comments" Target="comments.xml"/></Relationships>`)],
+    ['word/comments.xml', toBytes(`<w:comments xmlns:w="${W}">${comment(5)}${comment(6)}</w:comments>`)],
+    ['word/document.xml', toBytes(`<w:document xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
+  ])));
+}
+
+const sessions: YrsSession[] = [];
+let clientId = 78400;
+
+async function opened(bytes: Uint8Array): Promise<YrsSession> {
+  const session = await createYrsSession({ clientId: (clientId += 1) });
+  sessions.push(session);
+  session.openDocx(bytes, true);
+  return session;
+}
+
+/** Someone who joins the document `host` has open. */
+async function joined(bytes: Uint8Array, host: YrsSession): Promise<YrsSession> {
+  const session = await createYrsSession({ clientId: (clientId += 1) });
+  sessions.push(session);
+  const parts = session.openDocx(bytes, false);
+  session.bootstrapPeerWithProvenance(
+    host.encodeState(), host.encodePeerMetadata(), bytes, parts,
+    host.encodeEditProvenanceForTransfer(host.encodeState())
+  );
+  return session;
+}
+
+/** Every saved line in short: `#` a page break, `i( )` and `d( )` its changes, `@` a comment reference. */
+async function saved(session: YrsSession): Promise<string[]> {
+  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  return [...xml.matchAll(/<w:p [^>]*>([\s\S]*?)<\/w:p>/g)].map(([, inner]) =>
+    [...inner!.replace(/<w:(pPr|rPr)>[\s\S]*?<\/w:\1>/g, '').matchAll(
+      /<w:(?:t|delText)\b[^>]*>([^<]*)<|<(w:ins|w:del) |<\/w:(?:ins|del)>|<w:br w:type="page"\/>|<w:commentReference/g
+    )].map(([tag, text, opens]) =>
+      text ?? (opens ? `${opens[2]}(` : tag.startsWith('</') ? ')' : tag.startsWith('<w:br') ? '#' : '@')
+    ).join(''));
+}
+
+const type = (session: YrsSession, paraId: string, text: string, offset = 0) =>
+  session.insertText({ story: 'body', paraId, offset }, text);
+
+function resolveAll(session: YrsSession, how: 'acceptChange' | 'rejectChange'): void {
+  for (let [next] = session.listRevisions(); next; [next] = session.listRevisions()) {
+    session[how]({ revisionId: next.revisionId });
+  }
+}
+
+beforeAll(async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
+}, 30_000);
+afterEach(() => { sessions.splice(0).forEach(session => session.destroy()); });
+
+const COMMENTED = ins(`${reference(5)}<w:commentRangeEnd w:id="6"/>${reference(6)}${PAGE}`);
+const LINES: Array<[string, string, 'ins' | 'del' | undefined, string]> = [
+  ['comment references and a break inserted together', COMMENTED, 'ins', 'ins(@@#)'],
+  ['comment references and a break struck together', COMMENTED.replaceAll('w:ins', 'w:del'), 'del', 'del(@@#)'],
+  ['a break inserted in front of words', ins(PAGE + t('Own')), 'ins', 'ins(#Own)'],
+  ['a break struck in front of words', del(PAGE + dt('Own')), undefined, 'del(#Own)'],
+  ['a break inserted between words', ins(t('Ow') + PAGE + t('n')), undefined, 'ins(Ow#n)'],
+  ['a break inserted alone', ins(PAGE), 'ins', 'ins(#)'],
+  ['a break struck alone', del(PAGE), 'del', 'del(#)'],
+];
+
+describe('a page break inside a tracked change', () => {
+  for (const [name, own, mark, expected] of LINES) {
+    it(`keeps ${name} when another line is edited`, async () => {
+      const session = await opened(docx(own, mark));
+      type(session, FIRST, 'x');
+      const [, line, next] = await saved(session);
+      expect(line!.replace(/\)(ins|del)\(/g, '')).toBe(expected.replace('@@', line!.includes('@@') ? '@@' : '@'));
+      expect(next).toBe('Next');
+    });
+
+    it(`does not write ${name} a second time in the next line`, async () => {
+      const session = await opened(docx(own, mark));
+      type(session, NEXT, 'x');
+      const lines = await saved(session);
+      expect(lines.join('|').split('#')).toHaveLength(2);
+      expect(lines[2]).toBe('xNext');
+    });
+  }
+
+  it('stays in its change when its own line is edited', async () => {
+    const session = await opened(docx(ins(PAGE + t('Own')), 'ins'));
+    type(session, OWN, 'x', 3);
+    expect((await saved(session))[1]).toBe('ins(#Own)x');
+  });
+
+  it('stays in its change for someone who joined', async () => {
+    const bytes = docx(ins(PAGE + t('Own')), 'ins');
+    const session = await joined(bytes, await opened(bytes));
+    type(session, OWN, 'x', 3);
+    expect((await saved(session))[1]).toBe('ins(#Own)x');
+  });
+
+  it('is an ordinary break once its insertion is accepted, and back in it after an undo', async () => {
+    const session = await opened(docx(ins(PAGE + t('Own'))));
+    session.beginUndoCapture();
+    session.addUndoBoundary();
+    resolveAll(session, 'acceptChange');
+    expect((await saved(session))[1]).toBe('#Own');
+    while (session.canUndo()) session.undo();
+    type(session, OWN, 'x', 3);
+    expect((await saved(session))[1]).toBe('ins(#Own)x');
+  });
+
+  it('is not written once its insertion is rejected or its deletion accepted', async () => {
+    const inserted = await opened(docx(ins(PAGE + t('Own')) + t(' kept')));
+    resolveAll(inserted, 'rejectChange');
+    expect((await saved(inserted))[1]).toBe(' kept');
+    const struck = await opened(docx(del(PAGE + dt('Own')) + t(' kept')));
+    resolveAll(struck, 'acceptChange');
+    expect((await saved(struck))[1]).toBe(' kept');
+  });
+
+  it('does not take the place of a page break typed behind it', async () => {
+    const session = await opened(docx(ins(t('Ow') + PAGE + t('n'))));
+    session.insertPageBreak({ story: 'body', paraId: OWN, offset: 3 });
+    const lines = await saved(session);
+    expect(lines[1]).toBe('ins(Ow#n)');
+    expect(lines[2]).toBe('#');
+    await saved(session);
+    type(session, NEXT, 'x', 4);
+    expect((await saved(session)).join('|').split('#')).toHaveLength(3);
+  });
+});
