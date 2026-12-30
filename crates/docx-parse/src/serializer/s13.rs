@@ -3226,7 +3226,10 @@ impl RelationshipsIndex {
         } else {
             xml.into_owned()
         };
-        let (maximum, multibyte) = find_max_relationship_id(&xml);
+        let (mut maximum, multibyte) = find_max_relationship_id(&xml);
+        if xml.contains("Id='rId") {
+            maximum = maximum.max(find_max_relationship_id(&xml.replace('\'', "\"")).0);
+        }
         if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
             return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
         }
@@ -7493,6 +7496,19 @@ mod tests {
         assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
         assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
         assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    #[test]
+    fn a_new_relationship_id_is_free_beside_single_quoted_ones() {
+        let entry = |id: &str| format!("<Relationship Id={id} Type='x' Target='y'/>");
+        for (ids, next) in [
+            (["'rId7'", "\"rId3\""], "rId8"),
+            (["'rId3'", "\"rId7\""], "rId8"),
+            (["'rId7'", "'other'"], "rId8"),
+        ] {
+            let xml = format!("<Relationships>{}</Relationships>", ids.map(entry).concat());
+            assert_eq!(relationship_index(&xml).next_id(), next, "{xml}");
+        }
     }
 
     fn relationship_index(xml: &str) -> RelationshipsIndex {
