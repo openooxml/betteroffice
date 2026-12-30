@@ -1743,7 +1743,7 @@ impl Workbook {
             let existing = self.model.defined_names.iter().find(|defined| {
                 defined.local_sheet == scope && defined.name.eq_ignore_ascii_case(name)
             });
-            let names = DefinedFunctionNames::new(&self.model.defined_names);
+            let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
             Op::SetDefinedName {
                 name: name.clone(),
                 refers_to: committed_formula(
@@ -1885,7 +1885,7 @@ impl Workbook {
                 return refuse(EditFailureCode::LimitExceeded, text_limit());
             }
         }
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         if let Some(guard) = &step.expect {
             if !matrix_fits(&guard.cells, requested) {
                 return refuse(
@@ -1998,7 +1998,7 @@ impl Workbook {
         let at = |code, message: String| failure(code, message, Some(requested.clone()));
         let resolved = self.resolve_target(keys, requested)?;
         let target = resolved.target(keys);
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
         let mut claims = Claims::of(&step.operation);
@@ -3097,7 +3097,7 @@ impl Workbook {
                         );
                     }
                 };
-                let defined = DefinedFunctionNames::new(&self.model.defined_names);
+                let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
                 let names = defined.visible_from(Some(sheet));
                 ops.retain_mut(|op| {
                     let Op::SetCell { sheet, at, cell } = op else {

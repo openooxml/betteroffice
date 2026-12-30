@@ -592,37 +592,40 @@ const LAMBDA_HELPERS: &[(&str, Callback)] = &[
 #[derive(Debug, Default)]
 pub struct DefinedFunctionNames {
     functions: HashSet<(Option<SheetId>, &'static str)>,
-    /// upper-cased names that are a function's name in the language formulas
-    /// are typed and shown in.
+    /// upper-cased names that are a function's name in another language.
     localized: HashSet<(Option<SheetId>, String)>,
 }
 
 impl DefinedFunctionNames {
-    /// The names among `defined` that match a worksheet function, ignoring
-    /// ASCII case as Excel does.
+    /// The names among `defined` that match a worksheet function, in English
+    /// or a language formulas can be typed in, ignoring ASCII case as Excel does.
     pub fn new(defined: &[DefinedName]) -> Self {
+        Self::matching(defined, FormulaLocale::all())
+    }
+
+    /// [`Self::new`] for formulas typed or shown in `locale` alone, or in
+    /// English without one, which takes less work.
+    #[doc(hidden)]
+    pub fn for_locale(defined: &[DefinedName], locale: Option<&FormulaLocale>) -> Self {
+        Self::matching(defined, locale.as_slice())
+    }
+
+    fn matching(defined: &[DefinedName], locales: &[&FormulaLocale]) -> Self {
         Self {
             functions: defined
                 .iter()
                 .filter_map(|name| Some((name.local_sheet, canonical(&name.name)?)))
                 .collect(),
-            localized: HashSet::new(),
-        }
-    }
-
-    /// [`Self::new`] for formulas typed or shown in `locale`, whose function
-    /// names a defined name may have too.
-    #[doc(hidden)]
-    pub fn for_locale(defined: &[DefinedName], locale: Option<&FormulaLocale>) -> Self {
-        let mut names = Self::new(defined);
-        if let Some(locale) = locale {
-            names.localized = defined
+            localized: locales
                 .iter()
-                .filter(|name| locale.english(&name.name).is_some())
+                .flat_map(|locale| {
+                    defined
+                        .iter()
+                        .filter(move |name| locale.english(&name.name).is_some())
+                })
                 .map(|name| (name.local_sheet, name.name.to_uppercase()))
-                .collect();
+                .collect(),
         }
-        names
     }
 
     /// The names a formula on `sheet` resolves, or a workbook-scoped name's
@@ -2132,6 +2135,23 @@ mod tests {
         let huge = "_xlfn.SEQUENCE(1)+".repeat(200_000);
         assert!(matches!(display_formula(&huge, NONE), Cow::Borrowed(_)));
         assert!(matches!(excel_formula(&huge, NONE), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_defined_name_called_as_a_dutch_function_stays_a_name() {
+        let names = DefinedFunctionNames::new(&[DefinedName {
+            name: "WAAR".to_owned(),
+            formula: "Blad1!$A$1".to_owned(),
+            local_sheet: None,
+            hidden: false,
+        }]);
+        let dutch = FormulaLocale::find("nl").unwrap();
+        for (names, expected) in [
+            (names.visible_from(Some(SheetId(0))), "WAAR+1"),
+            (NONE, "TRUE+1"),
+        ] {
+            assert_eq!(crate::formula_from_locale("WAAR+1", dutch, names), expected);
+        }
     }
 
     #[test]

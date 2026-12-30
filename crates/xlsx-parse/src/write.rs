@@ -2770,7 +2770,7 @@ fn write_defined_names(w: &mut Writer<Vec<u8>>, wb: &Workbook) -> io::Result<()>
     if wb.defined_names.is_empty() {
         return Ok(());
     }
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     w.create_element("definedNames").write_inner_content(|w| {
         for defined in &wb.defined_names {
             write_defined_name(w, defined, names.visible_from(defined.local_sheet))?;
@@ -3014,7 +3014,7 @@ fn edited_defined_names(
     let template = root.capture_child(container)?;
     template.require_unwrapped_child("definedName")?;
     let sources = template.children_named("definedName").collect::<Vec<_>>();
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     if sources.len() != originals.len() {
         return Err(unsupported());
     }
@@ -3440,7 +3440,7 @@ fn worksheet_xml_with_namespace(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<Vec<u8>, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     doc(|writer| {
         let mut root = BytesStart::new("worksheet");
@@ -3887,7 +3887,7 @@ fn worksheet_xml_with_template(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     let facts = &source.cell_facts.source;
     if original.is_some_and(|original| {

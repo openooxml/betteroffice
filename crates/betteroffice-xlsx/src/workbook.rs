@@ -2309,7 +2309,7 @@ impl Workbook {
     }
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         self.cell_shown(sheet, cell, names.visible_from(Some(sheet)), None)
     }
 
@@ -2950,7 +2950,7 @@ impl Workbook {
         let mut rewritten = Vec::new();
         let mut ops = Vec::with_capacity(edits.len());
         let mut preview = self.with_staged_model(WorkbookModel::clone);
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut per_op = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
             let (mut state, format) = edit_cell_state(
@@ -3382,7 +3382,7 @@ impl Workbook {
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
-        let defined = DefinedFunctionNames::new(&preview.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for op in ops.iter_mut() {
             keep_stored_formula(&mut batch, &defined, op);
@@ -4107,7 +4107,7 @@ impl Workbook {
         options: CalculationOptions,
     ) -> Result<Proposal> {
         let mut preview = self.model.clone();
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         for edit in &request.edits {
             self.validate_target(edit.sheet, edit.cell)?;
             self.ensure_cells_writable(edit.sheet, [edit.cell], ProtectedSheets::Refuse)?;
