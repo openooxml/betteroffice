@@ -2,4 +2,4 @@
 '@betteroffice/docx': minor
 ---
 
-`openPart`, `ensurePart` and `removePart` name a header or footer by its section and variant, without a page number. Adding a first-page header also sets that page apart, in a shared document only in the last section. Adding one for even pages is refused with `even-pages-off` while the document does not set them apart.
+`openPart`, `ensurePart` and `removePart` name a header or footer by section and variant, without a page. Adding a first-page one sets that page apart, in shared documents only in the last section. Even pages are refused with `even-pages-off` unless set apart.
