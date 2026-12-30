@@ -6,4 +6,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-Tables follow rows and columns inserted or deleted around them, and rows changed inside them. An edit that would add or remove a table column, its header or its last row is refused.
+Tables follow rows and columns inserted or deleted around them, and rows changed inside them. An edit that would add or remove a table column, its header or its last row is refused with a message.
