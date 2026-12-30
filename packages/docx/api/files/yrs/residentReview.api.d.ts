@@ -5,7 +5,7 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxProposalRegistry, DocxProposalSnapshot } from './proposals';
 import { type ProposalGeometryMirror } from './proposalGeometry';
 import { DisplayPositionIndex } from './displayPositionIndex';
-import { type DisplayListQueries, type DisplayListRect } from '../layout/render/displayListQueries';
+import type { DisplayListQueries, DisplayListRect } from '../layout/render/displayListQueries';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import type { Comment } from '../types/content';
 export interface DocxCommentPatch {
