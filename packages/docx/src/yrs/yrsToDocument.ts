@@ -261,6 +261,11 @@ interface BookmarkBoundary extends CommentBoundary {
   colLast?: number;
 }
 
+interface BreakRevision {
+  type: TrackedWrapper['type'];
+  info: TrackedChangeInfo;
+}
+
 interface OriginalRunBoundary {
   text: string;
   noteMarks?: string[];
@@ -1725,6 +1730,10 @@ function isTrackedWrapper(content: ParagraphContent | undefined): content is Tra
   );
 }
 
+function sameRevision(a: TrackedChangeInfo, b: TrackedChangeInfo): boolean {
+  return a.id === b.id && a.author === b.author && a.date === b.date;
+}
+
 /** Whether `child` stands in `children` of its hyperlink too, and not only in `structuredChildren`. */
 function isPlainLinkChild(child: { type: string }): child is Hyperlink['children'][number] {
   return ['run', 'bookmarkStart', 'bookmarkEnd', 'rawXml'].includes(child.type);
@@ -2008,6 +2017,85 @@ function boundaryContent(boundary: OriginalRunBoundary, formatting: TextFormatti
     content.push(...runContentForText(boundary.text.slice(cursor), formatting));
   }
   return content;
+}
+
+function trackedBreakContent(
+  breakType: BlockBreakKind,
+  revisions: readonly BreakRevision[] | undefined
+): ParagraphContent {
+  let node: ParagraphContent = { type: 'run', content: [{ type: 'break', breakType }] };
+  if (!revisions?.length) return node;
+  for (let index = revisions.length - 1; index >= 0; index -= 1) {
+    const revision = revisions[index]!;
+    node = {
+      type: revision.type,
+      info: revision.info,
+      content: [node as TrackedWrapper['content'][number]],
+    } as TrackedWrapper;
+  }
+  return node;
+}
+
+function coalesceTrackedContent(content: ParagraphContent[]): ParagraphContent[] {
+  const result: ParagraphContent[] = [];
+  for (const item of content) {
+    const previous = result[result.length - 1];
+    if (
+      isTrackedWrapper(previous) &&
+      isTrackedWrapper(item) &&
+      previous.type === item.type &&
+      sameRevision(previous.info, item.info)
+    ) {
+      const merged = [...previous.content];
+      const last = merged.at(-1);
+      const first = item.content[0];
+      if (last?.type === 'deletion' && first?.type === 'deletion' && sameRevision(last.info, first.info)) {
+        merged[merged.length - 1] = { ...last, content: [...last.content, ...first.content] };
+        merged.push(...item.content.slice(1));
+      } else {
+        merged.push(...item.content);
+      }
+      result[result.length - 1] = { ...previous, content: merged } as TrackedWrapper;
+    } else {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+function isFlowBreak(entry: RunContent): entry is Extract<RunContent, { type: 'break' }> & { breakType: BlockBreakKind } {
+  return entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column');
+}
+
+/** The live text a node projects to, one character per story unit; null when its width is not known. */
+function storyText(node: ParagraphContent): string | null {
+  const joined = (parts: (string | null)[]): string | null => parts.includes(null) ? null : parts.join('');
+  switch (node.type) {
+    case 'run':
+      return joined(node.content.map(runEntryText));
+    case 'hyperlink':
+      return joined((node.structuredChildren ?? node.children).map((child) =>
+        child.type !== 'run' || child.content.some(isFlowBreak) ? null : storyText(child)));
+    case 'insertion':
+    case 'deletion':
+    case 'moveFrom':
+    case 'moveTo':
+      return joined((node.content as ParagraphContent[]).map(storyText));
+    case 'complexField':
+      return paragraphContentLength(node) === 1 ? '\uFFFC' : null;
+    case 'rawXml':
+      return '\uFFFC'.repeat(baseRawInlineUnits(node));
+    default:
+      return '\uFFFC'.repeat(paragraphContentLength(node));
+  }
+}
+
+function runEntryText(entry: RunContent): string | null {
+  if (entry.type === 'text') return entry.text;
+  if (entry.type === 'softHyphen') return '\u00ad';
+  if (entry.type === 'noBreakHyphen') return '\u2011';
+  if (entry.type === 'instrText' || entry.type === 'symbol') return null;
+  return '\uFFFC'.repeat(runContentLength(entry));
 }
 
 function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBoundary[] {
