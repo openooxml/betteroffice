@@ -11,6 +11,7 @@ import type { YrsSession } from './index';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
+import { sameBytes } from './sameBytes';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
@@ -170,10 +171,7 @@ async function writeEditorDocument(
     (original !== saves.saved && !sameBytes(original, source.buffer))
   ) {
     saves.full = true;
-    // The paragraphs the plan names are the source's, not those of another file.
-    const { plan } = capture, own = source !== null && sameBytes(original, source.buffer);
-    const known = own ? capture : { ...capture, plan: { ...plan, touchedParts: undefined, patchedParts: [] } };
-    const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(session, document, known, original, {}, () => false, false, () => false, yieldSave);
+    const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(session, document, capture, original, {}, () => false, false, () => false, yieldSave);
     saves.keptUnchanged = keptUnchanged;
     saves.structureDropped = structureDropped;
     return bytes.buffer as ArrayBuffer;
@@ -214,17 +212,6 @@ export function editorSaveKeptUnchanged(session: YrsSession): DocxSavedDocument[
 /** Story parts the session's last editor save wrote whole with less structure, see `DocxSavedDocument.structureDropped`. */
 export function editorSaveStructureDropped(session: YrsSession): DocxSavedDocument['structureDropped'] {
   return records.get(session)?.structureDropped;
-}
-
-function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
-  if (a === b) return true;
-  if (a.byteLength !== b.byteLength) return false;
-  const left = new Uint8Array(a);
-  const right = new Uint8Array(b);
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 /**

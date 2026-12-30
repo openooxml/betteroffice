@@ -25,6 +25,7 @@ import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
+import { sameBytes } from './sameBytes';
 import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
@@ -644,7 +645,9 @@ export async function writeSessionSave(
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>
 ): Promise<DocxSavedDocument> {
-  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave);
+  const source = sessionSourcePackage(session)?.buffer;
+  const own = source !== undefined && sameBytes(originalBuffer, source);
+  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave, own);
 }
 
 /** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. */
@@ -657,7 +660,9 @@ async function writeSessionSaveInternal(
   patches: (part: string) => boolean = () => true,
   skipMutations: boolean | 'check' = false,
   splices: (part: string) => boolean = patches,
-  yieldSave?: () => Promise<void>
+  yieldSave?: () => Promise<void>,
+  /** Whether `originalBuffer` is the file the plan names paragraphs of. */
+  own = !options.commentDeletion
 ): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
   if (yieldSave) await yieldSave();
@@ -715,7 +720,7 @@ async function writeSessionSaveInternal(
     const { pageNumbers } = capture.plan;
     const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
     // A part nobody edited is named too when it is written from the model all the same.
-    const touched = [
+    const touched = !own ? [] : [
       ...(capture.plan.touchedParts ?? []),
       ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
     ];

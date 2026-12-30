@@ -6,7 +6,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../wasm/opc';
 import { DirtyProjectionStories, editorSaveStructureDropped, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
-import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { captureSessionSave, createYrsSession, saveYrsDocx, writeSessionSave, type YrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 
 const save = setupStructuralPackageSaves();
@@ -189,6 +189,10 @@ describe('a save that does not know what was edited', () => {
     expect(saved).toContain('PXlain');
     expect(held(saved)).toEqual([]);
     expect(named(editorSaveStructureDropped(session))).toEqual([]);
+    const direct = await writeSessionSave(session, document, captureSessionSave(session), other, {}, () => false);
+    expect(documentXml(direct.bytes)).toContain('PXlain');
+    expect(held(documentXml(direct.bytes))).toEqual([]);
+    expect(named(direct.structureDropped)).toEqual([]);
   });
 
   test('says nothing about the data of a comment, which an application hands over', async () => {

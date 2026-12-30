@@ -1043,9 +1043,12 @@ fn write_package(
     }
     // Only a save that names the paragraphs the edits touched can tell whose data is still right.
     if knows_the_edits {
-        let touched = |path: &str| -> Option<HashSet<u32>> {
+        let touched = |path: &str, source: &str| -> Option<HashSet<u32>> {
             let planned = stories.touched.get(path).map(|part| &part.touched);
-            let changed = stories.spliced.get(path);
+            let changed = stories.spliced.get(path).filter(|part| {
+                format!("{:x}", crate::sha256::digest(source.as_bytes()))
+                    == part.sha256.to_ascii_lowercase()
+            });
             if planned.is_none() && changed.is_none() {
                 return None;
             }
@@ -1090,7 +1093,7 @@ fn restore_field_data<'a>(
     package: &mut Package,
     assignments: &HashMap<String, BTreeMap<u32, String>>,
     ordinals: impl Fn(&str) -> Option<&'a [Option<u32>]>,
-    touched: impl Fn(&str) -> Option<HashSet<u32>>,
+    touched: impl Fn(&str, &str) -> Option<HashSet<u32>>,
 ) -> Vec<(String, Vec<super::context::DroppedParagraph>)> {
     let mut lost = Vec::new();
     let none = BTreeMap::new();
@@ -1108,7 +1111,7 @@ fn restore_field_data<'a>(
         else {
             continue;
         };
-        let Some(touched) = touched(path) else {
+        let Some(touched) = touched(path, source) else {
             continue;
         };
         let assigned = assignments.get(path).unwrap_or(&none);
