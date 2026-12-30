@@ -1706,6 +1706,12 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     openWatermark: () => handleOpenWatermark(),
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
+  const { markRevision } = commands;
+  const openSidebarItem = useCallback<typeof setExpandedSidebarItem>((next) => {
+    setExpandedSidebarItem(next);
+    const change = typeof next === 'string' ? /^tc-(\d+)-/.exec(next) : null;
+    markRevision(change && Number(change[1]));
+  }, [markRevision]);
   const commandController = commands.controller;
   useLayoutEffect(() => {
     commandController.pasteEditor = () => pagedEditorRef.current;
@@ -2652,7 +2658,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (!cursorSidebarItem) {
-      for (const revision of session.listRevisions()) {
+      // The card that opens is the one Accept and Reject in the toolbar mean.
+      const marked = commands.markedRevision();
+      for (const revision of session.listRevisions().sort((first, second) => Number(second.revisionId === marked) - Number(first.revisionId === marked))) {
         if (revision.range.story !== head.story) continue;
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
@@ -2690,6 +2698,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     countsForAutoOpen,
     setShowCommentsSidebar,
     pluginHost.publishSelection,
+    commands.markedRevision,
   ]);
 
   const handleYrsToolbarSelectionChange = useCallback(
@@ -2995,7 +3004,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               pluginRenderedDomContext={sidebarDomContext}
               pageWidthPx={pageWidthPx}
               expandedSidebarItem={expandedSidebarItem}
-              setExpandedSidebarItem={setExpandedSidebarItem}
+              setExpandedSidebarItem={openSidebarItem}
               comments={comments}
               resolvedCommentIds={resolvedCommentIds}
               resolvedIdsForRender={resolvedIdsForRender}

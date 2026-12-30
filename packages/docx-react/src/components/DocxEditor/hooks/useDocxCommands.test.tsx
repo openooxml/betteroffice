@@ -26,6 +26,7 @@ import {
 import { useFindReplaceBridge } from './useFindReplaceBridge';
 import type { DocxPrintJob } from './useFileIO';
 import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './usePagedEditorRefApi';
+import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -351,6 +352,55 @@ describe('editor command binding', () => {
       expect(code(await result)).toBe('viewing-mode');
     }
     expect(listing).not.toHaveBeenCalled();
+  });
+
+  test('revision navigation stops at two changes side by side and decides the one it stopped at', async () => {
+    for (const [id, order] of [['reviewNext', [0, 1]], ['reviewPrevious', [1, 0]]] as const) {
+      const { session, paraId } = await newSession();
+      session.insertText({ story: 'body', paraId, offset: 2 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+      session.insertText({ story: 'body', paraId, offset: 5 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+      const revisions = session.listRevisions();
+      expect(revisions.map(({ range }) => [range.start.offset, range.end.offset])).toEqual([[2, 5], [5, 8]]);
+      const editor = mount(session, {
+        pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => {
+          const selected = session.selection();
+          const [anchor, head] = selected ? [selected.anchor.offset + 1, selected.head.offset + 1] : [0, 0];
+          return selected && { from: Math.min(anchor, head), to: Math.max(anchor, head) };
+        } } as unknown as PagedEditorRef },
+      });
+      const select = spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+      session.setSelection({ story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 }, { story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 });
+      for (const at of order) {
+        expect(code(await editor.store.execute(id, null))).toBe('executed');
+        const { range } = revisions[at]!;
+        expect(select).toHaveBeenLastCalledWith({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+      }
+      expect(code(await editor.store.execute('reviewAccept', null))).toBe('executed');
+      expect(session.listRevisions().map(({ revisionId }) => revisionId)).toEqual([revisions[order[0]]!.revisionId]);
+    }
+  });
+
+  test('an opened card is what the toolbar decides until the selection moves, also when it comes back', async () => {
+    const { session, paraId } = await newSession();
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.insertText({ story: 'body', paraId, offset: 6 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const [, second] = session.listRevisions().map(({ revisionId }) => revisionId);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {} } as unknown as PagedEditorRef } });
+    const { markRevision, markedRevision } = editor.hook.result.current.commands;
+    const caret = (offset: number) => { session.setSelection({ story: 'body', paraId, offset }, { story: 'body', paraId, offset }); return markedRevision(); };
+    caret(2);
+    const opened = () => markRevision(yrsIdToNumericId(second!));
+    opened();
+    expect(markedRevision()).toBe(second);
+    expect([caret(3), caret(2)]).toEqual([undefined, undefined]);
+    opened();
+    markRevision(null);
+    expect(markedRevision()).toBeUndefined();
+    opened();
+    caret(3);
+    expect(code(await editor.store.execute('reviewAccept', { revisionId: second! }))).toBe('executed');
+    expect(code(await editor.store.execute('reviewReject', null))).toBe('executed');
+    expect(session.listRevisions()).toEqual([]);
   });
 
   test('editor revision navigation remains ordered and selects document revisions', async () => {

@@ -1,4 +1,5 @@
 import type { YrsLoc, YrsSession } from './index';
+import { changeBeside } from '../../../../shared/office-session/docxReview';
 import type { TrackedChangeEntry } from '../utils/comments';
 import {
   createYrsSidebarProjection,
@@ -84,14 +85,11 @@ export function readAdjacentRevision(
     const point = projection.locToDisplayPoint({ story: revision.story, ...revision.range.start });
     if (point && !point.hfRid) positions.set(revision.revisionId, point.position);
   }
-  const navigation = [...positions].sort((first, second) => first[1] - second[1]);
-  if (!navigation.length) return null;
+  const navigation = [...positions].map(([revisionId, position]) => ({ revisionId, position })).sort((first, second) => first.position - second.position);
   const points = selection ? [selection.anchor, selection.focus].map((at) => projection.locToDisplayPoint(at)) : [];
   const bounds = points.length && points.every((point) => point && !point.hfRid) ? points.map((point) => point!.position) : null;
-  const target = direction === 'next'
-    ? navigation.find(([, position]) => position > (bounds ? Math.max(...bounds) : -1)) ?? navigation[0]!
-    : [...navigation].reverse().find(([, position]) => position < (bounds ? Math.min(...bounds) : -1)) ?? navigation.at(-1)!;
-  return { revisionId: target[0] };
+  const target = changeBeside(navigation, bounds && { from: Math.min(...bounds), to: Math.max(...bounds) }, direction);
+  return target ? { revisionId: target.revisionId } : null;
 }
 
 export function readOutlineHeadings(
