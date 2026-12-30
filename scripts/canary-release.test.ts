@@ -853,8 +853,10 @@ describe('native canary workflow', () => {
       ['Check root contents', 'npm pack --dry-run --json | jq -e --slurpfile manifest package.json \'(["index.js", "index.d.ts"] + [$manifest[0].exports // {} | .. | strings | ltrimstr("./")]) - [.[0].files[].path] == []\'', undefined],
       ['Check the license in every tarball', 'node scripts/check-packed-license.mjs bindings/${{ inputs.binding }}-native', undefined],
       ['Validate packages', 'bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release', 'inputs.dry_run'],
+      ['Look for the version on npm', 'online=$(node scripts/native-bindings.mjs --online "$BINDING")\necho "online=$online" >> "$GITHUB_OUTPUT"\nif [ "$online" = true ]; then\n  echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages: nothing is uploaded."\nfi\n', '${{ !inputs.dry_run }}'],
       ['Note the npm fallback token', 'if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi\n', '${{ !inputs.dry_run }}'],
-      ['Publish packages', 'npm publish --access public', '${{ !inputs.dry_run }}']
+      ['Publish packages', 'npm publish --access public', "${{ !inputs.dry_run && steps.npm.outputs.online == 'false' }}"],
+      ['Check npm after a failed upload', 'for pause in 0 20 40 60; do\n  sleep "$pause"\n  if [ "$(node scripts/native-bindings.mjs --online "$BINDING")" = true ]; then\n    echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages."\n    exit 0\n  fi\ndone\necho "::error::npm lacks this version of @betteroffice/$BINDING-native or one of its platform packages."\nexit 1\n', "steps.upload.outcome == 'failure'"]
     ]);
   });
 
