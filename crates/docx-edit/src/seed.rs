@@ -829,12 +829,22 @@ const SPACING_KEYS: [&str; 10] = [
     "contextualSpacing",
 ];
 
+/// The table properties a plain grid may set. The band sizes do nothing without formatting for
+/// bands.
+const GRID_KEYS: [&str; 5] = [
+    "borders",
+    "cellMargins",
+    "indent",
+    "styleRowBandSize",
+    "styleColBandSize",
+];
+
 impl SourceMetadata {
     /// The id of the table style called `name`: Word keeps the names of its own styles in English
     /// whatever their ids. Case does not count, nor do the aliases after a comma.
-    /// Only a style that, with its parents, sets nothing for text, rows or cells, only spacing for
-    /// paragraphs, does not indent the table, and has a border on all six sides, the top one drawn
-    /// and without a theme color.
+    /// Only a style that, with its parents, sets spacing for paragraphs, margins for cells and a
+    /// border on all six sides, the top one drawn. Its color is not from the theme, nor both
+    /// automatic and set: that is what a color over an automatic one of the parent leaves.
     pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
         let mut styles = self.styles.styles.iter();
         let (id, _) = styles.find(|(_, style)| {
@@ -847,13 +857,17 @@ impl SourceMetadata {
                     .all(|key| field(Some(style), key).is_none())
                 && object(field(Some(style), "pPr"))
                     .is_none_or(|set| set.keys().all(|key| SPACING_KEYS.contains(&key.as_str())))
+                && object(field(Some(style), "tblPr"))
+                    .is_some_and(|set| set.keys().all(|key| GRID_KEYS.contains(&key.as_str())))
                 && object(field(field(Some(style), "tblPr"), "borders")).is_some_and(|sides| {
                     let line = sides.get("top");
+                    let color = field(line, "color");
                     let indent = field(field(Some(style), "tblPr"), "indent");
                     sides.len() == 6
                         && number(field(indent, "value")).is_none_or(|width| width == 0.0)
                         && !matches!(string(field(line, "style")), None | Some("nil" | "none"))
-                        && field(field(line, "color"), "themeColor").is_none()
+                        && field(color, "themeColor").is_none()
+                        && (field(color, "auto").is_none() || field(color, "rgb").is_none())
                 })
         })?;
         Some(id.clone())
@@ -874,8 +888,7 @@ impl SourceMetadata {
             .all(|side| field(borders, side) == Some(top))
             .then(|| {
                 let mut edge = top.clone();
-                let color = field(Some(top), "color");
-                if truthy(field(color, "auto")) || string(field(color, "rgb")).is_none() {
+                if string(field(field(Some(top), "color"), "rgb")).is_none() {
                     edge["color"] = json!({ "rgb": "000000" });
                 }
                 edge

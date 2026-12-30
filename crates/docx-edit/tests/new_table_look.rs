@@ -214,8 +214,13 @@ fn a_new_table_takes_the_table_grid_that_word_writes() {
     assert_close(&look(&engine).rows, &[ROW, ROW]);
 }
 
-/// A style that also formats text, cells or single rows, sets more than spacing for paragraphs,
-/// indents the table, or does not draw one plain line on all six sides, itself or through a parent.
+fn colored_grid(color: &str) -> String {
+    TABLE_GRID.replace(r#"w:sz="4""#, &format!(r#"w:sz="4" w:color="{color}""#))
+}
+
+/// A style that also formats text, cells or single rows, sets more than spacing for paragraphs or
+/// margins for the table, or does not draw one plain line on all six sides, itself or through a
+/// parent.
 #[test]
 fn a_new_table_leaves_out_a_table_grid_that_is_not_plain() {
     let (without, _) = new_table(&document(NORMAL_TABLE, "<w:p/>"));
@@ -226,6 +231,13 @@ fn a_new_table_leaves_out_a_table_grid_that_is_not_plain() {
         r#"<w:style w:type="table" w:styleId="Bold"><w:name w:val="Bold"/><w:basedOn w:val="Standardowy"/>{font}</w:style>{}"#,
         TABLE_GRID.replace(r#"basedOn w:val="Standardowy""#, r#"basedOn w:val="Bold""#)
     );
+    let table = |xml: &str| TABLE_GRID.replace("<w:tblPr>", &format!("<w:tblPr>{xml}"));
+    let over = |parent: &str, own: &str| {
+        let parent = colored_grid(parent)
+            .replace("Tabela-Siatka", "Parent")
+            .replace("Table Grid", "Parent");
+        parent + &colored_grid(own).replace("Standardowy", "Parent")
+    };
     for grid in [
         with(font),
         with(r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:tcPr>"#),
@@ -246,10 +258,14 @@ fn a_new_table_leaves_out_a_table_grid_that_is_not_plain() {
             "</w:tblBorders>",
             r#"<w:tl2br w:val="single" w:sz="4"/></w:tblBorders>"#,
         ),
-        TABLE_GRID.replace(
-            "<w:tblPr>",
-            r#"<w:tblPr><w:tblInd w:w="720" w:type="dxa"/>"#,
-        ),
+        table(r#"<w:tblInd w:w="720" w:type="dxa"/>"#),
+        table(r#"<w:jc w:val="center"/>"#),
+        table(r#"<w:tblCellSpacing w:w="40" w:type="dxa"/>"#),
+        table(r#"<w:tblLayout w:type="fixed"/>"#),
+        table("<w:bidiVisual/>"),
+        table(r#"<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>"#),
+        over("auto", "C00000"),
+        over("C00000", "auto"),
         TABLE_GRID
             .replace("<w:left ", "<w:start ")
             .replace("<w:right ", "<w:end "),
@@ -405,16 +421,15 @@ fn a_new_table_without_a_table_grid_in_the_document_has_borders_of_its_own() {
 
 #[test]
 fn an_automatic_line_of_the_table_grid_is_black_in_the_cells_of_a_new_table() {
-    let [auto, red] = ["auto", "C00000"]
-        .map(|color| TABLE_GRID.replace(r#"w:sz="4""#, &format!(r#"w:sz="4" w:color="{color}""#)));
-    let red_parent = red
-        .replace("Tabela-Siatka", "Red")
-        .replace("Table Grid", "Red");
-    let auto_over_red = red_parent + &auto.replace("Standardowy", "Red");
+    let [auto, red] = ["auto", "C00000"].map(colored_grid);
+    let banded = TABLE_GRID.replace(
+        "<w:tblPr>",
+        r#"<w:tblPr><w:tblStyleRowBandSize w:val="1"/>"#,
+    );
     for (grid, color) in [
         (TABLE_GRID, "000000"),
         (auto.as_str(), "000000"),
-        (auto_over_red.as_str(), "000000"),
+        (banded.as_str(), "000000"),
         (red.as_str(), "C00000"),
     ] {
         let (engine, _) = new_table(&document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>"));
