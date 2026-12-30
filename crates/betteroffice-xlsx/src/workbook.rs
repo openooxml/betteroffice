@@ -5116,10 +5116,12 @@ impl Workbook {
             return ensure(&self.model, &ops[0]);
         }
         let slot = self.source_package.as_ref();
-        if !refused_before
-            && !slot.is_some_and(PackageSlot::tables_may_name_cells)
-            && refused_row_edits(&self.model).is_none()
-        {
+        // a deletion pushes nothing off the sheet
+        let asks = || match refused_before {
+            true => matches!(ops[last], Op::InsertRows { .. } | Op::InsertCols { .. }),
+            false => refused_row_edits(&self.model).is_some(),
+        };
+        if !slot.is_some_and(PackageSlot::tables_may_name_cells) && !asks() {
             return Ok(());
         }
         let mut preview = self.model.clone();
