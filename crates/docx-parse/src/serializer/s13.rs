@@ -1048,9 +1048,104 @@ fn write_package(
             package.set_text(path, xml);
         }
     }
+    number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report()))
+}
+
+/// Gives a copied group or canvas, as an added item of a repeating section brings along, a
+/// `wp:docPr` id no drawing of the document has. A group is put back from its source by that id,
+/// so two that share one are lost at the next save. An id the source part held twice stays.
+fn number_copied_groups(package: &mut Package) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
+    let mut taken: Option<HashSet<u32>> = None;
+    let mut written: Vec<usize> = package.overrides.keys().copied().collect();
+    written.sort_unstable();
+    for index in written {
+        let (Some(xml), Some(source)) = (
+            package.overrides.get(&index).and_then(|bytes| text(bytes)),
+            package.source(index).and_then(text),
+        ) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut copies = group_ids(xml);
+        copies.retain(|(id, _)| !seen.insert(id.clone()));
+        if copies.is_empty() {
+            continue;
+        }
+        let held = group_ids(source);
+        copies.retain(|(id, _)| held.iter().filter(|(held, _)| held == id).count() == 1);
+        if copies.is_empty() {
+            continue;
+        }
+        let taken = taken.get_or_insert_with(|| {
+            package
+                .refs()
+                .into_iter()
+                .filter_map(|(_, bytes)| text(bytes))
+                .flat_map(|xml| drawing_ids(xml, |_| true))
+                .filter_map(|(id, _)| id.parse().ok())
+                .collect()
+        });
+        let mut xml = xml.to_owned();
+        let free: Vec<_> = copies
+            .into_iter()
+            .map(|(id, range)| {
+                let mut number = id.parse::<u32>().unwrap_or_default();
+                loop {
+                    number = number % 0x7fff_ffff + 1;
+                    if taken.insert(number) {
+                        return (range, number.to_string());
+                    }
+                }
+            })
+            .collect();
+        for (range, number) in free.into_iter().rev() {
+            xml.replace_range(range, &number);
+        }
+        package.overrides.insert(index, xml.into_bytes());
+    }
+}
+
+fn group_ids(xml: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let kinds = ["/wordprocessingGroup", "/wordprocessingCanvas"];
+    if !kinds.iter().any(|kind| xml.contains(kind)) {
+        return Vec::new();
+    }
+    drawing_ids(xml, |uri| kinds.iter().any(|kind| uri.ends_with(kind)))
+}
+
+/// The `wp:docPr` ids of the drawings in `xml` whose graphic `kind` accepts, and where they stand.
+fn drawing_ids(xml: &str, kind: impl Fn(&str) -> bool) -> Vec<(String, std::ops::Range<usize>)> {
+    use crate::paragraph_identity::{attribute, tags, unescaped};
+
+    let mut found = Vec::new();
+    if !xml.contains("docPr") {
+        return found;
+    }
+    let mut properties = None;
+    for tag in tags(xml).unwrap_or_default().iter().filter(|tag| !tag.end) {
+        match tag.name.rsplit(':').next() {
+            Some("drawing") => properties = None,
+            Some("docPr") if properties.is_none() => {
+                properties = Some(
+                    attribute(tag, "id")
+                        .and_then(|range| Some((unescaped(xml, range.clone())?, range))),
+                );
+            }
+            Some("graphicData") => {
+                let uri = attribute(tag, "uri").map_or("", |range| &xml[range]);
+                found.extend(properties.take().flatten().filter(|_| kind(uri)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
@@ -3213,6 +3308,23 @@ fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     (maximum, multibyte)
 }
 
+/// The numbers of every quoted `rId<number>` in `xml`, also of one that names no entry.
+fn quoted_id_numbers(xml: &[u8]) -> impl Iterator<Item = u64> {
+    xml.windows(4).enumerate().filter_map(|(start, bytes)| {
+        if !matches!(bytes, [b'"' | b'\'', b'r', b'I', b'd']) {
+            return None;
+        }
+        let digits = xml[start + 4..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        std::str::from_utf8(&xml[start + 4..start + 4 + digits])
+            .ok()?
+            .parse()
+            .ok()
+    })
+}
+
 /// Attribute location: source XML span or staged `appended` element span.
 #[derive(Clone, Copy, Debug)]
 enum Attr {
@@ -4084,6 +4196,9 @@ fn process_hyperlink_part<'a>(
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
 ) -> Result<(), ParseError> {
     let mut relationships = read_rels_or_stub(package, relationships_path)?;
+    let (folder, name) = relationships_path.rsplit_once("_rels/").unwrap_or_default();
+    let mut owner = package.bytes(&format!("{folder}{}", name.trim_end_matches(".rels")));
+    let mut taken = HashSet::new();
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -4119,6 +4234,13 @@ fn process_hyperlink_part<'a>(
                 return;
             }
 
+            if let Some(xml) = owner.take() {
+                taken.extend(quoted_id_numbers(relationships.xml.as_bytes()));
+                taken.extend(quoted_id_numbers(xml));
+            }
+            while taken.contains(&relationships.next_number) {
+                relationships.next_number = relationships.next_number.wrapping_add(1);
+            }
             let new_relationship_id = relationships.next_id();
             relationships.push_new(
                 new_relationship_id.clone(),
@@ -4158,10 +4280,16 @@ fn block_has_hyperlink(block: &BlockContent) -> bool {
     }
 }
 
+/// Whether a link in a field, a control or a tracked change may need a new relationship: one
+/// without a relationship id, and every one in both a control and a tracked change.
+fn needs_relationship(link: &Hyperlink, control: bool, revision: bool) -> bool {
+    control && revision || link.relationship_id.as_deref().is_none_or(str::is_empty)
+}
+
 fn inline_has_hyperlink(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Hyperlink(link) => {
-            control && revision
+            needs_relationship(link, control, revision)
                 || link
                     .structured_children
                     .as_ref()
@@ -4199,7 +4327,7 @@ fn visit_inline_hyperlinks(
 ) {
     let children = match node {
         InlineNode::Hyperlink(link) => {
-            if control && revision {
+            if needs_relationship(link, control, revision) {
                 visit(link);
             }
             link.structured_children
@@ -7645,6 +7773,14 @@ mod tests {
         assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
         assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
         assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    #[test]
+    fn quoted_ids_are_read_in_both_quotes() {
+        let xml = r#"<a r:id="rId7"/><a r:id='rId3'/><a r:id="rId"/><a r:id="rIdOld9"/>
+            <a r:id="rId99999999999999999999"/><t>rId12</t><a r:id="rId5x"/>"#;
+        let numbers: Vec<_> = quoted_id_numbers(xml.as_bytes()).collect();
+        assert_eq!(numbers, [7, 3, 5]);
     }
 
     fn relationship_index(xml: &str) -> RelationshipsIndex {

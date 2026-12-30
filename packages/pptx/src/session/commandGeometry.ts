@@ -1,4 +1,5 @@
 import { connectorHit, containsConnector } from '../../../../shared/bentConnectorHit';
+import { lineBreakOffsets, offsetPastLine } from '../../../../shared/pptxLineBreaks';
 import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
@@ -202,8 +203,10 @@ export function selectionGeometry(index: CommandGeometryIndex, selection: Presen
   const selectionRects: CommandRect[] = [];
   const start = Math.min(selection.anchor, selection.focus);
   const end = Math.max(selection.anchor, selection.focus);
-  for (const item of index.lines.get(targetKey(selection.shapeId, selection.storyId)) ?? []) {
-    if (end <= item.line.start || start >= item.line.end) continue;
+  const lines = index.lines.get(targetKey(selection.shapeId, selection.storyId)) ?? [];
+  const breaks = lineBreakOffsets(entry.box.paragraphs);
+  for (const [at, item] of lines.entries()) {
+    if (end <= item.line.start || start >= offsetPastLine(item.line, lines[at + 1]?.line, breaks)) continue;
     const a = stopX(item.line, Math.max(start, item.line.start));
     const b = stopX(item.line, Math.min(end, item.line.end));
     selectionRects.push(transformedRect(item.transforms, {

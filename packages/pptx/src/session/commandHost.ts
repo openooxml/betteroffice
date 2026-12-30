@@ -1922,6 +1922,12 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
+    if (admitted.kind === 'selection' && admitted.selection) {
+      const next = admitted.selection;
+      const text = stories.get(storyKey(next))?.text.text;
+      if (text === undefined) return refuse('bad-target');
+      if (!boundary(text, next.anchor) || !boundary(text, next.focus)) return refuse('invalid-offset');
+    }
     const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
@@ -2466,6 +2472,9 @@ function commonEnds(source: string, target: string): [number, number] {
  *  Up and Down stay in their paragraph. */
 function withinText(geometry: CommandHitGeometryIndex, { text, paragraphs }: PptxStoryText, from: PresentationCommandSelection,
   moved: PresentationCommandSelection, motion: PresentationCommandMotion, extend: boolean): PresentationCommandSelection {
+  if ((motion === 'nextCell' || motion === 'previousCell') && moved.storyId !== from.storyId) {
+    return { ...moved, focus: text.length, affinity: text.length ? 'upstream' : 'downstream' };
+  }
   let limit = text.length;
   if ((motion === 'lineEnd' || motion === 'up' || motion === 'down') && moved.focus !== from.focus) {
     const entry = findLine(geometry, moved);
@@ -2477,8 +2486,10 @@ function withinText(geometry: CommandHitGeometryIndex, { text, paragraphs }: Ppt
       limit = paragraphs[paragraph]?.end ?? limit;
     }
   }
-  if (moved.focus <= limit) return moved;
-  return { ...moved, anchor: extend || moved.anchor !== moved.focus ? moved.anchor : limit, focus: limit, affinity: 'downstream' };
+  let focus = Math.min(moved.focus, limit);
+  if (!boundary(text, focus)) focus -= 1;
+  if (focus === moved.focus) return moved;
+  return { ...moved, anchor: extend || moved.anchor !== moved.focus ? moved.anchor : focus, focus, affinity: 'downstream' };
 }
 
 function boundary(text: string, offset: number): boolean {
