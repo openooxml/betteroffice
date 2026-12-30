@@ -416,6 +416,35 @@ function withSourceOrdinals(
   });
 }
 
+type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
+
+/** The files each session wrote, whose paragraphs it knows by their Word paragraph IDs. */
+const writtenBy = new WeakMap<ArrayBufferLike, YrsSession>();
+
+/**
+ * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
+ * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
+ * nobody touched. One without an ID keeps its place.
+ */
+function touchedInWritten(
+  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot
+): TouchedParts {
+  const files = unzipContainer(new Uint8Array(written));
+  return touched.map((entry) => {
+    if (entry.touched.length === 0) return entry;
+    const edited = new Set(entry.touched), same = new Set<string>();
+    for (const { source, ooxmlParaId } of paragraphs) {
+      if (ooxmlParaId && source?.partUri === `/${entry.part}` && !edited.has(source.paragraphOrdinal)) {
+        same.add(ooxmlParaId.toUpperCase());
+      }
+    }
+    const tags = [...new TextDecoder().decode(files[entry.part]).matchAll(/<w:p(?=[\s/>])[^>]*>/g)];
+    const ids = tags.map(([tag]) => /\sw14:paraId="([^"]*)"/.exec(tag)?.[1]?.toUpperCase());
+    const isTouched = (id: string | undefined, place: number) => id === undefined ? edited.has(place) : !same.has(id);
+    return { ...entry, touched: ids.flatMap((id, place) => isTouched(id, place) ? [place] : []) };
+  });
+}
+
 /** Source ordinals in the body writer's paragraph traversal order. */
 function wholeBodySourceOrdinals(document: Document, identities: DocxParagraphIdentitySnapshot) {
   const { packageSha256 } = identities;
@@ -661,7 +690,7 @@ async function writeSessionSaveInternal(
   skipMutations: boolean | 'check' = false,
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>,
-  /** Whether `originalBuffer` is the file the plan names paragraphs of. */
+  /** Whether `originalBuffer` is the source, the file the plan names paragraphs of. */
   own = !options.commentDeletion
 ): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
@@ -720,10 +749,14 @@ async function writeSessionSaveInternal(
     const { pageNumbers } = capture.plan;
     const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
     // A part nobody edited is named too when it is written from the model all the same.
-    const touched = !own ? [] : [
+    const inSource = [
       ...(capture.plan.touchedParts ?? []),
       ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
     ];
+    const isOwnFile = writtenBy.get(originalBuffer) === session;
+    if (isOwnFile) await preloadOpcWasm();
+    const touched = own || (sectionEdits && openedBuffer) ? inSource
+      : isOwnFile ? touchedInWritten(inSource, originalBuffer, capture.identities) : [];
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -860,6 +893,7 @@ async function writeSessionSaveInternal(
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
   listPlan?.commit();
+  writtenBy.set(bytes.buffer, session);
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),

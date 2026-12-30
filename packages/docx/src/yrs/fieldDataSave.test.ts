@@ -156,6 +156,73 @@ for (const ids of [true, false]) {
   });
 }
 
+describe('field data through the saves of one editor, each over the file it wrote before', () => {
+  const [lines, header] = [
+    [
+      text('Plain paragraph.'), text('Above.'), text('One ') + citation('(1)', DOE),
+      text('Between.'), text('Two ') + citation('(2)', ROE), text('Last.'),
+    ],
+    `<w:hdr xmlns:w="${W}" xmlns:w14="${W14}"><w:p w14:paraId="00000021">${citation('(3)', POE)}</w:p></w:hdr>`,
+  ];
+  function source(ids = true): Uint8Array {
+    const parts = unzipContainer(documentOf(ids, ...lines)), names = 'http://schemas.openxmlformats.org';
+    const add = (path: string, end: string, xml: string) =>
+      (parts[path] = toBytes(new TextDecoder().decode(parts[path]).replace(end, `${xml}${end}`)));
+    add('[Content_Types].xml', '</Types>', '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>');
+    add('word/document.xml', '</w:body>', '<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>');
+    parts['word/document.xml'] = toBytes(new TextDecoder().decode(parts['word/document.xml']).replace('<w:document ', `<w:document xmlns:r="${names}/officeDocument/2006/relationships" `));
+    parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="${names}/package/2006/relationships"><Relationship Id="h" Type="${names}/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>`);
+    parts['word/header1.xml'] = toBytes(header!);
+    return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))));
+  }
+
+  /** Saves `session` as an editor does, and reads the data in the text and in the header. */
+  function editorOf(session: YrsSession) {
+    let last: ArrayBuffer | undefined;
+    return async () => {
+      const document = projected(session);
+      last = await saveEditorDocument(session, last ? { ...document, originalBuffer: last } : document, []);
+      const parts = unzipContainer(new Uint8Array(last));
+      const data = ['word/document.xml', 'word/header1.xml'].map((part) => read(new TextDecoder().decode(parts[part])));
+      return { data, lost: named(editorSaveStructureDropped(session)) };
+    };
+  }
+  const margin = (session: YrsSession, left: number) => session.setSectionProperties('final', { margins: { left } });
+  const [doe, roe, poe] = [DOE, ROE, POE].map((data) => [data, data].flatMap(read));
+
+  test('stays with a letter, then new margins, then the old ones', async () => {
+    const session = await open(source()), save = editorOf(session);
+    typeIn('Plain')(session);
+    expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
+    for (const left of [1800, 1440, 1800]) {
+      margin(session, left);
+      expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
+    }
+  });
+
+  test('stays in its own paragraph when the paragraphs have moved in the file', async () => {
+    const session = await open(source()), save = editorOf(session);
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.splitParagraph({ story: 'body', paraId, offset: 5 });
+    session.splitParagraph({ story: 'body', paraId, offset: 2 });
+    margin(session, 1800);
+    await save();
+    margin(session, 1440);
+    expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
+    // Its place in the source is that of the first citation in the file written now.
+    typeIn('Two')(session);
+    expect(await save()).toEqual({ data: [doe!, poe!], lost: ['word/document.xml'] });
+  });
+
+  test('is named when the file it wrote has no paragraph IDs to find it by', async () => {
+    const session = await open(source(false)), save = editorOf(session);
+    margin(session, 1800);
+    expect((await save()).data[0]).toEqual([...doe!, ...roe!]);
+    margin(session, 1440);
+    expect(await save()).toEqual({ data: [[], poe!], lost: ['word/document.xml'] });
+  });
+});
+
 describe('a save that does not know what was edited', () => {
   const lines = (first: string, held: string) => [
     text(first), text('Between.'), text('One ') + citation('(1)', held), text('Last paragraph.'),
