@@ -3,6 +3,7 @@
 //! structure seeding does not keep in the stream, and an inventory of the content it leaves out.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -462,6 +463,7 @@ const COMMENT_WRITES: &str = "structured-export-comment-writes";
 #[derive(Default)]
 pub(crate) struct CommentWrites {
     written: Arc<Mutex<HashSet<(String, Option<String>)>>>,
+    loaded: AtomicBool,
 }
 
 impl CommentWrites {
@@ -494,7 +496,10 @@ impl CommentWrites {
                 }
             });
         }
-        Self { written }
+        Self {
+            written,
+            loaded: AtomicBool::new(false),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> HashSet<(String, Option<String>)> {
@@ -509,6 +514,17 @@ impl CommentWrites {
             .written
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = written;
+    }
+
+    /// Notes that the comments came with the state of another session, whose writes are unknown
+    /// here where they left what an unwritten comment holds.
+    pub(crate) fn mark_loaded(&self) {
+        self.loaded.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether every write since the source was retained is known.
+    pub(crate) fn complete(&self) -> bool {
+        !self.loaded.load(Ordering::Relaxed)
     }
 
     /// Whether `key` of comment `id` was written since the source was retained.

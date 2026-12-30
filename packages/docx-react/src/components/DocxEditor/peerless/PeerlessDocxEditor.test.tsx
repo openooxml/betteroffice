@@ -909,6 +909,53 @@ test('dots review keeps revisions out of the sidebar, preserves comment space an
   h.controller.dispose();
 });
 
+for (const reason of ['unknown-revision', 'stale-version'] as const) {
+  test(`accepting everything ${reason === 'unknown-revision' ? 'goes on after a change that an earlier one took along' : 'stops at a change it cannot accept and says so'}`, async () => {
+    const h = proposalHost();
+    await h.submit('propose', { proposals: inputs }, {}).ack;
+    h.binding.viewStore.getSnapshot().geometry!.pages = [0, 1].map(pageIndex => ({
+      page: { pageId: String(pageIndex), pageIndex }, bounds: { x: 0, y: pageIndex * 820, width: 600, height: 800 },
+      transform: [1, 0, 0, 1, 0, pageIndex * 820] as const,
+    }));
+    const base = await h.readAt({ kind: 'reviewSnapshot', expectPreviewVersion: h.snapshot().previewVersion }, h.snapshot().version) as { value: yrs.DocxReviewSnapshot };
+    const changes = [7, 8, 9].map(id => ({ revisionId: String(id), kind: 'deletion', story: 'body', author: 'Editor', date: '2026-10-01T09:00:00Z', preview: `Change ${id}`,
+      range: { story: 'body', start: { paraId: 'p0', offset: id }, end: { paraId: 'p0', offset: id + 1 } } }));
+    const revisionGeometry = Object.fromEntries([7, 8, 9].map(id => [id, [{ pageIndex: 0, x: id * 10, y: 40, width: 8, height: 12 }]]));
+    const sidebar = { comments: [], revisions: [...base.value.revisions, ...changes].map(({ revisionId }, position) => ({ key: `revision-${frameRender.yrsIdToNumericId(revisionId)}`, start: { story: 'body', position } })), trackedChanges: {
+      entries: [7, 8, 9].map(id => ({ revisionId: id, type: 'deletion', text: `Change ${id}`, author: 'Editor', from: id, to: id + 1 })), commentToRevision: [] } };
+    const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation((async (request: { kind: string; expectPreviewVersion?: number }, version: string) => {
+      if (request.kind === 'sidebar') return { status: 'ok', version, value: sidebar };
+      if (request.kind !== 'reviewSnapshot') return h.readAt(request, version);
+      const live = await h.readAt(request, h.snapshot().version) as { value?: yrs.DocxReviewSnapshot | null };
+      const value = live.value ?? (request.expectPreviewVersion === undefined ? base.value : null);
+      return { status: 'ok', version, value: value && { ...value, revisions: [...value.revisions, ...changes], revisionGeometry } };
+    }) as never);
+    restorers.push(() => readAt.mockRestore(), () => h.controller.dispose());
+    const submit = h.submit.getMockImplementation()!;
+    h.submit.mockImplementation((kind, payload, metadata) => {
+      const ticket = submit(kind, payload, metadata);
+      return kind === 'acceptRevision' && (payload as { revisionId: string }).revisionId === '8'
+        ? { ...ticket, ack: ticket.ack.then(outcome => ({ ...outcome, status: 'refused' as const, reason })) } : ticket;
+    });
+    const errors: string[] = [];
+    const view = render(<DocxEditor {...peerlessProps} allowHostProposals showHostProposalsInSidebar showToolbar={false}
+      trackedChanges={{ display: 'dots' }} onError={error => { errors.push(error.message); }} />);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+    await waitFor(() => expect(view.container.querySelectorAll('.docx-review-dot')).toHaveLength(7));
+    fireEvent.click(view.getByRole('button', { name: 'Accept all changes' }));
+    const sent = () => h.submit.mock.calls.filter(call => call[0] === 'acceptRevision').map(call => (call[1] as { revisionId: string }).revisionId);
+    if (reason === 'unknown-revision') {
+      await waitFor(() => expect([errors, ...h.snapshot().proposals.map(proposal => proposal.state)]).toEqual([[], ...inputs.map(() => 'accepted' as const)]));
+      expect(sent()).toEqual(['7', '8', '9']);
+    } else {
+      await waitFor(() => expect(errors).toEqual(['stale-version']));
+      expect(sent()).toEqual(['7', '8']);
+      expect(h.snapshot().proposals.some(proposal => proposal.state === 'accepted')).toBe(false);
+    }
+  });
+}
+
 test('dots review includes proposals as agent dots and accepts them through proposal decisions', async () => {
   const h = proposalHost();
   await h.submit('propose', { proposals: inputs }, {}).ack;

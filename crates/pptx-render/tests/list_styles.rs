@@ -470,3 +470,31 @@ fn bullets_use_own_formatting_without_changing_story_positions() {
         .display_list;
     assert_eq!(lines(&points, 3)[0].runs[0].font_size_px, 16.0);
 }
+
+#[test]
+fn the_marker_and_text_align_together_when_there_is_no_hanging_indent() {
+    let deck = include_bytes!("fixtures/bullet-overlap.pptx");
+    let session = DeckSession::open(deck, 2950).unwrap();
+    let list = renderer()
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap()
+        .display_list;
+    for (id, alignment) in [(2, 0.0), (3, 0.5), (4, 1.0)] {
+        let line = &lines(&list, id)[0];
+        let marker = &line.runs[0];
+        assert_eq!(marker.text, "•");
+        assert_eq!(marker.start, marker.end);
+        assert!(marker.width > 0.0);
+        let expected = 40.0 + alignment * (560.0 - marker.width - line.width);
+        assert!((marker.x - expected).abs() < 0.01, "shape {id}");
+        assert!(
+            (marker.x + marker.width - line.x).abs() < 0.01,
+            "shape {id}"
+        );
+        assert_eq!(line.x, line.runs[1].x);
+        assert_eq!(line.x, line.caret_stops[0].x);
+    }
+    let hanging = &lines(&list, 5)[0];
+    assert_eq!(hanging.runs[0].x, 40.0);
+    assert_eq!(hanging.x, 88.0);
+}

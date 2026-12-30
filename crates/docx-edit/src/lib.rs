@@ -1368,6 +1368,14 @@ impl EditingDoc {
         self.metadata.lock().unwrap().clone()
     }
 
+    /// [`Self::rebase_comment_writes`] after loading the state of another session.
+    pub(crate) fn rebase_loaded_comment_writes(&self, written: HashSet<(String, Option<String>)>) {
+        self.rebase_comment_writes(written);
+        if let Some(source) = self.source_metadata() {
+            source.read().comment_writes.mark_loaded();
+        }
+    }
+
     pub(crate) fn rebase_comment_writes(&self, mut written: HashSet<(String, Option<String>)>) {
         let Some(source) = self.source_metadata() else {
             return;
