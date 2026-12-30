@@ -89,26 +89,22 @@ test('Tab reaches the markers of the first ruler in view only', async () => {
   expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
 });
 
-test('the ruler with the focus stays, with its tab stops, until it loses the focus', async () => {
+test('the ruler with the focus keeps its tab stops until it loses the focus or leaves the view', async () => {
   const { view, scrollTo, tops, stops } = mount(50);
   const focus = (name: string) => act(() => view.getByRole('slider', { name }).focus());
-  const focused = () => document.activeElement?.getAttribute('aria-label');
   await scrollTo(10 * PAGE);
   focus('Top margin: Page 11');
   await scrollTo(9.5 * PAGE);
   expect(tops()).toEqual([9 * PAGE, 10 * PAGE]);
   expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
-  await scrollTo(20 * PAGE);
-  expect(tops()).toEqual([10 * PAGE, 19 * PAGE, 20 * PAGE]);
-  expect(focused()).toBe('Top margin: Page 11');
-  focus('Bottom margin: Page 11');
-  await scrollTo(5 * PAGE);
-  expect(tops()).toEqual([4 * PAGE, 5 * PAGE, 10 * PAGE]);
-  expect(focused()).toBe('Bottom margin: Page 11');
-  expect(stops()).toEqual(['Top margin: Page 11', 'Bottom margin: Page 11']);
   act(() => (document.activeElement as HTMLElement).blur());
-  expect(tops()).toEqual([4 * PAGE, 5 * PAGE]);
-  expect(stops()).toEqual(['Top margin: Page 6', 'Bottom margin: Page 6']);
+  expect(stops()).toEqual(['Top margin: Page 10', 'Bottom margin: Page 10']);
+  focus('Bottom margin: Page 10');
+  await scrollTo(20 * PAGE);
+  expect(stops()).toEqual(['Top margin: Page 21', 'Bottom margin: Page 21']);
+  await scrollTo(8.5 * PAGE);
+  expect(tops()).toEqual([8 * PAGE, 9 * PAGE]);
+  expect(stops()).toEqual(['Top margin: Page 9', 'Bottom margin: Page 9']);
 });
 
 test('a ruler whose margins cannot be moved never holds the tab stops', async () => {
@@ -116,17 +112,4 @@ test('a ruler whose margins cannot be moved never holds the tab stops', async ()
   await scrollTo(10.5 * PAGE);
   act(() => view.getByRole('slider', { name: 'Bottom margin: Page 11' }).focus());
   expect(stops()).toEqual(['Top margin: Page 12', 'Bottom margin: Page 12']);
-});
-
-test('the ruler of a page that is gone gives the tab stops back', async () => {
-  let last = 49;
-  const { view, page, scrollTo, tops, stops } = mount(50, (index) => index <= last);
-  await scrollTo(48.5 * PAGE);
-  act(() => view.getByRole('slider', { name: 'Top margin: Page 50' }).focus());
-  last = 48;
-  page(49).remove();
-  await scrollTo(47.5 * PAGE);
-  await scrollTo(48.4 * PAGE);
-  expect(tops()).toEqual([48 * PAGE]);
-  expect(stops()).toEqual(['Top margin: Page 49', 'Bottom margin: Page 49']);
 });

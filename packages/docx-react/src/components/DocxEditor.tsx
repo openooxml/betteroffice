@@ -2302,10 +2302,15 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     const layout = pagedEditorRef.current?.getLayout(), page = layout?.pages.at(pageIndex);
     return layout && !page ? undefined : page?.sectionIndex ?? 0;
   };
+  const lastSectionOf = useRef<{ layout: unknown; index: number } | null>(null);
   const lastSection = () => {
-    const last = Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1);
-    // The model lags behind without a change listener, and the layout names only the first section of a page.
-    return last === pageSection(-1) ? last : (yrsCore.session?.listSections().length ?? 1) - 1;
+    const layout = pagedEditorRef.current?.getLayout();
+    if (!lastSectionOf.current || lastSectionOf.current.layout !== layout) {
+      const last = Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1);
+      // The model lags behind without a change listener, and the layout names only the first section of a page.
+      lastSectionOf.current = { layout, index: last === pageSection(-1) ? last : (yrsCore.session?.listSections().length ?? 1) - 1 };
+    }
+    return lastSectionOf.current.index;
   };
   const initialSectionProperties = useMemo(
     () => getInitialSectionProperties(history.state),

@@ -33,8 +33,9 @@ export interface VerticalRulerProps {
   /** Whether Tab reaches the markers of an editable ruler */
   tabStop?: boolean;
   onFocus?: () => void;
-  onBlur?: (event: React.FocusEvent) => void;
-  onDragStart?: () => void;
+  onBlur?: () => void;
+  /** Returning false refuses the drag. */
+  onDragStart?: () => unknown;
   onDragEnd?: () => void;
   /** Callback when top margin changes (in twips) */
   onTopMarginChange?: (marginTwips: number) => void;
@@ -111,7 +112,7 @@ export function VerticalRuler({
     (e: React.MouseEvent, marker: MarkerType) => {
       if (!editable) return;
       e.preventDefault();
-      onDragStart?.();
+      if (onDragStart?.() === false) return;
       setDragging(marker);
     },
     [editable, onDragStart]

@@ -122,3 +122,11 @@ test('a vertical ruler draws its ticks as one shape', () => {
   expect(drawn()).toEqual([101]);
   expect(labels()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
 });
+
+test('a refused drag leaves the margin where it is', () => {
+  const change = mock((_twips: number) => {});
+  const { getByRole } = render(<VerticalRuler editable onDragStart={() => false} onTopMarginChange={change} />);
+  fireEvent.mouseDown(getByRole('slider', { name: 'Top margin' }));
+  fireEvent.mouseMove(document, { clientY: 300 });
+  expect(change).not.toHaveBeenCalled();
+});

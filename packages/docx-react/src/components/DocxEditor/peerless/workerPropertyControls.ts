@@ -4,6 +4,7 @@ import type { SectionProperties, TabStop, Watermark } from '@betteroffice/docx/t
 import type { PeerlessInputIntent } from './inputEvents';
 import type { PeerlessWorkerQuery } from './shellController';
 import { useWorkerQuery } from './useWorkerQuery';
+import { geometryMatchesDocument } from './viewStore';
 import { applyWorkerProperty, readWorkerSection, type WorkerPropertyQuery, type WorkerShellController } from './workerProperties';
 
 export function useWorkerPageSetupControls(controller: WorkerShellController, onError?: (error: Error) => void) {
@@ -86,15 +87,14 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
   const sectionIndexOf = (index: number) => state.view?.geometry?.pages.find(page => page.page.pageIndex === index)?.displayPage?.sectionIndex;
   const sectionAt = (read: RulerQuery, index: number | undefined) => read.value.sections[index ?? read.value.sections.length - 1] ?? read.value.sections.at(-1);
   const paragraphOf = (read: RulerQuery) => read.value.paragraphs.find(paragraph => paragraph.story === read.selection?.focus.story && paragraph.paraId === read.selection.focus.paraId);
-  const sectionOf = (page: number) => query ? sectionAt(query, sectionIndexOf(page)) : undefined;
-  const section = sectionOf(pageIndex);
+  const section = query ? sectionAt(query, sectionIndexOf(pageIndex)) : undefined;
   const paragraph = query ? paragraphOf(query) : undefined;
   const attrs = state.view?.editState?.toolbar?.paragraphProperties;
   const env = controller.environment();
   const editable = !!query && !env.readOnly && env.mode === 'editing';
   const paragraphEditable = editable && !!query?.selection && !!paragraph;
   type Build = (read: RulerQuery) => PeerlessInputIntent | null;
-  const drag = useRef<{ query: RulerQuery | null; documentKey: string | null; shown: typeof paragraph; sectionOf: typeof sectionOf; build?: Build } | null>(null);
+  const drag = useRef<{ query: RulerQuery | null; documentKey: string | null; shown: typeof paragraph; sectionIndexOf: typeof sectionIndexOf; build?: Build } | null>(null);
   const shownParagraph = () => drag.current ? drag.current.shown : paragraph;
   const commit = async (origin: RulerQuery | null, authoredIn: string | null, build: Build) => {
     let read: RulerQuery;
@@ -111,12 +111,13 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
     await commit(live, documentKey, build);
   };
   const margin = (property: 'marginLeft' | 'marginRight' | 'marginTop' | 'marginBottom') => (twips: number, page = pageIndex) => {
-    const shown = (drag.current?.sectionOf ?? sectionOf)(page)?.section;
+    const index = (drag.current?.sectionIndexOf ?? sectionIndexOf)(page);
     return apply(read => {
-      const target = read.value.sections.find(({ section }) => section === shown);
+      const target = sectionAt(read, index);
       return target ? { kind: 'setSectionMargins', payload: { section: target.section, margins: { [property]: twips }, expectVersion: read.version } } : null;
     });
   };
+  const startDrag = () => { if (editable) drag.current = { query: live, documentKey, shown: paragraph, sectionIndexOf }; };
   type Paragraph = NonNullable<ReturnType<typeof paragraphOf>>;
   const paragraphWrite = (write: (read: RulerQuery, selection: NonNullable<RulerQuery['selection']>, target: Paragraph) => PeerlessInputIntent | null, shownOnly = false) => {
     const shown = shownParagraph();
@@ -126,10 +127,15 @@ export function useWorkerRulerControls(controller: WorkerShellController, onErro
     }) : Promise.resolve();
   };
   const indent = (attrs: YrsParagraphAttrs) => paragraphWrite((_read, selection) => ({ kind: 'setParagraphAttrs', payload: { attrs, selection } }));
-  return { sectionProps: section?.properties, pageSectionProps: (page: number) => sectionOf(page)?.properties, editable,
-    pageEditable: (page: number) => editable && state.view?.geometry?.pages.some(({ page: { pageIndex } }) => pageIndex === page) !== false, paragraphEditable, indentLeft: Number(attrs?.indentLeft ?? 0), indentRight: Number(attrs?.indentRight ?? 0),
+  return { sectionProps: section?.properties, pageSectionProps: (page: number) => query ? sectionAt(query, sectionIndexOf(page))?.properties : undefined, editable, paragraphEditable, indentLeft: Number(attrs?.indentLeft ?? 0), indentRight: Number(attrs?.indentRight ?? 0),
     firstLineIndent: Number(attrs?.indentFirstLine ?? 0), hangingIndent: attrs?.hangingIndent === true, tabStops: paragraph ? [...paragraph.tabs] : null,
-    startDrag: () => { if (editable) drag.current = { query: live, documentKey, shown: paragraph, sectionOf }; },
+    startDrag,
+    /** Refuses while the sections read and the pages shown are not of one version, as the page's section is not known then. */
+    startPageDrag: (page: number) => {
+      if (!live || !state.view || !geometryMatchesDocument(state.view) || sectionIndexOf(page) === undefined) return false;
+      startDrag();
+      return true;
+    },
     endDrag: async () => { const pending = drag.current; drag.current = null;
       if (pending?.build) await commit(pending.query, pending.documentKey, pending.build); },
     handleLeftMarginChange: margin('marginLeft'), handleRightMarginChange: margin('marginRight'),
