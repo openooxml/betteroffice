@@ -1809,6 +1809,22 @@ fn exact_at(value: f64, digits: i64) -> bool {
     n <= 22 && twos >= n && odd % 5u64.pow(n as u32) == 0
 }
 
+/// `value` at fifteen significant digits. a whole number and a decimal of up
+/// to six places are there already.
+pub(crate) fn fifteen(value: f64) -> f64 {
+    let size = value.abs();
+    let kept = if size < 1e9 {
+        (size * 1e6).round() / 1e6 == size
+    } else {
+        size < 1e15 && size.fract() == 0.0
+    };
+    if kept || !value.is_finite() {
+        return value;
+    }
+    let (m, e) = fifteen_digits(size);
+    decimal_to_f64(m, e).copysign(value)
+}
+
 /// `q * 10^p` as the nearest double; `q < 2^53` keeps the short paths exact.
 fn decimal_to_f64(q: u64, p: i64) -> f64 {
     const POW10: [f64; 23] = [
@@ -1888,12 +1904,6 @@ pub(super) fn at_fifteen_digits(value: f64) -> f64 {
 fn beside_a_whole_number(value: f64) -> bool {
     let size = value.abs();
     size < 1e15 && (size - size.round()).abs() <= 1e-14 * size
-}
-
-/// `value` at fifteen significant digits.
-fn fifteen(value: f64) -> f64 {
-    let (m, e) = fifteen_digits(value.abs());
-    decimal_to_f64(m, e).copysign(value)
 }
 
 fn one_number(args: &[Expr], ctx: &EvalContext<'_>) -> Result<f64, ErrorValue> {
