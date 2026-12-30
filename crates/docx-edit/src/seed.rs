@@ -815,7 +815,86 @@ impl CellTextStyle {
     }
 }
 
+/// The paragraph properties that only space paragraphs and lines.
+const SPACING_KEYS: [&str; 10] = [
+    "spaceBefore",
+    "spaceAfter",
+    "spaceBeforeLines",
+    "spaceAfterLines",
+    "lineSpacing",
+    "lineSpacingRule",
+    "beforeAutospacing",
+    "afterAutospacing",
+    "spacingExplicit",
+    "contextualSpacing",
+];
+
+/// The table properties a plain grid may set. The band sizes do nothing without formatting for
+/// bands.
+const GRID_KEYS: [&str; 5] = [
+    "borders",
+    "cellMargins",
+    "indent",
+    "styleRowBandSize",
+    "styleColBandSize",
+];
+
 impl SourceMetadata {
+    /// The id of the table style called `name`: Word keeps the names of its own styles in English
+    /// whatever their ids. Case does not count, nor do the aliases after a comma.
+    /// Only a style that, with its parents, sets spacing for paragraphs, margins for cells and a
+    /// border on all six sides, the top one drawn. Its color is not from the theme, nor both
+    /// automatic and set: that is what a color over an automatic one of the parent leaves.
+    pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
+        let mut styles = self.styles.styles.iter();
+        let (id, _) = styles.find(|(_, style)| {
+            string(field(Some(style), "type")) == Some("table")
+                && string(field(Some(style), "name"))
+                    .and_then(|names| names.split(',').next())
+                    .is_some_and(|own| own.trim().eq_ignore_ascii_case(name))
+                && ["rPr", "trPr", "tcPr", "tblStylePr"]
+                    .iter()
+                    .all(|key| field(Some(style), key).is_none())
+                && object(field(Some(style), "pPr"))
+                    .is_none_or(|set| set.keys().all(|key| SPACING_KEYS.contains(&key.as_str())))
+                && object(field(Some(style), "tblPr"))
+                    .is_some_and(|set| set.keys().all(|key| GRID_KEYS.contains(&key.as_str())))
+                && object(field(field(Some(style), "tblPr"), "borders")).is_some_and(|sides| {
+                    let line = sides.get("top");
+                    let color = field(line, "color");
+                    let indent = field(field(Some(style), "tblPr"), "indent");
+                    sides.len() == 6
+                        && number(field(indent, "value")).is_none_or(|width| width == 0.0)
+                        && !matches!(string(field(line, "style")), None | Some("nil" | "none"))
+                        && field(color, "themeColor").is_none()
+                        && (field(color, "auto").is_none() || field(color, "rgb").is_none())
+                })
+        })?;
+        Some(id.clone())
+    }
+
+    /// The edge the table style `id` draws around every cell, wherever the cell is, if it is the
+    /// same on all sides. An automatic color is black, so that the toolbar can show it.
+    pub(crate) fn uniform_table_edge(&self, id: &str) -> Option<Value> {
+        let formatting = json!({ "styleId": id });
+        let (style, borders) = table_style_borders(Some(&formatting), &self.styles);
+        let by_position = array(field(style, "tblStylePr"))
+            .iter()
+            .any(|part| field(field(Some(part), "tcPr"), "borders").is_some());
+        let top = field(borders, "top").filter(|top| !by_position && !top.is_null())?;
+        let sides = ["bottom", "left", "right", "insideH", "insideV"];
+        sides
+            .iter()
+            .all(|side| field(borders, side) == Some(top))
+            .then(|| {
+                let mut edge = top.clone();
+                if string(field(field(Some(top), "color"), "rgb")).is_none() {
+                    edge["color"] = json!({ "rgb": "000000" });
+                }
+                edge
+            })
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(
@@ -4775,7 +4854,9 @@ fn tracked_to_units_in_control(
                 source,
             ));
         } else if string(field(Some(child), "type")) == Some("hyperlink") {
-            opaque_sequences.extend(hyperlink_sequence_names(child));
+            if content_type != "deletion" {
+                opaque_sequences.extend(hyperlink_sequence_names(child));
+            }
             let linked = hyperlink_to_units(
                 child,
                 style_formatting,
@@ -4786,6 +4867,10 @@ fn tracked_to_units_in_control(
             );
             units.extend(linked);
         } else if in_control
+            || matches!(
+                string(field(Some(child), "type")),
+                Some("simpleField" | "complexField")
+            )
             || string(field(Some(child), "type")) == Some("inlineSdt")
             || has_tracked_control(child, false, true)
         {
@@ -5519,6 +5604,8 @@ struct FlowBreak {
     /// For a break inside a content control: its UTF-16 offset into the control's content,
     /// then into each nested control's.
     control_offset: Option<Vec<u32>>,
+    /// The change of the unit beside it, where nobody can tell the two apart.
+    neighbour: Option<Revision>,
 }
 
 fn break_kind(content: &Value) -> Option<BreakType> {
@@ -5528,15 +5615,137 @@ fn break_kind(content: &Value) -> Option<BreakType> {
     }
 }
 
-fn tracked_revision(content: &Value) -> Revision {
-    let info = field(Some(content), "info");
-    let text = |key: &str| {
-        field(info, key).and_then(|value| match value {
-            Value::String(value) if !value.is_empty() => Some(value.clone()),
-            Value::Number(number) => Some(crate::structured::source::number_text(number)),
-            _ => None,
+fn revision_text(info: Option<&Value>, key: &str) -> Option<String> {
+    field(info, key).and_then(|value| match value {
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        Value::Number(number) => Some(crate::structured::source::number_text(number)),
+        _ => None,
+    })
+}
+
+/// The change a stamp of the stream or of a paragraph mark stands for.
+fn stamped_revision(stamp: Option<&Value>, deletion: bool) -> Option<Revision> {
+    let stamp = Some(stamp.filter(|stamp| stamp.is_object())?);
+    let kind = match (deletion, truthy(field(stamp, "isMovePair"))) {
+        (false, false) => RevisionKind::Insertion,
+        (false, true) => RevisionKind::MoveTo,
+        (true, false) => RevisionKind::Deletion,
+        (true, true) => RevisionKind::MoveFrom,
+    };
+    Some(Revision {
+        kind,
+        id: revision_text(stamp, "id").or_else(|| revision_text(stamp, "revisionId")),
+        author: revision_text(stamp, "author"),
+        date: revision_text(stamp, "date"),
+    })
+}
+
+/// The change of the unit in front of `found` or behind it, which can be the paragraph mark, when
+/// it has the kind, author and time of the break's: Word cuts one change into several.
+fn neighbour_change(
+    found: &FlowBreak,
+    units: &[InlineUnit],
+    mark: &JsonObject,
+) -> Option<Revision> {
+    let revision = found.revision.as_ref()?;
+    if found.place != BreakPlace::Paragraph || revision.date.is_none() {
+        return None;
+    }
+    let deletion = matches!(
+        revision.kind,
+        RevisionKind::Deletion | RevisionKind::MoveFrom
+    );
+    let (unit_key, mark_key) = if deletion {
+        ("del", "pPrDel")
+    } else {
+        ("ins", "pPrIns")
+    };
+    let of_one = |stamp: Option<&Value>| {
+        stamped_revision(stamp, deletion).filter(|other| {
+            other.kind == revision.kind
+                && other.author == revision.author
+                && other.date == revision.date
         })
     };
+    let before = found.unit.checked_sub(1).and_then(|unit| units.get(unit));
+    of_one(before.and_then(|unit| unit.attrs.get(unit_key))).or_else(|| {
+        of_one(match units.get(found.unit) {
+            Some(unit) => unit.attrs.get(unit_key),
+            None => mark.get(mark_key),
+        })
+    })
+}
+
+/// The stamps `key` in the content of an inline control and of the controls in it.
+fn control_stamps<'a>(content: Option<&'a Value>, key: &str, output: &mut Vec<&'a Value>) {
+    for child in array(content) {
+        output.extend(field(field(Some(child), "attrs"), key));
+        control_stamps(field(field(Some(child), "payload"), "content"), key, output);
+    }
+}
+
+/// Settles which change each tracked break stays or goes with: its own where the story shows more
+/// of it, and its neighbour's where no story does, so that nobody could decide it.
+fn settle_break_changes(context: &mut LoweringContext) {
+    let own = |record: &InlineRecord| match &record.content {
+        InlineSource::Break {
+            revision: Some(revision),
+            ..
+        } if !record.in_control => Some(revision.clone()),
+        _ => None,
+    };
+    let key = |revision: Revision| {
+        let moved = matches!(revision.kind, RevisionKind::MoveTo | RevisionKind::MoveFrom);
+        let deletion = matches!(
+            revision.kind,
+            RevisionKind::Deletion | RevisionKind::MoveFrom
+        );
+        (deletion, moved, revision.id, revision.author, revision.date)
+    };
+    let records = &mut context.provenance.inline;
+    if !records.iter().any(|record| own(record).is_some()) {
+        return;
+    }
+    let mut shown: HashMap<_, HashSet<&str>> = HashMap::new();
+    for plan in &context.plans {
+        for unit in &plan.units {
+            let payload = |name: &str| match &unit.content {
+                UnitContent::Embed { kind, payload } if kind == name => Some(payload),
+                _ => None,
+            };
+            let mark = payload("pilcrow");
+            let content = payload("sdt").and_then(|payload| payload.get("content"));
+            for (unit_key, mark_key, deletion) in
+                [("ins", "pPrIns", false), ("del", "pPrDel", true)]
+            {
+                let mut stamps = Vec::new();
+                stamps.extend(unit.attrs.get(unit_key));
+                stamps.extend(mark.and_then(|mark| mark.get(mark_key)));
+                control_stamps(content, unit_key, &mut stamps);
+                for revision in stamps
+                    .into_iter()
+                    .filter_map(|stamp| stamped_revision(Some(stamp), deletion))
+                {
+                    let stories = shown.entry(key(revision)).or_default();
+                    stories.insert(plan.story_id.as_str());
+                }
+            }
+        }
+    }
+    for record in records {
+        let Some(revision) = own(record) else {
+            continue;
+        };
+        if let Some(stories) = shown.get(&key(revision.clone())) {
+            let here = stories.contains(record.pin.story.as_str());
+            record.follows = here.then_some(revision);
+        }
+    }
+}
+
+fn tracked_revision(content: &Value) -> Revision {
+    let info = field(Some(content), "info");
+    let text = |key: &str| revision_text(info, key);
     Revision {
         kind: match string(field(Some(content), "type")).unwrap_or_default() {
             "insertion" => RevisionKind::Insertion,
@@ -5567,6 +5776,7 @@ fn run_breaks(
                 place,
                 revision: revision.cloned(),
                 control_offset: None,
+                neighbour: None,
             }),
             None => offset += run_content_unit_count(content),
         }
@@ -5599,6 +5809,10 @@ fn control_break_offsets(
         }
         at
     };
+    let in_change = matches!(
+        string(field(Some(sdt), "type")),
+        Some("insertion" | "deletion" | "moveFrom" | "moveTo")
+    );
     let breaks_below = |node: &Value| {
         let mut tokens = Vec::new();
         inline_tokens(std::slice::from_ref(node), &mut tokens);
@@ -5609,7 +5823,7 @@ fn control_break_offsets(
     };
     for child in array(field(Some(sdt), "content")) {
         let kind = string(field(Some(child), "type")).unwrap_or_default();
-        let below = if kind == "inlineSdt" {
+        let below = if kind == "inlineSdt" || (in_change && is_field(child)) {
             0
         } else {
             breaks_below(child)
@@ -5766,6 +5980,8 @@ fn content_breaks(
                         Some(&revision),
                         output,
                     );
+                } else if is_field(child) {
+                    offset += 1;
                 } else if in_control
                     || string(field(Some(child), "type")) == Some("inlineSdt")
                     || has_tracked_control(child, false, true)
@@ -6152,6 +6368,15 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
     }
 }
 
+fn is_field(content: &Value) -> bool {
+    matches!(
+        string(field(Some(content), "type")),
+        Some("simpleField" | "complexField")
+    )
+}
+
+/// What of `content` flows in a line, in order. A field inside a change is one visible unit where
+/// those are read, and the breaks in its text stay inside it.
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
@@ -6180,7 +6405,9 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if string(field(Some(child), "type")) == Some("run") {
+                    if docx_parse::xml::reads_fields_in_changes() && is_field(child) {
+                        tokens.push("visible");
+                    } else if string(field(Some(child), "type")) == Some("run") {
                         run_tokens(child, tokens);
                     }
                 }
@@ -7760,6 +7987,7 @@ fn record_breaks(
                 revision: found.revision,
             },
             witness,
+            follows: found.neighbour,
         });
     }
 }
@@ -7884,7 +8112,7 @@ fn visit_story(
                     raw_marks,
                     mut ppr,
                     omitted,
-                    breaks,
+                    mut breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
                 if ppr.contains_key("numPr") && !ppr.contains_key("_originalRunBoundaries") {
@@ -7913,6 +8141,11 @@ fn visit_story(
                     }))
                     .collect();
                 let end = offsets.last().copied().unwrap_or_default();
+                if docx_parse::xml::reads_fields_in_changes() {
+                    for found in &mut breaks {
+                        found.neighbour = neighbour_change(found, &units, &ppr);
+                    }
+                }
                 for omission in omitted {
                     let at = offsets.get(omission.unit).copied().unwrap_or(end);
                     context.provenance.inline.push(InlineRecord {
@@ -7924,6 +8157,7 @@ fn visit_story(
                             element: omission.element,
                         },
                         witness: Witness::Invisible,
+                        follows: None,
                     });
                 }
                 let source_para_id = string(field(Some(block), "paraId"))
@@ -8856,7 +9090,11 @@ fn lower_docx_with(
     let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
+    if docx_parse::xml::reads_fields_in_changes() {
+        settle_break_changes(&mut context);
+    }
     read.provenance = std::mem::take(&mut context.provenance);
+    read.provenance.breaks_follow_changes = docx_parse::xml::reads_fields_in_changes();
     read.seeded_comments = seeded_comments(&context.plans);
     if let Some(parts) = parts {
         let comment_raw = comment_raw_sources(&context.styles, &read, depth);
@@ -9593,7 +9831,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
-        let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
+        let metadata = base.take_source_metadata().expect("DOCX metadata");
         let mut metadata = Arc::try_unwrap(metadata)
             .map_err(|_| "seeded DOCX metadata is still shared".to_owned())?;
         document
@@ -10492,6 +10730,33 @@ mod tests {
                     .get(&txn, OPAQUE_SEQUENCES),
                 present.then(|| Out::Any(Any::Array(Vec::new().into()))),
                 "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_link_names_no_sequence() {
+        for (tag, text, code, names) in [
+            ("ins", "t", "instrText", Some(vec![Any::from("figure")])),
+            ("del", "delText", "delInstrText", None),
+        ] {
+            let mark = |kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+            let caption = format!(
+                r#"<w:{tag} w:id="1" w:author="A"><w:hyperlink w:anchor="top">{}<w:r><w:{code}> SEQ Figure </w:{code}></w:r>{}<w:r><w:{text}>1</w:{text}></w:r>{}</w:hyperlink></w:{tag}>"#,
+                mark("begin"),
+                mark("separate"),
+                mark("end")
+            );
+            let bytes = fixture::Package::new(&fixture::para("00000001", &caption)).bytes();
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            let txn = document.yrs_doc().transact();
+            assert_eq!(
+                txn.get_map(crate::identity::SESSION)
+                    .unwrap()
+                    .get(&txn, OPAQUE_SEQUENCES),
+                names.map(|names| Out::Any(Any::Array(names.into()))),
+                "{tag}"
             );
         }
     }

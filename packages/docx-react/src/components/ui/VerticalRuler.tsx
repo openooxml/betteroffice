@@ -10,7 +10,7 @@
  * Similar to Google Docs' vertical ruler.
  */
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import type { SectionProperties } from '@betteroffice/docx/types/document';
 import { twipsToPixels, pixelsToTwips, formatPx } from '@betteroffice/docx/utils';
@@ -24,11 +24,18 @@ import { getMarginInUnits } from './HorizontalRuler';
 export interface VerticalRulerProps {
   /** Section properties for page layout */
   sectionProps?: SectionProperties | null;
+  /** Names the page in the marker labels when several rulers show at once */
+  pageNumber?: number;
   /** Zoom level (1.0 = 100%) */
   zoom?: number;
   /** Whether margins can be dragged to adjust */
   editable?: boolean;
-  onDragStart?: () => void;
+  /** Whether Tab reaches the markers of an editable ruler */
+  tabStop?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  /** Returning false refuses the drag. */
+  onDragStart?: () => unknown;
   onDragEnd?: () => void;
   /** Callback when top margin changes (in twips) */
   onTopMarginChange?: (marginTwips: number) => void;
@@ -69,8 +76,12 @@ const MARKER_ACTIVE_COLOR = 'var(--doc-primary-hover)';
 
 export function VerticalRuler({
   sectionProps,
+  pageNumber,
   zoom = 1,
   editable = false,
+  tabStop = true,
+  onFocus,
+  onBlur,
   onDragStart,
   onDragEnd,
   onTopMarginChange,
@@ -101,7 +112,7 @@ export function VerticalRuler({
     (e: React.MouseEvent, marker: MarkerType) => {
       if (!editable) return;
       e.preventDefault();
-      onDragStart?.();
+      if (onDragStart?.() === false) return;
       setDragging(marker);
     },
     [editable, onDragStart]
@@ -160,8 +171,10 @@ export function VerticalRuler({
     }
   }, [dragging, handleDrag, handleDragEnd]);
 
-  // Generate tick marks
-  const ticks = generateVerticalTicks(pageHeightTwips, zoom, unit);
+  const scale = useMemo(
+    () => <VerticalScale ticks={generateVerticalTicks(pageHeightTwips, zoom, unit)} />,
+    [pageHeightTwips, zoom, unit]
+  );
   const markerTip = (marker: MarkerType) => {
     const twips = (dragging === marker ? dragValue : null) ?? (marker === 'topMargin' ? topMarginTwips : bottomMarginTwips);
     const name = t(marker === 'topMargin' ? 'ruler.topMargin' : 'ruler.bottomMargin');
@@ -177,6 +190,8 @@ export function VerticalRuler({
     position: 'relative',
     width: RULER_WIDTH,
     height: formatPx(pageHeightPx),
+    // Set here and not in the drawing, where forced colors would not replace it.
+    color: RULER_TEXT_COLOR,
     backgroundColor: 'transparent',
     overflow: 'visible',
     userSelect: 'none',
@@ -189,31 +204,20 @@ export function VerticalRuler({
       ref={rulerRef}
       className={`docx-vertical-ruler ${className}`}
       style={rulerStyle}
+      onFocus={onFocus}
+      onBlur={onBlur}
       role="slider"
       aria-label={t('ruler.vertical')}
       aria-orientation="vertical"
     >
-      {/* Tick marks */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          pointerEvents: 'none',
-        }}
-      >
-        {ticks.map((tick, index) => (
-          <VerticalTick key={index} tick={tick} />
-        ))}
-      </div>
+      {scale}
 
       {/* Top margin marker */}
       <VerticalMarginMarker
         type="topMargin"
         position={topMarginPx}
         editable={editable}
+        tabStop={tabStop}
         isDragging={dragging === 'topMargin'}
         isHovered={hoveredMarker === 'topMargin'}
         onMouseEnter={() => setHoveredMarker('topMargin')}
@@ -221,6 +225,7 @@ export function VerticalRuler({
         onFocus={() => setFocusedMarker('topMargin')}
         onBlur={() => setFocusedMarker(null)}
         onMouseDown={(e) => handleDragStart(e, 'topMargin')}
+        pageNumber={pageNumber}
         valueText={markerTip('topMargin').text}
       />
 
@@ -229,6 +234,7 @@ export function VerticalRuler({
         type="bottomMargin"
         position={pageHeightPx - bottomMarginPx}
         editable={editable}
+        tabStop={tabStop}
         isDragging={dragging === 'bottomMargin'}
         isHovered={hoveredMarker === 'bottomMargin'}
         onMouseEnter={() => setHoveredMarker('bottomMargin')}
@@ -236,6 +242,7 @@ export function VerticalRuler({
         onFocus={() => setFocusedMarker('bottomMargin')}
         onBlur={() => setFocusedMarker(null)}
         onMouseDown={(e) => handleDragStart(e, 'bottomMargin')}
+        pageNumber={pageNumber}
         valueText={markerTip('bottomMargin').text}
       />
 
@@ -276,32 +283,25 @@ interface VerticalTickData {
   label?: string;
 }
 
-function VerticalTick({ tick }: { tick: VerticalTickData }): React.ReactElement {
-  const tickStyle: CSSProperties = {
-    position: 'absolute',
-    top: formatPx(tick.position),
-    right: 0,
-    height: 1,
-    width: tick.width,
-    backgroundColor: RULER_TICK_COLOR,
-  };
-
-  const labelStyle: CSSProperties = {
-    position: 'absolute',
-    top: formatPx(tick.position),
-    left: 2,
-    transform: 'translateY(-50%)',
-    fontSize: '9px',
-    color: RULER_TEXT_COLOR,
-    fontFamily: 'sans-serif',
-    whiteSpace: 'nowrap',
-  };
-
+/** All ticks as one shape, because a scroll brings in a new scale with every page. Whole pixels keep them sharp. */
+function VerticalScale({ ticks }: { ticks: VerticalTickData[] }): React.ReactElement {
   return (
-    <>
-      <div style={tickStyle} />
-      {tick.label && <div style={labelStyle}>{tick.label}</div>}
-    </>
+    <svg
+      aria-hidden="true"
+      width="100%"
+      height="100%"
+      style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}
+    >
+      <path
+        d={ticks.map(({ position, width }) => `M${RULER_WIDTH - width} ${Math.round(position)}h${width}v1h-${width}z`).join('')}
+        style={{ fill: RULER_TICK_COLOR }}
+      />
+      <g style={{ fill: 'currentColor', fontSize: '9px', fontFamily: 'sans-serif' }}>
+        {ticks.map(({ position, label }) => label && (
+          <text key={label} x={2} y={Math.round(position)} dominantBaseline="central">{label}</text>
+        ))}
+      </g>
+    </svg>
   );
 }
 
@@ -309,6 +309,7 @@ interface VerticalMarginMarkerProps {
   type: 'topMargin' | 'bottomMargin';
   position: number;
   editable: boolean;
+  tabStop: boolean;
   isDragging: boolean;
   isHovered: boolean;
   onMouseEnter: () => void;
@@ -316,6 +317,7 @@ interface VerticalMarginMarkerProps {
   onFocus: () => void;
   onBlur: () => void;
   onMouseDown: (e: React.MouseEvent) => void;
+  pageNumber?: number;
   valueText: string;
 }
 
@@ -323,6 +325,7 @@ function VerticalMarginMarker({
   type,
   position,
   editable,
+  tabStop,
   isDragging,
   isHovered,
   onMouseEnter,
@@ -330,9 +333,11 @@ function VerticalMarginMarker({
   onFocus,
   onBlur,
   onMouseDown,
+  pageNumber,
   valueText,
 }: VerticalMarginMarkerProps): React.ReactElement {
   const { t } = useTranslation();
+  const name = t(type === 'topMargin' ? 'ruler.topMargin' : 'ruler.bottomMargin');
   const color = isDragging ? MARKER_ACTIVE_COLOR : isHovered ? MARKER_HOVER_COLOR : MARKER_COLOR;
 
   const markerStyle: CSSProperties = {
@@ -368,10 +373,10 @@ function VerticalMarginMarker({
       onBlur={onBlur}
       onMouseDown={onMouseDown}
       role="slider"
-      aria-label={type === 'topMargin' ? t('ruler.topMargin') : t('ruler.bottomMargin')}
+      aria-label={pageNumber ? t('ruler.markerValue', { name, value: t('a11y.pageLabel', { number: pageNumber }) }) : name}
       aria-valuetext={valueText}
       aria-orientation="vertical"
-      tabIndex={editable ? 0 : -1}
+      tabIndex={editable && tabStop ? 0 : -1}
     >
       <div style={triangleStyle} />
     </div>

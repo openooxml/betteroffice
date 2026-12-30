@@ -30,7 +30,7 @@ use docx_parse::paragraph_identity::{
     ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
     parse_paragraph_id,
 };
-use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
+use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
     ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
 };
@@ -520,6 +520,9 @@ pub(crate) struct SourceIndex {
     bytes: PackageBytes,
     #[serde(skip)]
     pub(crate) parse_limits: docx_parse::ParseLimits,
+    /// How the document was opened; see [`docx_parse::xml::read_fields_in_changes`].
+    #[serde(skip)]
+    fields_in_changes: bool,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -929,6 +932,7 @@ impl SourceIndex {
             package_sha256,
             bytes,
             parse_limits: docx_parse::ParseLimits::default(),
+            fields_in_changes: docx_parse::xml::reads_fields_in_changes(),
             occupied,
             parts,
             roots,
@@ -1100,12 +1104,19 @@ impl SourceIndex {
             .get_or_init(|| crate::seed::package_digest(&self.bytes) == self.package_sha256)
     }
 
+    /// Runs `read` so that it reads a package as this one was read when it was opened.
+    pub(crate) fn as_opened<R>(&self, read: impl FnOnce() -> R) -> R {
+        docx_parse::xml::with_fields_in_changes(self.fields_in_changes, read)
+    }
+
     fn reseeded(&self, selective: bool) -> SeedStates {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
-        {
+        let seeded = self.as_opened(|| {
+            crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits)
+        });
+        if seeded.is_err() {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();
@@ -1425,7 +1436,7 @@ impl EditingDoc {
         self.save_story_states.lock().unwrap().clear();
         story_states(self);
         let mut numbers = None;
-        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers));
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers), false);
         let cache = self.save_story_states.lock().unwrap();
         let body = &cache.entries["body"];
         let kept = body
@@ -4706,7 +4717,7 @@ impl EditingDoc {
     /// exactly what it gave as seeded (see [`StoryState`]), so that its source
     /// bytes are what a save would write, IDs aside.
     pub fn paragraph_save_plan(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(false, &mut 0, None)
+        self.paragraph_save_plan_with_local_provenance(false, &mut 0, None, false)
     }
 
     pub(crate) fn capture_comparison_save_seed(&self) {
@@ -4805,7 +4816,7 @@ impl EditingDoc {
 
     #[doc(hidden)]
     pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(true, &mut 0, None)
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, None, false)
     }
 
     pub(crate) fn paragraph_save_plan_with_local_provenance(
@@ -4813,6 +4824,7 @@ impl EditingDoc {
         use_local_provenance: bool,
         provenance_net: &mut u32,
         page_numbers: Option<&mut Option<S13PageNumbers>>,
+        checkboxes: bool,
     ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
             return ParagraphSavePlan::default();
@@ -5056,6 +5068,7 @@ impl EditingDoc {
                             seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
+                            checkboxes,
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5098,6 +5111,20 @@ impl EditingDoc {
                                 seeded, live, context,
                             ),
                         };
+                        let patch = patch.and_then(|patch| {
+                            let written = cfg!(target_family = "wasm")
+                                || !checkboxes
+                                || patch.control_text.is_none()
+                                || source_at(ordinal).is_some_and(|(source, start)| {
+                                    let depth = self.package_depth.get();
+                                    source.patched(start, &patch, depth).is_some()
+                                });
+                            written.then_some(patch).ok_or_else(|| LegacyParagraphV1 {
+                                ordinal,
+                                code: PatchErrorCode::UnsupportedStructure,
+                                detail: "sdt: the control cannot be set in place".to_owned(),
+                            })
+                        });
                         match patch {
                             Ok(patch) => {
                                 if equal.is_some() {
@@ -7013,6 +7040,7 @@ mod tests {
                 use_local_provenance,
                 &mut provenance_net,
                 None,
+                false,
             );
             PART_XML_READS.with(|count| assert_eq!(count.get(), 1));
             assert_eq!(provenance_net, if use_local_provenance { 3 } else { 0 });

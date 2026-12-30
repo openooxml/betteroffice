@@ -363,10 +363,8 @@ test('a drag selection step transfers no page bitmap', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('drag selection steps feed the query engine an unchanged page at most once and an edited page again', async () => {
-  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
-  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
-    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+/** Records in `fed` the index of every page whose content the query engine is given to parse. */
+async function recordFedPages() {
   const queryEngine = await loadRustDisplayListQueryEngine();
   const { openDisplayList, updateDisplayList } = queryEngine;
   const fed: number[] = [];
@@ -381,6 +379,58 @@ test('drag selection steps feed the query engine an unchanged page at most once 
     feed((JSON.parse(json) as { replace?: [number, { primitives?: unknown[] }][] }).replace ?? []);
     updateDisplayList!.call(queryEngine, handle, json);
   };
+  return { fed, restore: () => Object.assign(queryEngine, { openDisplayList, updateDisplayList }) };
+}
+
+test('arrow keys feed the query engine an unchanged page at most once and an edited page again', async () => {
+  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
+  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
+    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  const { fed, restore } = await recordFedPages();
+  try {
+    const spans = engine.geometryReader.paragraphSpans('body');
+    const start = { story: 'body', paraId: spans[0]!.paraId, offset: 2 };
+    await editWithFrame(client, intent(1, 0, 'select', { selection: { anchor: start, focus: start } }));
+    let seq = 1;
+    let version = 0;
+    /** Moves down, right, up and left, then the same with the selection held; ends in the paragraph it began in. */
+    const round = async () => {
+      let selection: DocxCommandAck['selection'];
+      for (const extend of [false, true]) {
+        for (const [unit, direction, paragraph] of [
+          ['line', 'down', 1], ['character', 'forward', 1], ['line', 'up', 0], ['character', 'backward', 0],
+        ] as const) {
+          const ack = await editWithFrame(client, intent(seq += 1, version, 'navigate', unit === 'line'
+            ? { unit, direction, extend, goalX: 110 } : { unit, direction, extend }));
+          expect(ack.outcomes[0]?.status, `${unit} ${direction}`).not.toBe('refused');
+          selection = ack.selection;
+          expect(selection!.focus.paraId, `${unit} ${direction}`).toBe(spans[paragraph]!.paraId);
+        }
+      }
+      return selection!;
+    };
+    await round();
+    fed.length = 0;
+    await round();
+    const selection = await round();
+    expect(fed, 'pages fed again although nothing changed').toEqual([]);
+    const at = selection.focus;
+    const typed = await client.edit(intent(seq += 1, version, 'insertText', { text: 'X', selection: { anchor: at, focus: at } }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    version = typed.version;
+    await round();
+    expect(fed.length, 'times the edited page was fed after the edit').toBeWithin(1, 3);
+  } finally {
+    restore();
+    client.destroy();
+  }
+}, TIMEOUT);
+
+test('drag selection steps feed the query engine an unchanged page at most once and an edited page again', async () => {
+  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
+  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
+    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  const { fed, restore } = await recordFedPages();
   try {
     const spans = engine.geometryReader.paragraphSpans('body');
     const whole = await editWithFrame(client, intent(1, 0, 'select', { selection: {
@@ -425,8 +475,7 @@ test('drag selection steps feed the query engine an unchanged page at most once 
     await step(11, 'extendSelection', 2, 0.5);
     expect(timesFed().get(rows[0]!.pageIndex), 'times the edited page was fed after the edit').toBe(1);
   } finally {
-    queryEngine.openDisplayList = openDisplayList;
-    queryEngine.updateDisplayList = updateDisplayList;
+    restore();
     client.destroy();
   }
 }, TIMEOUT);

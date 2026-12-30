@@ -480,6 +480,22 @@ impl Relationship {
     }
 }
 
+/// The table parts the sheet at `sheet_path` relates to, from its relationship part's bytes; `None`
+/// when the part cannot be read.
+#[doc(hidden)]
+pub fn sheet_table_targets(rels: &[u8], sheet_path: &str) -> Option<Vec<String>> {
+    let base = sheet_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let relationships = parse_rels(rels).ok()?;
+    let tables = relationships
+        .values()
+        .filter(|relationship| !relationship.external && relationship.is_table());
+    Some(
+        tables
+            .map(|relationship| resolve_part_name(base, &relationship.target))
+            .collect(),
+    )
+}
+
 /// map relationship id -> relationship metadata from a `.rels` part.
 fn parse_rels(data: &[u8]) -> Result<BTreeMap<String, Relationship>, ParseError> {
     let mut reader = reader(data);
@@ -819,6 +835,8 @@ pub struct SourceCellFacts {
     pub blank_results: BTreeSet<(u32, u32)>,
     /// Whether an array formula's range was too large or malformed to keep.
     pub dropped_array_ranges: bool,
+    /// Whether a formula stands for a what-if data table, whose cells are its attributes.
+    pub(crate) data_tables: bool,
     /// Inline strings authored with formatted runs, with the text the model keeps.
     pub rich_inline: BTreeMap<(u32, u32), String>,
     /// A formula read from a wrapped cell whose address can recur in another branch.
@@ -834,6 +852,11 @@ pub struct SourceCellFacts {
 impl SourceCellFacts {
     pub fn has_sheet_data_alternates(&self) -> bool {
         self.non_inert_alternate || !self.alternate_spans.is_empty()
+    }
+
+    /// Whether a formula stands for a what-if data table.
+    pub fn has_data_tables(&self) -> bool {
+        self.data_tables
     }
 }
 
@@ -1322,7 +1345,9 @@ fn record_array_formula(
     sheet: &mut Sheet,
     facts: &mut WorksheetCellFacts,
 ) -> Result<(), ParseError> {
-    if attr(element, b"t")?.as_deref() != Some("array") {
+    let kind = attr(element, b"t")?;
+    facts.source.data_tables |= kind.as_deref() == Some("dataTable");
+    if kind.as_deref() != Some("array") {
         return Ok(());
     }
     let range = attr(element, b"ref")?.and_then(|reference| CellRange::parse_a1(&reference).ok());

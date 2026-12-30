@@ -745,6 +745,7 @@
     "cutRefused": "Markeringen indeholder objekter, der ikke kan klippes. Der er ikke ændret noget.",
     "failedToSave": "Dokumentet kunne ikke gemmes. Dine ændringer er her stadig.",
     "documentInput": "Dokumentinput",
+    "leaveDocument": "Tryk på Esc, og slip tasten for at flytte fokus ud af dokumentet; tryk derefter på Tab, eller på Shift og Tab samtidig for at gå tilbage.",
     "documentPreview": "Forhåndsvisning af dokument",
     "closeNote": "Luk note",
     "recoverableText": "Gendanbart dokumentindhold",
