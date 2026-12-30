@@ -745,6 +745,7 @@
     "cutRefused": "Vùng chọn chứa đối tượng không thể cắt. Không có gì thay đổi.",
     "failedToSave": "Không thể lưu tài liệu. Các thay đổi của bạn vẫn còn ở đây.",
     "documentInput": "Đầu vào tài liệu",
+    "leaveDocument": "Để chuyển tiêu điểm ra khỏi tài liệu, nhấn rồi thả phím Esc, sau đó nhấn Tab, hoặc nhấn đồng thời Shift và Tab để quay lại.",
     "documentPreview": "Xem trước tài liệu",
     "closeNote": "Đóng ghi chú",
     "recoverableText": "Văn bản tài liệu có thể khôi phục",

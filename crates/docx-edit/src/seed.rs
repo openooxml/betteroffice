@@ -815,7 +815,86 @@ impl CellTextStyle {
     }
 }
 
+/// The paragraph properties that only space paragraphs and lines.
+const SPACING_KEYS: [&str; 10] = [
+    "spaceBefore",
+    "spaceAfter",
+    "spaceBeforeLines",
+    "spaceAfterLines",
+    "lineSpacing",
+    "lineSpacingRule",
+    "beforeAutospacing",
+    "afterAutospacing",
+    "spacingExplicit",
+    "contextualSpacing",
+];
+
+/// The table properties a plain grid may set. The band sizes do nothing without formatting for
+/// bands.
+const GRID_KEYS: [&str; 5] = [
+    "borders",
+    "cellMargins",
+    "indent",
+    "styleRowBandSize",
+    "styleColBandSize",
+];
+
 impl SourceMetadata {
+    /// The id of the table style called `name`: Word keeps the names of its own styles in English
+    /// whatever their ids. Case does not count, nor do the aliases after a comma.
+    /// Only a style that, with its parents, sets spacing for paragraphs, margins for cells and a
+    /// border on all six sides, the top one drawn. Its color is not from the theme, nor both
+    /// automatic and set: that is what a color over an automatic one of the parent leaves.
+    pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
+        let mut styles = self.styles.styles.iter();
+        let (id, _) = styles.find(|(_, style)| {
+            string(field(Some(style), "type")) == Some("table")
+                && string(field(Some(style), "name"))
+                    .and_then(|names| names.split(',').next())
+                    .is_some_and(|own| own.trim().eq_ignore_ascii_case(name))
+                && ["rPr", "trPr", "tcPr", "tblStylePr"]
+                    .iter()
+                    .all(|key| field(Some(style), key).is_none())
+                && object(field(Some(style), "pPr"))
+                    .is_none_or(|set| set.keys().all(|key| SPACING_KEYS.contains(&key.as_str())))
+                && object(field(Some(style), "tblPr"))
+                    .is_some_and(|set| set.keys().all(|key| GRID_KEYS.contains(&key.as_str())))
+                && object(field(field(Some(style), "tblPr"), "borders")).is_some_and(|sides| {
+                    let line = sides.get("top");
+                    let color = field(line, "color");
+                    let indent = field(field(Some(style), "tblPr"), "indent");
+                    sides.len() == 6
+                        && number(field(indent, "value")).is_none_or(|width| width == 0.0)
+                        && !matches!(string(field(line, "style")), None | Some("nil" | "none"))
+                        && field(color, "themeColor").is_none()
+                        && (field(color, "auto").is_none() || field(color, "rgb").is_none())
+                })
+        })?;
+        Some(id.clone())
+    }
+
+    /// The edge the table style `id` draws around every cell, wherever the cell is, if it is the
+    /// same on all sides. An automatic color is black, so that the toolbar can show it.
+    pub(crate) fn uniform_table_edge(&self, id: &str) -> Option<Value> {
+        let formatting = json!({ "styleId": id });
+        let (style, borders) = table_style_borders(Some(&formatting), &self.styles);
+        let by_position = array(field(style, "tblStylePr"))
+            .iter()
+            .any(|part| field(field(Some(part), "tcPr"), "borders").is_some());
+        let top = field(borders, "top").filter(|top| !by_position && !top.is_null())?;
+        let sides = ["bottom", "left", "right", "insideH", "insideV"];
+        sides
+            .iter()
+            .all(|side| field(borders, side) == Some(top))
+            .then(|| {
+                let mut edge = top.clone();
+                if string(field(field(Some(top), "color"), "rgb")).is_none() {
+                    edge["color"] = json!({ "rgb": "000000" });
+                }
+                edge
+            })
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(

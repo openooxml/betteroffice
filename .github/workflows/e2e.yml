@@ -21,8 +21,9 @@ env:
   MBX_TARGET_VIEWS: "0"
 
 concurrency:
-  group: e2e-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # As in ci.yml: on main every commit keeps its run, since a cancelled one shows as failed.
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
