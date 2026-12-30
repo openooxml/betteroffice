@@ -170,7 +170,10 @@ async function writeEditorDocument(
     (original !== saves.saved && !sameBytes(original, source.buffer))
   ) {
     saves.full = true;
-    const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(session, document, capture, original, {}, () => false, false, () => false, yieldSave);
+    // The paragraphs the plan names are the source's, not those of another file.
+    const { plan } = capture, own = source !== null && sameBytes(original, source.buffer);
+    const known = own ? capture : { ...capture, plan: { ...plan, touchedParts: undefined, patchedParts: [] } };
+    const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(session, document, known, original, {}, () => false, false, () => false, yieldSave);
     saves.keptUnchanged = keptUnchanged;
     saves.structureDropped = structureDropped;
     return bytes.buffer as ArrayBuffer;

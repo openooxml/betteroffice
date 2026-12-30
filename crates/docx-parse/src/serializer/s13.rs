@@ -1043,16 +1043,20 @@ fn write_package(
     }
     // Only a save that names the paragraphs the edits touched can tell whose data is still right.
     if knows_the_edits {
-        let touched = |path: &str| -> HashSet<u32> {
+        let touched = |path: &str| -> Option<HashSet<u32>> {
             let planned = stories.touched.get(path).map(|part| &part.touched);
             let changed = stories.spliced.get(path);
+            if planned.is_none() && changed.is_none() {
+                return None;
+            }
             let changed = changed.map(|part| part.changed.iter().chain(&part.removed));
-            changed
+            let touched = changed
                 .into_iter()
                 .flatten()
                 .chain(planned.into_iter().flatten())
                 .copied()
-                .collect()
+                .collect();
+            Some(touched)
         };
         let ordinals = source_ordinals(body_source_ordinals, source);
         for (path, lost) in restore_field_data(&mut package, &assignments, ordinals, touched) {
@@ -1086,7 +1090,7 @@ fn restore_field_data<'a>(
     package: &mut Package,
     assignments: &HashMap<String, BTreeMap<u32, String>>,
     ordinals: impl Fn(&str) -> Option<&'a [Option<u32>]>,
-    touched: impl Fn(&str) -> HashSet<u32>,
+    touched: impl Fn(&str) -> Option<HashSet<u32>>,
 ) -> Vec<(String, Vec<super::context::DroppedParagraph>)> {
     let mut lost = Vec::new();
     let none = BTreeMap::new();
@@ -1094,7 +1098,8 @@ fn restore_field_data<'a>(
         let Some((source, written)) = package
             .overrides
             .get(&index)
-            .filter(|_| path.ends_with(".xml"))
+            // An application hands the comments over, and the save cannot tell what it changed.
+            .filter(|_| path.ends_with(".xml") && path != COMMENTS_PART)
             .and_then(|written| {
                 let source = std::str::from_utf8(package.source(index)?).ok()?;
                 Some((source, std::str::from_utf8(written).ok()?))
@@ -1103,8 +1108,10 @@ fn restore_field_data<'a>(
         else {
             continue;
         };
+        let Some(touched) = touched(path) else {
+            continue;
+        };
         let assigned = assignments.get(path).unwrap_or(&none);
-        let touched = touched(path);
         let edited = |ordinal| touched.contains(&ordinal);
         let Some(restored) =
             super::field_data::restore(source, written, assigned, || ordinals(path), edited)

@@ -713,6 +713,12 @@ async function writeSessionSaveInternal(
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
     const { pageNumbers } = capture.plan;
+    const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
+    // A part nobody edited is named too when it is written from the model all the same.
+    const touched = [
+      ...(capture.plan.touchedParts ?? []),
+      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
+    ];
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -723,9 +729,9 @@ async function writeSessionSaveInternal(
       ...(sectionEdits ? { sectionEdits } : {}),
       assignments: capture.plan.assignments,
       ...(whole.length ? { wholeParts: whole.map(({ part, sha256, changed }) => ({ part, sha256, changed })) } : {}),
-      ...(capture.plan.touchedParts?.length ? { touchedParts: capture.plan.touchedParts } : {}),
+      ...(touched.length ? { touchedParts: touched } : {}),
       ...(pageNumbers ? { pageNumbers } : {}),
-      patchedParts: capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart)),
+      patchedParts: patched,
       ...(spliced.length === 0
         ? {}
         : {

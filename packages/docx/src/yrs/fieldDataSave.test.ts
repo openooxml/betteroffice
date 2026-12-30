@@ -5,7 +5,9 @@ import { repackDocxWithWarnings } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../wasm/opc';
+import { DirtyProjectionStories, editorSaveStructureDropped, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { yrsToDocument } from './yrsToDocument';
 
 const save = setupStructuralPackageSaves();
 const owned: YrsSession[] = [];
@@ -24,8 +26,9 @@ const citation = (shown: string, held: string) =>
   mark('begin', held) + code('ADDIN EN.CITE') + mark('begin', held) + code('ADDIN EN.CITE.DATA') + mark('end') +
   mark('separate') + text(shown) + mark('end');
 
+const root = `<w:document xmlns:w="${W}" xmlns:w14="${W14}">`;
+
 function documentOf(ids: boolean, ...paragraphs: string[]): Uint8Array {
-  const root = `<w:document xmlns:w="${W}" xmlns:w14="${W14}">`;
   const parts = unzipContainer(structuralFixture(root));
   const id = (index: number) => ids ? ` w14:paraId="0000000${index + 1}"` : '';
   parts['word/document.xml'] = toBytes(
@@ -51,6 +54,16 @@ const typeIn = (start: string, letter = 'X') => (engine: unknown) => {
   session.insertText({ story: 'body', paraId, offset: 1 }, letter);
 };
 
+/** What an editor hands over when it saves `session`. */
+function projected(session: YrsSession) {
+  const dirty = new DirtyProjectionStories(), base = session.materializeDocx()!;
+  for (const story of session.storyIds()) dirty.add(story);
+  return yrsToDocument(session, mergeDocxHostMetadata(base, base), dirty.projectionOptions());
+}
+
+const named = (dropped: ReturnType<typeof editorSaveStructureDropped>) =>
+  (dropped ?? []).filter((part) => part.dropped.includes('w:fldData')).map(({ part }) => part);
+
 for (const ids of [true, false]) {
   describe(`field data of citations in a document ${ids ? 'with' : 'without'} paragraph IDs`, () => {
     const source = documentOf(
@@ -71,13 +84,21 @@ for (const ids of [true, false]) {
       });
     }
 
+    test('stays when only the page margins change', async () => {
+      const session = await open(source);
+      session.setSectionProperties('final', { margins: { left: 1800 } });
+      const saved = documentXml((await saveYrsDocx(session)).bytes);
+      expect(saved).toContain('w:left="1800"');
+      expect(read(saved)).toEqual(all);
+    });
+
     test('is named when it is lost with an edit of its own paragraph', async () => {
       const session = await open(source);
       typeIn('One')(session);
       const { bytes, structureDropped } = await saveYrsDocx(session);
       expect(held(documentXml(bytes))).toEqual([POE, POE].flatMap(read));
-      const named = structureDropped?.filter(({ dropped }) => dropped.includes('w:fldData'));
-      expect(named?.map(({ part, paragraphs }) => [part, paragraphs.map(({ ordinal }) => ordinal)])).toEqual([
+      const lost = structureDropped?.filter(({ dropped }) => dropped.includes('w:fldData'));
+      expect(lost?.map(({ part, paragraphs }) => [part, paragraphs.map(({ ordinal }) => ordinal)])).toEqual([
         ['word/document.xml', [2]],
       ]);
     });
@@ -149,6 +170,42 @@ describe('a save that does not know what was edited', () => {
     document!.package.document.content.splice(0, 3, ...other!.package.document.content.slice(0, 3));
     return document!;
   }
+
+  test('puts no data back when its plan names nothing', async () => {
+    const plan = { assignments: [], patchedParts: [] };
+    const { buffer } = await writeDocumentWithRust(
+      await replaced(), source, { updateModifiedDate: false }, undefined, undefined, plan
+    );
+    expect(documentXml(new Uint8Array(buffer))).toContain('(1)');
+    expect(held(documentXml(new Uint8Array(buffer)))).toEqual([]);
+  });
+
+  test('puts no data of another file into the document an editor saves over it', async () => {
+    const session = await open(new Uint8Array(source));
+    typeIn('Plain')(session);
+    const document = projected(session);
+    const other = documentOf(true, ...lines('Plain paragraph.', ROE)).slice().buffer;
+    const saved = documentXml(new Uint8Array(await saveEditorDocument(session, { ...document, originalBuffer: other }, [])));
+    expect(saved).toContain('PXlain');
+    expect(held(saved)).toEqual([]);
+    expect(named(editorSaveStructureDropped(session))).toEqual([]);
+  });
+
+  test('says nothing about the data of a comment, which an application hands over', async () => {
+    const parts = unzipContainer(new Uint8Array(source)), names = 'http://schemas.openxmlformats.org';
+    const part = 'application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml';
+    const add = (path: string, end: string, xml: string) =>
+      (parts[path] = toBytes(new TextDecoder().decode(parts[path]).replace(end, `${xml}${end}`)));
+    add('[Content_Types].xml', '</Types>', `<Override PartName="/word/comments.xml" ContentType="${part}"/>`);
+    add('word/document.xml', '</w:body>', `<w:p w14:paraId="00000009"><w:commentRangeStart w:id="5"/>${text('Marked')}<w:commentRangeEnd w:id="5"/>${run('<w:commentReference w:id="5"/>')}</w:p>`);
+    parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="${names}/package/2006/relationships"><Relationship Id="c" Type="${names}/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>`);
+    parts['word/comments.xml'] = toBytes(`<w:comments xmlns:w="${W}" xmlns:w14="${W14}"><w:comment w:id="5" w:author="Lin" w:date="2025-03-04T05:06:07Z"><w:p w14:paraId="00000021">${citation('(1)', DOE)}</w:p><w:p w14:paraId="00000022">${text('More.')}</w:p></w:comment></w:comments>`);
+    const session = await open(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts)))));
+    const document = projected(session), comments = structuredClone(document.package.document.comments!);
+    comments[0]!.content.pop();
+    await saveEditorDocument(session, document, comments);
+    expect(named(editorSaveStructureDropped(session))).toEqual([]);
+  });
 
   test('puts no data back when it is told which paragraph changed', async () => {
     const saved = await attemptSelectiveSave(await replaced(), source, {
