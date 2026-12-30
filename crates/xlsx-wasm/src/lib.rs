@@ -377,8 +377,10 @@ impl XlsxDocument {
     }
 
     #[wasm_bindgen(js_name = encodeStateAsUpdate)]
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.inner.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .encode_state_as_update()
+            .map_err(map_engine_error)
     }
 
     #[wasm_bindgen(js_name = encodeDiff)]

@@ -8,16 +8,16 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::{DEFINED_NAME_ENTRY_BYTES, MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ColId, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Workbook,
+    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Table, Workbook,
 };
 
 use crate::add_table::{NewTable, add_table, validate_restore};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
 use crate::remap::{
-    remap_auto_filter, remap_charts, remap_clipped_range, remap_defined_names, remap_formulas,
-    remap_hyperlink_locations, rename_chart_refs, rename_defined_names, rename_hyperlink_location,
-    rename_sheet_references, strand_chart_refs,
+    refused_row_edits, remap_auto_filter, remap_charts, remap_clipped_range, remap_defined_names,
+    remap_formulas, remap_hyperlink_locations, rename_chart_refs, rename_defined_names,
+    rename_hyperlink_location, rename_sheet_references, strand_chart_refs,
 };
 use crate::table_header::{normalize_table_header, rename_table_column, restore_table_column};
 
@@ -977,10 +977,38 @@ fn apply_in_place_with_cell_restoration(
             Ok(InvertedOp(vec![undone]))
         }
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
-        Op::InsertRows { sheet, at, count } => insert_rows(wb, *sheet, *at, *count, op),
-        Op::DeleteRows { sheet, at, count } => delete_rows(wb, *sheet, *at, *count, op),
-        Op::InsertCols { sheet, at, count } => insert_cols(wb, *sheet, *at, *count, op),
-        Op::DeleteCols { sheet, at, count } => delete_cols(wb, *sheet, *at, *count, op),
+        Op::InsertRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::InsertCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
         Op::MoveRows {
             sheet,
             row,
@@ -1801,6 +1829,114 @@ fn remap_range(range: CellRange, op: &Op) -> Option<CellRange> {
     Some(CellRange::new(start, end))
 }
 
+/// The workbook's tables after a row or column insert or delete, `None` when it is past them all.
+/// A table can keep its range and still be touched, so its undo has to restore that range.
+/// An edit that would add or drop a table column, its header row, its totals row or its last
+/// data row is refused.
+fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError> {
+    let (sheet, at, count, rows, insert) = match *op {
+        Op::InsertRows { sheet, at, count } => (sheet, at, count, true, true),
+        Op::DeleteRows { sheet, at, count } => (sheet, at, count, true, false),
+        Op::InsertCols { sheet, at, count } => (sheet, at, count, false, true),
+        Op::DeleteCols { sheet, at, count } => (sheet, at, count, false, false),
+        _ => return Ok(None),
+    };
+    let mut tables = wb.tables.clone();
+    let mut touched = vec![false; tables.len()];
+    for (table, touched) in tables.iter_mut().zip(&mut touched) {
+        if table.sheet != sheet {
+            continue;
+        }
+        let refuse = |what: &str| {
+            Err(OpError::InvalidTable(format!(
+                "Table {} {what}. Edit it in another application.",
+                table.name
+            )))
+        };
+        let range = table.range;
+        let (start, end) = if rows {
+            (range.start.row, range.end.row)
+        } else {
+            (range.start.col, range.end.col)
+        };
+        if at > end || count == 0 {
+            continue;
+        }
+        let (new_start, new_end) = if insert {
+            if !rows && at > start {
+                return refuse("cannot gain columns here yet");
+            }
+            let limit = if rows { MAX_ROWS } else { MAX_COLS };
+            let new_start = insert_axis(start, at, count, limit);
+            // The empty rows of a table that reaches the last row of the grid leave it.
+            let last = || {
+                let first_data = new_start? + table.header_rows;
+                let used = wb.sheet(sheet)?.used_range();
+                (rows
+                    && end == limit - 1
+                    && table.totals_rows == 0
+                    && first_data < limit
+                    && used.is_none_or(|used| used.end.row.saturating_add(count) < limit))
+                .then_some(limit - 1)
+            };
+            match (new_start, insert_axis(end, at, count, limit).or_else(last)) {
+                (Some(start), Some(end)) => (start, end),
+                _ => return refuse("would leave the sheet grid"),
+            }
+        } else {
+            let past = at.saturating_add(count);
+            let before = start.saturating_sub(at).min(count);
+            let removed = past.min(end + 1).saturating_sub(at.max(start));
+            if removed > 0 {
+                if !rows {
+                    return refuse("cannot lose columns here yet");
+                }
+                let first_data = start + table.header_rows;
+                let past_data = (end + 1).saturating_sub(table.totals_rows);
+                if at.max(start) < first_data || past.min(end + 1) > past_data {
+                    return refuse("cannot lose its header or totals row");
+                }
+                if removed >= past_data - first_data {
+                    return refuse("needs at least one data row");
+                }
+            }
+            (start - before, end - before - removed)
+        };
+        if rows {
+            table.range.start.row = new_start;
+            table.range.end.row = new_end;
+        } else {
+            table.range.start.col = new_start;
+            table.range.end.col = new_end;
+        }
+        *touched = true;
+    }
+    if !touched.contains(&true) {
+        return Ok(None);
+    }
+    let mut names = HashMap::with_capacity(tables.len());
+    for (table, touched) in tables.iter().zip(touched) {
+        if let Some(other) = names.insert(table.name.to_lowercase(), touched)
+            && (touched || other)
+        {
+            return Err(OpError::InvalidTable(format!(
+                "Table {} shares its name with another table. Edit it in another application.",
+                table.name
+            )));
+        }
+    }
+    Ok(Some(tables))
+}
+
+fn with_tables(mut undo: InvertedOp, wb: &mut Workbook, tables: Option<Vec<Table>>) -> InvertedOp {
+    if let Some(tables) = tables {
+        undo.0.push(Op::SetTables {
+            tables: std::mem::replace(&mut wb.tables, tables),
+        });
+    }
+    undo
+}
+
 /// index shift under an insert at `p` of `count`. indices at or after `p` move
 /// up by `count`; anything pushed past `limit` is dropped (`None`).
 fn insert_axis(idx: u32, p: u32, count: u32, limit: u32) -> Option<u32> {
@@ -1941,6 +2077,7 @@ fn delete_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let whole_arrays = whole_arrays(wb, sheet, op);
     let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
@@ -1981,6 +2118,7 @@ fn delete_rows(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(whole_arrays);
     for (row, h) in dropped_heights {
         inv.push(Op::RestoreRowDimension {
             sheet,
@@ -2093,6 +2231,7 @@ fn delete_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let whole_arrays = whole_arrays(wb, sheet, op);
     let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
@@ -2121,6 +2260,7 @@ fn delete_cols(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(whole_arrays);
     for (col, w) in dropped_widths {
         inv.push(Op::RestoreColDimension {
             sheet,
@@ -2149,6 +2289,26 @@ fn delete_cols(
 /// address was dropped, for the inverse.
 fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
     s.remap_cells(|at| remap_ref(at, op))
+}
+
+/// The array formulas that the deletion `op` takes with all their results, each to fill its cells
+/// again after an undo. These lie in new rows or columns then, where nothing else can stand. None in
+/// a workbook that has always taken such an edit: an undo there answers as it always has.
+fn whole_arrays(wb: &Workbook, sheet: SheetId, op: &Op) -> Vec<Op> {
+    let gone = |at| remap_ref(at, op).is_none();
+    let arrays = wb.sheet(sheet).into_iter().flat_map(Sheet::array_formulas);
+    let whole = arrays.filter(|(_, filled)| gone(filled.start) && gone(filled.end));
+    let restores: Vec<_> = whole
+        .map(|(anchor, spill)| Op::RestoreArrayFormula {
+            sheet,
+            anchor,
+            spill,
+        })
+        .collect();
+    if restores.is_empty() || refused_row_edits(wb).is_none() {
+        return Vec::new();
+    }
+    restores
 }
 
 /// The size of the run an insert at `at` lands inside: the entries either side of it, when they are

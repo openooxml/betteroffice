@@ -50,6 +50,8 @@ mod tables;
 mod views;
 
 pub use data_validations::SheetDataValidation;
+#[doc(hidden)]
+pub use tables::table_names_cells;
 
 /// A saved workbook's parts: generated entries are owned, entries the source
 /// package already held are borrowed from it.
@@ -690,7 +692,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         }
     }
     let chart_refreshes = patch_chart_parts(wb, package, origins, sheet_axes, &mut parts)?;
-    tables::patch_table_parts(wb, package, &changed_tables, &mut parts)?;
+    tables::patch_table_parts(wb, package, &changed_tables, sheet_axes, &mut parts)?;
 
     let shared_strings_stable = wb.shared_strings == package.original_workbook.shared_strings;
     let style_plan = style_derivation::StylePlan::new(wb, package, origins, sheet_axes)?;

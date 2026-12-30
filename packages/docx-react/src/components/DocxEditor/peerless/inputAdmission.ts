@@ -122,6 +122,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const pending = new Map<CommandTicket, number>();
   const prefixes = new WeakMap<CommandTicket, Promise<boolean>>();
   const reviewDependencies = new WeakMap<CommandTicket, CommandTicket | undefined>();
+  const decisions = new WeakSet<CommandTicket>();
+  /** What waits for the answer to a decision, and what was admitted behind it. */
+  const waiting = new WeakSet<CommandTicket>();
   const deferred = new WeakMap<CommandTicket, Promise<{ ticket?: CommandTicket; blocked?: boolean }>>();
   const cancellations = new Set<() => void>();
   const held: Array<{ run(): PeerlessAdmissionResult; release(result: PeerlessAdmissionResult): void; drop(error: Error): void }> = [];
@@ -277,6 +280,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     };
     const ready = new Promise<{ ticket?: CommandTicket; blocked?: boolean }>((resolve) => { resolveReady = resolve; });
     deferred.set(ticket, ready);
+    if (after && waiting.has(after)) waiting.add(ticket);
     const cancel = (reason = 'disposed') => {
       resolveAck({ status: 'cancelled', reason });
       resolvePresented('dropped');
@@ -326,7 +330,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     options: PeerlessAdmissionOptions = {},
     counted = false,
     target?: PeerlessAdmissionTarget,
-    deletionExtension = false
+    deletionExtension = false,
+    outdated = false
   ): PeerlessAdmissionResult => {
     if (disposed) throw disposedError();
     const environment = intent.kind === 'setRenderEnvironment' || intent.kind === 'setFontEnvironment';
@@ -352,12 +357,16 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     try {
       if (!counted) count();
       if (!counted && !environment) notifySelectionActivity(session);
+      const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
+        : 'selection' in intent.payload ? intent.payload.selection : undefined;
+      // A place in numbers holds for the version it was read at, and the decision changes that.
+      if (tail && waiting.has(tail) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
         const released = new Promise<PeerlessAdmissionResult>((resolve, reject) => { release = resolve; drop = reject; });
         released.catch(() => {});
-        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension), release, drop });
+        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension, outdated), release, drop });
         return { status: 'held', slot: compositionSlot, echoEnabled: false, released };
       }
       const fence = tabDirection !== undefined || 'suggesting' in intent.payload || metadata.fence || isSelection(intent) || !isText(intent) ||
@@ -380,7 +389,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const vertical = intent.kind === 'navigate' && (intent.payload.direction === 'up' || intent.payload.direction === 'down')
         ? intent.payload.direction : undefined;
       const send = (predecessor: CommandTicket | undefined, goalX?: number,
-        { recoverTab = false, cutSelection }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection } = {}) => {
+        { recoverTab = false, cutSelection, taken = false }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection; taken?: boolean } = {}) => {
         const selection = workerSelection();
         if (tabDirection && latestEditState()?.tableContext) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
@@ -428,7 +437,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
               ? { ...intent.payload, selection: target.snapshot.workerSelection } : intent.payload;
         const commandFence = !!fence || cutSelection !== undefined;
         const ticket = session.submit(intent.kind, payload, {
-          ...metadata, after: dependencyOf(predecessor), fence: commandFence,
+          ...metadata, after: taken ? predecessor : dependencyOf(predecessor), fence: commandFence,
           coalesceKey: commandFence ? undefined : metadata.coalesceKey ?? intent.kind,
           echo,
         });
@@ -461,11 +470,22 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       });
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
         isRevision(intent) || deletionExtension || vertical !== undefined;
-      const ticket = sendShiftDelete || deletionExtension || vertical || (after && (waitForSelection || deferred.has(after))) ||
+      // The worker drops text for an older version, and a refused decision would take what hangs on it along.
+      const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured &&
+        (isText(intent) || intent.kind === 'undo' || intent.kind === 'redo');
+      const sendBehindDecision = async (decision: CommandTicket | undefined) => {
+        const taken = await decision?.ack.then(({ status }) => status === 'applied', () => false);
+        return disposed ? undefined : send(decision, undefined, { taken });
+      };
+      const refused = outdated ? refusal('stale-anchor') : undefined;
+      if (refused) deferred.set(refused, Promise.resolve({ blocked: true }));
+      const ticket = refused ?? (sendShiftDelete || deletionExtension || vertical || behindDecision || (after && (waitForSelection || deferred.has(after))) ||
         (intent.kind === 'formatRange' && !workerSelection())
-        ? defer(after, waitForSelection, sendShiftDelete ?? send, vertical, false,
+        ? defer(after, waitForSelection, sendShiftDelete ?? (behindDecision ? sendBehindDecision : send), vertical, false,
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
-        : send(after) ?? defer(after, false, () => undefined);
+        : send(after) ?? defer(after, false, () => undefined));
+      if (behindDecision) waiting.add(ticket);
+      if (isRevision(intent)) decisions.add(ticket);
       if (fenceEcho && barrier) barrier.ticket = ticket;
       if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       if (echoTicket) {

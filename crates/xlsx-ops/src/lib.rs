@@ -45,6 +45,8 @@ pub use input::{
 pub use op::OracleOp;
 pub use op::{CellState, Op, Provenance, Transaction};
 pub use proposals::{Proposal, ProposalGhost, ProposalSet, ProposedEdit};
+#[doc(hidden)]
+pub use remap::refused_row_edits;
 pub use remap::{ProposalSheets, insertion_keeps_chart_anchor_on_grid, remap_proposal_formula};
 #[doc(hidden)]
 pub use table_header::{

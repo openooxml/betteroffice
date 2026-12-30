@@ -19,7 +19,7 @@ use xlsx_model::sheet_qualifier::{
 };
 use xlsx_model::workbook::{MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
-    AnchorCell, AnchorEditAs, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
+    AnchorCell, AnchorEditAs, Cell, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
     ConditionalFormatting, DefinedName, ErrorValue, SheetId, Workbook,
 };
 
@@ -54,12 +54,60 @@ fn structural_target(op: &Op) -> Option<SheetId> {
     }
 }
 
+/// The first cell of `wb` that has an empty formula, as Excel writes them into the cells an array
+/// formula fills, or one that names a table. Such a workbook used to refuse every row and column
+/// edit.
+#[doc(hidden)]
+pub fn refused_row_edits(wb: &Workbook) -> Option<(SheetId, CellRef)> {
+    wb.sheets.iter().enumerate().find_map(|(index, sheet)| {
+        let mut cells = sheet.iter_cells();
+        let refused = |cell: &Cell| {
+            let formula = cell.formula.as_deref();
+            formula.is_some_and(|formula| formula.trim().is_empty() || names_a_table(formula))
+        };
+        let (at, _) = cells.find(|(_, cell)| refused(cell))?;
+        Some((SheetId(index as u32), at))
+    })
+}
+
+/// Reads only a formula with a bracket outside its texts and quoted names, and parses only one in
+/// which the lexer finds a table.
+fn names_a_table(formula: &str) -> bool {
+    let table = |tokens: Vec<Token>| {
+        let mut tokens = tokens.iter();
+        tokens.any(|token| matches!(token.kind, TokKind::TableRef { .. }))
+    };
+    opens_a_bracket(formula)
+        && lex_for_rewrite(formula).is_ok_and(table)
+        && parse_formula_for_rewrite(formula).is_ok_and(|expr| contains_table_reference(&expr))
+}
+
+fn opens_a_bracket(formula: &str) -> bool {
+    let mut quote = None;
+    formula.contains('[')
+        && formula.bytes().any(|byte| {
+            match quote {
+                Some(open) if byte == open => quote = None,
+                None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+                _ => {}
+            }
+            quote.is_none() && byte == b'['
+        })
+}
+
 /// rewrite every workbook formula affected by `op`, in place, returning the
 /// inverse `SetCell` ops that restore the rewritten formulas.
 pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpError> {
     let Some(target) = structural_target(op) else {
         return Ok(Vec::new());
     };
+    let tables_follow = matches!(
+        op,
+        Op::InsertRows { .. }
+            | Op::DeleteRows { .. }
+            | Op::InsertCols { .. }
+            | Op::DeleteCols { .. }
+    );
     let names: HashMap<String, SheetId> = wb
         .sheets
         .iter()
@@ -104,6 +152,9 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
             let Some(src) = &c.formula else {
                 continue;
             };
+            if src.trim().is_empty() {
+                continue;
+            }
             if has_unrewritable_binding(src, &index) {
                 return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
             }
@@ -123,7 +174,7 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
                 parsed_order.push_back(src.as_str());
                 expr
             };
-            if contains_table_reference(&expr) {
+            if !tables_follow && contains_table_reference(&expr) {
                 return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
             }
             let mut changed = false;
@@ -4366,6 +4417,25 @@ mod tests {
         let inv = remap_formulas(&mut w, &op).unwrap();
         assert_eq!(formula(&w, SheetId(1), "A1").as_deref(), Some("A5+1"));
         assert!(inv.is_empty(), "no formula changed, no inverse");
+    }
+
+    #[test]
+    fn a_bracket_in_a_text_or_a_quoted_name_is_no_table() {
+        for (source, refused) in [
+            (r#"TEXT(A1,"[h]:mm")"#, false),
+            ("'[1]Data'!B1", false),
+            (r#""a ""[b]"" c"&'It''s [1]'!A1"#, false),
+            ("[1]Data!B1", false),
+            ("SUM(Sales[Amt])", true),
+            (r#""it's"&Sales[Amt]"#, true),
+            (r#"TEXT(A1,"[h]")&'It''s'!A1&Sales[Col'#]"#, true),
+            (" ", true),
+        ] {
+            let mut w = wb(&["Sheet1"]);
+            set_formula(&mut w, SheetId(0), "B1", source);
+            let found = refused_row_edits(&w).map(|(_, cell)| cell);
+            assert_eq!(found, refused.then(|| r("B1")), "{source}");
+        }
     }
 
     #[test]

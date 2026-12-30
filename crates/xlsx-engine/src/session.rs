@@ -569,8 +569,10 @@ impl Session {
         self.workbook.encode_state_vector_v1()
     }
 
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.workbook.encode_state_as_update_v1()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, String> {
+        self.workbook
+            .try_encode_state_as_update_v1()
+            .map_err(|error| error.to_string())
     }
 
     pub fn encode_diff(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>, String> {
