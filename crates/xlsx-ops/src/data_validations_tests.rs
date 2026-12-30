@@ -378,7 +378,7 @@ fn a_rule_of_the_file_is_taken_over_as_its_first_cells_read_it() {
         round_trip(&mut wb, &Op::DeleteRows { sheet, at, count }),
         [("A1".into(), None)]
     );
-    let straddles = taken_over("Form", 0, &ranges, &custom("SUM(A1:B1)>0"));
+    let straddles = taken_over("Form", 0, &ranges, &custom("SUM(A1:D1)>0"));
     assert!(straddles.unwrap_err().to_string().contains("'Form'"));
 }
 

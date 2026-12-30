@@ -471,20 +471,22 @@ fn cells_taken_from_a_rule_leave_the_others_as_they_read_then() {
         let (element, add) = custom("B1:B2", formula);
         let mut added = Workbook::open(&package("", "")).unwrap();
         added.apply_ops(vec![add], OPTIONS).unwrap();
-        for mut workbook in [Workbook::open(&package(&element, "")).unwrap(), added] {
-            let mut seen = vec![listed_and_saved(&workbook)];
+        let opened = Workbook::open(&package(&element, "")).unwrap();
+        let rule = listed(&opened);
+        // all undone, the file has its rule and the other workbook has none yet
+        for (mut workbook, first) in [(opened, rule), (added, Vec::new())] {
             for step in &steps {
                 workbook.apply_ops(vec![step.clone()], OPTIONS).unwrap();
-                seen.push(listed_and_saved(&workbook));
+                listed_and_saved(&workbook);
             }
             let left = left.iter();
             let left: Vec<_> = left
                 .map(|(at, rule)| ((*at).to_owned(), format!("custom {rule}")))
                 .collect();
-            assert_eq!(seen.last(), Some(&left), "{formula} {steps:?}");
+            assert_eq!(listed(&workbook), left, "{formula} {steps:?}");
             // rows that hold nothing and move no rule leave no step to undo
             while workbook.undo(OPTIONS).unwrap().applied {}
-            assert_eq!(listed_and_saved(&workbook), seen[0], "{formula} {steps:?}");
+            assert_eq!(listed_and_saved(&workbook), first, "{formula} {steps:?}");
             while workbook.redo(OPTIONS).unwrap().applied {}
             assert_eq!(listed_and_saved(&workbook), left, "{formula} {steps:?}");
         }
