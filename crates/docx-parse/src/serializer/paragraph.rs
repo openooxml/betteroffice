@@ -758,10 +758,18 @@ fn holds_only_text(link: &Hyperlink) -> bool {
             | RunContent::InstrText { .. } => fields,
             _ => false,
         }),
-        InlineNode::BookmarkStart(_)
-        | InlineNode::BookmarkEnd(_)
-        | InlineNode::ComplexField(_)
-        | InlineNode::InlineSdt(_) => fields,
+        InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_) | InlineNode::ComplexField(_) => {
+            fields
+        }
+        InlineNode::InlineSdt(control) => fields && !holds_simple_field(&control.content),
+        _ => false,
+    })
+}
+
+fn holds_simple_field(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InlineNode::SimpleField(_) => true,
+        InlineNode::InlineSdt(control) => holds_simple_field(&control.content),
         _ => false,
     })
 }

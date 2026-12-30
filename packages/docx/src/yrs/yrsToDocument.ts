@@ -32,6 +32,7 @@ import {
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
 import { markCreatedListParagraph } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import {
   paragraphAttrsToFormatting,
   tableAttrsToFormatting,
@@ -2151,17 +2152,24 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
     : content;
 }
 
+function holdsFieldInChange(content: readonly ParagraphContent[]): boolean {
+  return content.some(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).some(isField)
+    : child.type === 'inlineSdt' && holdsFieldInChange(child.content as ParagraphContent[]));
+}
+
 /**
- * Whether a line that lost all it showed with a field in a change keeps the break it began with:
- * one outside every change, or in a change that still stands or held nothing but breaks. Word
- * cuts one change into several at a bookmark, so those of one author and time count as one, and
- * without a time those of one number. One of them can stand elsewhere when the others are resolved.
+ * Whether a line with a field in a change keeps the break it began with. One outside every change
+ * stays whatever becomes of them. One in a change stays in a line that lost all it showed while
+ * that change still stands or where it held nothing but breaks. Word cuts one change into several
+ * at a bookmark, so those of one author and time count as one, and without a time those of one
+ * number. One of them can stand elsewhere when the others are resolved.
  */
 function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[], stands: (revisionId: string) => boolean): boolean {
   const opening = source?.content.find(child => flowTokens([child]).length > 0);
-  if (!source || !opening || flowTokens(content).length > 0) return false;
-  if (!source.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField))) return false;
-  if (opening.type === 'run') return true;
+  if (!source || !opening || !holdsFieldInChange(source.content)) return false;
+  const tokens = flowTokens(content);
+  if (opening.type === 'run') return !tokens.includes('page');
+  if (tokens.length > 0) return false;
   if (!isTrackedWrapper(opening)) return opening.type === 'hyperlink' && seededLength(opening) === 0;
   const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
     child.info.author === opening.info.author && child.info.date === opening.info.date &&
@@ -4635,6 +4643,9 @@ function blockBreakKind(embedKind: string): BlockBreakKind | null {
 
 type FlowToken = BlockBreakKind | 'visible';
 
+/** Whether the session being written holds the fields inside tracked changes. */
+let fieldsInChanges = false;
+
 /** Fields out of a resolved change, whose breaks were not laid out when the change was read. */
 const resolvedFields = new WeakSet<ParagraphContent>();
 
@@ -4675,7 +4686,7 @@ function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = 
     else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
       for (const child of item.content) {
         if (child.type === 'run') runFlowTokens(child, tokens);
-        else if (isField(child)) tokens.push('visible');
+        else if (fieldsInChanges && isField(child)) tokens.push('visible');
       }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
@@ -5766,7 +5777,9 @@ function projectDocument(
 ): Document {
   const scanned = refuseUnavailableTables(session, base);
   const previous = projectedMedia;
+  const outer = fieldsInChanges;
   projectedMedia = (token) => session.mediaDataUrl?.(token) ?? null;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   let context: SaveContext | undefined;
   try {
     context = new SaveContext(session, base, options.commentIds, revisionIds, crossingFallback(session));
@@ -5777,6 +5790,7 @@ function projectDocument(
   } finally {
     context?.dispose();
     projectedMedia = previous;
+    fieldsInChanges = outer;
   }
 }
 

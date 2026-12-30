@@ -72,6 +72,16 @@ use yrs::{
 
 use crate::sticky_positions::{sticky_index, sticky_offset};
 
+/// Stands in for the method of [`Doc`] with this name, which only this workspace's version of yrs
+/// has: the type's own method is taken where there is one. With the registry's version the
+/// formatting behind removed text is cleaned up and written back, as [`ops::remove_units`] does.
+#[allow(dead_code)]
+trait KeepFormattingBeforeTypes {
+    fn keep_formatting_before_types(&self, _keep: bool) {}
+}
+
+impl KeepFormattingBeforeTypes for Doc {}
+
 mod batch;
 mod checkpoint;
 mod comment_references;
@@ -3263,6 +3273,24 @@ mod tests {
     use yrs::types::ToJson;
 
     const DATE: &str = "2026-07-13T12:00:00Z";
+
+    #[test]
+    fn this_workspace_builds_with_the_yrs_that_keeps_formatting_before_types() {
+        let doc = Doc::with_client_id(1);
+        doc.keep_formatting_before_types(true);
+        let text = doc.get_or_insert_text("text");
+        let mut txn = doc.transact_mut();
+        text.insert(&mut txn, 0, "abc");
+        text.insert_embed(&mut txn, 2, MapPrelim::default());
+        let [italic, bold] =
+            ["italic", "bold"].map(|key| Attrs::from([(Arc::from(key), Any::from(true))]));
+        text.format(&mut txn, 0, 1, italic);
+        text.format(&mut txn, 1, 2, bold.clone());
+        text.remove_range(&mut txn, 1, 1);
+        let diff = text.diff(&txn, YChange::identity);
+        let map = diff.iter().find(|part| matches!(part.insert, Out::YMap(_)));
+        assert_eq!(map.unwrap().attributes.as_deref(), Some(&bold));
+    }
 
     #[test]
     fn replicas_without_undo_collect_what_yrs_gc_collects() {

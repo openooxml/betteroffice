@@ -1169,6 +1169,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { mergeDocxHostMetadata } = await import('./editorSave');
       const { yrsToDocument } = await import('./yrsToDocument');
       const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
+      if (fieldsInChangesSessions.has(session)) fieldsInChangesSessions.add(opened.session);
       const base = record.base ?? opened.session.materializeDocx();
       if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
       const metadata = sourceProjectionHost(host) ?? opened.host.document;

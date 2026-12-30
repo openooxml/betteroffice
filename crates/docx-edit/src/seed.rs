@@ -6375,8 +6375,8 @@ fn is_field(content: &Value) -> bool {
     )
 }
 
-/// What of `content` flows in a line, in order. A field inside a change is one visible unit; the
-/// breaks in its text stay inside it.
+/// What of `content` flows in a line, in order. A field inside a change is one visible unit where
+/// those are read, and the breaks in its text stay inside it.
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
@@ -6405,7 +6405,7 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if is_field(child) {
+                    if docx_parse::xml::reads_fields_in_changes() && is_field(child) {
                         tokens.push("visible");
                     } else if string(field(Some(child), "type")) == Some("run") {
                         run_tokens(child, tokens);

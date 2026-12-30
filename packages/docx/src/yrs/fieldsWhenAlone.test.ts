@@ -417,6 +417,30 @@ alone('a page break in front of a link that holds an insertion stays when its li
   }
 });
 
+alone('a page break outside every change stays when one of two changes in its line is resolved', async () => {
+  const link = change('del', 7, 'Ada', '<w:hyperlink w:anchor="a"><w:r><w:delText>old</w:delText></w:r></w:hyperlink>');
+  const { session, body } = await opened(ALONE, makeDocx(`<w:p>${MARK}${link}${change('ins', 8, 'Bea', `<w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple>`)}</w:p><w:p>${run('Last')}</w:p>`));
+  session.acceptChange({ revisionId: '7' });
+  const xml = await body();
+  expect(xml.split('w:type="page"')).toHaveLength(2);
+  expect(xml).not.toContain('old');
+  expect(xml).toContain('PAGE');
+});
+
+for (const [who, options] of [['alone', ALONE], ['with others', { collaboration: { clientId: 77 } }]] as const) {
+  alone(`a page break in front of a control stays when the only field in it is rejected, opened ${who}`, async () => {
+    const control = `<w:sdt><w:sdtContent>${change('ins', 8, 'Bea', `<w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple>`)}</w:sdtContent></w:sdt>`;
+    const { session, body } = await opened(options, makeDocx(`<w:p>${run('First')}</w:p><w:p>${MARK}${control}</w:p>`));
+    // With others the break is held where earlier versions look for it: behind its paragraph, not as the paragraph's flag.
+    expect(held(session)).toBe(1);
+    expect(session.storySegments('body').some(segment => segment.kind === 'embed' && segment.embedKind === 'pageBreak')).toBe(who === 'with others');
+    session.rejectChange({ revisionId: '8' });
+    const xml = await body();
+    expect(xml.split('w:type="page"')).toHaveLength(2);
+    expect(xml).not.toContain('PAGE');
+  });
+}
+
 alone('a page break of a change that stands elsewhere stays when another of the same person and time is resolved', async () => {
   const field = '<w:fldSimple w:instr=" PAGE "><w:r><w:delText>7</w:delText></w:r></w:fldSimple>';
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${change('del', 7, 'Ada', MARK)}${change('del', 8, 'Ada', field)}</w:p>` +

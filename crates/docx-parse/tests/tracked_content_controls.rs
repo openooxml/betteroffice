@@ -310,20 +310,26 @@ fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
 /// Whoever opens the file with others, or with an earlier version, reads no deleted text in it.
 #[test]
 fn a_deleted_link_holding_a_simple_field_writes_its_text_as_before() {
-    docx_parse::xml::read_fields_in_changes(true);
-    let link = format!(
-        r#"<w:hyperlink w:anchor="target">{}<w:fldSimple w:instr=" REF a ">{}</w:fldSimple></w:hyperlink>"#,
-        run("Linked", true),
+    let field = format!(
+        r#"<w:fldSimple w:instr=" REF a ">{}</w:fldSimple>"#,
         run("Chapter", true)
     );
-    let (_, xml) = repacked_document(&package(&tracked("del", &link)));
-    docx_parse::xml::read_fields_in_changes(false);
-    assert!(xml.contains("Linked</w:t>"), "{xml}");
-    assert!(xml.contains("Chapter</w:t>"), "{xml}");
-    let saved = xml.split_once("<w:p>").unwrap().1;
-    let shared = parse(&package(saved.split_once("</w:p>").unwrap().0)).to_string();
-    assert!(shared.contains("Linked"), "{shared}");
-    assert!(shared.contains("Chapter"), "{shared}");
+    let control = |content: &str| format!("<w:sdt><w:sdtContent>{content}</w:sdtContent></w:sdt>");
+    for held in [field.clone(), control(&field), control(&control(&field))] {
+        let link = format!(
+            r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
+            run("Linked", true)
+        );
+        docx_parse::xml::read_fields_in_changes(true);
+        let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+        docx_parse::xml::read_fields_in_changes(false);
+        assert!(xml.contains("Linked</w:t>"), "{xml}");
+        assert!(xml.contains("Chapter</w:t>"), "{xml}");
+        let saved = xml.split_once("<w:p>").unwrap().1;
+        let shared = parse(&package(saved.split_once("</w:p>").unwrap().0)).to_string();
+        assert!(shared.contains("Linked"), "{shared}");
+        assert!(shared.contains("Chapter"), "{shared}");
+    }
 }
 
 fn without_source_drawings(value: &mut Value) {
