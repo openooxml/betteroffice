@@ -47,6 +47,8 @@ pub struct PreservedPackage {
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
+    /// The table whose part [`crate::table_names_cells`]; read on first use.
+    pub(crate) cell_formula_table: Arc<OnceLock<Option<usize>>>,
     /// Whether a shared string or an inline string of a source sheet carried
     /// formatted runs.
     pub(crate) holds_text_runs: bool,
@@ -213,6 +215,7 @@ impl PreservedPackage {
             drawing_anchors: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
+            cell_formula_table: Arc::new(OnceLock::new()),
             holds_text_runs,
         })
     }

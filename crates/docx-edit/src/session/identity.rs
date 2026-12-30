@@ -202,6 +202,7 @@ impl EditSessionCore {
                 use_local_provenance,
                 &mut provenance_net,
                 Some(&mut page_numbers),
+                false,
             );
             let mut wire = json!({
                 "assignments": plan

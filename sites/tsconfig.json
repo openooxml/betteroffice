@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "types": ["node"],
+    "typeRoots": ["./node_modules/@types"],
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@/*": ["./*"],
+      "@betteroffice/fonts": ["./node_modules/@betteroffice/fonts/dist/index"],
+      "@betteroffice/pptx-react": ["./node_modules/@betteroffice/pptx-react/dist/index"],
+      "@betteroffice/xlsx-react": ["./node_modules/@betteroffice/xlsx-react/dist/index"],
+      "@betteroffice/docx-react": ["./node_modules/@betteroffice/docx-react/dist/index.d.mts"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
+  "exclude": ["node_modules", ".open-next", "scripts"]
+}
