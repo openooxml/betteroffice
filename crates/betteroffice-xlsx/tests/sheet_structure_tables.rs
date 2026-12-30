@@ -932,6 +932,56 @@ fn a_step_that_would_keep_a_result_as_a_value_is_refused() {
     refuses(&mut workbook, true, "array formula fills");
 }
 
+/// A deleted row can hold the very value that an array formula waits for, which would fill its place
+/// at once. No row or column goes from that sheet until the array has its room.
+#[test]
+fn no_row_is_deleted_beside_an_array_without_room() {
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(3)", 5)).unwrap();
+    let sheet = other(&workbook);
+    workbook.recalculate_all(OPTIONS);
+    let blocked = workbook.model().clone();
+    let shown = value(&workbook, "A3");
+    assert!(matches!(&shown, CellValue::Error { value } if value.as_str() == "#SPILL!"));
+    let (at, count) = (7, 1);
+    for op in [
+        shift_below(sheet, false),
+        Op::DeleteRows { sheet, at, count },
+        Op::DeleteCols { sheet, at, count },
+    ] {
+        let error = edit(&mut workbook, op).unwrap_err();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &blocked);
+    }
+    for op in [
+        insert_rows(3, 0),
+        Op::DeleteRows {
+            sheet: SheetId(0),
+            at: 1,
+            count,
+        },
+    ] {
+        edit(&mut workbook, op).unwrap();
+        assert_ne!(workbook.model().sheets, blocked.sheets);
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, blocked.sheets);
+    }
+
+    edit(&mut workbook, text(sheet, "B8", "note")).unwrap();
+    write_on(
+        &mut workbook,
+        "sheet:3",
+        CellRef::parse_a1("A5").unwrap(),
+        &[""],
+        EditHistory::Separate,
+    );
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    let filled = workbook.model().sheets.clone();
+    edit(&mut workbook, Op::DeleteRows { sheet, at, count }).unwrap();
+    assert_eq!(value(&workbook, "B8"), CellValue::Empty);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model().sheets, filled);
+}
+
 /// A step the workbook has always taken is undone and redone exactly where it always was: not while
 /// a formula names a table that a program wrote since, with an array or without, also after a crash.
 #[test]

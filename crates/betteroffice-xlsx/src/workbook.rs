@@ -58,8 +58,8 @@ use xlsx_calc::{
 use xlsx_model::numfmt::FormatConventions;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
-    DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
-    SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
+    DefinedName, ErrorValue, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat,
+    Sheet, SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
 };
 #[cfg(test)]
 use xlsx_ops::cell_state_for_input_no_eval;
@@ -3318,7 +3318,8 @@ impl Workbook {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
             if refused.is_some()
-                && let Some((sheet, cell)) = array_cut_by(&filled_cells(staged), op)
+                && let Some((sheet, cell)) =
+                    array_cut_by(&filled_cells(staged), op).or_else(|| blocked_array(staged, op))
             {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
@@ -8117,6 +8118,21 @@ fn array_cut_by(filled: &[(SheetId, CellRef, CellRange)], op: &Op) -> Option<(Sh
     let mut arrays = filled.iter();
     let cut = arrays.find(|(sheet, _, range)| *sheet == edited && cuts(*range, op))?;
     Some((cut.0, cut.1))
+}
+
+/// An array formula that shows `#SPILL!` on the sheet `op` deletes from. It may fill the place of the
+/// deleted cells, and an undo could not bring them back then.
+fn blocked_array(model: &WorkbookModel, op: &Op) -> Option<(SheetId, CellRef)> {
+    let (Op::DeleteRows { sheet, .. } | Op::DeleteCols { sheet, .. }) = *op else {
+        return None;
+    };
+    let edited = model.sheet(sheet)?;
+    let blocked = CellValue::Error {
+        value: ErrorValue::Spill,
+    };
+    let shows = |at| edited.cell(at).is_some_and(|cell| cell.value == blocked);
+    let (at, _) = edited.array_formulas().find(|(at, _)| shows(*at))?;
+    Some((sheet, at))
 }
 
 /// Whether the way back holds a result of an array formula in `filled` as a plain value, and does not
