@@ -1,6 +1,6 @@
 //! Vector PDF export of a laid-out presentation.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ooxml_pdf::{Metadata, WriteOptions};
 use pptx_edit::structured::{ExportFailure, ExportFailureCode};
@@ -231,28 +231,23 @@ impl Presentation {
                 destination: &destination,
             })?;
         }
-        let (mut document, warnings) = builder.finish();
+        let (mut document, mut warnings) = builder.finish();
         document.metadata = options.metadata();
         let output = ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
-        let mut warnings: Vec<PdfWarning> = warnings
-            .into_iter()
-            .map(|warning| PdfWarning {
-                page: warning
-                    .page
-                    .and_then(|page| selected.get(page as usize).map(|&slide| slide as u32)),
-                kind: warning.kind,
-            })
-            .collect();
-        for warning in output.warnings {
-            let warning = pptx_render::pdf::warning(
-                warning
-                    .page
-                    .and_then(|page| selected.get(page as usize))
-                    .map(|&slide| slide as u32),
-                PdfWarningKind::from_writer(warning.kind),
-            );
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
+        let slide_index = |page: u32| selected.get(page as usize).map(|&slide| slide as u32);
+        for item in &mut warnings {
+            item.page = item.page.and_then(slide_index);
+        }
+        if !output.warnings.is_empty() {
+            let mut seen: HashSet<_> = warnings.iter().cloned().collect();
+            for item in output.warnings {
+                let item = warning(
+                    item.page.and_then(slide_index),
+                    PdfWarningKind::from_writer(item.kind),
+                );
+                if seen.insert(item.clone()) {
+                    warnings.push(item);
+                }
             }
         }
         Ok(PdfExport {

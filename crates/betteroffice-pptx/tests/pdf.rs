@@ -4,7 +4,9 @@
 #[path = "../../pptx-parse/tests/support/header_footer.rs"]
 mod support;
 
-use betteroffice_pptx::{EditCtx, OpenOptions, PdfOptions, PdfWarningKind, Presentation};
+use std::collections::HashSet;
+
+use betteroffice_pptx::{EditCtx, OpenOptions, PdfOptions, PdfWarning, PdfWarningKind, Presentation};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -285,9 +287,13 @@ fn plain_shape(text: &str) -> String {
 }
 
 fn with_slide_relationship(bytes: Vec<u8>, slide: usize, relationship: &str) -> Vec<u8> {
-    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
     let name = format!("ppt/slides/_rels/slide{slide}.xml.rels");
-    let rels = parts.iter_mut().find(|(part, _)| *part == name).unwrap();
+    with_relationship(bytes, &name, relationship)
+}
+
+fn with_relationship(bytes: Vec<u8>, name: &str, relationship: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let rels = parts.iter_mut().find(|(part, _)| part == name).unwrap();
     let xml = String::from_utf8(std::mem::take(&mut rels.1)).unwrap();
     rels.1 = xml
         .replacen(
@@ -317,6 +323,49 @@ fn linked_deck(slides: &[(&str, bool)]) -> Vec<u8> {
         );
     }
     bytes
+}
+
+#[test]
+fn repeated_master_links_warn_once_per_hidden_target_in_slide_order() {
+    let runs = [4, 2]
+        .map(|n| {
+            format!(
+                r#"<a:r><a:rPr sz="1200"><a:latin typeface="Arial"/><a:hlinkClick r:id="rId{n}" action="ppaction://hlinksldjump"/></a:rPr><a:t>Go</a:t></a:r>"#
+            )
+        })
+        .concat()
+        .repeat(8);
+    let master = text_shape(&format!("<a:p>{runs}</a:p>"));
+    let mut slides = [("", false); 8];
+    slides[1].1 = true;
+    slides[3].1 = true;
+    let relationships = [2, 4]
+        .map(|n| {
+            format!(
+                r#"<Relationship Id="rId{n}" Type="{SLIDE_REL}" Target="../slides/slide{n}.xml"/>"#
+            )
+        })
+        .concat();
+    let bytes = with_relationship(
+        support::deck(&slides, "", "", &master, None),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        &relationships,
+    );
+    let export = open(&bytes).export_pdf(&PdfOptions::default()).unwrap();
+    let expected: Vec<_> = [0, 2, 4, 5, 6, 7]
+        .into_iter()
+        .flat_map(|slide| {
+            [3, 1].map(|target| PdfWarning {
+                page: Some(slide),
+                kind: PdfWarningKind::DestinationMissing {
+                    name: format!("slide-{target}"),
+                },
+            })
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    assert!(export.warnings.iter().all(|item| seen.insert(item)));
+    assert_eq!(export.warnings, expected);
 }
 
 #[test]
