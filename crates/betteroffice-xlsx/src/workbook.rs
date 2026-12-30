@@ -8305,6 +8305,22 @@ fn edit_cell_state(
     )
 }
 
+/// The error a cell holds when `input` is all that is typed into it, in any
+/// letter case. The errors only a formula can give stay texts.
+fn typed_error(input: &str) -> Option<ErrorValue> {
+    [
+        ErrorValue::Null,
+        ErrorValue::Div0,
+        ErrorValue::Value,
+        ErrorValue::Ref,
+        ErrorValue::Name,
+        ErrorValue::Num,
+        ErrorValue::NA,
+    ]
+    .into_iter()
+    .find(|error| error.as_str().eq_ignore_ascii_case(input))
+}
+
 fn edit_cell_state_with_separators(
     workbook: &WorkbookModel,
     names: &DefinedFunctionNames,
@@ -8339,6 +8355,10 @@ fn edit_cell_state_with_separators(
         .styles
         .resolved_format(Some(style.unwrap_or(0)))
         .number_format;
+    let holds_text = matches!(
+        number_format,
+        xlsx_model::FormatCode::Builtin(49) | xlsx_model::FormatCode::Custom("@")
+    );
     let (parsed, inferred) = xlsx_ops::parse_input_with_separators(
         input,
         number_format,
@@ -8373,7 +8393,13 @@ fn edit_cell_state_with_separators(
                     }
                 }
             }
-            parsed => xlsx_ops::cell_state_from_parsed(input, parsed),
+            parsed => match typed_error(input).filter(|_| !holds_text) {
+                Some(value) => CellState {
+                    value: CellValue::Error { value },
+                    ..CellState::default()
+                },
+                None => xlsx_ops::cell_state_from_parsed(input, parsed),
+            },
         },
     };
     state.formula = state.formula.map(|typed| {
@@ -8787,7 +8813,7 @@ fn value_to_input(
                         )
                     })
                 });
-            if stays_text {
+            if stays_text && typed_error(value).is_none() {
                 value.clone()
             } else {
                 format!("'{value}")
