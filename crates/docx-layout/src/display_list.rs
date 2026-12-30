@@ -8591,7 +8591,6 @@ fn emit_line<'a>(
     let usable_width = (band_width - inline_advance).max(0.0);
     let picture_outside = |run: &RunIn| {
         matches!(run, RunIn::Image(image) if is_floating_image_run(image)
-            || image.wrap_type.as_deref() == Some("topAndBottom")
             || image.display_mode.as_deref() == Some("block"))
     };
     if ctx.field_widths.is_some()
