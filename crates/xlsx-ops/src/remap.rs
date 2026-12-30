@@ -20,7 +20,7 @@ use xlsx_model::sheet_qualifier::{
 use xlsx_model::workbook::{MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
     AnchorCell, AnchorEditAs, Cell, CellRange, CellRef, ChartAnchor, ConditionalFormatRule,
-    ConditionalFormatting, DefinedName, ErrorValue, Sheet, SheetId, Workbook,
+    ConditionalFormatting, DefinedName, ErrorValue, SheetId, Workbook,
 };
 
 use crate::apply::OpError;

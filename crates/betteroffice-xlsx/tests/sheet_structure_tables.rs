@@ -527,6 +527,26 @@ fn a_table_that_reaches_the_last_row_takes_rows() {
 
 /// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
 #[test]
+fn an_empty_formula_does_not_block_a_row_insert() {
+    let mut workbook = Workbook::open(&book_with(
+        r#"<row r="3"><c r="A3"><f ca="1"/><v>5</v></c></row>"#,
+    ))
+    .unwrap();
+    let sheet = other(&workbook);
+    edit(
+        &mut workbook,
+        Op::InsertRows {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(value(&workbook, "A4"), number(5.0));
+}
+
+/// The same beside the array, saved, undone and redone.
+#[test]
 fn an_empty_formula_does_not_block_a_row_insert_beside_its_array() {
     let book = book_with(
         r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
