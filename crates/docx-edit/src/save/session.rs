@@ -2047,8 +2047,8 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
-    /// The paragraphs whose checkboxes are set in place, each with its ordinal and the payloads
-    /// of its controls, `None` for one that is no checkbox.
+    /// The paragraphs whose checkboxes are set in place, each with its ordinal and the new
+    /// payloads of its controls, `None` for one that stays as it is.
     boxes: BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
     later_comments: bool,
     /// What the write of a paragraph has to keep of its source, and the refusal where it does not.
@@ -2540,23 +2540,29 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .all(|(key, value)| text.inherit.get(key) == Some(value))
 }
 
-/// The payloads of the controls in a paragraph whose checkboxes `patch` sets.
+/// The new payloads of the controls in a paragraph whose checkboxes `patch` sets, `None` for a
+/// control that stays as it is.
 fn set_boxes(patch: &ParagraphPatchV1) -> Option<Vec<Option<Attrs>>> {
     let mut shown = patch.control_text.as_ref()?.chars();
-    let mut boxes = Vec::new();
+    let (mut boxes, mut checkbox) = (Vec::new(), false);
     for unit in &patch.seed.units {
-        match unit {
-            UnitV1::Atom {
-                atom_kind, payload, ..
-            } if atom_kind == "sdt" => boxes.push(if is_checkbox(payload) {
-                Some(checkbox_showing(payload, shown.next()?)?)
-            } else {
-                None
-            }),
-            _ => {}
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" {
+            continue;
         }
+        let mut set = None;
+        if is_checkbox(payload) {
+            checkbox = true;
+            set = Some(checkbox_showing(payload, shown.next()?)?).filter(|next| next != payload);
+        }
+        boxes.push(set);
     }
-    boxes.iter().any(Option::is_some).then_some(boxes)
+    checkbox.then_some(boxes)
 }
 
 /// Gives the paragraphs with `boxes` the content of their source with those boxes set.

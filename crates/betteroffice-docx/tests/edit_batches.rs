@@ -2341,6 +2341,41 @@ fn ticked_checkboxes_save_in_the_body_and_in_a_cell() {
     }
 }
 
+/// Word gives the slots of one box different fonts where the declared one lacks the character.
+#[test]
+fn a_tick_leaves_the_checkbox_beside_it_alone() {
+    let font = r#"w:ascii="Segoe UI Symbol""#;
+    let beside = checkbox(12, false).replace(r#"w:ascii="MS Gothic""#, font);
+    let boxes = [checkbox(11, false), beside].concat();
+    let cell = boxes
+        .replace(r#"w:id w:val="11""#, r#"w:id w:val="21""#)
+        .replace(r#"w:id w:val="12""#, r#"w:id w:val="22""#);
+    let source = package_with(&format!(
+        r#"{UNTOUCHED}<w:p w14:paraId="1A000070">{boxes}</w:p>{}"#,
+        CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", &cell)
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let steps = ["11", "21"].map(|id| {
+        json!({
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": id },
+            "checked": true,
+        })
+    });
+    let batch = request(&document, json!(steps));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert_eq!(document_xml(&saved).matches(font).count(), 2);
+    assert_eq!(document_xml(&saved).matches("☒").count(), 2);
+    assert_eq!(
+        document.model().body.content,
+        Document::open(&saved).unwrap().model().body.content
+    );
+    document.model_mut();
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches(font).count(), 2);
+}
+
 #[test]
 fn a_ticked_checkbox_that_shows_a_symbol_is_refused() {
     let symbol = checkbox(11, false)
