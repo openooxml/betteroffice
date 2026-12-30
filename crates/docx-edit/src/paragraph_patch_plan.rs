@@ -29,9 +29,19 @@ pub(crate) struct PatchContext<'a> {
     pub seeded_markers: &'a [(u32, String, bool)],
     pub live_markers: &'a [(u32, String, bool)],
     pub page_numbers: &'a [Range<u32>],
+    /// Whether the part holds a mark that a line written on its own may leave twice or nowhere.
+    pub loose_marks: Option<&'a dyn Fn() -> bool>,
 }
 
 impl PatchContext<'_> {
+    /// Whether the paragraph's source holds a page or column break. The model keeps it with the
+    /// next paragraph, and a line saved on its own would leave it a second time.
+    fn holds_break(&self) -> bool {
+        self.source_paragraph
+            .and_then(|source| source())
+            .is_some_and(crate::identity::holds_break)
+    }
+
     fn legacy(&self, code: PatchErrorCode, detail: impl Into<String>) -> LegacyParagraphV1 {
         LegacyParagraphV1 {
             ordinal: self.ordinal,
@@ -1029,7 +1039,11 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<String> {
+fn unsupported(
+    snapshot: &Snapshot,
+    context: &PatchContext<'_>,
+    control_fill: bool,
+) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -1060,7 +1074,10 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
                         });
                 let exempt = comment
                     || (control && control_fill)
-                    || (atom_kind == "field" && closed_field(payload, depth));
+                    || (atom_kind == "field"
+                        && closed_field(payload, context.package_depth)
+                        && !(simple_field(payload)
+                            && context.loose_marks.is_some_and(|holds| holds())));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1106,22 +1123,8 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
     None
 }
 
-/// Whether the paragraph holds a simple field and a page or column break. The model may keep such a
-/// break with the next paragraph, and a patch would write it a second time.
-fn breaks_beside_simple_field(before: &Snapshot, context: &PatchContext<'_>) -> bool {
-    let simple = |unit: &UnitV1| {
-        matches!(unit, UnitV1::Atom { payload, .. }
-            if payload.get("fieldKind").and_then(Value::as_str) == Some("simple"))
-    };
-    before.units.iter().any(simple)
-        && context
-            .source_paragraph
-            .and_then(|source| source())
-            .is_some_and(|xml| {
-                ["w:type=\"page\"", "w:type=\"column\""]
-                    .iter()
-                    .any(|kind| xml.contains(kind))
-            })
+fn simple_field(payload: &Attrs) -> bool {
+    payload.get("fieldKind").and_then(Value::as_str) == Some("simple")
 }
 
 /// Whether the field lies in the paragraph and stands there as one unit.
@@ -1752,8 +1755,8 @@ fn plan_paragraph(
     if planned.is_err()
         && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
         && pure_control_fill(&before, &after).is_some()
-        && let Some(detail) = unsupported(&before, context.package_depth, false)
-            .or_else(|| unsupported(&after, context.package_depth, false))
+        && let Some(detail) =
+            unsupported(&before, &context, false).or_else(|| unsupported(&after, &context, false))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1793,9 +1796,7 @@ pub(crate) fn beside_fields(
                         Some(false)
                     }
                     Content::Atom(_, payload) if field_atom(token) => {
-                        let simple =
-                            payload.get("fieldKind").and_then(Value::as_str) == Some("simple");
-                        (touches || simple).then_some(true)
+                        (touches || simple_field(payload)).then_some(true)
                     }
                     _ => None,
                 })
@@ -1951,12 +1952,8 @@ fn plan_paragraph_inner(
         }
     }
     let control_fill = pure_control_fill(&before, &after);
-    if breaks_beside_simple_field(&before, &context) {
-        let detail = "field: a page or column break beside a simple field".to_owned();
-        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
-    }
-    if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
-        .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
+    if let Some(detail) = unsupported(&before, &context, control_fill.is_some())
+        .or_else(|| unsupported(&after, &context, control_fill.is_some()))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -2061,6 +2058,12 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
+                if context.holds_break() {
+                    return Err(context.legacy(
+                        PatchErrorCode::UnsupportedStructure,
+                        "field: insertion at field edge",
+                    ));
+                }
                 field_edge.set(true);
             }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
@@ -2478,6 +2481,7 @@ mod tests {
             seeded_markers: &[],
             live_markers: &[],
             page_numbers: &[],
+            loose_marks: None,
         }
     }
 

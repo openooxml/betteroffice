@@ -639,6 +639,10 @@ pub(crate) struct ProvenEdit {
 /// Lookups in one story before an index of its units is cheaper than walking to each.
 const STORY_WALKS: u32 = 64;
 
+/// The edits of one paragraph found by position before its text is written from the model, as text
+/// too long to align is: planning each one reads the paragraph's source again.
+const POSITIONED_EDITS: usize = 256;
+
 /// Where the units of a document's stories stand, by their ids.
 pub(crate) struct UnitPositions<'a, T> {
     txn: &'a T,
@@ -799,6 +803,9 @@ pub(crate) fn positioned_edits<T: ReadTxn>(
             return None;
         }
         if (from, live_from) != previous {
+            if edits.len() == POSITIONED_EDITS {
+                return None;
+            }
             edits.push(ProvenEdit {
                 from: previous.0,
                 to: from,

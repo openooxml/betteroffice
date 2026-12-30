@@ -4987,13 +4987,18 @@ impl EditingDoc {
                             .and_then(|pilcrow| pilcrow.saved_id(Some(&source)))
                             .is_some_and(|(id, _)| occurrence.para_id.as_deref() != Some(&id))
                     };
+                    let loose = OnceCell::new();
+                    let loose_marks = || {
+                        *loose.get_or_init(|| {
+                            load_xml().is_none_or(|xml| {
+                                holds_loose_marks(xml, &part_stories(&live, part))
+                            })
+                        })
+                    };
                     let known = OnceCell::new();
                     let only_text_changes = || {
                         *known.get_or_init(|| {
-                            !part.occurrences.iter().any(gives_id)
-                                && load_xml().is_some_and(|xml| {
-                                    !holds_loose_marks(xml, &part_stories(&live, part))
-                                })
+                            !part.occurrences.iter().any(gives_id) && !loose_marks()
                         })
                     };
                     for (ordinal, equal) in spliced
@@ -5075,6 +5080,7 @@ impl EditingDoc {
                             seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
+                            loose_marks: Some(&loose_marks),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5127,6 +5133,7 @@ impl EditingDoc {
                                 if legacy.code != PatchErrorCode::AmbiguousAlignment
                                     || story != live_story
                                     || joined
+                                    || paragraph().is_some_and(holds_break)
                                 {
                                     return Err(legacy);
                                 }
@@ -5495,9 +5502,8 @@ fn part_stories<'a>(
         .collect()
 }
 
-/// Whether a comment, a permission or a page or column break stands in the part. A line written on
-/// its own may leave such a mark twice or nowhere.
-fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
+/// Whether a page or column break stands in `xml`.
+pub(crate) fn holds_break(xml: &str) -> bool {
     let typed = |value| {
         xml.match_indices(value).any(|(at, _)| {
             xml[..at]
@@ -5506,10 +5512,16 @@ fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
                 .is_some_and(|name| name.trim_end().ends_with("type"))
         })
     };
+    ["page", "column"].into_iter().any(typed)
+}
+
+/// Whether a comment, a permission or a page or column break stands in the part. A line written on
+/// its own may leave such a mark twice or nowhere.
+fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
     ["commentRange", "commentReference", "permStart", "permEnd"]
         .iter()
         .any(|mark| xml.contains(mark))
-        || ["page", "column"].into_iter().any(typed)
+        || holds_break(xml)
         || live.values().any(|state| {
             !state.comments.is_empty()
                 || state

@@ -31,13 +31,14 @@ const MARKS = {
 const relationships = (...entries: [string, string, string][]) =>
   `<Relationships xmlns="${O}/package/2006/relationships">${entries.map(([id, type, target]) => `<Relationship Id="${id}" Type="${R}/${type}" Target="${target}"/>`).join('')}</Relationships>`;
 
-function docx(body: string, header = ''): Uint8Array {
+function docx(body: string, header = '', styles = ''): Uint8Array {
   const parts: Record<string, string> = {
-    '[Content_Types].xml': `<Types xmlns="${O}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${TYPE}.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${TYPE}.comments+xml"/><Override PartName="/word/header1.xml" ContentType="${TYPE}.header+xml"/></Types>`,
+    '[Content_Types].xml': `<Types xmlns="${O}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${TYPE}.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${TYPE}.comments+xml"/><Override PartName="/word/header1.xml" ContentType="${TYPE}.header+xml"/>${styles && `<Override PartName="/word/styles.xml" ContentType="${TYPE}.styles+xml"/>`}</Types>`,
     '_rels/.rels': relationships(['rId1', 'officeDocument', 'word/document.xml']),
-    'word/_rels/document.xml.rels': relationships(['rId4', 'comments', 'comments.xml'], ['rId5', 'header', 'header1.xml']),
+    'word/_rels/document.xml.rels': relationships(['rId4', 'comments', 'comments.xml'], ['rId5', 'header', 'header1.xml'], ...(styles ? [['rId6', 'styles', 'styles.xml'] as [string, string, string]] : [])),
     'word/comments.xml': `<w:comments ${NS}><w:comment w:id="1" w:author="A"><w:p>${text('Note')}</w:p></w:comment></w:comments>`,
     'word/header1.xml': `<w:hdr ${NS}><w:p w14:paraId="0C000001">${header}</w:p></w:hdr>`,
+    ...(styles && { 'word/styles.xml': `<w:styles ${NS}>${styles}</w:styles>` }),
     'word/document.xml': `<w:document ${NS}><w:body>${body}<w:sectPr><w:headerReference w:type="default" r:id="rId5"/></w:sectPr></w:body></w:document>`,
   };
   return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts).map(([name, xml]) => [name, toBytes(xml)]))));
@@ -106,5 +107,44 @@ describe.each(Object.entries(FIELDS))('beside %s', (_name, field) => {
     const source = docx(`<w:p>${text('ab')}${LINE}${field}</w:p><w:p>${text('Keep')}</w:p>`);
     const saved = await save(source, (session) => void session.persistParagraphIds(), remove(0, 2));
     expect(saved.match(/w14:paraId="/g)).toHaveLength(2);
+  });
+});
+
+describe('with a page break in the document', () => {
+  const [FIELD, SIMPLE] = [FIELDS['a field'], FIELDS['a simple field']];
+  const CITED = `${text('Cited')}<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QUFB</w:fldData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE.DATA </w:instrText></w:r>${char('separate')}${text('(1)')}${char('end')}`;
+  const STYLE = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Other"><w:name w:val="Other"/></w:style>';
+  const lines = (...bodies: string[]) => docx(bodies.map((body) => `<w:p>${body}</w:p>`).join(''), '', STYLE);
+  const restyle = (paragraph: number): Edit => (session, at) =>
+    void session.applyParagraphStyle({ story: 'body', start: at(paragraph, 0), end: at(paragraph, 1) }, 'Other');
+  const count = (xml: string) => ({ data: xml.match(/QUFB/g)?.length ?? 0, breaks: xml.match(/<w:br [^>]*type\s*=\s*["']page["']/g)?.length ?? 0 });
+  const CENTERED = '<w:pPr><w:jc w:val="center"/></w:pPr>';
+
+  test('field data stays when the line in front of it loses a line break beside a simple field', async () => {
+    const saved = await save(lines(`${text('ab')}${LINE}${SIMPLE}`, CITED, `${PAGE}${text('Next')}`), remove(0, 2), type(1, 2));
+    expect(count(saved)).toEqual({ data: 1, breaks: 1 });
+    expect(saved).toContain('CiXted');
+  });
+
+  test('field data stays in a line with a comment reference', async () => {
+    const saved = await save(lines(`${PAGE}${START}${text('N')}${END}${REFERENCE}${CITED}`, text('Next')), type(0, 4));
+    expect(count(saved)).toEqual({ data: 1, breaks: 1 });
+    expect(saved).toContain('CiXted');
+  });
+
+  test('letters in two lines leave each page break once', async () => {
+    const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
+    expect(count(saved).breaks).toBe(2);
+  });
+
+  test.each([
+    ['a letter in a line with a simple field', SIMPLE, 1],
+    ['a letter at the edge of a field', FIELD, 3],
+  ])('%s and a new style for the next line leave its page break once', async (_name, field, offset) => {
+    for (const quote of ['"', "'"]) {
+      const page = PAGE.replaceAll('"', quote);
+      const saved = await save(lines(`${text('ab')}${LINE}${field}${page}`, `${CENTERED}${text('Next')}${field}`), type(0, offset), restyle(1));
+      expect(count(saved).breaks).toBe(1);
+    }
   });
 });
