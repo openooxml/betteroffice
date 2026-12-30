@@ -1355,6 +1355,10 @@ impl EditingDoc {
     }
 
     fn set_own_layout(&self, source: Option<Arc<seed::SourceMetadata>>) {
+        // Removed text then leaves the formatting of the embeds behind it alone, which
+        // `remove_units` would otherwise write anew each time, and a source break goes only with
+        // its own change.
+        self.doc.keep_formatting_before_types(source.is_some());
         *self.own_layout.borrow_mut() = source;
     }
 

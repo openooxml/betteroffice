@@ -732,11 +732,20 @@ fn text_between_a_block_and_its_paragraph_takes_the_look_only() {
 
 /// A package with a page break in a deletion.
 fn tracked_break_package() -> Vec<u8> {
+    package(
+        r#"<w:p><w:r><w:t>First </w:t></w:r><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r><w:r><w:br w:type="page"/></w:r></w:del></w:p><w:p><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )
+}
+
+fn package(body: &str) -> Vec<u8> {
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    );
     let part = |name: &str, xml: &str| (name.to_owned(), xml.as_bytes().to_vec());
     ooxml_opc::rezip_parts(&[
         part("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#),
         part("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#),
-        part("word/document.xml", r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First </w:t></w:r><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r><w:r><w:br w:type="page"/></w:r></w:del></w:p><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:body></w:document>"#),
+        part("word/document.xml", &document),
     ])
     .unwrap()
 }
@@ -752,9 +761,34 @@ fn with_tracked_break(alone: bool) -> EditingDoc {
     doc
 }
 
-fn held(doc: &EditingDoc) -> Vec<(String, u32, BTreeMap<String, Any>)> {
+type Held = Vec<(String, u32, BTreeMap<String, Any>)>;
+
+/// Every story, by its id, without the attributes that say nothing.
+fn whole(doc: &EditingDoc) -> BTreeMap<String, Held> {
     let txn = doc.yrs_doc().transact();
-    let story = crate::story_ref(&txn, "body").unwrap();
+    let stories = txn.get_map(crate::STORIES).unwrap();
+    let ids: Vec<String> = crate::live_stories(&stories, &txn)
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    drop(txn);
+    ids.into_iter()
+        .map(|id| {
+            let mut units = held_in(doc, &id);
+            for unit in &mut units {
+                unit.2.retain(|_, value| *value != Any::Null);
+            }
+            (id, units)
+        })
+        .collect()
+}
+
+fn held(doc: &EditingDoc) -> Held {
+    held_in(doc, "body")
+}
+
+fn held_in(doc: &EditingDoc, story: &str) -> Held {
+    let txn = doc.yrs_doc().transact();
+    let story = crate::story_ref(&txn, story).unwrap();
     let chunks = snapshot(&story, &txn).into_iter();
     chunks
         .map(|chunk| {
@@ -860,4 +894,105 @@ fn a_replica_with_the_seed_of_another_client_takes_the_source_over_with_its_note
             .unwrap();
         assert!(joined.own_layout().is_none() && holds_break(&joined));
     });
+}
+fn opened(body: &str, alone: bool) -> EditingDoc {
+    let doc = EditingDoc::new(76);
+    docx_parse::xml::with_fields_in_changes(alone, || {
+        crate::seed_from_docx_with_generation(&doc, &package(body), "opening")
+    })
+    .unwrap();
+    doc
+}
+
+/// A bold deletion of its own, as a card shows it.
+fn struck(id: usize) -> String {
+    format!(
+        r#"<w:del w:id="{id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:delText>old{id}</w:delText></w:r></w:del>"#
+    )
+}
+
+/// A page number in a deletion of its own.
+fn struck_field(id: usize) -> String {
+    format!(
+        r#"<w:del w:id="{id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:delText>1</w:delText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del>"#
+    )
+}
+
+/// What each of three accepted cards in front of `fields` struck fields writes into the document.
+fn written_by_three_cards(fields: usize) -> Vec<u32> {
+    let behind: String = (900..900 + fields).map(struck_field).collect();
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Keep </w:t></w:r>{}{}{}{behind}<w:r><w:t>Last</w:t></w:r></w:p>"#,
+        struck(1),
+        struck(2),
+        struck(3)
+    );
+    let doc = opened(&body, true);
+    let marked = || {
+        let units = held(&doc);
+        let struck = |unit: &&(String, u32, BTreeMap<String, Any>)| {
+            unit.2.get(DEL).is_some_and(|stamp| *stamp != Any::Null)
+        };
+        units.iter().filter(struck).count()
+    };
+    assert_eq!(marked(), fields + 3);
+    let cards = [3, 2, 1].into_iter().zip([2, 1, 0]);
+    let written = cards.map(|(id, left)| {
+        let before = doc.own_clock();
+        let change = crate::ChangeTarget::Revision(id.to_string());
+        doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        assert_eq!(marked(), fields + left);
+        doc.own_clock() - before
+    });
+    written.collect()
+}
+
+#[test]
+fn a_card_behind_another_writes_as_little_with_many_embeds_behind_it_as_with_few() {
+    let (few, many) = (written_by_three_cards(5), written_by_three_cards(50));
+    assert_eq!(few[1..], many[1..], "{few:?} {many:?}");
+}
+
+#[test]
+fn one_card_reads_the_same_alone_and_shared_and_undoes_exactly() {
+    let cell = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell </w:t></w:r>{}</w:p></w:tc></w:tr></w:tbl>"#,
+        struck(2)
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Before </w:t></w:r>{}</w:p>{cell}<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Field </w:t></w:r>{}{}{}</w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>End </w:t></w:r>{}</w:p>"#,
+        struck(1),
+        struck(3),
+        struck_field(31),
+        struck_field(32),
+        struck(4)
+    );
+    for id in 1..=4 {
+        let change = crate::ChangeTarget::Revision(id.to_string());
+        let alone = opened(&body, true);
+        let [shared, peer] = [(); 2].map(|()| replica(&alone.encode_state_as_update_v1(), false));
+        assert!(alone.own_layout().is_some() && shared.own_layout().is_none());
+        let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&updates);
+        let _sent = alone
+            .yrs_doc()
+            .observe_update_v1(move |_, event| seen.lock().unwrap().push(event.update.clone()))
+            .unwrap();
+        let mut history = alone.undo_manager();
+        let before = whole(&alone);
+        for doc in [&alone, &shared] {
+            doc.accept_change(&EditCtx::local("", ""), &change).unwrap();
+        }
+        let after = whole(&alone);
+        assert_eq!(after, whole(&shared), "{id}");
+        assert_ne!(before, after);
+        assert!(history.undo());
+        assert_eq!(whole(&alone), before, "{id} undone");
+        assert!(history.redo());
+        assert_eq!(whole(&alone), after, "{id} redone");
+        for update in updates.lock().unwrap().iter() {
+            peer.apply_update_v1(update).unwrap();
+        }
+        assert_eq!(whole(&peer), after, "{id} received");
+    }
 }
