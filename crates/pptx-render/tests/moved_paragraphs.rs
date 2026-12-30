@@ -21,7 +21,7 @@ const PARAGRAPHS: [(&str, &str, &str); 4] = [
         r#" marL="1828800" indent="-457200""#,
         r#"<a:spcBef><a:spcPts val="2400"/></a:spcBef><a:buAutoNum type="arabicPeriod"/>"#,
     ),
-    ("Delta", "", ""),
+    ("Delta", r#" algn="r""#, ""),
 ];
 
 fn source() -> Vec<u8> {
@@ -189,6 +189,40 @@ fn removed_joined_and_moved_lines_are_drawn_as_saved() {
     session.delete_paragraph_break(&ctx, &story, 0).unwrap();
     assert_eq!(place(&session, "Gamma"), place(&untouched, "Gamma"));
     assert_drawn_as_saved(&session, "joined");
+}
+
+#[test]
+fn a_marker_or_alignment_turned_off_is_gone_wherever_its_line_stands() {
+    let ctx = EditCtx::local("test");
+    for lines in [
+        &["Alpha", "Beta", "Gamma", "Delta"][..],
+        &["Beta", "Gamma", "Delta"],
+    ] {
+        let (session, story) = open(1);
+        let set = |bullet: Option<bool>| {
+            let mut drafts = drafts(&session, &story, lines);
+            for draft in &mut drafts {
+                let listed = matches!(draft.runs[0].text.as_str(), "Beta" | "Gamma");
+                draft.bullet = bullet.filter(|_| listed);
+            }
+            session.set_story_paragraphs(&ctx, &story, &drafts).unwrap();
+        };
+        set(None);
+        let moved = places(&session);
+        for (bullet, marker) in [(true, "•"), (false, "")] {
+            set(Some(bullet));
+            for line in ["Beta", "Gamma"] {
+                assert_eq!(place(&session, line).0, marker, "{lines:?} {line}");
+            }
+            assert_drawn_as_saved(&session, &format!("{lines:?} {bullet}"));
+        }
+        let end = session.story(&story).unwrap().length - 1;
+        session
+            .set_paragraph_alignment(&ctx, &story, end, end, None)
+            .unwrap();
+        assert!(place(&session, "Delta").2 < moved.last().unwrap().2);
+        assert_drawn_as_saved(&session, &format!("{lines:?} aligned"));
+    }
 }
 
 #[test]

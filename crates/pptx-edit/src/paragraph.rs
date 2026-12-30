@@ -1129,10 +1129,33 @@ impl<'a> ParagraphCascade<'a> {
         let own = self
             .primary
             .and_then(|body| line_properties(body, index, level));
-        self.resolve(index, level, authored, own)
+        let mut properties = self.inherited(index, level);
+        if let Some(own) = own {
+            merge_paragraph_properties(&mut properties, own);
+        }
+        if let Some(Bullet::AutoNumber { restart, .. }) = &mut properties.bullet {
+            *restart = own.is_some_and(|own| {
+                matches!(
+                    own.bullet,
+                    Some(Bullet::AutoNumber { restart: true, .. })
+                        | Some(Bullet::AutoNumber { start_at: 2.., .. })
+                )
+            });
+        }
+        if let Some(authored @ Bullet::AutoNumber { .. }) = authored {
+            properties.bullet = Some(authored.clone());
+            if let Some(Bullet::AutoNumber {
+                restart, start_at, ..
+            }) = &mut properties.bullet
+            {
+                *restart |= *start_at != 1;
+            }
+        }
+        properties
     }
 
-    /// The effective properties of a story's paragraph now on line `index`.
+    /// The effective properties of a story's paragraph now on line `index`. Its alignment and its
+    /// `authored` bullet are the story's to say, as in the saved file: one turned off inherits.
     #[doc(hidden)]
     pub fn story_properties(
         &self,
@@ -1141,8 +1164,20 @@ impl<'a> ParagraphCascade<'a> {
         authored: Option<&Bullet>,
         own: &OwnParagraph,
     ) -> ParagraphProperties {
-        let own = own.within(self.primary).map(|own| &own.properties);
-        self.resolve(index, level, authored, own)
+        let mut properties = self.inherited(index, level);
+        let (alignment, bullet) = (properties.alignment.take(), properties.bullet.take());
+        if let Some(own) = own.within(self.primary) {
+            merge_paragraph_properties(&mut properties, &own.properties);
+        }
+        properties.alignment = alignment;
+        properties.bullet = authored.cloned().or(bullet);
+        if let Some(Bullet::AutoNumber {
+            restart, start_at, ..
+        }) = &mut properties.bullet
+        {
+            *restart = authored.is_some() && (*restart || *start_at != 1);
+        }
+        properties
     }
 
     /// What sizes a story's paragraph without text, now on line `index`.
@@ -1162,13 +1197,8 @@ impl<'a> ParagraphCascade<'a> {
             .find_map(|paragraph| paragraph.end_properties.as_ref())
     }
 
-    fn resolve(
-        &self,
-        index: usize,
-        level: u32,
-        authored: Option<&Bullet>,
-        own: Option<&ParagraphProperties>,
-    ) -> ParagraphProperties {
+    /// What paragraph `index` has before its own properties.
+    fn inherited(&self, index: usize, level: u32) -> ParagraphProperties {
         let mut properties = self
             .master_slide
             .and_then(|master| master_style(master, self.placeholder, level))
@@ -1193,7 +1223,7 @@ impl<'a> ParagraphCascade<'a> {
         for (body, source) in [
             (self.master, self.master.and_then(line)),
             (self.layout, self.layout.and_then(line)),
-            (self.primary, own),
+            (self.primary, None),
         ] {
             if let Some(body) = body {
                 if let Some(source) = &body.default_list_style {
@@ -1205,24 +1235,6 @@ impl<'a> ParagraphCascade<'a> {
             }
             if let Some(source) = source {
                 merge_paragraph_properties(&mut properties, source);
-            }
-        }
-        if let Some(Bullet::AutoNumber { restart, .. }) = &mut properties.bullet {
-            *restart = own.is_some_and(|own| {
-                matches!(
-                    own.bullet,
-                    Some(Bullet::AutoNumber { restart: true, .. })
-                        | Some(Bullet::AutoNumber { start_at: 2.., .. })
-                )
-            });
-        }
-        if let Some(authored @ Bullet::AutoNumber { .. }) = authored {
-            properties.bullet = Some(authored.clone());
-            if let Some(Bullet::AutoNumber {
-                restart, start_at, ..
-            }) = &mut properties.bullet
-            {
-                *restart |= *start_at != 1;
             }
         }
         properties

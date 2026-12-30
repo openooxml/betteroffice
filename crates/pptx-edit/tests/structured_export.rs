@@ -12,7 +12,10 @@ use pptx_edit::structured::{
     PptxMarkdownOptions, PptxStructuredContent, export_pptx_markdown,
     export_pptx_markdown_with_options, export_pptx_structured, render_pptx_markdown,
 };
-use pptx_edit::{DeckSession, EditCtx, EditRequest, ReadRequest, ShapeDraft, ShapeRect, TextStyle};
+use pptx_edit::{
+    DeckSession, EditCtx, EditRequest, ReadRequest, ShapeDraft, ShapeRect, TextParagraphDraft,
+    TextRunDraft, TextStyle,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -2173,7 +2176,7 @@ fn read_content_effective_lists_match_export() {
 }
 
 #[test]
-fn a_new_line_above_moves_no_list_marker() {
+fn list_markers_stay_with_their_lines_until_turned_off() {
     let shape = placeholder_shape(
         2,
         "Lines",
@@ -2196,22 +2199,37 @@ fn a_new_line_above_moves_no_list_marker() {
     session
         .insert_paragraph_break(&EditCtx::local("test"), &story, 0)
         .unwrap();
-    let read = session
-        .read_content(&ReadRequest::default())
-        .unwrap()
-        .unwrap();
-    let read = read
-        .stories
-        .iter()
-        .find(|read| read.story_id == story)
-        .unwrap();
-    let exported = session_export(&session, json!({}));
-    let exported = &find(&exported.slides[0].shapes, "Lines").unwrap().stories[0];
-    let listed = [false, false, true];
-    let lists = read.paragraphs.iter().map(|paragraph| &paragraph.list);
-    assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
-    let lists = exported.paragraphs.iter().map(|paragraph| &paragraph.list);
-    assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+    for listed in [[false, false, true], [false; 3]] {
+        if !listed[2] {
+            let drafts = [("", None), ("plain", None), ("point", Some(false))];
+            let drafts = drafts.map(|(text, bullet)| TextParagraphDraft {
+                alignment: None,
+                bullet,
+                runs: vec![TextRunDraft {
+                    text: text.to_owned(),
+                    style: TextStyle::default(),
+                }],
+            });
+            session
+                .set_story_paragraphs(&EditCtx::local("test"), &story, &drafts)
+                .unwrap();
+        }
+        let read = session
+            .read_content(&ReadRequest::default())
+            .unwrap()
+            .unwrap();
+        let read = read
+            .stories
+            .iter()
+            .find(|read| read.story_id == story)
+            .unwrap();
+        let exported = session_export(&session, json!({}));
+        let exported = &find(&exported.slides[0].shapes, "Lines").unwrap().stories[0];
+        let lists = read.paragraphs.iter().map(|paragraph| &paragraph.list);
+        assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+        let lists = exported.paragraphs.iter().map(|paragraph| &paragraph.list);
+        assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+    }
 }
 
 #[test]

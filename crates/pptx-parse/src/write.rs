@@ -3023,9 +3023,9 @@ pub fn text_paragraph_xml(
         .collect())
 }
 
-/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
-/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
-/// properties (language, links) from text it never held.
+/// A paragraph's markup with only its properties (`a:pPr`) and its end mark kept: a template that
+/// gives a new paragraph the source's paragraph properties but none of its runs, so new text takes
+/// no language or link from text it never held.
 ///
 /// Shared with the PPTX edit crate; internal, not a stable API.
 #[doc(hidden)]
@@ -3037,6 +3037,9 @@ pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
         matches!(child, XmlNode::Element(element)
             if matches!(element.local_name(), "pPr" | "endParaRPr"))
     });
+    if let Some(end) = paragraph.child_mut("endParaRPr") {
+        end.attributes.remove("lang");
+    }
     Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
 }
 
@@ -4897,9 +4900,19 @@ fn slide_relationships_xml(part_path: &str, layout_part_path: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::ParseLimits;
-    use crate::drawing::parse_run_properties;
+    use crate::drawing::{paragraph_without_runs, parse_run_properties};
     use crate::model::ShapeElements;
     use crate::xml::{ParseBudget, parse_xml};
+
+    #[test]
+    fn a_new_paragraph_takes_the_size_of_the_end_mark_and_not_its_language() {
+        let source = r#"<a:p xmlns:a="a"><a:pPr marL="7"/><a:r><a:t>x</a:t></a:r><a:endParaRPr lang="ja-JP" sz="3200"/></a:p>"#;
+        let paragraph = paragraph_without_runs(&paragraph_properties_template(source).unwrap());
+        let paragraph = paragraph.unwrap();
+        let end = paragraph.end_properties.unwrap();
+        assert_eq!(paragraph.properties.margin_left, Some(7));
+        assert_eq!((end.font_size_pt, end.language), (Some(32.0), None));
+    }
 
     #[test]
     fn a_labelled_ellipse_is_not_written_as_a_text_box() {
