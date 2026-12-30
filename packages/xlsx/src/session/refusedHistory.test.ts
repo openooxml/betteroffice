@@ -11,11 +11,10 @@ const NAMESPACE = 'http://schemas.openxmlformats.org';
 async function growingArray(): Promise<Uint8Array> {
   const zip = new JSZip();
   const part = `${NAMESPACE}/officeDocument/2006/relationships`;
-  zip.file('[Content_Types].xml', `<Types xmlns="${NAMESPACE}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`);
+  zip.file('[Content_Types].xml', `<Types xmlns="${NAMESPACE}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`);
   zip.file('_rels/.rels', `<Relationships xmlns="${NAMESPACE}/package/2006/relationships"><Relationship Id="rId1" Type="${part}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
-  zip.file('xl/workbook.xml', `<workbook xmlns="${NAMESPACE}/spreadsheetml/2006/main" xmlns:r="${part}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="More" sheetId="2" r:id="rId2"/></sheets></workbook>`);
-  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${NAMESPACE}/package/2006/relationships"><Relationship Id="rId1" Type="${part}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${part}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`);
-  zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${NAMESPACE}/spreadsheetml/2006/main"><sheetData/></worksheet>`);
+  zip.file('xl/workbook.xml', `<workbook xmlns="${NAMESPACE}/spreadsheetml/2006/main" xmlns:r="${part}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${NAMESPACE}/package/2006/relationships"><Relationship Id="rId1" Type="${part}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`);
   zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${NAMESPACE}/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>2</v></c></row><row r="5"><c r="A5"><v>99</v></c></row></sheetData></worksheet>`);
   return zip.generateAsync({ type: 'uint8array' });
 }
@@ -104,13 +103,14 @@ for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a 
     }));
 
     test('goes on when the engine wraps its reason in another', () => run(async (submit, session) => {
-      // a program writes a formula over two sheets, which no row edit can move
+      // a program writes a formula that reads another workbook, which no row edit can move
       const write = (input: string) => submit('applyEdits', { args: [{
         expectVersion: session.confirmedBasis.version, history: 'none', steps: [{ op: 'setCellInputs',
           target: { sheetId: session.state.sheets[0].id, range: { kind: 'a1', a1: 'E1' } }, inputs: [[input]] }],
       }] });
       expect(await submit('applyOps', rows('deleteRows', 0))).toMatchObject({ status: 'applied' });
-      expect(await write('=SUM(Data:More!A1)')).toMatchObject({ status: 'applied' });
+      expect(await write('=[1]Sheet1!A1')).toMatchObject({ status: 'applied' });
+      expect((await session.call.cellInputs(0, 'E1')).cells[0][0]).toMatchObject({ input: '=[1]Sheet1!A1', isFormula: true });
       const status = await submit('undo') as { result?: { failure?: { message?: string } } };
       expect(status).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
       expect(status.result?.failure?.message).toMatch(/^invalid collaborative workbook state: .+ cannot be safely rewritten$/);
