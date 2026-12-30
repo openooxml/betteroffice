@@ -1313,6 +1313,22 @@ for (const [name, change] of [
     expect(Object.keys(later!).sort()).toEqual(Object.keys(there!).sort());
     expect(new TextDecoder().decode(later!['word/document.xml'])).toBe(new TextDecoder().decode(there!['word/document.xml']));
   } finally { for (const { session } of pages) session.dispose(); }
+});
+
+for (const late of [false, true]) test(`a first page header${late ? ' added again' : ''} and a page width a colleague sets at the same time both stay`, async () => {
+  const bytes = documentBytes(undefined, `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
+  const a = await open(9293, undefined, undefined, bytes), b = await open(9292, a.engine.encodeState().slice(), undefined, bytes);
+  try {
+    const first = a.engine.paragraphs('body')[0]!.paraId;
+    const submit = (page: typeof a, command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+    const exchange = () => { b.engine.applyUpdate(a.engine.encodeStateAsUpdate(b.engine.encodeStateVector()).slice()); a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()).slice()); };
+    const add = () => submit(a, 'ensurePart', { kind: 'header', section: first, variant: 'first' });
+    if (late) { expect((await add()).status).toBe('applied'); exchange(); }
+    const [width, header] = [submit(b, 'setSectionProperties', { section: first, patch: { pageWidth: 10000 } }), add()];
+    expect([(await width).status, ['applied', 'noop'].includes((await header).status)]).toEqual(['applied', true]);
+    exchange();
+    for (const { engine } of [a, b]) expect([engine.sectionProperties().sections[0]!.properties.pageWidth, engine.sectionProperties().sections[0]!.properties.headerReferences?.map(({ type }) => type)]).toEqual([10000, ['first']]);
+  } finally { a.session.dispose(); b.session.dispose(); }
 }, TIMEOUT);
 
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {

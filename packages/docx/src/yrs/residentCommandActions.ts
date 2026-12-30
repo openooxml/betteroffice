@@ -847,7 +847,7 @@ export function preflightDocxCommand(
     const reason = partRefusal(engine, command.payload);
     if (reason) return refuse(reason);
     if (!resolvePart(engine, command.payload)) {
-      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload) : null;
+      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload, environment?.collaboration) : null;
       if (!added || environment?.collaboration && !partFitsBesideOthers(engine, added)) return refuse('unknown-part');
     }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
@@ -1252,7 +1252,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
 }
 
 const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'moveEmbed', 'insertTable',
-  'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
+  'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak', 'ensurePart', 'removePart']);
 
 type TabStops = ReturnType<typeof nativeTabStops>;
 
@@ -1413,7 +1413,7 @@ function applyPreparedDocxCommand(
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
     const added = command.kind !== 'ensurePart' ? null
-      : target ? firstPageDocument(engine, command.payload) : ensurePartDocument(engine, command.payload);
+      : target ? firstPageDocument(engine, command.payload, environment?.collaboration) : ensurePartDocument(engine, command.payload, environment?.collaboration);
     if (added) {
       changed = engine.setPartDocument(added);
       target = resolvePart(engine, command.payload);

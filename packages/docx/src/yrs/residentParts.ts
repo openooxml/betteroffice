@@ -91,7 +91,7 @@ function partVariant(engine: ResidentEngineSession, target: DocxPartTarget & { p
   return pages[target.page] ? target.variant ?? pageVariant(engine, pages, target.page, properties) : null;
 }
 
-/** A section that starts no page has the header and footer of the section before it, as Word shows them. */
+/** `target` on the first page that shows its variant; for a section that starts no page, on one of the section before it. */
 function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): DocxPartTarget & { page: number } {
   if (target.page !== undefined) return { ...target, page: target.page };
   const document = engine.partDocument();
@@ -101,9 +101,9 @@ function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): Do
   const variant = target.variant ?? 'default';
   let index = target.section === 'final' ? last : sections.indexOf(findSection(document, target.section)!);
   if (index < 0) return { ...target, variant, page: 0 };
-  while (index > 0 && !pages.some(page => (page.sectionIndex ?? 0) === index)) index -= 1;
   const section = index === last ? 'final' : sections[index]!.id ?? target.section;
-  const own = properties(document, section) ?? {};
+  while (index > 0 && !pages.some(page => (page.sectionIndex ?? 0) === index)) index -= 1;
+  const own = (index === last ? properties(document, 'final') : sections[index]!.properties) ?? {};
   const shown = variant === 'first' ? { ...own, titlePg: true } : own;
   const fitting = pages.flatMap((page, at) => (page.sectionIndex ?? 0) === index ? [at] : []);
   return { ...target, section, variant,
@@ -113,7 +113,10 @@ function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): Do
 /** Why `variant` of a section cannot be shown, or null. */
 export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'even-pages-off' | null {
   if (target.page !== undefined || target.variant !== 'even') return null;
-  const own = properties(engine.partDocument(), target.section);
+  const document = engine.partDocument();
+  // Opening reads the settings under their usual name only, so of others nothing is known.
+  if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/(?:^|\/)settings\.xml$/i.test(path))) return null;
+  const own = properties(document, target.section);
   return own && !evenPages(engine, own) ? 'even-pages-off' : null;
 }
 
@@ -150,13 +153,19 @@ export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget
   return null;
 }
 
-/** The document with the first page of the target's section set apart, or null when it is or `first` is not asked for. */
-export function firstPageDocument(engine: ResidentEngineSession, input: DocxPartTarget): Document | null {
+/**
+ * Whether adding a first page header or footer to `section` also sets that page apart. Beside other people it does so in the last section only:
+ * the settings of an earlier one are a single value, and a change a colleague makes to them at the same time would be lost.
+ */
+const setsFirstPageApart = (section: string, shared: boolean) => !shared || section === 'final';
+
+/** The document with the first page of the target's section set apart, or null when it is, may not be, or `first` is not asked for. */
+export function firstPageDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared = false): Document | null {
   if (input.variant !== 'first' || (input.kind !== 'header' && input.kind !== 'footer')) return null;
   const { section } = placedTarget(engine, input);
   const document = engine.partDocument();
   const props = properties(document, section);
-  return props && !props.titlePg ? withSection(document, section, properties => ({ ...properties, titlePg: true })) : null;
+  return props && !props.titlePg && setsFirstPageApart(section, shared) ? withSection(document, section, properties => ({ ...properties, titlePg: true })) : null;
 }
 
 function withSection(document: Document, section: string, change: (properties: SectionProperties) => SectionProperties): Document {
@@ -166,7 +175,7 @@ function withSection(document: Document, section: string, change: (properties: S
     : { ...body, sections: body.sections?.map(entry => entry === target ? { ...entry, properties: change(entry.properties) } : entry) } } };
 }
 
-export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPartTarget): Document | null {
+export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared = false): Document | null {
   const target = placedTarget(engine, input);
   const document = engine.partDocument();
   const props = properties(document, target.section);
@@ -192,7 +201,7 @@ export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPar
   const parts = new Map(document.package[name]);
   parts.set(id, { type: target.kind, hdrFtrType: variant, content: [] });
   const refs = [...(props[refKey] ?? []).filter(({ type }) => type !== variant), { type: variant, rId: id }];
-  const next = withSection(document, target.section, properties => ({ ...properties, [refKey]: refs, ...(target.variant === 'first' ? { titlePg: true } : {}) }));
+  const next = withSection(document, target.section, properties => ({ ...properties, [refKey]: refs, ...(target.variant === 'first' && setsFirstPageApart(target.section, shared) ? { titlePg: true } : {}) }));
   const relationships = new Map(document.package.relationships);
   relationships.set(id, { id, type: `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${target.kind}`, target: `${target.kind}-${id}.xml` });
   return { ...next, package: { ...next.package, [name]: parts, relationships } };

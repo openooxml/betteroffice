@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { SectionProperties } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
-import { ensurePartDocument, resolvePart } from './residentParts';
+import { ensurePartDocument, partRefusal, removePartDocument, resolvePart } from './residentParts';
 
 for (const kind of ['header', 'footer'] as const) {
   test(`resident ${kind} skips missing even parts and stops at the nearest live one`, () => {
@@ -70,7 +70,26 @@ for (const kind of ['header', 'footer'] as const) {
   });
 }
 
-test('without a page a part goes to the section that starts one, on the first page that shows it', () => {
+test('without a page the header of the named section goes when two sections share a page', () => {
+  const body = { content: [], sections: ['one', 'two', 'three'].map(id => ({ id, content: [], properties: { headerReferences: [{ type: 'default', rId: `${id}-default` }] } })), finalSectionProperties: { headerReferences: [{ type: 'default', rId: 'three-default' }] } };
+  const document = { package: { document: body, headers: new Map(['one', 'two', 'three'].map(id => [`${id}-default`, {}])), relationships: new Map() } };
+  const engine = { partDocument: () => document, retainedLayoutJson: () => JSON.stringify({ layout: { pages: [{ number: 1, sectionIndex: 0 }] } }),
+    partStory: (id: string) => `hf:${id}`, inheritedReferences: () => ({}), geometryReader: { hasStory: () => true } } as unknown as ResidentEngineSession;
+  for (const [section, gone] of [['one', 'one'], ['two', 'two'], ['final', 'three']] as const) {
+    const left = removePartDocument(engine, { kind: 'header', section, expectVersion: '' })!.package;
+    expect([section, [...left.headers!.keys()]]).toEqual([section, ['one', 'two', 'three'].filter(id => id !== gone).map(id => `${id}-default`)]);
+  }
+});
+
+test('even pages are refused only where the settings are known to keep them together', () => {
+  const engineOf = (settings?: string, on = false) => ({ partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
+    relationships: new Map(settings ? [['rId1', { id: 'rId1', type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings', target: settings }]] : []) } }) }) as unknown as ResidentEngineSession;
+  const refusal = (engine: ResidentEngineSession) => partRefusal(engine, { kind: 'header', section: 'final', variant: 'even', expectVersion: '' });
+  expect([undefined, 'settings.xml', '/word/settings.xml', 'settings1.xml', 'config/settings2.xml'].map(name => refusal(engineOf(name)))).toEqual(['even-pages-off', 'even-pages-off', 'even-pages-off', null, null]);
+  expect(refusal(engineOf('settings.xml', true))).toBeNull();
+});
+
+test('without a page a part stays with the section it names, on the first page that shows it', () => {
   const layout = (...pages: object[]) => JSON.stringify({ layout: { pages: pages.map((page, index) => ({ number: index + 1, ...page })) } });
   const engineOf = (retained: string, settings = {}) => ({
     partDocument: () => ({ package: { settings, document: { content: [], sections: ['one', 'two', 'three'].map(id => ({ id, content: [], properties: {
@@ -87,9 +106,9 @@ test('without a page a part goes to the section that starts one, on the first pa
   const pages = engineOf(layout({ sectionIndex: 0 }, { sectionIndex: 0 }, { sectionIndex: 2 }), { evenAndOddHeaders: true });
   expect(at(pages, 'one')).toEqual(['one', 0, 'default']);
   expect(at(pages, 'one', 'even')).toEqual(['one', 1, 'even']);
-  expect(at(pages, 'two', 'first')).toEqual(['one', 0, 'first']);
+  expect(at(pages, 'two', 'first')).toEqual(['two', 0, 'first']);
   expect(at(pages, 'three')).toEqual(['final', 2, 'default']);
   expect(at(pages, 'final')).toEqual(['final', 2, 'default']);
   expect(at(pages, 'none')).toBeNull();
-  expect(at(engineOf(layout({ sectionIndex: 0 })), 'final')).toEqual(['one', 0, 'default']);
+  expect(at(engineOf(layout({ sectionIndex: 0 })), 'final')).toEqual(['final', 0, 'default']);
 });
