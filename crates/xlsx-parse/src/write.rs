@@ -4,6 +4,7 @@
 //! that reserialization carries just the subset `read` models.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::iter::Peekable;
@@ -743,11 +744,14 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
-    let defined_functions = DefinedFunctionNames::new(&wb.defined_names);
+    let defined_functions = LazyCell::new(|| DefinedFunctionNames::new(&wb.defined_names));
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
         let patched_template = match source.filter(|source| source.is_worksheet()) {
+            Some(source) if sheet.data_validation_edits.is_empty() => {
+                followed_template(source, &edits, axes, &axes_by_name)?
+            }
             Some(source) => {
                 let followed = followed_template(source, &edits, axes, &axes_by_name)?;
                 data_validations::edited_template(
