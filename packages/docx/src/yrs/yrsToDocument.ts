@@ -3530,8 +3530,28 @@ function isNoteMark(content: ParagraphContent): boolean {
   );
 }
 
+/** The number marks a tracked change opens with, the text of the note behind them. */
+function openingNoteMarks(change: TrackedWrapper): ParagraphContent[] {
+  const content = change.content as ParagraphContent[];
+  const end = content.findIndex((child) => !isNoteMark(child));
+  return content.slice(0, end < 0 ? content.length : end);
+}
+
+/** `content` with the number marks back in its first tracked change when that is still `source`, which opened with them. */
+function withTrackedNoteMarks(content: ParagraphContent[], source: ParagraphContent | undefined): ParagraphContent[] {
+  const first = content[0];
+  if (!isTrackedWrapper(source) || !isTrackedWrapper(first) || first.type !== source.type) return content;
+  if ((['id', 'author', 'date'] as const).some((key) => (first.info[key] ?? null) !== (source.info[key] ?? null))) return content;
+  const marks = openingNoteMarks(source);
+  return marks.length === 0
+    ? content
+    : [{ ...first, content: [...marks, ...first.content] } as ParagraphContent, ...content.slice(1)];
+}
+
 function hasNoteMark(blocks: readonly BlockContent[]): boolean {
-  return blocks.some((block) => block.type === 'paragraph' && block.content.some(isNoteMark));
+  return blocks.some((block) => block.type === 'paragraph' && block.content.some((child) =>
+    isNoteMark(child) || (isTrackedWrapper(child) && openingNoteMarks(child).length > 0)
+  ));
 }
 
 /**
@@ -3541,26 +3561,37 @@ function hasNoteMark(blocks: readonly BlockContent[]): boolean {
  */
 function restoreNoteMarks(
   projected: BlockContent[],
-  base: readonly BlockContent[]
+  base: readonly BlockContent[],
+  storyId: string
 ): BlockContent[] {
   if (hasNoteMark(projected)) return projected;
-  const opening = base.find((block) => block.type === 'paragraph')?.content ?? [];
+  const source = base.find((block) => block.type === 'paragraph');
+  const opening = source?.content ?? [];
   const end = opening.findIndex((child) => !isNoteMark(child));
   const marks = opening.slice(0, end < 0 ? opening.length : end);
-  if (marks.length === 0) return projected;
   const index = projected.findIndex((block) => block.type === 'paragraph');
   if (index < 0) return projected;
   const target = projected[index] as Paragraph;
+  const sameParagraph = source !== undefined && projectedSessionKey(target) === baseSessionKey(source, storyId, 0);
+  const content = marks.length > 0 ? [...marks, ...target.content]
+    : sameParagraph ? withTrackedNoteMarks(target.content, opening[0]) : target.content;
+  if (content === target.content) return projected;
   const restored = [...projected];
-  restored[index] = cloneProjectedParagraph(target, { content: [...marks, ...target.content] });
+  restored[index] = cloneProjectedParagraph(target, { content });
   return restored;
 }
 
 /**
- * Base paragraphs by session key: the key a projection recorded, else the key
- * seeding gives a source paragraph (its `paraId` unless an earlier paragraph
- * holds it, else its story position).
+ * The session key of a base paragraph, the `index`th of its story: the key a projection recorded,
+ * else the key seeding gives a source paragraph (its `paraId` unless an earlier paragraph holds
+ * it, else its story position).
  */
+function baseSessionKey(paragraph: Paragraph, storyId: string, index: number): string {
+  return projectedSessionKey(paragraph) ??
+    ((!paragraph.repeatedParaId && paragraph.paraId) || `${storyId}:p${index}`);
+}
+
+/** Base paragraphs by session key. */
 function collectBaseParagraphs(
   stories: ReadonlyMap<string, readonly BlockContent[]>
 ): Map<string, Paragraph> {
@@ -3569,9 +3600,7 @@ function collectBaseParagraphs(
     let index = 0;
     for (const block of blocks) {
       if (block.type !== 'paragraph') continue;
-      const key =
-        projectedBlocks.get(block)?.sessionKey ??
-        ((!block.repeatedParaId && block.paraId) || `${storyId}:p${index}`);
+      const key = baseSessionKey(block, storyId, index);
       index += 1;
       if (!paragraphs.has(key)) paragraphs.set(key, block);
     }
@@ -5779,7 +5808,7 @@ function projectStories(
       return context.storyIds.has(storyId) && shouldProject(storyId)
         ? {
             ...note,
-            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content),
+            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content, storyId),
             verbatimXml: undefined,
           }
         : note;

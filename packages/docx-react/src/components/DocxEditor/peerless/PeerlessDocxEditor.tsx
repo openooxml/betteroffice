@@ -1543,7 +1543,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         const revisionId = nativeIds.get(id);
         if (revisionId) {
           const result = await controller.commands.store.execute('reviewAccept', { revisionId });
-          if (!result.ok) throw new Error(result.failure.message);
+          // One decision can take a later one along, such as the rows of a deleted table.
+          if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
         }
       }
       const proposals = [...new Set(shown.flatMap(item => item.review!.proposalId ? [item.review!.proposalId] : []))];
