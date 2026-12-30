@@ -1706,12 +1706,6 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     openWatermark: () => handleOpenWatermark(),
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
-  const { markRevision } = commands;
-  const openSidebarItem = useCallback<typeof setExpandedSidebarItem>((next) => {
-    setExpandedSidebarItem(next);
-    const change = typeof next === 'string' ? /^tc-(\d+)-/.exec(next) : null;
-    markRevision(change && Number(change[1]));
-  }, [markRevision]);
   const commandController = commands.controller;
   useLayoutEffect(() => {
     commandController.pasteEditor = () => pagedEditorRef.current;
@@ -3004,7 +2998,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               pluginRenderedDomContext={sidebarDomContext}
               pageWidthPx={pageWidthPx}
               expandedSidebarItem={expandedSidebarItem}
-              setExpandedSidebarItem={openSidebarItem}
+              setExpandedSidebarItem={setExpandedSidebarItem}
               comments={comments}
               resolvedCommentIds={resolvedCommentIds}
               resolvedIdsForRender={resolvedIdsForRender}

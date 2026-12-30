@@ -253,7 +253,7 @@ export function createPeerlessShellController(initial: Options) {
     };
   };
   /** The tracked change the toolbar stopped at or decided, and the list it stood in: several changes can share one place, so the place does not name it. */
-  let atChange: { admission: PeerlessEditSessionBinding['admission']; inputs: number; revisionId: string; order: readonly string[]; listed: boolean; decided: boolean; opened?: boolean } | null = null;
+  let atChange: { admission: PeerlessEditSessionBinding['admission']; inputs: number; revisionId: string; order: readonly string[]; listed: boolean; decided: boolean } | null = null;
   /** That change, until the person moves the caret or writes. */
   const stoppedAt = () => atChange && atChange.admission === binding?.admission && atChange.inputs === caretInputsOf(atChange.admission) ? atChange : null;
   /** The way to a change until the change is selected; whether it got there. */
@@ -1149,13 +1149,6 @@ export function createPeerlessShellController(initial: Options) {
   };
   const goToChange = (revisionId: string): Promise<boolean> =>
     onTheWay(stopAt(revisionId, 2, () => revealReviewTarget({ kind: 'revision', revisionId })), ({ reached }) => reached).then(({ reached }) => reached);
-  /** Somebody opened the card of a change, or closed it. Their caret and selection stay, as the next letter goes there. */
-  const markChange = (revisionId: string | null) => {
-    const admission = binding?.admission;
-    if (revisionId !== null && admission) atChange = { ...atRevision(admission, caretInputsOf(admission), revisionId), opened: true };
-    else if (atChange?.opened) atChange = null;
-    publish();
-  };
   /** Where a comment or revision stands, with sticky positions that follow what others edit until it is selected; null when it is gone or cannot be held. */
   const heldPlace = async (target: DocxReviewTarget, until: number): Promise<YrsStoryRange | null> => {
     const held = (at: YrsStoryRange['start'], sticky: Uint8Array) => ({ ...at, sticky });
@@ -1471,7 +1464,7 @@ export function createPeerlessShellController(initial: Options) {
     get: (target, member) => member in target ? Reflect.get(target, member) : Reflect.get(syncRef, member),
   });
   return {
-    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markChange, markedRevision,
+    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
     autosave: () => save('autosave'),
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,

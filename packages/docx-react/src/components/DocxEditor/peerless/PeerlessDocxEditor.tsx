@@ -1506,20 +1506,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     clientId: workerCollaboration.connection?.replica.clientId ?? props.collaboration.clientId }, [props.collaboration, workerCollaboration.connection?.replica.clientId]);
   const changeOf = useCallback((item: ReviewSidebarItem) =>
     review?.revisions.find(revision => yrsIdToNumericId(revision.revisionId) === item.review!.change.revisionId)?.revisionId, [review?.revisions]);
-  /** The change of each card that Accept and Reject in the toolbar can mean, read when a card opens so that the cards need no new callback. */
-  const changeOfCard = useRef<(id: string) => string | undefined>(() => undefined);
-  changeOfCard.current = id => {
-    const item = reviewItems.find(item => item.id === id);
-    const revisionId = item && changeOf(item);
-    return controller.trackedChanges()?.entries.some(entry => entry.revisionId === item?.review!.change.revisionId) ? revisionId : undefined;
-  };
-  const openItem = useCallback((id: string | null) => {
-    setExpandedSidebarItem(id);
-    controller.markChange(id === null ? null : changeOfCard.current(id) ?? null);
-  }, [controller]);
   const selectReviewItem = useCallback((item: ReviewSidebarItem) => {
     const revisionId = changeOf(item);
-    const toolbarMeansIt = changeOfCard.current(item.id) !== undefined;
+    const toolbarMeansIt = controller.trackedChanges()?.entries.some(entry => entry.revisionId === item.review!.change.revisionId);
     const first = reviewRects.get(item.id)?.[0];
     const element = scroller.current;
     const page = first && pages?.find(page => page.page.pageIndex === first.pageIndex);
@@ -1528,7 +1517,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [changeOf, reviewRects, pages, zoom, controller, reportRecoverableError]);
   const markedRevision = controller.markedRevision();
   const currentRevision = markedRevision === undefined ? shellState.view?.editState?.currentRevisionId : markedRevision;
-  const selectionKey = JSON.stringify([selected, currentRevision]);
+  const selectionKey = JSON.stringify([selected, markedRevision ?? String(markedRevision)]);
   const lastReviewSelection = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!review || (review.revisions.length > 0 && reviewItems.length === 0)) return;
@@ -1646,7 +1635,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         readOnly={effectiveReadOnly} acceptAll={acceptAllReviewItems}>
       {floating && <WorkerCommentButton top={floating.y * zoom} left={floating.right * zoom + 24} onAdd={() => { void workerComments.beginAddComment(); }} />}
       {documentReady && sidebarItems.length > 0 && <UnifiedSidebar key={`${sourceKey}:${JSON.stringify(shellState.view?.identity)}`} items={sidebarItems} anchorPositions={anchorPositions} renderedDomContext={geometry?.dom ?? null}
-        pageWidth={pageWidth} zoom={zoom} editorContainerRef={scroller} documentShift={documentShift} width={columnWidth} activeItemId={expandedSidebarItem} onExpandedItemChange={openItem} />}
+        pageWidth={pageWidth} zoom={zoom} editorContainerRef={scroller} documentShift={documentShift} width={columnWidth} activeItemId={expandedSidebarItem} onExpandedItemChange={setExpandedSidebarItem} />}
       </TrackedChangesReview>
       {documentReady && props.pluginOverlays && <div className="paged-editor__plugin-overlays" style={pluginOverlaysStyles}>{props.pluginOverlays}</div>}
       {shellState.status === 'ready' && <WorkerDocumentReader controller={controller} version={shellState.view?.version ?? 0} />}

@@ -426,8 +426,6 @@ export interface DocxCommandsHandle {
 interface DocxCommandBindingHandle extends DocxCommandsHandle {
   /** The tracked change the toolbar stopped at, for the card that opens. */
   markedRevision(): string | undefined;
-  /** Somebody opened the card of a tracked change, which the toolbar means then, or closed it. */
-  markRevision(revisionId: number | null): void;
   acceptReviewChanges(revisionIds: readonly number[]): Promise<void>;
 }
 
@@ -436,7 +434,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
   const [controller] = useState(createDocxCommandController);
   const tableGridlines = useRef(showTableGridlines === true);
   /** The tracked change the toolbar stopped at or decided, and the list it stood in, for as long as the selection stays: several changes can share one place. */
-  const stop = useRef<{ session: YrsSession; selection: string | null; revisionId: string; order: readonly string[]; decided: boolean; opened?: boolean } | null>(null);
+  const stop = useRef<{ session: YrsSession; selection: string | null; revisionId: string; order: readonly string[]; decided: boolean } | null>(null);
   useEffect(() => {
     tableGridlines.current = showTableGridlines === true;
     controller.refresh();
@@ -1184,14 +1182,6 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
       if (stop.current && ![null, JSON.stringify(session.selection())].includes(stop.current.selection)) stop.current = null;
       return stop.current?.session === session && !stop.current.decided ? stop.current.revisionId : undefined;
     };
-    const markRevision = (id: number | null) => {
-      const session = current();
-      if (stop.current?.opened) stop.current = null;
-      const revisionId = id === null ? undefined : session?.listRevisions().find((revision) => yrsIdToNumericId(revision.revisionId) === id)?.revisionId;
-      if (!session || !revisionId) return controller.refresh();
-      stop.current = { session, selection: JSON.stringify(session.selection()), revisionId, order: binding.environment(false).revisions.map((revision) => revision.revisionId), decided: false, opened: true };
-      controller.refresh();
-    };
-    return { controller, open: openDialog, complete, acceptReviewChanges, markedRevision, markRevision };
+    return { controller, open: openDialog, complete, acceptReviewChanges, markedRevision };
   }, [binding, controller, openDialog]);
 }

@@ -26,7 +26,6 @@ import {
 import { useFindReplaceBridge } from './useFindReplaceBridge';
 import type { DocxPrintJob } from './useFileIO';
 import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './usePagedEditorRefApi';
-import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -380,27 +379,23 @@ describe('editor command binding', () => {
     }
   });
 
-  test('an opened card is what the toolbar decides until the selection moves, also when it comes back', async () => {
+  test('a change the toolbar stopped at is meant until the selection moves, also when it comes back', async () => {
     const { session, paraId } = await newSession();
     session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
-    session.insertText({ story: 'body', paraId, offset: 6 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
-    const [, second] = session.listRevisions().map(({ revisionId }) => revisionId);
-    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {} } as unknown as PagedEditorRef } });
-    const { markRevision, markedRevision } = editor.hook.result.current.commands;
-    const caret = (offset: number) => { session.setSelection({ story: 'body', paraId, offset }, { story: 'body', paraId, offset }); return markedRevision(); };
-    caret(2);
-    const opened = () => markRevision(yrsIdToNumericId(second!));
-    opened();
-    expect(markedRevision()).toBe(second);
-    expect([caret(3), caret(2)]).toEqual([undefined, undefined]);
-    opened();
-    markRevision(null);
+    session.insertText({ story: 'body', paraId, offset: 4 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const [first, second] = session.listRevisions().map(({ revisionId }) => revisionId);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+    const { markedRevision } = editor.hook.result.current.commands;
+    for (const id of [second, first, second]) {
+      expect(code(await editor.store.execute('reviewPrevious', null))).toBe('executed');
+      expect(markedRevision()).toBe(id);
+    }
+    const { anchor, head } = session.selection()!;
+    session.setSelection({ story: 'body', paraId, offset: 0 }, { story: 'body', paraId, offset: 0 });
     expect(markedRevision()).toBeUndefined();
-    opened();
-    caret(3);
-    expect(code(await editor.store.execute('reviewAccept', { revisionId: second! }))).toBe('executed');
-    expect(code(await editor.store.execute('reviewReject', null))).toBe('executed');
-    expect(session.listRevisions()).toEqual([]);
+    session.setSelection(anchor, head);
+    expect(markedRevision()).toBeUndefined();
   });
 
   test('editor revision navigation remains ordered and selects document revisions', async () => {

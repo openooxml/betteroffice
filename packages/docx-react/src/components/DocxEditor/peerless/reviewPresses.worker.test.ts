@@ -352,39 +352,6 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     }
   }, 30_000);
 
-  test('the toolbar decides the change whose card was opened, wherever the caret stood', async () => {
-    const review = await openReview(two + `<w:p>${added(3, 'three')}</w:p>`, () => {});
-    try {
-      walks(review);
-      await review.controller.commands.store.execute('reviewNext', null);
-      review.controller.markChange('3');
-      expect(await review.controller.commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
-      expect(await names(review)).toEqual(['1', '2']);
-    } finally { await review.close(); }
-  }, 20_000);
-
-  test('somebody who opens a card to read it goes on writing where they were, and the toolbar no longer means it', async () => {
-    for (const key of ['x', null]) {
-      const review = await openReview(two, () => {});
-      try {
-        await review.caret(2, 4);
-        const { workerSelection } = review.selected();
-        review.controller.markChange('2');
-        expect(review.controller.markedRevision()).toBe('2');
-        expect(review.selected().workerSelection).toEqual(workerSelection);
-        if (key) expect(await review.type(key)).toBe('applied');
-        else expect(await review.controller.submit({ kind: 'deleteBackward', payload: {} })).toMatchObject({ ok: true });
-        expect([review.text(1), review.text(2)]).toEqual(['Before onetwo end', key ? 'Lastx' : 'Las']);
-        expect(await names(review)).toEqual(['1', '2']);
-        expect(review.controller.markedRevision()).toBeUndefined();
-        review.controller.markChange('2');
-        review.controller.markChange(null);
-        expect(review.controller.markedRevision()).toBeUndefined();
-        expect(review.controller.environment().currentRevisionId).toBeNull();
-      } finally { await review.close(); }
-    }
-  }, 30_000);
-
   test('a change that somebody altered is not decided in the toolbar because a program has read it since', async () => {
     const review = await openReview(two, () => false);
     try {
