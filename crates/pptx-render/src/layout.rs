@@ -5616,17 +5616,15 @@ fn paragraph_sources<'a>(
         .enumerate()
         .map(move |(index, paragraph)| {
             let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
-            let (properties, end_properties) = match &paragraph.own {
-                Some(own) => (
-                    paragraphs.story_properties(index, level, bullet, own),
-                    paragraphs.story_end_properties(index, own),
-                ),
-                None => (
-                    cascade.paragraph_properties(index, level, bullet),
-                    cascade.end_run_properties(index),
-                ),
+            let properties = match &paragraph.own {
+                Some(own) => paragraphs.story_properties(index, level, bullet, own),
+                None => cascade.paragraph_properties(index, level, bullet),
             };
-            let end_properties = end_properties.filter(|_| paragraph.runs.is_empty());
+            let end_properties = match &paragraph.own {
+                _ if !paragraph.runs.is_empty() => None,
+                Some(own) => paragraphs.story_end_properties(index, own),
+                None => cascade.end_run_properties(index),
+            };
             ParagraphSource {
                 paragraph,
                 properties,

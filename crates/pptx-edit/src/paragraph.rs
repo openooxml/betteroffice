@@ -1165,12 +1165,12 @@ impl<'a> ParagraphCascade<'a> {
         own: &OwnParagraph,
     ) -> ParagraphProperties {
         let mut properties = self.inherited(index, level);
-        let (alignment, bullet) = (properties.alignment.take(), properties.bullet.take());
         if let Some(own) = own.within(self.primary) {
-            merge_paragraph_properties(&mut properties, &own.properties);
+            merge_source_properties(&mut properties, &own.properties);
         }
-        properties.alignment = alignment;
-        properties.bullet = authored.cloned().or(bullet);
+        if authored.is_some() {
+            properties.bullet = authored.cloned();
+        }
         if let Some(Bullet::AutoNumber {
             restart, start_at, ..
         }) = &mut properties.bullet
@@ -1271,6 +1271,14 @@ pub fn merge_paragraph_properties(target: &mut ParagraphProperties, source: &Par
     if source.alignment.is_some() {
         target.alignment.clone_from(&source.alignment);
     }
+    if source.bullet.is_some() {
+        target.bullet.clone_from(&source.bullet);
+    }
+    merge_source_properties(target, source);
+}
+
+/// Overlays what only the source says of a story's paragraph: all but its alignment and bullet.
+fn merge_source_properties(target: &mut ParagraphProperties, source: &ParagraphProperties) {
     if source.margin_left.is_some() {
         target.margin_left = source.margin_left;
     }
@@ -1279,9 +1287,6 @@ pub fn merge_paragraph_properties(target: &mut ParagraphProperties, source: &Par
     }
     if source.indent.is_some() {
         target.indent = source.indent;
-    }
-    if source.bullet.is_some() {
-        target.bullet.clone_from(&source.bullet);
     }
     if source.line_spacing.is_some() {
         target.line_spacing = source.line_spacing;
