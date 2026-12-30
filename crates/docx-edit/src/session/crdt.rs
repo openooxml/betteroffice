@@ -52,6 +52,7 @@ impl EditSessionCore {
         }
         if let Some(written) = written {
             self.engine.doc().rebase_loaded_comment_writes(written);
+            self.engine.doc().note_headers_when_filled();
             self.awaiting_comment_baseline.set(false);
         }
         self.engine.doc().rotate_version(self.host.entropy());

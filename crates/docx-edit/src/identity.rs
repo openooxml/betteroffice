@@ -545,10 +545,9 @@ pub(crate) struct SourceIndex {
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
     mirror_margins: OnceLock<bool>,
-    /// `(root story, part)` of the headers and footers the peer that filled the document did not
-    /// read: no story holds them, so a save keeps their bytes.
+    /// `(root story, part)` of every header and footer the package names.
     #[serde(skip)]
-    unread_headers: Vec<(String, String)>,
+    headers: OnceLock<Vec<(String, String)>>,
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
@@ -647,7 +646,7 @@ impl SourceIndex {
         self.bytes = bytes;
         self.render_theme = OnceLock::new();
         self.mirror_margins = OnceLock::new();
-        self.unread_headers = self.headers_without_a_part();
+        self.headers = OnceLock::new();
         Ok(())
     }
 
@@ -710,17 +709,18 @@ impl SourceIndex {
         package.read(position).ok()
     }
 
-    fn headers_without_a_part(&self) -> Vec<(String, String)> {
+    fn headers(&self) -> &[(String, String)] {
         use docx_parse::relationships::relationship_types::{FOOTER, HEADER};
 
-        self.main_relationships()
-            .into_iter()
-            .filter(|(relationship, path)| {
-                matches!(relationship.relationship_type.as_str(), HEADER | FOOTER)
-                    && !self.parts.iter().any(|part| part.path() == path)
-            })
-            .map(|(relationship, path)| (format!("hf:{}", relationship.id), path))
-            .collect()
+        self.headers.get_or_init(|| {
+            self.main_relationships()
+                .into_iter()
+                .filter(|(relationship, _)| {
+                    matches!(relationship.relationship_type.as_str(), HEADER | FOOTER)
+                })
+                .map(|(relationship, path)| (format!("hf:{}", relationship.id), path))
+                .collect()
+        })
     }
 
     pub(crate) fn mirror_margins(&self) -> bool {
@@ -995,7 +995,7 @@ impl SourceIndex {
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
             mirror_margins: OnceLock::new(),
-            unread_headers: Vec::new(),
+            headers: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),
@@ -4862,6 +4862,49 @@ impl EditingDoc {
         self.paragraph_save_plan_with_local_provenance(true, &mut 0, None)
     }
 
+    /// Records which headers and footers the shared document holds as a peer fills this one.
+    pub(crate) fn note_headers_when_filled(&self) {
+        let txn = self.doc.transact();
+        let headers = txn
+            .get_map(crate::STORIES)
+            .map(|stories| {
+                stories
+                    .keys(&txn)
+                    .filter(|story| story.starts_with("hf:"))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        *self.headers_when_filled.lock().unwrap() = Some(headers);
+    }
+
+    /// The header and footer parts that the version which filled the shared document did not
+    /// read. No story holds them, so a save keeps their bytes. A story deleted since is not one.
+    fn unread_headers(
+        &self,
+        source: &SourceIndex,
+        live: &HashMap<String, Arc<StoryState>>,
+    ) -> Vec<String> {
+        let filled = self.headers_when_filled.lock().unwrap();
+        let Some(filled) = filled.as_ref() else {
+            return Vec::new();
+        };
+        let known =
+            |root: &String| filled.contains(root) || live.values().any(|state| state.root == *root);
+        let headers = source.headers();
+        let mut unread: Vec<String> = headers
+            .iter()
+            .filter(|(_, path)| {
+                !headers
+                    .iter()
+                    .any(|(root, other)| other == path && known(root))
+            })
+            .map(|(_, path)| path.clone())
+            .collect();
+        unread.dedup();
+        unread
+    }
+
     pub(crate) fn paragraph_save_plan_with_local_provenance(
         &self,
         use_local_provenance: bool,
@@ -4965,16 +5008,12 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
+        let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
                 continue;
             }
-            // A version that did not read this header or footer filled the shared document.
-            if matches!(part.kind, SourceStoryKind::Header | SourceStoryKind::Footer)
-                && part_stories(&live, part).is_empty()
-            {
-                plan.patched_parts
-                    .push((part.path().to_owned(), Vec::new()));
+            if unread.iter().any(|path| path == part.path()) {
                 continue;
             }
             let patch_source = OnceCell::new();
@@ -5283,11 +5322,8 @@ impl EditingDoc {
             }
             plan.patched_parts.push((part.path().to_owned(), patches));
         }
-        for (root, path) in &source.unread_headers {
-            if !live.values().any(|state| state.root == *root) {
-                plan.patched_parts.push((path.clone(), Vec::new()));
-            }
-        }
+        plan.patched_parts
+            .extend(unread.into_iter().map(|path| (path, Vec::new())));
         crate::sort::sort_by(&mut plan.touched_parts, &|left, right| left.0.cmp(&right.0));
         drop(live_units);
         drop(states_units);
@@ -7569,6 +7605,34 @@ mod tests {
                     .entries
                     .contains_key("nested")
             );
+        }
+    }
+
+    #[test]
+    fn only_headers_missing_when_the_document_was_filled_keep_their_bytes() {
+        let bytes = ooxml_opc::rezip_parts(&crate::seed::fixture::principal_parts()).unwrap();
+        let header = "hf:rIdHeader1";
+        let kept =
+            |doc: &EditingDoc| doc.unread_headers(&doc.source_index().unwrap(), &story_states(doc));
+        let opener = save_plan_doc();
+        assert!(story_states(&opener).contains_key(header));
+        opener.delete_story(header).unwrap();
+        assert!(kept(&opener).is_empty());
+        for read in [true, false] {
+            let filled = save_plan_doc();
+            if !read {
+                filled.delete_story(header).unwrap();
+            }
+            let peer = EditingDoc::new(43);
+            peer.retain_source_docx(bytes.clone());
+            peer.load_state_v1(&filled.encode_state_as_update_v1())
+                .unwrap();
+            peer.note_headers_when_filled();
+            assert_eq!(kept(&peer).is_empty(), read);
+            if read {
+                peer.delete_story(header).unwrap();
+                assert!(kept(&peer).is_empty());
+            }
         }
     }
 

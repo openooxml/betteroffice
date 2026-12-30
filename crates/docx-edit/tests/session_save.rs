@@ -3822,6 +3822,18 @@ fn a_header_edit_keeps_the_body_control_legacy_reason() {
 }
 
 #[test]
+fn a_deleted_header_is_refused_by_name() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.delete_story("hf:rIdHeader").unwrap();
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+    ));
+}
+
+#[test]
 fn a_recorded_body_insertion_preserves_the_header() {
     let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
     let doc = EditingDoc::new(1);
