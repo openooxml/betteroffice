@@ -2647,9 +2647,9 @@ impl StoryParts<'_> {
         if strict {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        // Everything is written from the model below. A paragraph whose changes were decided holds
-        // whole fields, which are no reason to write the paragraphs around it too. Not where a
-        // break may have moved, and not where this would leave an edit out.
+        // Everything is written from the model below. A paragraph whose changes were decided, and
+        // one that went with them, holds whole fields, which are no reason to write the paragraphs
+        // around it too. Not where a break may have moved, nor where this would leave an edit out.
         let refused = |kind: &str| {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
@@ -2658,7 +2658,7 @@ impl StoryParts<'_> {
             && !self.is_written_again(source)
             && !refused("key:pageBreak")
             && !refused("key:columnBreak")
-            && refused("tc:")
+            && (refused("tc:") || !part.removed.is_empty())
         {
             let mut modeled = part.clone();
             modeled.paragraph_patches.clear();

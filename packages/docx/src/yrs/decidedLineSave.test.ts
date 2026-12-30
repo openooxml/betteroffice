@@ -5,6 +5,8 @@ import { makeDocx, TARGET } from './__fixtures__/structureKeptDocx';
 import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
 import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 
 const run = (content: string) => `<w:r>${content}</w:r>`;
 const text = (value: string) => run(`<w:t xml:space="preserve">${value}</w:t>`);
@@ -30,7 +32,7 @@ const sessions: YrsSession[] = [];
 afterEach(() => { for (const session of sessions.splice(0)) session.destroy(); });
 
 /** The text after every change was decided and somebody typed in the last line. */
-async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}) {
+async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}, typed = true) {
   const bytes = makeDocx(body, `<w:comment w:id="1" w:author="Ben">${line(text('Why?'))}</w:comment>`);
   const session = await createYrsSession();
   sessions.push(session);
@@ -40,7 +42,7 @@ async function decided(body: string, decision: 'accept' | 'reject', alone: boole
   } else session.openDocx(bytes, true);
   for (const revisionId of new Set(session.listRevisions().map(revision => revision.revisionId))) session[`${decision}Change`]({ revisionId });
   beside(session);
-  session.insertText({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 }, 'q');
+  if (typed) session.insertText({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 }, 'q');
   const saved = await saveYrsDocx(session, { updateModifiedDate: false });
   const documentOf = (file: Uint8Array) => new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
   return { before: documentOf(bytes), after: documentOf(new Uint8Array(saved.bytes)), saved };
@@ -119,6 +121,17 @@ test.each([
   expect(places(after)).toBe(places(before).replace('Noted', 'q|Noted'));
 });
 
+test.skipIf(!readFieldsInChanges).each(['page', 'column'])('a line of one space between two %s breaks keeps its place when the second break goes', async (kind) => {
+  const end = run(`<w:br w:type="${kind}"/>`);
+  const { after } = await decided(line(struck(citation()) + text(' first.') + run('<w:br/>') + end) + line(text(' ') + end) + line(text('Two')) + UNTOUCHED + COMMENTED, 'accept', true, (session) => {
+    const { paraId } = at(session, 'Two');
+    const line = { story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 1 } };
+    session.deleteRange(line);
+    session.applyParagraphStyle(line, 'Heading1');
+  });
+  expect(reads(after)).toContain(`first.[${kind}] Two`);
+});
+
 test.each([
   ['its alignment', { alignment: 'center' }, '<w:jc w:val="center"/>'],
   ['its list level', { numPr: { numId: 1, ilvl: 2 } }, '<w:ilvl w:val="2"/>'],
@@ -129,3 +142,109 @@ test.each([
   expect(after).toContain(written);
   expect(after).not.toContain('old ');
 });
+
+const PICT = line(run('<w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:9pt;height:9pt"/></w:pict>'));
+test.each([
+  ['a picture in the older notation', PICT],
+  ['a tab set by the margin', line(`${text('Left')}${run('<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>')}${text('right')}`)],
+  ['a space that its run keeps, in front of a note', line('<w:r xml:space="preserve"><w:t> </w:t><w:footnoteReference w:id="2"/></w:r>')],
+  ['a field in a field', line(citation(DATA).replace(mark('separate'), citation('') + mark('separate')))],
+  ['a comment around a line of one space', line(`<w:commentRangeStart w:id="1"/>${text(' ')}`) + line(`<w:commentRangeEnd w:id="1"/>${run('<w:commentReference w:id="1"/>')}${text('Behind')}`)],
+])('%s is no reason to write the lines nobody touched', async (_what, beside) => {
+  const { after } = await decided(DECIDED + beside + UNTOUCHED + (beside.includes('commentReference') ? line(text('Noted')) : COMMENTED), 'accept', false);
+  expect(after).toContain(beside + UNTOUCHED);
+});
+
+const change = (kind: 'ins' | 'del', id: number) => `<w:${kind} w:id="${id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"`;
+/** A line that goes with its changes: a deleted one that is accepted, or an inserted one that is rejected. */
+const goes = (decision: 'accept' | 'reject', content: string, properties = '') => {
+  const kind = decision === 'accept' ? 'del' : 'ins';
+  const held = decision === 'accept' ? struck(content) : `${change(kind, 7)}>${content}</w:ins>`;
+  return `<w:p><w:pPr><w:rPr>${change(kind, 8)}/></w:rPr>${properties}</w:pPr>${held}</w:p>`;
+};
+const KEPT = line(`<w:bookmarkStart w:id="4" w:name="Mark"/>${text('Marked')}<w:bookmarkEnd w:id="4"/>`)
+  + `<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240"/></w:sectPr></w:pPr>${text('Section')}</w:p>`;
+const cell = (content: string) => `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${content}</w:tc></w:tr></w:tbl>`;
+
+for (const decision of ['accept', 'reject'] as const) {
+  const places: Record<string, (gone: string) => string> = {
+    'between two lines': gone => line(text('One')) + gone + KEPT + UNTOUCHED + COMMENTED,
+    'in front of all': gone => gone + line(text('One')) + KEPT + UNTOUCHED + COMMENTED,
+    'in a cell': gone => cell(line(text('One')) + gone + line(text('Two'))) + KEPT + UNTOUCHED + COMMENTED,
+  };
+  for (const [place, body] of Object.entries(places)) for (const data of ['', DATA]) {
+    test.skipIf(!readFieldsInChanges)(`${decision}ing a whole line with a field ${data && 'and its data '}${place} takes that line and nothing else`, async () => {
+      const gone = goes(decision, text('gone ') + citation(data));
+      const { before, after } = await decided(body(gone), decision, true, undefined, false);
+      expect(before).toContain(gone);
+      expect(after).toBe(before.replace(gone, ''));
+    });
+  }
+  const reaching: Record<string, [string, string]> = {
+    'the start of a bookmark': [goes(decision, `<w:bookmarkStart w:id="5" w:name="Far"/>${text('gone ')}${citation('')}`), line(text('Two') + '<w:bookmarkEnd w:id="5"/>')],
+    'the end of a section': [goes(decision, text('gone ') + citation(''), '<w:sectPr><w:pgSz w:w="9000" w:h="9000"/></w:sectPr>'), line(text('Two'))],
+    'the start of a field': [goes(decision, text('gone ') + mark('begin') + run('<w:instrText xml:space="preserve"> TOC </w:instrText>') + mark('separate')), line(text('Two') + mark('end'))],
+  };
+  for (const [what, [gone, next]] of Object.entries(reaching)) for (const alone of [true, false]) {
+    test.skipIf(alone && !readFieldsInChanges)(`${decision}ing a whole line that holds ${what} keeps every other word, ${alone ? 'alone' : 'shared'}`, async () => {
+      const { after } = await decided(line(text('One')) + gone + next + KEPT + UNTOUCHED + COMMENTED, decision, alone, undefined, false);
+      expect(reads(after)).toBe('OneTwoMarkedSectionLast (1)PlaceNoted');
+      expect(count(after, /<w:commentRangeStart /g)).toBe(1);
+    });
+  }
+  test.skipIf(!readFieldsInChanges)(`${decision}ing a whole line in front of which a comment starts keeps the comment`, async () => {
+    const gone = goes(decision, text('gone ') + citation('')).replace('</w:pPr>', '</w:pPr><w:commentRangeStart w:id="1"/>');
+    const { after } = await decided(line(text('One')) + gone + line(`${text('Two')}<w:commentRangeEnd w:id="1"/>${run('<w:commentReference w:id="1"/>')}`) + KEPT + UNTOUCHED, decision, true, undefined, false);
+    expect(reads(after)).toBe('OneTwoMarkedSectionLast (1)Place');
+    expect([/<w:commentRangeStart /g, /<w:commentRangeEnd /g, /<w:commentReference /g].map(pattern => count(after, pattern))).toEqual([1, 1, 1]);
+  });
+  test.skipIf(!readFieldsInChanges)(`${decision}ing a whole line with a field beside a deleted comment takes the comment too`, async () => {
+    const body = line(text('One')) + goes(decision, text('gone ') + citation('')) + KEPT + UNTOUCHED + COMMENTED;
+    const remove = (session: Pick<YrsSession, 'applyRawOps'>) => session.applyRawOps('body', [{ op: 'removeComment', id: '1' }]);
+    const { after } = await decided(body, decision, true, remove, false);
+    const worker = (await residentWorkerFactory())(9701);
+    const client = new DocxSourceWorkerClient(worker);
+    const source = { bytes: makeDocx(body, `<w:comment w:id="1" w:author="Ben">${line(text('Why?'))}</w:comment>`), fieldsInChanges: true };
+    try {
+      await client.openSource(source);
+      const engine = worker.sessions.at(-1)!;
+      for (const revisionId of new Set(engine.geometryReader.listRevisions().map(revision => revision.revisionId))) engine[`${decision}Change`]({ revisionId });
+      remove(engine);
+      engine.markProjectionStories(engine.geometryReader.storyIds());
+      const edited = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']);
+      for (const xml of [after, edited]) {
+        expect(reads(xml)).toBe('OneMarkedSectionLast (1)PlaceNoted');
+        expect(xml).not.toContain('<w:comment');
+      }
+    } finally {
+      client.destroy();
+    }
+  });
+  test.skipIf(!readFieldsInChanges)(`${decision}ing the last line with a field keeps every other line`, async () => {
+    const { after } = await decided(KEPT + UNTOUCHED + goes(decision, text('gone ') + citation('')), decision, true, undefined, false);
+    expect(after).toContain(KEPT + UNTOUCHED);
+    expect(after).not.toContain('gone');
+  });
+}
+
+for (const alone of [true, false]) for (const data of ['', DATA]) {
+  const how = `${data && ' and its data'}, ${alone ? 'alone' : 'shared'}`;
+  test.skipIf(alone && !readFieldsInChanges)(`deleting a line with a field${how} writes no line but the one it is joined to`, async () => {
+    const { after } = await decided(line(text('One')) + line(text('gone ') + citation(data)) + KEPT + UNTOUCHED + COMMENTED, 'accept', alone, (session) => {
+      const { story, ...start } = at(session, 'gone');
+      session.deleteRange({ story, start, end: { paraId: at(session, 'Marked').paraId, offset: 0 } });
+    }, false);
+    expect(reads(after)).toBe('OneMarkedSectionLast (1)PlaceNoted');
+    expect(after).toContain(line(text('One')));
+    expect(after).toContain(KEPT.slice(KEPT.indexOf('</w:p>') + 6) + UNTOUCHED + COMMENTED);
+    expect(count(after, /<w:bookmark(?:Start|End) /g)).toBe(2);
+  });
+  test.skipIf(alone && !readFieldsInChanges)(`joining a line with a field${how} to the one before it writes no other line`, async () => {
+    const { after } = await decided(line(text('One')) + line(text('two ') + citation(data)) + KEPT + UNTOUCHED + COMMENTED, 'accept', alone, (session) => {
+      const { story, ...end } = at(session, 'two');
+      session.deleteRange({ story, start: { paraId: at(session, 'One').paraId, offset: 3 }, end });
+    }, false);
+    expect(reads(after)).toBe('Onetwo (1)MarkedSectionLast (1)PlaceNoted');
+    expect(after).toContain(KEPT + UNTOUCHED);
+  });
+}
