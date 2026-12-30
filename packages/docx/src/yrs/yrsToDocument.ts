@@ -301,8 +301,8 @@ interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
   leadingPage: boolean;
-  /** The places of all breaks of a paragraph with one in a tracked change, when they are known. */
-  places?: BreakPlace[];
+  /** The places of all breaks of a paragraph of `units` with one in a tracked change, when they are known. */
+  places?: { units: number; breaks: BreakPlace[] };
 }
 
 interface TableCellPayload {
@@ -2148,13 +2148,18 @@ function openedBreaks(paragraph: Paragraph | undefined): OpenedBreaks | undefine
     const from = text.length;
     const first = breaks.length;
     for (const entry of child.content as ParagraphContent[]) read(entry, { type: child.type, info: child.info });
+    // A moved break belongs inside the range marks of its move.
+    known &&= breaks.length === first || child.type === 'insertion' || child.type === 'deletion';
     for (const entry of breaks.slice(first)) Object.assign(entry, { from, to: text.length });
   }
   return known ? { text, breaks } : undefined;
 }
 
 /** `content` with its breaks at `places`, or as it is when a change is no longer around its break. */
-function withTrackedBreaks(content: ParagraphContent[], places: BreakPlace[]): ParagraphContent[] {
+function withTrackedBreaks(
+  content: ParagraphContent[], { units, breaks: places }: NonNullable<LiveParagraphBreaks['places']>
+): ParagraphContent[] {
+  if (content.reduce((sum, child) => sum + paragraphContentLength(child), 0) !== units) return content;
   const inChange = (unit: number, change: BreakRevision): boolean => {
     let end = 0;
     const holder = content.find((child) => (end += paragraphContentLength(child)) > unit);
@@ -4992,7 +4997,7 @@ class SaveContext {
     behind: string | undefined,
     items: readonly InlineItem[],
     live: LiveParagraphBreaks
-  ): BreakPlace[] | undefined {
+  ): LiveParagraphBreaks['places'] {
     const { story, paraId } = mark;
     const now = items.map((item) => item.kind === 'text' ? item.text : isBlockBreak(item) ? '' : '\uFFFC').join('');
     const hoisted = mark.offset - now.length;
@@ -5001,7 +5006,15 @@ class SaveContext {
       found?.client === client && found.clock === clock;
     const end = item(mark);
     const leading = live.leadingPage ? 1 : 0;
-    if (!end || end.clock < text.length || breaks.length !== leading + live.trailing.length) return undefined;
+    if (!end || end.clock <= text.length || breaks.length !== leading + live.trailing.length) return undefined;
+    /** Where the item of the row numbered `clock` stands now. */
+    const placed = (clock: number): YrsLoc | undefined => {
+      const at = this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
+      return at && same(item(at), end.client, clock) ? at : undefined;
+    };
+    // In front of the row stands the paragraph before, unless the mark is that of a joined one.
+    const front = placed(end.clock - text.length - 1);
+    if (!front || (front.paraId === paraId && front.offset !== hoisted - 1)) return undefined;
     if (leading === 1 && (breaks[0]!.type !== 'page' || breaks[0]!.offset > 0)) return undefined;
     for (const [offset, kind] of live.trailing.entries()) {
       if (breaks[leading + offset]!.type !== kind || behind === undefined ||
@@ -5009,10 +5022,8 @@ class SaveContext {
     }
     /** The offset of an opened unit in the paragraph now. */
     const unit = (index: number): number | undefined => {
-      const clock = end.clock - text.length + index;
-      const at = this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
-      if (at?.paraId !== paraId || !same(item(at), end.client, clock)) return undefined;
-      return now[at.offset - hoisted] === text[index] ? at.offset - hoisted : undefined;
+      const at = placed(end.clock - text.length + index);
+      return at?.paraId === paraId && now[at.offset - hoisted] === text[index] ? at.offset - hoisted : undefined;
     };
     const places: BreakPlace[] = [];
     for (const [index, { offset, type, change, from, to }] of breaks.entries()) {
@@ -5025,7 +5036,7 @@ class SaveContext {
       if (wanted === 0 || beside.length < wanted || (beside.length === 2 && after !== before! + 1)) return undefined;
       places.push({ at: first ? 0 : before === undefined ? after! : before + 1, type, change, beside });
     }
-    return places;
+    return { units: now.length, breaks: places };
   }
 
   private storyRawMarks(storyId: string): readonly YrsRawMark[] {

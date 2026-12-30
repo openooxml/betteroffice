@@ -25,9 +25,9 @@ const FIRST = '1A2B3C01';
 const OWN = '1A2B3C02';
 const NEXT = '1A2B3C03';
 
-function docx(own: string, mark?: 'ins' | 'del'): Uint8Array {
+function docx(own: string, mark?: 'ins' | 'del', rest = line(NEXT, t('Next'))): Uint8Array {
   const body = line(FIRST, `<w:commentRangeStart w:id="5"/>${t('First')}<w:commentRangeEnd w:id="5"/><w:commentRangeStart w:id="6"/>`) +
-    line(OWN, own, mark) + line(NEXT, t('Next'));
+    line(OWN, own, mark) + rest;
   const comment = (id: number) =>
     `<w:comment w:id="${id}" ${AUTHOR} w:initials="G"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment>`;
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
@@ -61,11 +61,14 @@ async function joined(bytes: Uint8Array, host: YrsSession): Promise<YrsSession> 
   return session;
 }
 
+async function savedXml(session: YrsSession): Promise<string> {
+  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+  return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+}
+
 /** Every saved line in short: `#` a page break, `i( )` and `d( )` its changes, `@` a comment reference. */
 async function saved(session: YrsSession): Promise<string[]> {
-  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
-  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
-  return [...xml.matchAll(/<w:p [^>]*>([\s\S]*?)<\/w:p>/g)].map(([, inner]) =>
+  return [...(await savedXml(session)).matchAll(/<w:p [^>]*>([\s\S]*?)<\/w:p>/g)].map(([, inner]) =>
     [...inner!.replace(/<w:(pPr|rPr)>[\s\S]*?<\/w:\1>/g, '').matchAll(
       /<w:(?:t|delText)\b[^>]*>([^<]*)<|<(w:ins|w:del) |<\/w:(?:ins|del)>|<w:br w:type="page"\/>|<w:commentReference/g
     )].map(([tag, text, opens]) =>
@@ -199,6 +202,28 @@ describe('a page break inside a tracked change', () => {
     const session = await opened(docx(del(dt('A') + PAGE + dt('BC'))));
     session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: OWN, offset: 2 } });
     expect((await saved(session))[1]).toBe('ABd(C)');
+  });
+
+  it('does not take the break of a paragraph joined to its own', async () => {
+    const session = await opened(docx(ins(t('One') + PAGE + t(' One One')), undefined,
+      line(NEXT, t('OK') + PAGE) + line('1A2B3C04', t('Last'))));
+    session.deleteRange({ story: 'body', start: { paraId: OWN, offset: 11 }, end: { paraId: NEXT, offset: 1 } });
+    type(session, '1A2B3C04', 'x', 5);
+    expect((await saved(session)).slice(1)).toEqual(['i(One One One)OK', '#Lastx']);
+  });
+
+  it('is not struck again behind a symbol when the deletion around it was rejected', async () => {
+    const symbol = run('<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>\uf0b7</w:t>');
+    const session = await opened(docx(symbol + del(dt('ABCD') + PAGE + dt('E'))));
+    session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 4 }, end: { paraId: OWN, offset: 6 } });
+    type(session, NEXT, 'x', 5);
+    expect((await saved(session)).slice(1)).toEqual(['d(ABC)DE', '#Nextx']);
+  });
+
+  it('does not leave a move without its text', async () => {
+    const session = await opened(docx(`<w:moveTo w:id="43" ${AUTHOR}>${PAGE}${t('Own')}</w:moveTo>`));
+    type(session, OWN, 'x');
+    expect((await savedXml(session)).match(/<w:moveTo /g)).toHaveLength(1);
   });
 
   it('does not take the place of a page break typed behind it', async () => {
