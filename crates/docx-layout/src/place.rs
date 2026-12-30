@@ -15,8 +15,8 @@
 //! A section break reads the *next* section's configuration and break type,
 //! falling back to the current break's when the plan has no successor. Column
 //! balancing runs over the range up to the next section break, both at the start
-//! of the document and after each break that opens multi-column geometry, except
-//! when that range ends with `nextColumn` and its successor needs the full band.
+//! of the document and after each break that opens multi-column geometry, only
+//! when the section after that range starts `continuous`; elsewhere columns fill.
 //!
 //! Unknown block and run kinds raise `Unsupported` rather than being silently
 //! dropped, and a measure whose kind disagrees with its block raises `Invalid`.
@@ -691,8 +691,6 @@ fn layout_document_recording_columns(
         options.body_break_type,
     )?;
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
-    plan.balance_at_continuous_breaks_only =
-        options.balance_at_continuous_breaks_only.unwrap_or(false);
 
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
 
@@ -832,8 +830,6 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
         options.body_break_type,
     )?;
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
-    plan.balance_at_continuous_breaks_only =
-        options.balance_at_continuous_breaks_only.unwrap_or(false);
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
     let preceding_empty = |index: usize| {
@@ -866,11 +862,16 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
         restart
     };
     // Balancing weighs all of a section's content, so an edit anywhere in a
-    // section whose columns balance resumes before the section opens them.
+    // section whose columns balance, or did before the edit, resumes before the
+    // section opens them.
     let dirty_section = plan
         .break_indices
         .partition_point(|&index| index < dirty_index);
-    let restart = if section_balances_columns(&plan, dirty_section, &initial_config) {
+    let restart = if section_balances_columns(&plan, dirty_section, &initial_config)
+        || previous_checkpoints.iter().any(|checkpoint| {
+            checkpoint.section_index == dirty_section && checkpoint.flow.balanced_region
+        })
+    {
         restart.min(section_start(&plan, dirty_section))
     } else {
         restart
@@ -922,8 +923,9 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
         dirty
     });
     // Clean stretches between dirty blocks are skipped only where a page start
-    // alone decides what follows: one column throughout, no reserved note space,
-    // no later section break that changed and none that ends on a section mark.
+    // alone decides what follows: one column throughout, before the edit too, no
+    // reserved note space, no later section break that changed and none that ends
+    // on a section mark.
     let skippable = dirty.as_ref().is_some_and(|dirty| !dirty.is_empty())
         && plan
             .section_configs
@@ -935,6 +937,9 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
                     .as_ref()
                     .is_none_or(|columns| columns.count <= 1.0)
             })
+        && previous_checkpoints
+            .iter()
+            .all(|checkpoint| checkpoint.flow.columns.count <= 1.0)
         && !has_reservations
         && !changed
             .iter()
@@ -1205,15 +1210,6 @@ fn continuous_horizontal_frame(plan: &LayoutPlan, section_index: usize) -> bool 
     changed
 }
 
-fn balance_before_break(plan: &LayoutPlan, section_index: usize) -> bool {
-    let next = break_type_after_section(plan, section_index);
-    if plan.balance_at_continuous_breaks_only {
-        next == Some(SectionBreakType::Continuous)
-    } else {
-        next != Some(SectionBreakType::NextColumn)
-    }
-}
-
 /// Whether placement balances a section's columns where its column region opens.
 fn section_balances_columns(
     plan: &LayoutPlan,
@@ -1227,7 +1223,7 @@ fn section_balances_columns(
         .as_ref()
         .map_or(1.0, |columns| columns.count)
         > 1.0
-        && balance_before_break(plan, section_index)
+        && break_type_after_section(plan, section_index) == Some(SectionBreakType::Continuous)
 }
 
 /// The index of a section's first block.
@@ -1236,6 +1232,18 @@ fn section_start(plan: &LayoutPlan, section_index: usize) -> usize {
         .checked_sub(1)
         .and_then(|previous| plan.break_indices.get(previous))
         .map_or(0, |section_break| section_break + 1)
+}
+
+/// What the current page adds to the weighing of a keep-with-next run.
+fn keep_page_capacity(paginator: &mut Paginator) -> (f64, bool, bool) {
+    let idx = paginator.get_current();
+    let state = paginator.state(idx);
+    let height = state.content_limit - state.content_top;
+    // between float bands a table row's first slice may not share a gap
+    // with the run, so a table follower keeps its whole first row there
+    let split_first_row = !paginator.has_float_bands();
+    let every_cell_starts = split_first_row && !paginator.next_page_may_be_shorter();
+    (height, split_first_row, every_cell_starts)
 }
 
 /// The block walk itself, per the module's ordering rules. Returns early once
@@ -1325,6 +1333,7 @@ fn place<F: PartialEq>(
         }
 
         let mut keep_with_next_after = None;
+        let mut keep_page = None;
         let keep_group = plan.keep_with_next.groups_by_head.range(..=i).next_back();
         if !section_mark
             && let Some((_, whole_group)) = keep_group
@@ -1333,14 +1342,15 @@ fn place<F: PartialEq>(
                 (&mb.block, &mb.measure)
         {
             let state_idx = paginator.get_current();
-            let page_content_height =
-                paginator.state(state_idx).content_limit - paginator.state(state_idx).content_top;
+            let capacity @ (page_content_height, split_first_row, every_cell_starts) =
+                keep_page_capacity(paginator);
             let page_has_content = paginator.page_fragment_count(state_idx) > 0;
-            // between float bands a table row's first slice may not share a gap
-            // with the run, so a table follower keeps its whole first row there
-            let split_first_row = !paginator.has_float_bands();
-            let every_cell_starts = split_first_row && !paginator.next_page_may_be_shorter();
             let can_split = paragraph_can_split(block, measure);
+            // A page this paragraph opens whole is no page to restart on when a
+            // restart would weigh the run there under other room.
+            if can_split {
+                keep_page = Some((paginator.state(state_idx).page_index, capacity));
+            }
             let (lead_skip, fresh_lead_skip) = if !can_split && can_drop_lead_skip(paginator) {
                 let kept = paginator
                     .leading_spacing(get_spacing_before(block))
@@ -1634,12 +1644,7 @@ fn place<F: PartialEq>(
 
                 let next_break_index = plan.break_indices.get(section_idx + 1).copied();
                 if opened_column_region
-                    && next_section_config
-                        .columns
-                        .as_ref()
-                        .map_or(1.0, |c| c.count)
-                        > 1.0
-                    && balance_before_break(plan, section_idx + 1)
+                    && section_balances_columns(plan, section_idx + 1, initial_config)
                     && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
@@ -1690,13 +1695,12 @@ fn place<F: PartialEq>(
             && (!matches!(mb.block, LayoutBlock::Paragraph(_))
                 || fragments_after[page_index] == 1
                 || pristine_paragraph_start(i, measured, &paginator.pages[page_index]))
-            && paginator
-                .current_page_start()
-                .is_some_and(|(current, _, _)| current == page_index)
+            && let Some((current, page_number, flow)) = paginator.current_page_start()
+            && current == page_index
+            && keep_page.is_none_or(|(page, capacity)| {
+                page == page_index || keep_page_capacity(paginator) == capacity
+            })
         {
-            let (_, page_number, flow) = paginator
-                .current_page_start()
-                .expect("current page was checked above");
             let checkpoint = LayoutCheckpoint {
                 block_index: i,
                 section_index: section_idx,
@@ -4993,6 +4997,16 @@ mod pagination_rule_tests {
         document.options.section_page_margins = serde_json::from_value(variants).unwrap();
     }
 
+    fn balanced_columns(mut blocks: Vec<serde_json::Value>, count: u32) -> Input {
+        let mut end = section_break("columns", None);
+        end["block"]["columns"] = json!({"count": count, "gap": 20});
+        blocks.push(end);
+        blocks.push(paragraph(99, 1, 10.0, json!({})));
+        let mut document = input(blocks);
+        continuous_body(&mut document);
+        document
+    }
+
     #[test]
     fn balanced_columns_use_the_split_inside_a_middle_row() {
         let mut table = single_column_table(
@@ -5005,9 +5019,8 @@ mod pagination_rule_tests {
             ],
         );
         table["block"]["rows"][2]["height"] = json!(50);
-        let mut document = input(vec![table]);
+        let mut document = balanced_columns(vec![table], 3);
         document.options.page_size = Some(crate::types::Size { w: 360.0, h: 220.0 });
-        document.options.columns = serde_json::from_value(json!({"count": 3, "gap": 20})).unwrap();
         let result = layout_document(&mut document).unwrap();
         assert_eq!(result.pages.len(), 1);
         assert_eq!(
@@ -6428,7 +6441,6 @@ mod pagination_rule_tests {
             let mut last = input(vec![body.clone()]);
             last.options.columns = Some(serde_json::from_value(columns.clone()).unwrap());
             last.options.body_break_type = start;
-            last.options.balance_at_continuous_breaks_only = Some(true);
             let result = layout_document(&mut last).unwrap();
             assert_eq!(paragraph_slices(&result, 1.0), vec![(0, 0, 6)]);
 
@@ -6441,7 +6453,6 @@ mod pagination_rule_tests {
                 paragraph(2, 1, 10.0, json!({})),
             ]);
             followed.options.body_break_type = start;
-            followed.options.balance_at_continuous_breaks_only = Some(true);
             let result = layout_document(&mut followed).unwrap();
             let expected = if start == Some(SectionBreakType::Continuous) {
                 vec![(0, 0, 3), (0, 3, 6)]
@@ -6454,14 +6465,8 @@ mod pagination_rule_tests {
 
     #[test]
     fn balanced_columns_with_an_internal_float_band_stay_on_one_page() {
-        let mut value = input(vec![paragraph(1, 16, 20.0, json!({}))]);
-        value.options.page_size = Some(crate::types::Size { w: 500.0, h: 300.0 });
-        value.options.columns = Some(
-            serde_json::from_value(json!({
-                "count": 2, "gap": 20,
-            }))
-            .unwrap(),
-        );
+        let mut value = balanced_columns(vec![paragraph(1, 16, 20.0, json!({}))], 2);
+        value.options.page_size = Some(crate::types::Size { w: 500.0, h: 310.0 });
         value.options.section_page_float_bands = Some(
             serde_json::from_value(json!([{
                 "default": [{"top": 70, "bottom": 110}],
@@ -6476,7 +6481,7 @@ mod pagination_rule_tests {
             .fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                Fragment::Paragraph(paragraph) => Some(paragraph),
+                Fragment::Paragraph(p) if p.block_id == BlockId::Num(1.0) => Some(p),
                 _ => None,
             })
             .collect();
@@ -8021,6 +8026,25 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn incremental_edit_after_a_keep_weighed_on_a_short_first_page_matches_full() {
+        let mut follower = paragraph(2, 4, 10.0, json!({"keepLines": true}));
+        // The follower's clearance prevents a later restart at its own page.
+        follower["measure"]["lines"][0]["floatSkipBefore"] = json!(10);
+        follower["measure"]["totalHeight"] = json!(50);
+        let before = vec![
+            paragraph(0, 5, 10.0, json!({})),
+            paragraph(1, 6, 10.0, json!({"keepNext": true})),
+            follower,
+            paragraph(3, 1, 10.0, json!({})),
+        ];
+        let mut after = before.clone();
+        after[3]["block"]["runs"][0]["text"] = json!("y");
+        incremental_matches_full_with("short first page", before, after, |input| {
+            body_heights(input, 60, 100, 100);
+        });
+    }
+
+    #[test]
     fn incremental_text_edits_keep_the_same_convergence_page() {
         for page_break_before in [false, true] {
             let measured: Vec<_> = (0..15)
@@ -9425,15 +9449,16 @@ mod pagination_rule_tests {
 
     #[test]
     fn widow_control_in_balanced_columns_keeps_the_section_on_one_page() {
-        let mut value = input(vec![
-            paragraph(1, 4, 20.0, json!({})),
-            paragraph(2, 5, 20.0, json!({})),
-            paragraph(3, 4, 20.0, json!({})),
-            paragraph(4, 5, 20.0, json!({})),
-        ]);
+        let mut value = balanced_columns(
+            vec![
+                paragraph(1, 4, 20.0, json!({})),
+                paragraph(2, 5, 20.0, json!({})),
+                paragraph(3, 4, 20.0, json!({})),
+                paragraph(4, 5, 20.0, json!({})),
+            ],
+            3,
+        );
         value.options.page_size = Some(crate::types::Size { w: 500.0, h: 320.0 });
-        value.options.columns =
-            Some(serde_json::from_value(json!({"count": 3, "gap": 20})).unwrap());
         let result = layout_document(&mut value).unwrap();
         assert_eq!(result.pages.len(), 1);
     }

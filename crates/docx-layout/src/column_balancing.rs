@@ -1,9 +1,9 @@
 //! Column balancing for a multi-column section that fits on one page.
 //!
-//! The caller decides which sections balance; in a DOCX only those that a
-//! continuous section follows do. Balancing works by *shortening the region*: the content limit
-//! drops so each column fills to roughly the same depth instead of the first
-//! column running to the page bottom.
+//! Only a section that a continuous section follows balances; every other one
+//! fills its columns in order. Balancing works by *shortening the region*: the
+//! content limit drops so each column fills to roughly the same depth instead of
+//! the first column running to the page bottom.
 //!
 //! The target is `ceil(total / columnCount)`, then snapped forward to the first
 //! legal break at or past it, so a column boundary never lands mid-line. A break
@@ -286,7 +286,7 @@ fn balance_current_column_region<P: ColumnBalancePaginator>(
 }
 
 /// Balances the measured blocks in `start..end` across the current region's
-/// columns. Called with the range that follows the terminal continuous break.
+/// columns.
 pub fn balance_terminal_continuous_text_columns<P: ColumnBalancePaginator>(
     measured: &[MeasuredBlock],
     paginator: &mut P,

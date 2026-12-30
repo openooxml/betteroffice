@@ -73,7 +73,6 @@ pub struct LayoutPlan {
     pub keep_with_next: KeepWithNextScan,
     pub(crate) section_marks: Vec<bool>,
     pub(crate) has_note_refs: bool,
-    pub(crate) balance_at_continuous_breaks_only: bool,
 }
 
 impl LayoutPlan {
@@ -134,6 +133,5 @@ pub fn prescan(
         has_note_refs: measured
             .iter()
             .any(|entry| crate::footnotes::has_note_ref(&entry.block)),
-        balance_at_continuous_breaks_only: false,
     })
 }
