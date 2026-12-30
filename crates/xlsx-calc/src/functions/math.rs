@@ -2050,31 +2050,38 @@ pub(crate) fn rand(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 /// 2^53: GCD/LCM refuse an argument or a result at or past it with `#NUM!`.
 const WHOLE_LIMIT: f64 = 9_007_199_254_740_992.0;
 
-/// the arguments of GCD/LCM as truncated whole numbers. a blank reads as 0,
-/// whether a cell, a cell in a range or an omitted argument; references
-/// refuse text or logicals; a negative value or one at or past 2^53 is
-/// `#NUM!`.
+/// the arguments of GCD and LCM as whole numbers. excel leaves out a blank cell
+/// that is an argument of its own and takes one inside a range for 0, reads
+/// numbers and dates written as text, and wants the first argument given.
 fn whole_arguments(args: &[Expr], ctx: &EvalContext<'_>) -> Result<Vec<u64>, ErrorValue> {
-    if args.is_empty() {
-        return Err(ErrorValue::Value);
+    if args.first().is_some_and(super::omitted) {
+        return Err(ErrorValue::NA);
     }
     let mut values = Vec::new();
     for arg in args {
         let (cells, from_sheet) = super::argument_cells(arg, ctx)?;
+        let alone = super::as_area(arg, ctx).map_or(!from_sheet || cells.len() == 1, |area| {
+            area.cell_count() == Some(1)
+        });
         for cell in cells {
             let value = match cell {
                 CellValue::Number { value } => value,
+                CellValue::Empty if alone => continue,
                 CellValue::Empty => 0.0,
                 CellValue::Error { value } => return Err(value),
                 CellValue::Bool { .. } => return Err(ErrorValue::Value),
-                CellValue::Text { .. } if from_sheet => return Err(ErrorValue::Value),
-                text @ CellValue::Text { .. } => super::coerce_number(&text, ctx)?,
+                // a date with a space around it is no date here
+                CellValue::Text { value: ref raw } if raw.trim() != raw => ctx.number(&cell)?,
+                CellValue::Text { .. } => super::coerce_number(&cell, ctx)?,
             };
             if !(0.0..WHOLE_LIMIT).contains(&value) {
                 return Err(ErrorValue::Num);
             }
             values.push(value.trunc() as u64);
         }
+    }
+    if values.is_empty() {
+        return Err(ErrorValue::Value);
     }
     Ok(values)
 }
@@ -2103,7 +2110,7 @@ pub(crate) fn lcm(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(values) => values,
         Err(e) => return err(e),
     };
-    if values.is_empty() || values.contains(&0) {
+    if values.contains(&0) {
         return num(0.0);
     }
     let mut acc: u128 = 1;
