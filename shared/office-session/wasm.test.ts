@@ -1,6 +1,7 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import { createSessionClient, supplyWasmFetch } from './client';
+import { isEngineLoadError } from './engineLoad';
 import { isClientMessage, isHostMessage, type ClientMessage, type HostMessage } from './protocol';
 import { mainThreadWasmSpies } from './testing/wasmWorker';
 import type { SessionTransport } from './transport';
@@ -118,6 +119,8 @@ describe('worker wasm advertisements', () => {
 });
 
 describe('worker wasm initialization', () => {
+  const WAITS: HostMessage = { protocol: 1, kind: 'wasm-accept' };
+
   it('starts compilation on the message and open awaits it before initialization', async () => {
     const module = new WebAssembly.Module(WASM_BYTES);
     const messages: HostMessage[] = [];
@@ -137,18 +140,18 @@ describe('worker wasm initialization', () => {
     const open = init();
     await Promise.resolve();
     expect(initialize).not.toHaveBeenCalled();
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
     resolve(module);
     await pending;
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
     finishInitialize();
     await open;
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
     await init();
     expect(initialize).toHaveBeenCalledWith(module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toHaveLength(1);
+    expect(messages).toHaveLength(2);
   });
 
   it('compiles lazily in open when no message or input was supplied', async () => {
@@ -162,7 +165,7 @@ describe('worker wasm initialization', () => {
     expect(compile).toHaveBeenCalledTimes(1);
     expect(compile).toHaveBeenCalledWith(URL_INPUT);
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('does not compile or publish when a module or bytes are supplied', async () => {
@@ -202,7 +205,7 @@ describe('worker wasm initialization', () => {
     await init();
     expect(initialize).toHaveBeenNthCalledWith(2, module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('propagates initialization failure without advertising and retains the compiled module', async () => {
@@ -216,14 +219,15 @@ describe('worker wasm initialization', () => {
     const init = createWorkerWasmInitializer(t, URL_INPUT, initialize, compile);
     t.receive({ protocol: 1, kind: 'wasm-compile' });
     await expect(init()).rejects.toBe(error);
+    expect(isEngineLoadError(error)).toBe(true);
     expect(initialize).toHaveBeenCalledWith(module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
 
     await init();
     expect(initialize).toHaveBeenCalledTimes(2);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('retains an eager compile error until open and retries the next attempt', async () => {
@@ -239,12 +243,13 @@ describe('worker wasm initialization', () => {
     await Promise.resolve();
     expect(messages).toEqual([]);
     await expect(init()).rejects.toBe(error);
+    expect(isEngineLoadError(error)).toBe(true);
     expect(initialize).not.toHaveBeenCalled();
     expect(compile).toHaveBeenCalledTimes(1);
     await init();
     expect(compile).toHaveBeenCalledTimes(2);
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('ignores malformed compile messages until open', async () => {
@@ -379,6 +384,22 @@ describe('engine fetched by the client', () => {
     expect(late.compile).toHaveBeenCalledTimes(1);
     await settle();
     expect(stream.locked).toBe(false);
+  });
+
+  it('downloads the engine itself when the handed body breaks off, and not when the module is invalid', async () => {
+    for (const announced of [true, false]) {
+      const broken = workerSide();
+      if (announced) broken.wire.receive({ protocol: 1, kind: 'wasm-compile', pending: true });
+      broken.wire.receive({ protocol: 1, kind: 'wasm-compile',
+        stream: new ReadableStream({ start(controller) { controller.error(new TypeError('Load failed')); } }) });
+      await broken.init();
+      expect(broken.compile).toHaveBeenCalledTimes(1);
+      expect(isModule(broken.initialize.mock.calls[0]![0])).toBe(true);
+    }
+    const invalid = workerSide();
+    invalid.wire.receive({ protocol: 1, kind: 'wasm-compile', stream: new Response(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])).body });
+    await expect(invalid.init()).rejects.toThrow();
+    expect(invalid.compile).not.toHaveBeenCalled();
   });
 
   it('validates the new fields', () => {

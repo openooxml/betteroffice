@@ -40,7 +40,7 @@ impl Document {
             write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
         if matches && self.package_metadata_matches(&bytes) {
             return Ok(SaveReport {
-                bytes: self.source.clone(),
+                bytes: self.source.to_vec(),
                 kept_unchanged: None,
                 structure_dropped: None,
                 whole_model_write: false,

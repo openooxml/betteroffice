@@ -16,7 +16,7 @@ async function seed(twoSections: boolean) {
 async function open(page: Page, twoSections = false) {
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles(await seed(twoSections));
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
   const input = page.locator('.paged-editor__input');
   await input.focus();
   await input.press('ControlOrMeta+Home');

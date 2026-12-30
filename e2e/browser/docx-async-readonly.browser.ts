@@ -4,7 +4,7 @@ import { pinnedEvaluate } from './pinned-evaluate';
 
 const errors = new WeakMap<Page, string[]>();
 const docxInput = (page: Page) => page.locator('[data-docx-worker-editor] textarea');
-const docxCanvas = (page: Page) => page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+const docxCanvas = (page: Page) => page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
 
 async function save(page: Page): Promise<Buffer> {
   const downloading = page.waitForEvent('download');
@@ -73,7 +73,7 @@ async function openDocx(page: Page, buffer?: Buffer) {
     name: 'readonly.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: buffer ?? await documentBytes(),
   });
   await expect(docxCanvas(page)).toBeVisible();
-  await docxCanvas(page).click({ position: { x: 150, y: 150 } });
+  await page.locator('[data-docx-worker-editor] .canvas-page').first().click({ position: { x: 150, y: 150 } });
   await expect(docxInput(page)).toBeEditable();
   await docxInput(page).press('ControlOrMeta+Home');
   await expect(page.locator('.canvas-page-mirror').first()).toContainText('abcd');

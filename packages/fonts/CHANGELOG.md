@@ -1,5 +1,19 @@
 # @betteroffice/fonts
 
+## 0.6.2
+
+### Patch Changes
+
+- 90d5fe4: A bundled font served from your own server that stops arriving no longer keeps a document waiting for ever. When no font data arrives for two minutes, the download fails, and text normally uses a stand-in. A download that keeps moving is never ended.
+  - @betteroffice/fonts-latin@0.6.2
+
+## 0.6.1
+
+### Patch Changes
+
+- 05000e6: Without Aptos Narrow installed, its text is drawn with a narrow font in Word documents, most pictures of sheets and the WOPI app; the sheet editor needs `remoteFonts: 'off'`. In those documents and pictures, signs the narrow font lacks still come from Liberation Sans.
+  - @betteroffice/fonts-latin@0.6.1
+
 ## 0.6.0
 
 ### Minor Changes

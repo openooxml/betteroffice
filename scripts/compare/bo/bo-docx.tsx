@@ -16,7 +16,7 @@ async function paragraphs() {
   if (!result.ok) { refused = JSON.stringify(result).slice(0, 200); throw new Error('readParagraphs refused'); }
   return result.paragraphs;
 }
-const pages = () => [...document.querySelectorAll('[data-page-id]')];
+const pages = () => [...document.querySelectorAll('.canvas-page[data-page-id]')];
 const bytes = await fetchBytes(`./docs/${docName}.docx`);
 const t0 = performance.now();
 let mounted!: () => void;
@@ -68,12 +68,12 @@ const cmp = expose('bo', t0, {
     const t1 = performance.now();
     const plain = editor ? await race(editor.readParagraphs({})) : { noRef: true };
     const t2 = performance.now();
-    return { alertText: [...document.querySelectorAll('[role=alert]')].map((e) => (e.textContent ?? '').slice(0, 300)), onErrors: cmp.info.onErrors ?? null, ref: Boolean(editor), pages: editor?.getTotalPages?.() ?? null, dom: document.querySelectorAll('[data-page-id]').length,
+    return { alertText: [...document.querySelectorAll('[role=alert]')].map((e) => (e.textContent ?? '').slice(0, 300)), onErrors: cmp.info.onErrors ?? null, ref: Boolean(editor), pages: editor?.getTotalPages?.() ?? null, dom: document.querySelectorAll('.canvas-page[data-page-id]').length,
       busy: document.querySelector('[data-peerless-docx]')?.getAttribute('aria-busy') ?? null, alerts: document.querySelectorAll('[role=alert]').length,
       accepted: { ...accepted, ms: Math.round(t1 - t0) }, plain: { ...plain, ms: Math.round(t2 - t1) }, errors: cmp.errors.slice(0, 5) };
   },
   pageRectAt(index: number) {
-    const element = document.querySelector(`[data-page-id][data-page-index="${index}"]`);
+    const element = document.querySelector(`.canvas-page[data-page-id][data-page-index="${index}"]`);
     return element ? rectOf(element) : null;
   },
   async pageOfText(text: string) {

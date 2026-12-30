@@ -28,6 +28,7 @@ pub mod selection;
 #[path = "snapshot/assembly.rs"]
 pub(crate) mod snapshot_assembly;
 mod staging;
+pub(crate) mod state;
 pub(crate) mod target;
 #[cfg(test)]
 mod update_tests;
@@ -2264,7 +2265,8 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
-        let (rows, cols) = self.validate_bounded_range(sheet, range)?;
+        self.sheet(sheet)?;
+        let (rows, cols) = self.validate_read_range(range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
@@ -3341,6 +3343,8 @@ impl Workbook {
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
+        let scales_move =
+            crate::conditional::color_scales_move(&preview, &self.preserved.axes, &axes);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3361,7 +3365,10 @@ impl Workbook {
             apply: StagedApply::new(preview, inverse),
             origins,
             axes,
-            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+            auxiliary_changed: proposals_changed
+                || drawings_move
+                || annotations_move
+                || scales_move,
         })
     }
 
@@ -4647,8 +4654,25 @@ impl Workbook {
         let width = ((viewport.width * scale).ceil() as u32).max(1);
         let height = ((viewport.height * scale).ceil() as u32).max(1);
         validate_render_size(width, height)?;
+        let display_list = self.committed_display_list(sheet_ref, sheet, viewport, geometry)?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+    }
+
+    #[cfg(feature = "raster")]
+    fn committed_display_list(
+        &self,
+        sheet_ref: &Sheet,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+    ) -> Result<DisplayList> {
         validate_display_region(sheet_ref, geometry, viewport)?;
-        let display_list = build_display_list_with_geometry_and_formats(
+        Ok(build_display_list_with_geometry_and_formats(
             &self.model,
             sheet,
             viewport,
@@ -4662,13 +4686,53 @@ impl Workbook {
                 self.conditional_effects(sheet, rows, cols, Budget::Complete)
                     .0
             },
-        )?;
-        let display_list = if scale == 1.0 {
-            display_list
-        } else {
-            scaled(display_list, scale)
+        )?)
+    }
+
+    /// Lends the display list of the viewport that `plan` picks from the sheet's geometry, without
+    /// pending proposals, with the width the painter draws a text at and the stand-in faces.
+    /// `None` from `plan` reads nothing.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn with_committed_display<T>(
+        &self,
+        sheet: SheetId,
+        plan: impl FnOnce(&GridGeometry) -> Option<Viewport>,
+        read: impl FnOnce(
+            &DisplayList,
+            &dyn Fn(&str, bool, bool, &str, f32) -> f32,
+            Vec<betteroffice_fonts::FontSubstitution>,
+        ) -> T,
+    ) -> Result<Option<T>> {
+        let geometry = self.sheet_geometry(sheet)?;
+        let Some(viewport) = plan(&geometry) else {
+            return Ok(None);
         };
-        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+        validate_viewport(&viewport)?;
+        let list = self.committed_display_list(self.sheet(sheet)?, sheet, &viewport, &geometry)?;
+        #[cfg(feature = "fonts")]
+        let read = {
+            let fonts = self.raster_fonts_with(&list, Default::default())?;
+            let measure = |family: &str, bold: bool, italic: bool, text: &str, size: f32| {
+                fonts.fonts().measure(family, bold, italic, text, size)
+            };
+            read(&list, &measure, fonts.substitutions())
+        };
+        #[cfg(not(feature = "fonts"))]
+        let read = {
+            let report = crate::embedded_report::embedded_report(
+                &list,
+                Default::default(),
+                |_, _, _, _| false,
+            )?;
+            let measure = |_: &str, _: bool, _: bool, text: &str, size: f32| {
+                xlsx_raster::measure_text(text, size)
+            };
+            read(&list, &measure, report)
+        };
+        Ok(Some(read))
     }
 
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
@@ -4741,8 +4805,13 @@ impl Workbook {
     }
 
     fn validate_bounded_range(&self, sheet: SheetId, range: CellRange) -> Result<(u64, u64)> {
-        validate_range(range)?;
         self.ensure_worksheet_sheet(sheet)?;
+        self.validate_read_range(range)
+    }
+
+    /// Checks a range that is only read, which any kind of sheet allows.
+    fn validate_read_range(&self, range: CellRange) -> Result<(u64, u64)> {
+        validate_range(range)?;
         let rows = u64::from(range.end.row - range.start.row + 1);
         let columns = u64::from(range.end.col - range.start.col + 1);
         if rows * columns > MAX_RANGE_CELLS {
@@ -6192,6 +6261,9 @@ impl Workbook {
         }
         for op in ops {
             match *op {
+                // the text an emptied cell gets back by undo is the source's own
+                Op::SetCell { ref cell, .. }
+                    if cell.value == CellValue::Empty && cell.formula.is_none() => {}
                 Op::SetCell { sheet, at, .. } => self.invalidate_text_source(sheet, at),
                 Op::AddSheet { index, .. } => self.preserved.insert(index),
                 Op::RemoveSheet { index } => self.preserved.remove(index),
@@ -8426,6 +8498,7 @@ impl Workbook {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
+            &self.preserved.axes,
             &self.model,
             sheet,
             rows,
@@ -8563,7 +8636,10 @@ impl Workbook {
     }
 
     /// The pictures `sheet` draws, anchored where a save places them.
-    fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
         let index = sheet.0 as usize;
         let (Some(origin), Some(package)) = (
             self.preserved.origins.get(index).copied().flatten(),
@@ -9051,7 +9127,9 @@ fn keeps_sheet_inputs(before: &Sheet, after: &Sheet, renamed: bool) -> bool {
         moved |= next != Ordering::Equal;
     }
     let end = |sheet: &Sheet| sheet.used_range().map(|range| range.end);
-    before.array_formulas().eq(after.array_formulas()) && (!moved || end(before) == end(after))
+    before.array_formulas().eq(after.array_formulas())
+        && before.auto_filter == after.auto_filter
+        && (!moved || end(before) == end(after))
 }
 
 fn reads(cell: &xlsx_model::Cell) -> bool {

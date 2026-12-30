@@ -1146,6 +1146,14 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn set_shape_rotation_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_rotation_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn undo_capture_mode(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.undo_capture_mode())

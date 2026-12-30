@@ -11,7 +11,7 @@ import { useTranslation } from '../i18n';
 import { DocxPluginToolbar } from '../plugins/DocxPluginToolbar';
 import { useEditorChrome } from './EditorToolbarContext';
 import { ToolbarCommand } from './toolbar/ToolbarCommand';
-import { ToolbarRail } from './toolbar/ToolbarOverflow';
+import { ToolbarRail, YIELDS_FIRST } from './toolbar/ToolbarOverflow';
 import { ToolbarGroup, ToolbarSeparator } from './toolbar/ToolbarPrimitives';
 
 /** @experimental */
@@ -32,6 +32,9 @@ function DefaultToolbarItems() {
   const imageSelected = image.value != null || imageProperties.enabled;
   return (
     <>
+      <ToolbarGroup label={t('dialogs.keyboardShortcuts.categories.clipboard')}>
+        <ToolbarCommand id="paste" />
+      </ToolbarGroup>
       <ToolbarGroup label={t('formattingBar.groups.history')}>
         <ToolbarCommand id="undo" />
         <ToolbarCommand id="redo" />
@@ -57,7 +60,7 @@ function DefaultToolbarItems() {
         <ToolbarCommand id="highlightColor" />
         <ToolbarCommand id="insertLink" />
       </ToolbarGroup>
-      <ToolbarGroup label={t('formattingBar.groups.script')}>
+      <ToolbarGroup label={t('formattingBar.groups.script')} className={YIELDS_FIRST}>
         <ToolbarCommand id="superscript" />
         <ToolbarCommand id="subscript" />
       </ToolbarGroup>
@@ -83,8 +86,10 @@ function DefaultToolbarItems() {
           <ToolbarCommand id="tableAction" />
         </ToolbarGroup>
       )}
-      <ToolbarCommand id="clearFormatting" />
-      <ToolbarSeparator />
+      <span className={`inline-flex flex-shrink-0 items-center ${YIELDS_FIRST}`}>
+        <ToolbarCommand id="clearFormatting" />
+        <ToolbarSeparator />
+      </span>
       <ToolbarCommand id="commentsSidebar" />
       <ToolbarSeparator />
       <ToolbarCommand id="editingMode" />

@@ -571,7 +571,8 @@
     "addComment": "Comment",
     "resizeImage": "Resize image",
     "moveImage": "Move image",
-    "columnWidth": "Column width"
+    "columnWidth": "Column width",
+    "updatePageNumbers": "Update page numbers"
   },
   "documentOutline": {
     "ariaLabel": "Document outline",
@@ -742,7 +743,7 @@
     "linkCopied": "Link copied to clipboard",
     "pasteFailed": "The paste could not be completed. Nothing was changed.",
     "cutRefused": "The selection holds objects that cannot be cut. Nothing was changed.",
-    "failedToSave": "Failed to save document",
+    "failedToSave": "The document could not be saved. Your changes are still here.",
     "documentInput": "Document input",
     "documentPreview": "Document preview",
     "closeNote": "Close note",

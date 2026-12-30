@@ -67,9 +67,9 @@ export const OverflowMenu = forwardRef<OverflowMenuHandle, OverflowMenuProps>(fu
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (triggerRef.current?.contains(target)) return;
-      for (const menu of menus.current) if (menu.contains(target)) return;
+      const path = event.composedPath();
+      if (path.includes(triggerRef.current!)) return;
+      for (const menu of menus.current) if (path.includes(menu)) return;
       close();
     };
     const onResize = () => {

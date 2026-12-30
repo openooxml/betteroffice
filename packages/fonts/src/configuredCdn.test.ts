@@ -328,7 +328,7 @@ test('a missing Latin pack loads pinned bytes with private requests and a packag
 test('an explicit asset root keeps its existing request policy', async () => {
   const requests: string[] = [];
   fonts.configureFontCdn({ baseUrl: 'https://fallback.example/' });
-  serveAssets(requests, (_url, options) => expect(options).toBeUndefined());
+  serveAssets(requests, (_url, options) => expect(options).toEqual({ signal: expect.any(AbortSignal) }));
   await fonts.loadBundledFontBytes(regular, { baseUrl: 'https://explicit.example/' }, runtime);
   expect(requests).toEqual([`https://explicit.example/${regular.file}`]);
 });
