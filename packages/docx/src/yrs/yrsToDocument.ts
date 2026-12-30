@@ -2391,16 +2391,19 @@ function restoreRecordedBreaks(
     .join('');
   const alignment = textAlignment(recorded, live, true);
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+  // A break that closed its line stands behind what is typed at the end of it.
+  const closes = kept.map(({ offset }, index) =>
+    visible && offset === recorded.length && index >= kept.length - trailing.length);
   if (
     boundaries.some((boundary) => boundary.inline) &&
-    !breakPlacesAreCertain(kept.map(({ offset }) => offset), recorded, live, content, alignment, length)
+    !breakPlacesAreCertain(kept.filter((_, index) => !closes[index]).map(({ offset }) => offset), recorded, live, content, alignment, length)
   ) {
     return content;
   }
   const placed = insertBoundaries(
     content,
     kept.map(({ offset }, id) => {
-      const mapped = mapRecordedOffset(offset, recorded, live, alignment);
+      const mapped = closes[id] ? length : mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
     (boundary) => ({ type: 'run', content: [{ type: 'break', breakType: kept[boundary.id]!.type }] })
