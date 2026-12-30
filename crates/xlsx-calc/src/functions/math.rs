@@ -1809,28 +1809,30 @@ fn exact_at(value: f64, digits: i64) -> bool {
     n <= 22 && twos >= n && odd % 5u64.pow(n as u32) == 0
 }
 
-/// `value` at fifteen significant digits. a whole number and a decimal of up
-/// to six places are there already.
+/// `value` at fifteen significant digits. scaled to a whole number of them,
+/// one clear of a half by more than the product's own error is rounded as it
+/// is; the others are written out.
 pub(crate) fn fifteen(value: f64) -> f64 {
     let size = value.abs();
-    let kept = if size < 1e9 {
-        (size * 1e6).round() / 1e6 == size
-    } else {
-        size < 1e15 && size.fract() == 0.0
-    };
-    if kept || !value.is_finite() {
-        return value;
+    let places = POW10.partition_point(|power| size * power < 1e14);
+    if let Some(power) = POW10.get(places) {
+        let scaled = size * power;
+        let digits = scaled.round();
+        if scaled < 1e15 && (scaled - digits).abs() < 0.5 - 1.2e-16 * scaled {
+            return (digits / power).copysign(value);
+        }
     }
     let (m, e) = fifteen_digits(size);
     decimal_to_f64(m, e).copysign(value)
 }
 
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
 /// `q * 10^p` as the nearest double; `q < 2^53` keeps the short paths exact.
 fn decimal_to_f64(q: u64, p: i64) -> f64 {
-    const POW10: [f64; 23] = [
-        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-    ];
     match p {
         0..=22 => q as f64 * POW10[p as usize],
         -22..=-1 => q as f64 / POW10[(-p) as usize],
@@ -2459,6 +2461,41 @@ mod round_fifteen_tests {
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0
+        }
+    }
+
+    /// random numbers of every size, and ones a few bits beside a half in the
+    /// fifteenth digit.
+    #[test]
+    fn fifteen_gives_what_the_written_digits_give() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200_000 {
+            let digits = 100_000_000_000_000 + next() % 900_000_000_000_000;
+            let half: f64 = format!("{digits}5e{}", next() as i64 % 24 - 2)
+                .parse()
+                .unwrap();
+            let beside = f64::from_bits(half.to_bits() + next() % 7 - 3);
+            let date = 30_000.0 + (next() % 2_600_000_000) as f64 / 86_400.0;
+            let any = f64::from_bits(next() >> 1);
+            for value in [half, beside, date, any]
+                .into_iter()
+                .filter(|v| v.is_normal())
+            {
+                let (m, e) = super::fifteen_digits(value);
+                let written = super::decimal_to_f64(m, e);
+                assert_eq!(
+                    super::fifteen(value).to_bits(),
+                    written.to_bits(),
+                    "{value:e}"
+                );
+                assert_eq!(super::fifteen(-value).to_bits(), (-written).to_bits());
+            }
         }
     }
 
