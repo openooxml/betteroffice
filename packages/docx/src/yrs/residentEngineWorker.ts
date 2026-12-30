@@ -52,7 +52,7 @@ import type {
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
-import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
+import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -576,11 +576,31 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     const env = JSON.parse(init.layoutInput).renderEnv;
     return [env?.showHiddenText === true, env?.trackedChangeAppearance === 'word'].join(',');
   };
+  /** Whether text in the style at the caret is measured without its own face, by a stand-in or not at all. */
+  const lacksFace = ({ bold, italic, fontFamily }: Pick<YrsSelectionContext, 'bold' | 'italic' | 'fontFamily'>) => {
+    const { fontChains = {}, standInFonts = [] } = (JSON.parse(init.layoutInput) as {
+      measurement?: { fontChains?: Record<string, unknown>; standInFonts?: string[] };
+    }).measurement ?? {};
+    const style = `|${bold === true ? 1 : 0}|${italic === true ? 1 : 0}`;
+    const standIns = new Set(standInFonts);
+    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standIns.has(key));
+    if (!fontFamily && !own.length) return style !== '|0|0';
+    // Text without a family of its own takes one from its styles, which the caret does not name.
+    const families = fontFamily ? [fontFamily.toLowerCase()] : own.map(key => key.slice(0, -style.length));
+    return families.some(family => !own.includes(family + style));
+  };
+  let typedStyle: string | undefined;
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
     const result = await applyCommand(prepared, context);
-    if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
+    const applied = result.status === 'applied';
+    const toolbar = result.editState?.toolbar;
+    const types = applied && toolbar && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
+    const style = types ? JSON.stringify([toolbar.bold, toolbar.italic, toolbar.fontFamily]) : undefined;
+    const typesNewStyle = types && style !== typedStyle && lacksFace(toolbar);
+    if (style || (kind !== 'setFontEnvironment' && result.status !== 'refused')) typedStyle = style;
+    if (!fontRequirementsHinted && (typesNewStyle || (applied && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
@@ -674,6 +694,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           await loadRustDisplayListQueryEngine();
         }
         if (prefix && !(await host.withFrameWork(async () => canUsePrefix(command, context)))) await completeCommandPrefix(host);
+        if (command.kind === 'refreshPageNumbers' && (changes.layoutStale || layoutDirty)) relayout();
         selectionPage = command.kind === 'moveEmbed'
           ? (command.payload as { drop?: { page?: DocxCommandPageIdentity } } | null)?.drop?.page
           : command.kind === 'selectPoint' || command.kind === 'extendSelection'
@@ -1691,7 +1712,7 @@ function classify(request: ScheduledRequest): SchedulerMessage {
 }
 
 function isUserInputCommand(kind: string): boolean {
-  return kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
+  return kind === 'refreshPageNumbers' || kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
@@ -2449,6 +2470,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'validateEdits':
         value = engine.validateEdits(request.read.request);
         break;
+      case 'isInContents':
+        value = session.isInContents(request.read.story, request.read.paraId);
+        break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
         let queries: ReturnType<typeof createDisplayListQueries> | undefined;
@@ -2480,7 +2504,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
             const input = JSON.parse(currentRequest);
             const owned = JSON.parse(commandInit.layoutInput);
             if (input?.measurement && typeof input.measurement === 'object' && !Array.isArray(input.measurement) && owned.measurement?.fontChains) {
-              input.measurement = { ...input.measurement, fontChains: owned.measurement.fontChains };
+              const { fontChains, standInFonts } = owned.measurement;
+              input.measurement = { ...input.measurement, fontChains, standInFonts };
               currentRequest = JSON.stringify(input);
             }
           } catch {}
@@ -3719,6 +3744,7 @@ function destroySession(keepSurfaces = false): void {
   commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
+  fontRequirementsHinted = false;
   forgetRequirementsCache();
   requestedRequirements = null;
   unsubscribe?.();

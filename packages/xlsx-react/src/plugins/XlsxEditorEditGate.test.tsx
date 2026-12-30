@@ -1117,11 +1117,10 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await book.select(0);
       await book.type('changed');
       await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
-      await waitFor(() => expect(book.editor()?.value).toBe('changed'));
+      expect(book.editor()).toBeNull();
       expect(await book.input(0)).toBe('1');
-      expect(await book.saved()).toMatchObject({ ok: false, failure: { code: 'sheet-protected' } });
+      expect(await book.saved()).toMatchObject({ ok: true });
       expect(asked.filter((entry) => entry.endsWith(':0'))).toEqual([]);
-      fireEvent.keyDown(book.editor()!, { key: 'Escape' });
       await book.select(1);
       await book.type('unlocked');
       await waitFor(async () => expect(await book.input(1)).toBe('unlocked'));

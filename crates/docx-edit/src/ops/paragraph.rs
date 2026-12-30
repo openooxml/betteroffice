@@ -38,9 +38,9 @@ use crate::identity::{
 use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bounds};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
-    Chunk, ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, adopt_pilcrow,
-    block_embed_at, capture_pilcrow, paragraph_content_before, position_chunks,
-    revision_id_in_range, snapshot_range, snapshot_ranges,
+    Chunk, ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
+    adopt_pilcrow, block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before,
+    position_chunks, revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
     DEL, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, ParagraphId,
@@ -467,12 +467,15 @@ impl EditingDoc {
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let carry = Carry::capture(&story, txn, at.index, at.index, None);
+        let ends =
+            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
         let new_pilcrow = story.insert_embed_with_attributes(
             txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(ins, None),
         );
+        ends.write(txn, &story, at.index + 1);
         new_pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
         new_pilcrow.insert(txn, PARA_ID, first_para_id.as_str());
         for (key, value) in &props {
@@ -575,10 +578,7 @@ impl EditingDoc {
         let pilcrow_index = boundary.bounds.pilcrow;
         let needs_boundary = block_embed_at(&story, &txn, pilcrow_index + 1)
             && paragraph_content_before(&story, &txn, pilcrow_index)
-            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
-                .first()
-                .and_then(|chunk| chunk.block_revisions(&txn))
-                .is_none_or(|revisions| revisions.iter().all(Option::is_none));
+            && needs_mark_before(&story, &txn, pilcrow_index + 1);
         let own_insert = ctx
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
@@ -594,6 +594,27 @@ impl EditingDoc {
                 .unwrap_or_else(|| self.next_id(&txn))
         });
 
+        // Ahead of a break that is itself suggested, the author's own split stays a suggestion.
+        let waits = needs_boundary
+            && own_insert.is_some()
+            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
+                .first()
+                .and_then(|chunk| chunk.block_revisions(&txn))
+                .is_some_and(|revisions| revisions.iter().any(Option::is_some));
+        if waits {
+            let caret = crate::op::loc_range_in_txn(
+                &boundary.story_id,
+                &story,
+                &txn,
+                pilcrow_index,
+                pilcrow_index,
+            )?;
+            return Ok(Receipt {
+                new_para_ids: Vec::new(),
+                revision_ids: Vec::new(),
+                range: Some(caret),
+            });
+        }
         if revision_id.is_some() || own_insert.is_some() || !needs_boundary {
             self.mark_provenance_key(&txn, &boundary.bounds.para_id);
         }
@@ -2191,8 +2212,11 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         if chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let field_formatting = field_run_formatting(chunk, txn);
-        let formats_run = matches!(chunk.kind, ChunkKind::Text(_))
+        let text = chunk.is_run_text(txn);
+        let field_formatting = (direct_numbering || !text)
+            .then(|| field_run_formatting(chunk, txn))
+            .flatten();
+        let formats_run = text
             || field_formatting.is_some()
             || (direct_numbering && is_note_reference(chunk, txn));
         if !formats_run {

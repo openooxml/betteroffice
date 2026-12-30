@@ -59,6 +59,26 @@ test('runs that show more text than their document range stay apart', () => {
     .toEqual([['2026', '20', '21'], ['2026', '21', '22']]);
 });
 
+test('touching pieces with one position mirror as one text run, a repeated table header does not', () => {
+  const at20 = (index: number) => ({ docStart: 20, docEnd: 21, logicalOrder: 20 + index / 10 });
+  const number = clusters('p1', 20, '104', 96 + 2 * ADVANCE, 140, at20);
+  const line = buildMirrorPage(page([
+    ...clusters('p1', 18, 'p.', 96, 140), ...number, ...clusters('p1', 21, ' ff', 96 + 5 * ADVANCE, 140),
+  ]), options);
+  expect(runs(line).map((run) => [run.textContent, run.dataset.docStart, run.dataset.docEnd]))
+    .toEqual([['p.104', '18', '21'], [' ff', '21', '24']]);
+  const image = { kind: 'image', relId: 'rId1', x: 96, y: 126, w: ADVANCE, h: 16, blockKey: 'p1' } as DisplayPrimitive;
+  const split = buildMirrorPage(page([number[0]!, image, ...number.slice(1)]), options);
+  expect(runs(split).map((run) => run.textContent)).toEqual(['1', '04']);
+  const hebrew = clusters('p1', 20, 'קד', 200, 140, at20, true).reverse();
+  expect(runs(buildMirrorPage(page(hebrew), options)).map((run) => run.textContent)).toEqual(['קד']);
+
+  const header = (x: number) => ({ kind: 'text', text: 'Name', x, baselineY: 140, width: 4 * ADVANCE, font: '16px Arial',
+    color: '#000000', blockKey: 'p1', docStart: 3, docEnd: 7 }) as DisplayPrimitive;
+  const columns = buildMirrorPage(page([header(80), header(300)]), options);
+  expect(runs(columns).map((run) => run.textContent)).toEqual(['Name', 'Name']);
+});
+
 test('a link shaped cluster by cluster mirrors as one link', () => {
   const mirror = buildMirrorPage(page(clusters('p1', 10, 'Chapter 1', 96, 140, () => ({ href: '#ch1' }))), options);
   const links = Array.from(mirror.querySelectorAll('a'));

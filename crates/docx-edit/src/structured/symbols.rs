@@ -6,14 +6,14 @@ use crate::format::run_font_slot_flags;
 use crate::read_types::payload_str;
 
 #[derive(Clone, Copy)]
-pub(super) struct Symbols {
+pub(crate) struct Symbols {
     faces: [Option<SymbolFont>; 4],
     complex_script: bool,
     hint: bool,
 }
 
 impl Symbols {
-    pub(super) fn from_attrs<'a>(attr: impl Fn(&str) -> Option<&'a Any>) -> Option<Self> {
+    pub(crate) fn from_attrs<'a>(attr: impl Fn(&str) -> Option<&'a Any>) -> Option<Self> {
         let family = attr("fontFamily")?;
         let faces = match family {
             Any::String(name) => [Some(SymbolFont::named(name)?); 4],

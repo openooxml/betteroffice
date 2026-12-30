@@ -1,9 +1,14 @@
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
+#[cfg(feature = "engine")]
+use yrs::In;
 use yrs::branch::{Branch, BranchPtr};
 use yrs::types::Attrs;
+#[cfg(feature = "engine")]
+use yrs::types::Delta;
 use yrs::types::text::{Diff, YChange};
 use yrs::updates::{decoder::Decode, encoder::Encode};
 use yrs::{
@@ -385,6 +390,99 @@ enum TextInsertion<'a> {
         inherit_strike: bool,
         link: Option<Any>,
     },
+}
+
+/// What splitting a story's paragraphs needs of the source file. Inserting text does not change it.
+struct StorySource {
+    slide: crate::DeckSnapshot,
+    fields: Vec<String>,
+    xml: OnceCell<Vec<String>>,
+}
+
+/// What a paragraph break at one place writes.
+struct ParagraphBreak {
+    has_fields: bool,
+    properties: MapRef,
+    own_xml: Option<String>,
+    inherited: Option<(MapRef, String)>,
+    attrs: Attrs,
+}
+
+impl ParagraphBreak {
+    fn fill(&self, txn: &mut TransactionMut<'_>, pilcrow: &MapRef, paragraph_id: String) {
+        pilcrow.insert(txn, KIND, PILCROW_KIND);
+        pilcrow.insert(txn, PARA_ID, paragraph_id);
+        pilcrow.insert(txn, "level", 0_f64);
+        if self.has_fields {
+            pilcrow.insert(txn, "hasFields", true);
+        }
+        // The new pilcrow ends the leading half: it takes the paragraph's own
+        // properties, as the marker keeps them for the trailing half.
+        for key in PARAGRAPH_PROPERTY_KEYS {
+            if let Some(Out::Any(value)) = self.properties.get(&*txn, key) {
+                pilcrow.insert(txn, key, value);
+            }
+        }
+        if let Some(xml) = &self.own_xml {
+            pilcrow.insert(txn, "preservedXml", xml.as_str());
+        }
+    }
+
+    fn inherit(&self, txn: &mut TransactionMut<'_>, target: &MapRef) {
+        let Some((_, sources)) = &self.inherited else {
+            return;
+        };
+        for key in PARAGRAPH_PROPERTY_KEYS {
+            match self.properties.get(&*txn, key) {
+                Some(Out::Any(value)) => {
+                    target.insert(txn, key, value);
+                }
+                _ => {
+                    target.remove(txn, key);
+                }
+            }
+        }
+        target.insert(txn, "sourceParagraphs", sources.as_str());
+    }
+}
+
+/// How the lines of one insertion into plain text look. A line with text and the break behind it can
+/// still change what the next break finds; then every break and every line repeats what came before.
+/// The same holds for empty lines in front of the first text.
+#[cfg(feature = "engine")]
+#[derive(Default)]
+struct RepeatedLines {
+    paragraph: Option<ParagraphBreak>,
+    /// Formatting of the text, in the order in which it is applied.
+    text: Option<Vec<(Arc<str>, Any)>>,
+}
+
+#[cfg(all(test, feature = "engine"))]
+thread_local! {
+    /// Makes an insertion of several lines find out the look of each one anew.
+    pub(crate) static LINE_BY_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "engine")]
+impl RepeatedLines {
+    /// How many of `lines` from `next` on can go in together, in front of the line that follows them.
+    /// That line goes in first: it finds what it would find behind them if the line in front of it is
+    /// empty exactly when the one in front of `next` is.
+    fn count(&self, lines: &[&str], next: usize) -> usize {
+        #[cfg(test)]
+        if LINE_BY_LINE.get() {
+            return 0;
+        }
+        if self.paragraph.is_none() {
+            return 0;
+        }
+        let known = (next..lines.len() - 1)
+            .take_while(|&line| lines[line].is_empty() || self.text.is_some())
+            .count();
+        let alike =
+            |count: &usize| lines[next + count - 1].is_empty() == lines[next - 1].is_empty();
+        (0..=known).rev().find(alike).unwrap_or(0)
+    }
 }
 
 fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
@@ -826,6 +924,30 @@ impl DeckSession {
         self.source_paragraph_xml_from_snapshot(&self.snapshot()?, story_id)
     }
 
+    /// Reads only the slide that shows the story.
+    fn story_source(&self, story_id: &str) -> EditResult<StorySource> {
+        let owner = self.story_owners.owner(&self.doc.transact(), story_id)?;
+        let slide_ids: Vec<_> = owner.into_iter().map(|(slide_id, _)| slide_id).collect();
+        let slide = crate::deck::snapshot_selected_slides(&self.doc, &self.package, &slide_ids)?;
+        Ok(StorySource {
+            fields: crate::target::field_paragraphs(&self.package, &slide, story_id),
+            slide,
+            xml: OnceCell::new(),
+        })
+    }
+
+    fn story_source_xml<'a>(
+        &self,
+        source: &'a StorySource,
+        story_id: &str,
+    ) -> EditResult<&'a Vec<String>> {
+        if let Some(xml) = source.xml.get() {
+            return Ok(xml);
+        }
+        let xml = self.source_paragraph_xml_from_snapshot(&source.slide, story_id)?;
+        Ok(source.xml.get_or_init(|| xml))
+    }
+
     fn source_paragraph_xml_from_snapshot(
         &self,
         snapshot: &crate::DeckSnapshot,
@@ -931,7 +1053,7 @@ impl DeckSession {
         if start == end && text == "\n" {
             return self.insert_paragraph_break(context, story_id, start);
         }
-        let (link, joins) = {
+        let (link, joins, linked) = {
             let txn = self.doc.transact();
             let story = story_ref(&txn, story_id)?;
             check_text_bounds(&story, &txn, start, end)?;
@@ -951,7 +1073,7 @@ impl DeckSession {
                     mark
                 }
             });
-            (link, joins)
+            (link, joins, link_beside(&diffs, start, end))
         };
         if !joins && !text.contains('\n') {
             let mode = TextInsertion::Input(link, end);
@@ -963,18 +1085,62 @@ impl DeckSession {
         } else if end > start {
             stage.delete_text(context, story_id, start, end)?;
         }
-        let mut offset = start;
-        for (index, line) in text.split('\n').enumerate() {
-            if index != 0 {
-                stage.insert_paragraph_break(context, story_id, offset)?;
-                offset += 1;
+        let insert = |offset: u32, line: &str| {
+            if line.is_empty() {
+                return Ok(offset);
             }
-            if !line.is_empty() {
-                let mode = TextInsertion::Input(link.clone(), offset);
-                offset = stage
-                    .insert_text_with_style(context, story_id, offset, line, (style, mode))?
-                    .end;
+            let mode = TextInsertion::Input(link.clone(), offset);
+            stage
+                .insert_text_with_style(context, story_id, offset, line, (style, mode))
+                .map(|receipt| receipt.end)
+        };
+        let lines: Vec<_> = text.split('\n').collect();
+        let ids: Vec<_> = lines[1..].iter().map(|_| stage.next_id("para")).collect();
+        let mut offset = insert(start, lines[0])?;
+        let source = stage.story_source(story_id)?;
+        let mut repeated = RepeatedLines::default();
+        let first_text = lines.iter().position(|line| !line.is_empty());
+        let mut behind_text = false;
+        let mut next = 1;
+        while next < lines.len() {
+            let last = next + repeated.count(&lines, next);
+            let id = Some(ids[last - 1].clone());
+            let paragraph =
+                stage.insert_paragraph_break_from(context, &source, story_id, (offset, id))?;
+            let at = offset + 1;
+            let end = insert(at, lines[last])?;
+            if last > next {
+                let together = (&lines[next - 1..last], &ids[next - 1..last - 1]);
+                let length =
+                    stage.insert_repeated_lines(context, story_id, offset, together, &repeated)?;
+                if first_text == Some(last) {
+                    repeated.paragraph = None;
+                }
+                offset = end + length;
+                next = last + 1;
+                continue;
             }
+            offset = end;
+            // Links, joined paragraphs and fields leave marks that make one line unlike the next.
+            let plain = !linked && !joins && !paragraph.has_fields && paragraph.inherited.is_none();
+            let settled = plain
+                && match first_text {
+                    Some(text) if next >= text => behind_text,
+                    _ => next > 1,
+                };
+            behind_text |= !lines[next - 1].is_empty();
+            repeated.paragraph = None;
+            if settled {
+                if offset > at {
+                    let txn = stage.doc.transact();
+                    let mut attrs = attributes_at(&story_ref(&txn, story_id)?, &txn, at);
+                    let keys = style_values(style).map(|(key, _)| key);
+                    let keys = keys.into_iter().chain([EAST_ASIAN_FONT_FAMILY]);
+                    repeated.text = Some(keys.filter_map(|key| attrs.remove_entry(key)).collect());
+                }
+                repeated.paragraph = Some(paragraph);
+            }
+            next += 1;
         }
         let (_, update) = stage.staged_update(&self.doc.transact().state_vector())?;
         self.adopt(&stage, update, crate::staging::Adoption::Typing)?;
@@ -1151,8 +1317,9 @@ impl DeckSession {
         if start == end {
             return self.delete_text(context, story_id, start, end);
         }
-        let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
-        let source_xml = self.source_paragraph_xml(story_id)?;
+        let source = self.story_source(story_id)?;
+        let fields = &source.fields;
+        let source_xml = self.story_source_xml(&source, story_id)?;
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
@@ -1218,11 +1385,9 @@ impl DeckSession {
                     (first <= index && index <= last).then(|| Any::String(key.into()))
                 })
                 .collect();
-            let record = markers.last().unwrap().1.insert(
-                &mut txn,
-                self.next_id("join"),
-                MapPrelim::default(),
-            );
+            let marker = &markers.last().unwrap().1;
+            let join_id = self.next_free_id("join", marker, &txn);
+            let record = marker.insert(&mut txn, join_id, MapPrelim::default());
             for (key, value) in values {
                 record.insert(&mut txn, key, value);
             }
@@ -1354,9 +1519,24 @@ impl DeckSession {
         story_id: &str,
         index: u32,
     ) -> EditResult<TextReceipt> {
-        let snapshot = self.snapshot()?;
-        let fields = crate::target::field_paragraphs(&self.package, &snapshot, story_id);
-        let (story, has_fields, properties, own_xml, inherited, attrs) = {
+        let source = self.story_source(story_id)?;
+        self.insert_paragraph_break_from(context, &source, story_id, (index, None))?;
+        Ok(TextReceipt {
+            story_id: story_id.to_owned(),
+            start: index,
+            end: index + 1,
+            text: "\n".to_owned(),
+        })
+    }
+
+    fn insert_paragraph_break_from(
+        &self,
+        context: &crate::EditCtx,
+        source: &StorySource,
+        story_id: &str,
+        (index, paragraph_id): (u32, Option<String>),
+    ) -> EditResult<ParagraphBreak> {
+        let (story, paragraph) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1371,7 +1551,7 @@ impl DeckSession {
                 .find(|(offset, _, _)| *offset >= index)
                 .unwrap();
             let has_fields = map_string(&properties, &txn, PARA_ID)
-                .is_some_and(|id| fields.contains(&id))
+                .is_some_and(|id| source.fields.contains(&id))
                 || matches!(
                     properties.get(&txn, "hasFields"),
                     Some(Out::Any(Any::Bool(true)))
@@ -1386,7 +1566,7 @@ impl DeckSession {
             } else {
                 let sources = serde_json::to_string(&sources)
                     .map_err(|error| EditError::Json(error.to_string()))?;
-                Some((marker, properties.clone(), sources))
+                Some((marker, sources))
             };
             // A properties-only template keeps source run languages and links out of new text.
             let own_xml = map_string(&properties, &txn, "preservedXml")
@@ -1399,59 +1579,83 @@ impl DeckSession {
                         Some(source) => source_index(&source.id),
                         None => source_index(&map_string(&properties, &txn, PARA_ID)?),
                     }?;
-                    self.source_paragraph_xml_from_snapshot(&snapshot, story_id)
+                    self.story_source_xml(source, story_id)
                         .ok()?
-                        .into_iter()
-                        .nth(index)
+                        .get(index)
+                        .cloned()
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
             let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index, None)
                 .map(|mark| Attrs::from([("link".into(), mark)]))
                 .unwrap_or_default();
-            (story, has_fields, properties, own_xml, inherited, attrs)
+            let paragraph = ParagraphBreak {
+                has_fields,
+                properties,
+                own_xml,
+                inherited,
+                attrs,
+            };
+            (story, paragraph)
         };
-        let paragraph_id = self.next_id("para");
+        let paragraph_id = paragraph_id.unwrap_or_else(|| self.next_id("para"));
         self.typing_link.take();
         let mut txn = self.transact_for(context);
-        let pilcrow =
-            story.insert_embed_with_attributes(&mut txn, index, MapPrelim::default(), attrs);
-        pilcrow.insert(&mut txn, KIND, PILCROW_KIND);
-        pilcrow.insert(&mut txn, PARA_ID, paragraph_id);
-        pilcrow.insert(&mut txn, "level", 0_f64);
-        if has_fields {
-            pilcrow.insert(&mut txn, "hasFields", true);
+        let pilcrow = story.insert_embed_with_attributes(
+            &mut txn,
+            index,
+            MapPrelim::default(),
+            paragraph.attrs.clone(),
+        );
+        paragraph.fill(&mut txn, &pilcrow, paragraph_id);
+        if let Some((marker, _)) = &paragraph.inherited {
+            paragraph.inherit(&mut txn, marker);
+            paragraph.inherit(&mut txn, &pilcrow);
         }
-        // The new pilcrow ends the leading half: it takes the paragraph's own
-        // properties, as the marker keeps them for the trailing half.
-        for key in PARAGRAPH_PROPERTY_KEYS {
-            if let Some(Out::Any(value)) = properties.get(&txn, key) {
-                pilcrow.insert(&mut txn, key, value);
+        drop(txn);
+        Ok(paragraph)
+    }
+
+    /// Inserts `lines` but the first, which is in front of `index`, each behind a paragraph break of
+    /// its own. Leaves the same formatting marks in the same order as one line after the other, since
+    /// later edits depend on them. Returns the length of what went in.
+    #[cfg(feature = "engine")]
+    fn insert_repeated_lines(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        index: u32,
+        (lines, ids): (&[&str], &[String]),
+        repeated: &RepeatedLines,
+    ) -> EditResult<u32> {
+        let paragraph = repeated.paragraph.as_ref().unwrap();
+        let units = |line: &str| line.encode_utf16().count() as u32;
+        let mut content: Vec<Delta<In>> = vec![Delta::Retain(index, None)];
+        for line in &lines[1..] {
+            content.push(Delta::Inserted(In::Map(MapPrelim::default()), None));
+            if !line.is_empty() {
+                content.push(Delta::Inserted(In::from(*line), None));
             }
         }
-        if let Some(xml) = own_xml {
-            pilcrow.insert(&mut txn, "preservedXml", xml);
-        }
-        if let Some((marker, properties, sources)) = inherited {
-            for target in [marker, pilcrow] {
-                for key in PARAGRAPH_PROPERTY_KEYS {
-                    match properties.get(&txn, key) {
-                        Some(Out::Any(value)) => {
-                            target.insert(&mut txn, key, value);
-                        }
-                        _ => {
-                            target.remove(&mut txn, key);
-                        }
-                    }
+        let mut txn = self.transact_for(context);
+        let story = self.story_mut(&txn, story_id)?;
+        story.apply_delta(&mut txn, content);
+        for (key, value) in repeated.text.iter().flatten() {
+            let mut marks: Vec<Delta<In>> = vec![Delta::Retain(index, None)];
+            for line in &lines[1..] {
+                marks.push(Delta::Retain(1, None));
+                if !line.is_empty() {
+                    let attrs = Attrs::from([(key.clone(), value.clone())]);
+                    marks.push(Delta::Retain(units(line), Some(Box::new(attrs))));
                 }
-                target.insert(&mut txn, "sourceParagraphs", sources.as_str());
             }
+            story.apply_delta(&mut txn, marks);
         }
-        Ok(TextReceipt {
-            story_id: story_id.to_owned(),
-            start: index,
-            end: index + 1,
-            text: "\n".to_owned(),
-        })
+        let pilcrows = paragraph_markers(&story, &txn);
+        let pilcrows = pilcrows.into_iter().filter(|(offset, _)| *offset >= index);
+        for ((_, pilcrow), id) in pilcrows.zip(ids) {
+            paragraph.fill(&mut txn, &pilcrow, id.clone());
+        }
+        Ok(lines[1..].iter().map(|line| units(line) + 1).sum())
     }
 
     pub fn delete_paragraph_break(
@@ -1808,6 +2012,30 @@ fn check_text_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) 
         }
     }
     Ok(())
+}
+
+/// Whether a link stands in `start..end`, or right in front of it or behind it.
+#[cfg(feature = "engine")]
+fn link_beside(diffs: &[Diff<YChange>], start: u32, end: u32) -> bool {
+    let mut offset = 0;
+    diffs.iter().any(|diff| {
+        let from = offset;
+        offset += out_len(&diff.insert);
+        let link = diff.attributes.as_ref().and_then(|it| it.get("link"));
+        from <= end && offset >= start && link.is_some()
+    })
+}
+
+#[cfg(feature = "engine")]
+fn attributes_at<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> Attrs {
+    let mut offset = 0;
+    for diff in story.diff(txn, YChange::identity) {
+        offset += out_len(&diff.insert);
+        if index < offset {
+            return diff.attributes.map(|attrs| *attrs).unwrap_or_default();
+        }
+    }
+    Attrs::default()
 }
 
 fn check_text_bounds<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> EditResult<()> {

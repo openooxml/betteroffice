@@ -1904,7 +1904,7 @@ fn js_json(value: &Value) -> String {
     out
 }
 
-/// Appends JSON with JavaScript number formatting.
+/// Appends JSON with JavaScript number formatting, without source ordinals.
 fn js_json_into(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
@@ -1930,7 +1930,8 @@ fn js_json_into(value: &Value, out: &mut String) {
         }
         Value::Object(values) => {
             out.push('{');
-            for (index, (key, value)) in values.iter().enumerate() {
+            let values = values.iter().filter(|(key, _)| *key != SOURCE_ORDINAL);
+            for (index, (key, value)) in values.enumerate() {
                 if index > 0 {
                     out.push(',');
                 }
@@ -4368,6 +4369,159 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
+/// The source runs of a page reference in a hyperlink, on its field embed.
+pub(crate) const LINK_RUNS: &str = "linkRuns";
+
+/// The page number that the page reference in a link `map` shows.
+pub(crate) fn linked_number<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> Option<String> {
+    map.contains_key(txn, LINK_RUNS)
+        .then(|| crate::map_string(map, txn, "displayText"))
+        .flatten()
+        .filter(|number| !number.is_empty())
+}
+
+/// A page reference in a hyperlink.
+struct PageReferenceRuns {
+    code: String,
+    locked: bool,
+    dirty: bool,
+    /// The indexes of the runs that hold its result.
+    result: Vec<usize>,
+    /// How many runs it takes.
+    count: usize,
+}
+
+/// The page reference whose runs start `children` of a hyperlink. One whose result is more than
+/// text of one look stays text.
+fn page_reference_runs(children: &[Value]) -> Option<PageReferenceRuns> {
+    let mut code = String::new();
+    let mut flags = (false, false);
+    let mut result: Vec<usize> = Vec::new();
+    let mut stage = "";
+    for (index, run) in children.iter().enumerate() {
+        if string(field(Some(run), "type")) != Some("run")
+            || ["propertyChanges", crate::format::DIRECTION_SCOPES]
+                .iter()
+                .any(|key| !array(field(Some(run), key)).is_empty())
+        {
+            return None;
+        }
+        for content in array(field(Some(run), "content")) {
+            let text = string(field(Some(content), "text")).unwrap_or_default();
+            let kind = string(field(Some(content), "type")).unwrap_or_default();
+            match (stage, kind, string(field(Some(content), "charType"))) {
+                ("", "fieldChar", Some("begin")) if field(Some(content), "formData").is_none() => {
+                    stage = "begin";
+                    flags = (
+                        truthy(field(Some(content), "fldLock")),
+                        truthy(field(Some(content), "dirty")),
+                    );
+                }
+                ("begin", "instrText", _) => code.push_str(text),
+                ("begin", "fieldChar", Some("separate")) => stage = "separate",
+                ("separate", "text", _) if !text.is_empty() => {
+                    if result.last() != Some(&index) {
+                        result.push(index);
+                    }
+                }
+                ("separate", "fieldChar", Some("end")) => stage = "end",
+                _ => return None,
+            }
+        }
+        match stage {
+            "" => return None,
+            "end" => {
+                let formatting = field(Some(&children[*result.first()?]), "formatting");
+                if docx_parse::parse_field_type(&code) != "PAGEREF"
+                    || result
+                        .iter()
+                        .any(|&run| field(Some(&children[run]), "formatting") != formatting)
+                {
+                    return None;
+                }
+                return Some(PageReferenceRuns {
+                    code,
+                    locked: flags.0,
+                    dirty: flags.1,
+                    result,
+                    count: index + 1,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The [`page_reference_runs`] of `children`: as a field, the index of the run its result shows,
+/// and how many runs it takes.
+pub(crate) fn linked_page_reference(children: &[Value]) -> Option<(Value, usize, usize)> {
+    let runs = page_reference_runs(children)?;
+    let shown = *runs.result.first()?;
+    let text: String = runs
+        .result
+        .iter()
+        .flat_map(|&run| cached_run_texts(&children[run]))
+        .collect();
+    let mut run = json!({
+        "type": "run",
+        "content": [{"type": "text", "text": text}],
+    });
+    if let Some(formatting) = field(Some(&children[shown]), "formatting") {
+        run["formatting"] = formatting.clone();
+    }
+    let mut reference = json!({
+        "type": "complexField",
+        "instruction": runs.code.trim(),
+        "fieldType": "PAGEREF",
+        "fieldCode": [],
+        "fieldResult": [run],
+        "fieldTree": {"version": 1, "displayMode": "result"},
+    });
+    for (key, set) in [("fldLock", runs.locked), ("dirty", runs.dirty)] {
+        if set {
+            reference[key] = Value::Bool(true);
+        }
+    }
+    Some((reference, shown, runs.count))
+}
+
+/// The `displayText` and `fieldData` of the page reference with these [`LINK_RUNS`].
+pub(crate) fn linked_page_reference_text(runs: &str) -> Option<[String; 2]> {
+    let children: Vec<Value> = serde_json::from_str(runs).ok()?;
+    let (reference, ..) = linked_page_reference(&children)?;
+    Some([linked_page_reference_shows(&reference), js_json(&reference)])
+}
+
+/// The [`field_payload`] of a page `reference` in a hyperlink, with the `runs` it stands for.
+fn linked_page_reference_payload(reference: &Value, runs: &[Value]) -> JsonObject {
+    let runs: Vec<String> = runs.iter().map(js_json).collect();
+    let set = |key: &str| Value::Bool(truthy(field(Some(reference), key)));
+    [
+        ("fieldType", reference["fieldType"].clone()),
+        ("instruction", reference["instruction"].clone()),
+        ("displayText", linked_page_reference_shows(reference).into()),
+        ("fieldKind", "complex".into()),
+        ("fldLock", set("fldLock")),
+        ("dirty", set("dirty")),
+        ("displayMode", "result".into()),
+        ("hasCachedResult", true.into()),
+        ("fieldData", js_json(reference).into()),
+        ("modelKind", "field".into()),
+        (LINK_RUNS, format!("[{}]", runs.join(",")).into()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
+fn linked_page_reference_shows(reference: &Value) -> String {
+    array(field(Some(reference), "fieldResult"))
+        .iter()
+        .flat_map(cached_run_texts)
+        .collect()
+}
+
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4378,9 +4532,23 @@ fn hyperlink_to_units(
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
     let link = hyperlink_mark(hyperlink);
-    let children =
-        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
-    for child in array(children) {
+    let children = array(
+        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children")),
+    );
+    let mut index = 0;
+    while let Some(child) = children.get(index) {
+        if let Some((reference, shown, runs)) = linked_page_reference(&children[index..]) {
+            let payload = linked_page_reference_payload(&reference, &children[index..index + runs]);
+            let marks: Vec<Mark> = run_marks(&children[index + shown], style_formatting, styles)
+                .into_iter()
+                .chain(extra_marks.iter().cloned())
+                .chain(std::iter::once(link.clone()))
+                .collect();
+            units.push(embed_unit("field", payload, &marks, 1));
+            index += runs;
+            continue;
+        }
+        index += 1;
         match string(field(Some(child), "type")).unwrap_or_default() {
             "run" => {
                 let marks: Vec<Mark> = extra_marks
@@ -5451,10 +5619,17 @@ fn control_break_offsets(
             "run" => offset = run(child, offset, &mut offsets),
             "hyperlink" => {
                 let mut at = offset;
-                for inner in array(field(Some(child), "children")) {
-                    if string(field(Some(inner), "type")) == Some("run") {
-                        at = run(inner, at, &mut offsets);
+                let mut inner = array(field(Some(child), "children"));
+                while let Some((first, rest)) = inner.split_first() {
+                    if let Some(reference) = page_reference_runs(inner) {
+                        at += 1;
+                        inner = &inner[reference.count..];
+                        continue;
                     }
+                    if string(field(Some(first), "type")) == Some("run") {
+                        at = run(first, at, &mut offsets);
+                    }
+                    inner = rest;
                 }
                 offset += units_width(&hyperlink_to_units(
                     child,
@@ -5536,11 +5711,18 @@ fn content_breaks(
         }
         "hyperlink" => {
             let mut offset = 0;
-            for child in array(field(Some(content), "children")) {
+            let mut children = array(field(Some(content), "children"));
+            while let Some((child, rest)) = children.split_first() {
+                if let Some(reference) = page_reference_runs(children) {
+                    offset += 1;
+                    children = &children[reference.count..];
+                    continue;
+                }
                 if string(field(Some(child), "type")) == Some("run") {
                     offset +=
                         run_breaks(child, start + offset, BreakPlace::Paragraph, None, output);
                 }
+                children = rest;
             }
         }
         "simpleField" => runs("content", output),
@@ -8333,8 +8515,7 @@ pub(crate) fn parse_docx_for_edit(bytes: &[u8]) -> Result<docx_parse::S9WireEnve
 /// The SHA-256 of a whole package, hex encoded: the seed of its generated
 /// IDs and the identity of its source index.
 pub(crate) fn package_digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    format!("{:x}", crate::sha256::digest(bytes))
 }
 
 /// `digest` as a package digest: the lowercase hex form [`package_digest`] gives.
@@ -10839,6 +11020,35 @@ mod tests {
             (Vec::new(), vec!["pageBreak"])
         );
         assert!(!paragraph_starts_with_page_break(&paragraph));
+    }
+
+    #[test]
+    fn page_break_behind_a_linked_page_number_of_two_runs_keeps_its_place() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let bytes = fixture::Package::new(&fixture::para(
+            "00000001",
+            &format!(
+                r#"<w:hyperlink w:anchor="One">{}{}<w:r><w:instrText> PAGEREF One </w:instrText></w:r>{}{}{}{}<w:r><w:br w:type="page"/></w:r>{}</w:hyperlink>"#,
+                fixture::run("Intro"),
+                mark("begin"),
+                mark("separate"),
+                fixture::run("4"),
+                fixture::run("2"),
+                mark("end"),
+                fixture::run("Next"),
+            ),
+        ))
+        .bytes();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
+        let breaks: Vec<_> = lowered
+            .read
+            .provenance
+            .inline
+            .iter()
+            .filter(|record| matches!(record.content, InlineSource::Break { .. }))
+            .map(|record| record.pin.unit)
+            .collect();
+        assert_eq!(breaks, [6]);
     }
 
     #[test]

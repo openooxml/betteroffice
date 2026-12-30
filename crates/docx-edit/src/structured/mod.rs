@@ -11,7 +11,7 @@ mod forms;
 mod markdown;
 pub(crate) mod pages;
 pub(crate) mod source;
-mod symbols;
+pub(crate) mod symbols;
 mod walk;
 
 pub(crate) use walk::header_footer_index;

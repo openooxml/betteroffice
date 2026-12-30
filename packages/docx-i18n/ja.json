@@ -571,7 +571,8 @@
     "addComment": "コメントを追加",
     "resizeImage": "画像のサイズ変更",
     "moveImage": "画像の移動",
-    "columnWidth": "列の幅"
+    "columnWidth": "列の幅",
+    "updatePageNumbers": "ページ番号を更新"
   },
   "documentOutline": {
     "ariaLabel": "ドキュメントのアウトライン",
@@ -742,7 +743,7 @@
     "linkCopied": "リンクがクリップボードにコピーされました",
     "pasteFailed": "貼り付けを完了できませんでした。何も変更されていません。",
     "cutRefused": "選択範囲に切り取りできないオブジェクトが含まれています。何も変更されていません。",
-    "failedToSave": "ドキュメントを保存できませんでした",
+    "failedToSave": "ドキュメントを保存できませんでした。変更内容はそのまま残っています。",
     "documentInput": "ドキュメント入力",
     "documentPreview": "ドキュメントのプレビュー",
     "closeNote": "注を閉じる",
