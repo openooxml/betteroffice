@@ -302,10 +302,7 @@ pub(super) fn calculate_line_tab_width(
         }
         LineEdge::Narrowed => false,
     };
-    if ends_at_edge
-        && clamped_width >= 1.0
-        && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
-    {
+    if ends_at_edge && clamped_width >= 1.0 && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS) {
         return TabAdvance {
             width: clamped_width,
             reserves_following: true,
