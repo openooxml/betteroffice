@@ -44,7 +44,7 @@ jobs:
           for state in requested queued pending waiting; do
             count=$(gh api "repos/$REPO/actions/workflows/native-packages.yml/runs?branch=main&status=$state&per_page=1" --jq '.total_count')
             if [ "$count" != 0 ]; then
-              summary "Not re-run: another Native packages run on main is $state, and a re-run would take its place in the queue."
+              summary "Not re-run: another Native packages run on main is $state."
               exit 0
             fi
           done

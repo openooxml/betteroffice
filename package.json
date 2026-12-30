@@ -27,7 +27,7 @@
     "glob": "^13.0.6",
     "zod": "^4.6.6",
     "body-parser": "^2.4.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "scripts": {
     "dev": "bun run --filter './apps/web' dev",

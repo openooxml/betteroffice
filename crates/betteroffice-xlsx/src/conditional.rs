@@ -2216,6 +2216,43 @@ mod tests {
         }
     }
 
+    /// Two ranges of 600,000 cells are more than one formula may read, so each criterion has to be
+    /// answered from the table of its range.
+    #[test]
+    fn a_count_table_answers_a_criterion_written_as_a_date() {
+        let mut data = xlsx_model::Sheet::new("Sheet1");
+        for (row, col, value) in [
+            (0, 0, text("1/1/2024")),
+            (1, 0, number(45_292.0)),
+            (599_999, 0, number(1.0)),
+            (599_999, 2, text("2024-01-01")),
+            (0, 1, text("1/1/2024")),
+            (1, 1, text("2024-01-01")),
+            (2, 1, text("1/2/2024")),
+        ] {
+            put(&mut data, CellRef::new(row, col), value, None);
+        }
+        let mut model = Workbook::default();
+        model.sheets.push(data);
+        let rule = expression_rule(
+            "D1:D3",
+            "COUNTIF($A$1:$A$600000,B1)+COUNTIF($C$1:$C$600000,B1)",
+        );
+        let mut cache = Cache::default();
+        let mut context = EvalContext::new(&model, SheetId(0));
+        let aggregate = cache.aggregate(&model, SheetId(0), 0, &rule, &mut context, &mut 0);
+        for (row, count) in [2.0, 2.0, 0.0].into_iter().enumerate() {
+            let at = CellRef::new(row as u32, 3);
+            context.restart();
+            context.cell = Some(at);
+            assert_eq!(
+                cache.formula(&rule, 0, &aggregate, at, &context),
+                Some(number(count))
+            );
+            assert!(!context.exhausted());
+        }
+    }
+
     #[test]
     fn a_rule_on_the_clock_is_decided_again_when_only_the_calculation_date_changes() {
         let mut sheet = xlsx_model::Sheet::new("Sheet1");
