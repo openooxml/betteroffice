@@ -269,7 +269,7 @@ describe('a page break inside a tracked change over several saves of one editor'
   async function inEditor(own: string) {
     const worker = (await residentWorkerFactory({ transferBuffers: true }))(7);
     const client = new DocxSourceWorkerClient(worker);
-    await client.openSource({ bytes: docx(own), fieldsInChanges: true });
+    await client.openSource({ bytes: docx(own) });
     const engine = worker.sessions.at(-1)!;
     engine.beginUndoCapture();
     engine.addUndoBoundary();
