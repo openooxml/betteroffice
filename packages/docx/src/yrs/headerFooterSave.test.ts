@@ -63,6 +63,8 @@ for (const [name, lost] of Object.entries({
   expect([...missingHeadersFooters(before, new Set())]).toEqual(['rIdLost']);
   expect(missingHeadersFooters(before, new Set(['rIdLost'])).size).toBe(0);
   const after = withoutMissingHeadersFooters(before, new Set(['rId5', 'rIdLost']));
+  // What a comment says is no reference.
+  if (lost.startsWith('<!--')) return expect(after).toBe(before);
   expect(read(after)[`word/${main}.xml`]).not.toContain('rIdLost');
   expect(missingHeadersFooters(after, new Set()).size).toBe(0);
 });
@@ -220,6 +222,17 @@ test('a removed header that the glossary or another part uses as well keeps its 
   expect(after['word/header1.xml']).toBe(header('One'));
   expect(after['[Content_Types].xml']).toContain('/word/header1.xml');
   expect(after['word/glossary/_rels/document.xml.rels']).toBe(glossary['word/glossary/_rels/document.xml.rels']);
+});
+
+test('an element of another namespace that holds something is no reference', () => {
+  const other = '<e:headerReference xmlns:e="urn:e" id="rId1"><e:headerReference id="rId1">X</e:headerReference></e:headerReference>';
+  const before = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rId1'))), other, section()) });
+  expect(read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])))['word/document.xml']).toBe(document(paragraph('One', section()), other, section()));
+});
+
+test('a document that calls Word by the usual prefix of relationships gets a reference with another one', () => {
+  const xml = (first: string) => `<r:document xmlns:r="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:rel="${R}"><r:body><r:p xmlns:rel="urn:other"/><r:p><r:pPr><r:sectPr>${first}</r:sectPr></r:pPr></r:p><r:sectPr/></r:body></r:document>`;
+  expect(withHeader(withNew({ 'word/document.xml': xml('') }), [newHeader])).toBe(xml(`<r:headerReference xmlns:rel="${R}" r:type="default" rel:id="rIdNew"/>`));
 });
 
 test('a document whose tags do not pair stays as it is', () => {

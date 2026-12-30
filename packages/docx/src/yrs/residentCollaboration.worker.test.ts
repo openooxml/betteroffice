@@ -1271,6 +1271,38 @@ for (const saver of ['server', 'page'] as const) test(`a_section_that_changes_pl
   expect(kept).toBeGreaterThan(0);
 }, TIMEOUT);
 
+for (const saver of ['server with a comment baseline', 'page'] as const) test(`a_footnote_added_while_the_${saver.replaceAll(' ', '_')}_saves_leaves_a_new_header_in_its_section`, async () => {
+  const bytes = documentBytes(undefined, '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
+  for (const steps of saver === 'page' ? [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144] : [0]) {
+    const server = await openServer(bytes);
+    const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+    try {
+      const engine = page.engine;
+      expect((await page.session.submit('ensurePart' as 'insertText',
+        { kind: 'header', section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+      server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+      const addNote = () => {
+        const document = engine.partDocument();
+        expect(engine.setPartDocument({ ...document, package: { ...document.package, footnotes: [{ type: 'footnote', id: 1, noteType: 'normal', content: [] }] } })).toBe(true);
+      };
+      let pending: Promise<Uint8Array>;
+      if (saver === 'page') {
+        pending = page.client.save({ comments: [] }).then(saved => new Uint8Array(saved.bytes));
+        for (let step = 0; step < steps; step++) await Promise.resolve();
+        addNote();
+      } else {
+        const baseline = (await saveYrsDocx(server)).bytes;
+        addNote();
+        const update = engine.encodeStateAsUpdate(server.encodeStateVector()).slice();
+        pending = saveYrsDocx(server, { commentBaseline: { bytes: baseline, comments: [] } }).then(saved => saved.bytes);
+        server.applyUpdate(update);
+      }
+      const marks = new TextDecoder().decode(unzipContainer(await pending)['word/document.xml']).match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!;
+      expect([steps, marks.map(mark => mark.split('<w:headerReference').length - 1)[0]]).toEqual([steps, 1]);
+    } finally { page.session.dispose(); server.destroy(); }
+  }
+}, TIMEOUT);
+
 test('a_new_header_removed_while_the_page_saves_leaves_no_part_in_the_next_file', async () => {
   const bytes = documentBytes(undefined, '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>');
   for (const steps of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144]) {

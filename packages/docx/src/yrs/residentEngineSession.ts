@@ -428,7 +428,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   /**
    * What `save` writes, with every section naming the new headers and footers the page shows in it, without references to those whose part is
-   * gone, and without removed ones. When the parts or the sections change while it writes, only the references without a part go. Later saves
+   * gone, and without removed ones. When headers, footers or the sections change while it writes, only the references without a part go. Later saves
    * start from what `save` wrote.
    */
   const withHeadersAndFooters = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
@@ -448,11 +448,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    const { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    const { headerFooterList, lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
-    const same = !late && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
+    const same = (!late || headerFooterList(late) === headerFooterList(stored)) && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);

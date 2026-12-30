@@ -19,7 +19,7 @@ import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
-import { correctedHeadersFooters, lackingReferences, removedHeadersFooters } from './headerFooterSave';
+import { correctedHeadersFooters, headerFooterList, lackingReferences, removedHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -984,7 +984,7 @@ export async function saveYrsDocx(
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
   // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, which has them.
-  const read = !options.commentBaseline || JSON.stringify(sessionPartMetadata(session)) === JSON.stringify(listed);
+  const read = !options.commentBaseline || headerFooterList(sessionPartMetadata(session)) === headerFooterList(listed);
   const changes = listed && read && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
   const saved = await writeSessionSaveInternal(
     session,

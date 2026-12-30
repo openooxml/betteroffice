@@ -3,6 +3,7 @@ import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts'
 import { unzipContainer } from '../docx/wasm';
 import type { SectionProperties } from '../types/document';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
+import type { ResidentPartMetadata } from './residentParts';
 
 /** The header and footer references a section has to name. @internal */
 export type SectionReferences = Required<Pick<SectionProperties, 'headerReferences' | 'footerReferences'>>;
@@ -65,10 +66,11 @@ function elements(xml: string, names: string): XmlElement[] | null {
   return open.length ? null : found;
 }
 
-/** `xml` without the elements `gone`. */
+/** `xml` without those of the elements `gone` that hold nothing. */
 function without(xml: string, gone: readonly XmlElement[]): string {
   let kept = '', from = 0;
-  for (const { start, end } of gone) {
+  for (const { start, inner, close, end } of gone) {
+    if (xml.slice(inner, close).trim()) continue;
     kept += xml.slice(from, start);
     from = end;
   }
@@ -150,6 +152,13 @@ export function correctedHeadersFooters(
 
 export const withoutMissingHeadersFooters = (...input: Parameters<typeof correctedHeadersFooters>): ArrayBuffer => correctedHeadersFooters(...input).file;
 
+/** What `listed` says about headers and footers alone: equal for two lists that differ in notes or page setup only. */
+export function headerFooterList(listed: Partial<ResidentPartMetadata> | null): string {
+  const references = (properties?: SectionProperties | null) => [properties?.headerReferences ?? [], properties?.footerReferences ?? []];
+  return JSON.stringify([listed?.headers?.map(([id]) => id), listed?.footers?.map(([id]) => id),
+    listed?.body?.sections?.map(({ id, properties }) => [id, ...references(properties)]), references(listed?.body?.finalSectionProperties)]);
+}
+
 /**
  * The headers and footers of `opened` that `listed` lacks and whose text is gone. One that several of the opened `sections` name themselves
  * stays, because it was taken away in one of them only.
@@ -211,14 +220,15 @@ function withReferences(xml: string, sections: readonly SectionReferences[], hel
   const namespaces = attributes(root).filter(([, uri]) => uri === RELATIONSHIPS || uri === STRICT_RELATIONSHIPS);
   const bound = namespaces.find(([name, uri]) => name.startsWith('xmlns:') &&
     attributes((plain.match(new RegExp(`${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'g')) ?? []).join(' ')).every(([, other]) => other === uri))?.[0].slice('xmlns:'.length);
-  const declared = bound ? '' : ` xmlns:r="${root.includes(STRICT_WORD) ? STRICT_RELATIONSHIPS : RELATIONSHIPS}"`;
   let after = '', from = 0;
   for (const [index, section] of closing.entries()) {
     const { prefix, tag, start, inner, close } = section;
     const added = (['header', 'footer'] as const).flatMap(kind =>
       sections[index]![`${kind}References`].filter(({ rId }) => held.has(rId) && PLAIN_ID.test(rId)).map(({ type, rId }) => ({ name: `${kind}Reference`, type, rId })));
-    if (!added.length || !prefix || !bound && prefix === 'r:') continue;
-    const named = added.map(({ name, type, rId }) => `<${prefix}${name}${declared} ${prefix}type="${type}" ${bound ?? 'r'}:id="${rId}"/>`).join('');
+    if (!added.length || !prefix) continue;
+    const relation = bound ?? (prefix === 'r:' ? 'rel' : 'r');
+    const declared = bound ? '' : ` xmlns:${relation}="${root.includes(STRICT_WORD) ? STRICT_RELATIONSHIPS : RELATIONSHIPS}"`;
+    const named = added.map(({ name, type, rId }) => `<${prefix}${name}${declared} ${prefix}type="${type}" ${relation}:id="${rId}"/>`).join('');
     after += xml.slice(from, start) + (tag.endsWith('/>') ? `${tag.slice(0, -2)}>${named}</${prefix}sectPr>` : tag + named);
     from = inner;
     for (const reference of found) {
