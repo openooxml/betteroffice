@@ -724,7 +724,29 @@ impl XmlElement {
         name: &str,
         scale: f64,
     ) -> Option<f64> {
-        parse_javascript_integer_prefix(self.attribute(namespace, name)?).map(|value| value * scale)
+        let value = self.attribute(namespace, name)?;
+        self.parse_measure(namespace, name, value)
+            .or_else(|| parse_javascript_integer_prefix(value))
+            .map(|value| value * scale)
+    }
+
+    /// A measure with its unit, as Strict files write it (`12.95pt`, `50%`), in the unit a bare
+    /// number has there: half points for font sizes, fiftieths of a percent for widths, else
+    /// twentieths of a point.
+    fn parse_measure(&self, namespace: Option<&str>, name: &str, value: &str) -> Option<f64> {
+        let value = value.trim();
+        if namespace != Some("w") || value.ends_with(|last: char| last.is_ascii_digit()) {
+            return None;
+        }
+        if let Some(percent) = value.strip_suffix('%') {
+            let percent = percent.parse::<f64>().ok().filter(|_| name == "w")?;
+            return percent.is_finite().then(|| (percent * 50.0).round());
+        }
+        let twips = parse_twips_measure(value, true)?;
+        Some(match self.local_name() {
+            "sz" | "szCs" | "kern" | "position" => (twips / 10.0).round(),
+            _ => twips,
+        })
     }
 
     pub fn parse_boolean(&self, namespace: &str) -> bool {
@@ -2555,6 +2577,43 @@ mod tests {
         );
         assert_eq!(root.parse_boolean_attribute(None, "invalid"), None);
         assert_eq!(root.parse_boolean_attribute(None, "missing"), None);
+    }
+
+    #[test]
+    fn a_measure_with_a_unit_reads_as_the_bare_number_of_other_files() {
+        for (with_unit, name, bare) in [
+            (r#"<w:spacing w:line="12.95pt"/>"#, "line", 259.0),
+            (r#"<w:spacing w:after="8pt"/>"#, "after", 160.0),
+            (r#"<w:spacing w:val="-1pt"/>"#, "val", -20.0),
+            (r#"<w:ind w:hanging="0.25in"/>"#, "hanging", 360.0),
+            (r#"<w:ind w:start="1.27cm"/>"#, "start", 720.0),
+            (r#"<w:tab w:pos="467.50pt"/>"#, "pos", 9350.0),
+            (r#"<w:tcW w:w="155.85pt"/>"#, "w", 3117.0),
+            (r#"<w:tblW w:w="50%"/>"#, "w", 2500.0),
+            (r#"<w:tblW w:w="33.3%"/>"#, "w", 1665.0),
+            (r#"<w:sz w:val="11pt"/>"#, "val", 22.0),
+            (r#"<w:szCs w:val="10.5pt"/>"#, "val", 21.0),
+            (r#"<w:position w:val="-3pt"/>"#, "val", -6.0),
+            (r#"<w:kern w:val="16pt"/>"#, "val", 32.0),
+            (r#"<w:w w:val="90%"/>"#, "val", 90.0),
+            (r#"<w:spacing w:line="259"/>"#, "line", 259.0),
+            (r#"<w:spacing w:line="259.7"/>"#, "line", 259.0),
+            (r#"<w:spacing w:line="24x"/>"#, "line", 24.0),
+            (r#"<w:spacing w:line="24 "/>"#, "line", 24.0),
+        ] {
+            let document = parse(with_unit).unwrap();
+            let read = document
+                .root()
+                .unwrap()
+                .parse_numeric_attribute(Some("w"), name, 1.0);
+            assert_eq!(read, Some(bare), "{with_unit}");
+        }
+        let plain = parse(r#"<a:ext cx="12pt"/>"#).unwrap();
+        let read = plain
+            .root()
+            .unwrap()
+            .parse_numeric_attribute(None, "cx", 1.0);
+        assert_eq!(read, Some(12.0));
     }
 
     #[test]

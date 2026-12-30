@@ -1072,6 +1072,8 @@ pub struct EditingDoc {
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
     save_story_states: Arc<Mutex<identity::StoryStateCache>>,
+    /// The `hf:` stories the document held when a peer filled it; unset for its opener.
+    headers_when_filled: Mutex<Option<BTreeSet<String>>>,
     provenance: Arc<Mutex<provenance::Provenance>>,
     /// A save seed state prime in progress; see [`EditingDoc::prime_save_seed_states_slice`].
     prime_progress: Mutex<Option<identity::PrimeProgress>>,
@@ -1217,6 +1219,7 @@ impl EditingDoc {
             paragraph_indexes: Mutex::default(),
             work_counts: WorkCounts::default(),
             save_story_states,
+            headers_when_filled: Mutex::new(None),
             provenance: Arc::default(),
             prime_progress: Mutex::new(None),
             prime_last_slice_cost: AtomicU64::new(0),
@@ -1835,6 +1838,7 @@ impl EditingDoc {
         let mut projection = self.projection.lock().unwrap();
         projection.reset_opening();
         self.save_story_states.lock().unwrap().clear();
+        *self.headers_when_filled.lock().unwrap() = None;
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch.store(u64::MAX, Ordering::Relaxed);
         *self.media.lock().unwrap() = None;

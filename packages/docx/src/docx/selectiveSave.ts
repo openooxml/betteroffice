@@ -59,7 +59,7 @@ function hasNewImagesOrHyperlinks(blocks: BlockContent[]): boolean {
     visitTrackedControlContent(item, (node) => {
       found ||= node.type === 'run' && runHasNewImage(node) ||
         node.type === 'hyperlink' && Boolean(node.href && !node.rId && !node.anchor);
-    }, false, revision);
+    }, revision, revision);
     return found;
   };
 
