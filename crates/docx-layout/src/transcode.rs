@@ -43,12 +43,14 @@ impl Transcoder {
         #[cfg(any(test, feature = "test-support"))]
         crate::work_counters::transcoded();
         self.tape.clear();
-        value.serialize(&mut self.tape).map_err(|error| error.0)?;
+        value
+            .serialize(&mut self.tape)
+            .map_err(|error| error.to_string())?;
         let mut reader = Reader {
             tape: &self.tape,
             pos: 0,
         };
-        let output = U::deserialize(&mut reader).map_err(|error| error.0)?;
+        let output = U::deserialize(&mut reader).map_err(|error| error.to_string())?;
         if reader.pos != self.tape.tokens.len() {
             return Err("trailing values after transcoded input".to_owned());
         }
@@ -98,31 +100,17 @@ struct Open {
     keys: Vec<usize>,
 }
 
-#[derive(Debug)]
-pub(crate) struct Error(String);
+/// The type `serde_json` reads with: a type of its own here would make the compiler
+/// generate every reader of the display input a second time.
+type Error = serde_json::Error;
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl ser::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
-    }
-}
-
-impl de::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
-    }
+#[cold]
+fn failure(message: impl fmt::Display) -> Error {
+    ser::Error::custom(message)
 }
 
 fn u32_len(value: usize, what: &str) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| Error(format!("transcoded {what} exceeds u32")))
+    u32::try_from(value).map_err(|_| failure(format_args!("transcoded {what} exceeds u32")))
 }
 
 impl Tape {
@@ -208,7 +196,7 @@ impl Tape {
         let open = self
             .open
             .pop()
-            .ok_or_else(|| Error("unbalanced transcoded container".to_owned()))?;
+            .ok_or_else(|| failure("unbalanced transcoded container"))?;
         self.push(Token::End);
         let end = u32_len(self.tokens.len(), "tape")?;
         self.tokens[open.token] = match self.tokens[open.token] {
@@ -270,12 +258,12 @@ impl<'a> ser::Serializer for &'a mut Tape {
         } else if let Ok(value) = u64::try_from(value) {
             self.serialize_u64(value)
         } else {
-            Err(Error("number out of range".to_owned()))
+            Err(failure("number out of range"))
         }
     }
     fn serialize_u128(self, value: u128) -> Result<(), Error> {
         u64::try_from(value)
-            .map_err(|_| Error("number out of range".to_owned()))
+            .map_err(|_| failure("number out of range"))
             .and_then(|value| self.serialize_u64(value))
     }
     fn serialize_f32(self, value: f32) -> Result<(), Error> {
@@ -493,7 +481,7 @@ struct MapKey<'a> {
 }
 
 fn key_must_be_a_string() -> Error {
-    Error("key must be a string".to_owned())
+    failure("key must be a string")
 }
 
 impl ser::Serializer for MapKey<'_> {
@@ -545,11 +533,9 @@ impl ser::Serializer for MapKey<'_> {
     }
     fn serialize_f64(self, value: f64) -> Result<(), Error> {
         if !value.is_finite() {
-            return Err(Error(
-                "float key must be finite (got NaN or +/-inf)".to_owned(),
-            ));
+            return Err(failure("float key must be finite (got NaN or +/-inf)"));
         }
-        let key = serde_json::to_string(&value).map_err(|error| Error(error.to_string()))?;
+        let key = serde_json::to_string(&value)?;
         self.tape.push_str(&key)
     }
     fn serialize_bytes(self, _: &[u8]) -> Result<(), Error> {
@@ -645,7 +631,7 @@ impl<'t> Reader<'t> {
             .tokens
             .get(self.pos)
             .copied()
-            .ok_or_else(|| Error("transcoded input ended early".to_owned()))
+            .ok_or_else(|| failure("transcoded input ended early"))
     }
 
     fn text(&self, start: u32, len: u32) -> &'t str {
@@ -657,7 +643,7 @@ impl<'t> Reader<'t> {
         let value = match self.token()? {
             Token::Str { start, len } => self.text(start, len),
             Token::Static(value) => value,
-            _ => return Err(Error("transcoded map key is not a string".to_owned())),
+            _ => return Err(failure("transcoded map key is not a string")),
         };
         self.pos += 1;
         Ok(value)
@@ -673,7 +659,7 @@ impl<'t> Reader<'t> {
         match self.token()? {
             Token::Seq { end, .. } | Token::Map { end, .. } => self.pos = end as usize,
             Token::End | Token::Dead(_) => {
-                return Err(Error("malformed transcoded input".to_owned()));
+                return Err(failure("malformed transcoded input"));
             }
             _ => self.pos += 1,
         }
@@ -764,7 +750,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
                 self.pos = end as usize;
                 Ok(value)
             }
-            Token::End | Token::Dead(_) => Err(Error("malformed transcoded input".to_owned())),
+            Token::End | Token::Dead(_) => Err(failure("malformed transcoded input")),
         }
     }
 
@@ -810,7 +796,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
                     variant,
                 })?;
                 if self.pos + 1 != end as usize {
-                    return Err(Error("malformed transcoded enum".to_owned()));
+                    return Err(failure("malformed transcoded enum"));
                 }
                 self.pos = end as usize;
                 Ok(value)
@@ -975,9 +961,12 @@ impl KeyReader<'_> {
             .first()
             .is_some_and(|byte| byte.is_ascii_digit() || *byte == b'-')
         {
-            return Err(Error(format!("invalid numeric map key {:?}", self.key)));
+            return Err(failure(format_args!(
+                "invalid numeric map key {:?}",
+                self.key
+            )));
         }
-        serde_json::from_str(self.key).map_err(|error| Error(error.to_string()))
+        serde_json::from_str(self.key)
     }
 }
 
@@ -1141,6 +1130,10 @@ mod tests {
     fn matches_the_json_round_trip_as_a_value() {
         assert_same_value(&outer());
         assert_same_value(&json!([[], {}, "", 0.0, 1e300, -1e300, u64::MAX, i64::MIN]));
+        assert_same_value(&[f64::MAX, f64::MIN_POSITIVE, 5e-324, -0.0]);
+        assert_same_value(&[1e21, 1e-7, 0.1 + 0.2, 1.8e19, -9.3e18]);
+        assert_same_value(&[9_007_199_254_740_992.0, 9_007_199_254_740_994.0]);
+        assert_same_value(&[9_007_199_254_740_993_u64, u64::MAX - 1]);
     }
 
     #[derive(Deserialize, Debug, PartialEq)]
@@ -1174,6 +1167,17 @@ mod tests {
         assert_eq!(count, 3);
         assert!(transcode::<_, u32>(&3.5_f64).is_err());
         assert_eq!(transcode::<_, Value>(&-0.0_f64).unwrap(), json!(0));
+    }
+
+    #[test]
+    fn a_wrong_type_is_named_as_in_the_json_round_trip() {
+        let named = transcode::<_, f64>(&f64::NAN).unwrap_err();
+        assert_eq!(named, "invalid type: null, expected f64");
+        assert_eq!(named, via_json::<_, f64>(&f64::NAN).unwrap_err());
+        assert_eq!(
+            transcode::<_, u32>(&1e-7_f64).unwrap_err(),
+            via_json::<_, u32>(&1e-7_f64).unwrap_err()
+        );
     }
 
     fn assert_same_outcome<T: Serialize, U: DeserializeOwned + PartialEq + std::fmt::Debug>(

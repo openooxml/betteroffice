@@ -33,7 +33,7 @@ export function scrollViewport(scroller: HTMLElement): ScrollViewport {
 }
 
 /** How much CSS transforms scale the element evenly on screen: 1 for mere rounding, a skew or a rotation. */
-function transformScale(element: HTMLElement): number {
+export function transformScale(element: HTMLElement): number {
   const rect = element.getBoundingClientRect();
   const height = rect.height / effectiveZoom(element);
   const scale = height / element.offsetHeight;
