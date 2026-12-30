@@ -1297,6 +1297,24 @@ for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+for (const [name, change] of [
+  ['one of two sections with a header has gone', (engine, mid, two) => { engine.deleteRange({ story: 'body', start: { paraId: mid, offset: 6 }, end: { paraId: two, offset: 11 } }); }],
+  ['a section with a header was split', (engine, _mid, two) => { engine.insertSectionBreak({ story: 'body', paraId: two, offset: 7 }, 'nextPage'); }],
+] as [string, (engine: Awaited<ReturnType<typeof open>>['engine'], mid: string, two: string) => void][]) test(`who joins after ${name} saves a removed header as the others do`, async () => {
+  const closing = (text: string) => `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const bytes = documentBytes('Header', `${closing('Section one')}<w:p><w:r><w:t>Middle</w:t></w:r></w:p>${closing('Section two')}<w:p><w:r><w:t>Tail text</w:t></w:r></w:p>`);
+  const first = await open(9292, undefined, undefined, bytes), pages = [first];
+  try {
+    const [one, mid, two] = first.engine.paragraphs('body').map(({ paraId }) => paraId);
+    change(first.engine, mid!, two!);
+    expect((await first.session.submit('removePart' as 'insertText', { kind: 'header', section: one, page: 0, expectVersion: first.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    pages.push(await open(9293, first.engine.encodeState().slice(), undefined, bytes));
+    const [there, later] = await Promise.all(pages.map(async page => unzipContainer(new Uint8Array((await page.client.save({ comments: [] })).bytes))));
+    expect(Object.keys(later!).sort()).toEqual(Object.keys(there!).sort());
+    expect(new TextDecoder().decode(later!['word/document.xml'])).toBe(new TextDecoder().decode(there!['word/document.xml']));
+  } finally { for (const { session } of pages) session.dispose(); }
+}, TIMEOUT);
+
 test('in a shared document an earlier section whose margins changed takes no first header', async () => {
   const bytes = documentBytes(undefined, `${['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
   const page = await open(9292, undefined, undefined, bytes);

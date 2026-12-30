@@ -450,7 +450,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    const { headerFooterList, lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    const { headerFooterList, lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
@@ -458,9 +458,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
-    const removed = same ? removedHeadersFooters(partBase.package, current, () => [
-      ...[...seededSectionMarks.values()].map(mark => JSON.parse(mark) as SectionProperties), partBase!.package.document.finalSectionProperties,
-    ], storyOf, hasStory) : new Set<string>();
+    // Of the opened file, because who joins later finds sections that others have split or joined since.
+    const removed = same ? removedHeadersFooters(partBase.package, current,
+      () => partBase!.originalBuffer ? namedReferences(partBase!.originalBuffer) : [], storyOf, hasStory) : new Set<string>();
     if (same) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
       added, id => hasStory(storyOf(id))) : null;

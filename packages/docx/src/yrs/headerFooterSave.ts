@@ -1,7 +1,7 @@
 import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
 import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { unzipContainer } from '../docx/wasm';
-import type { SectionProperties } from '../types/document';
+import type { HeaderFooterType, SectionProperties } from '../types/document';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
 import type { ResidentPartMetadata } from './residentParts';
 
@@ -108,6 +108,16 @@ function mainDocument(saved: ArrayBuffer) {
   const relationships = relationshipsOf(document);
   const present = () => new Set(relationshipsIn(relationships).filter(({ tag }) => targetOf(relationships, tag)).map(({ tag }) => attribute(tag, 'Id')));
   return { parts, document, xml: text(document), present, names, relationships, relationshipsIn, text, targetOf };
+}
+
+/** The headers and footers each section of the body of `file` names itself. */
+export function namedReferences(file: ArrayBuffer): SectionReferences[] {
+  const found = elements(mainDocument(file).xml, `${OUTSIDE}|sectPr|${REFERENCES}`) ?? [];
+  return found.filter(section => section.name === 'sectPr' && inBody(section)).map(section => {
+    const named = (name: string) => found.filter(reference => reference.parent === section && reference.name === name && reference.prefix === section.prefix)
+      .map(({ tag }) => ({ type: (attribute(tag, 'type') || 'default') as HeaderFooterType, rId: attribute(tag, 'id') }));
+    return { headerReferences: named('headerReference'), footerReferences: named('footerReference') };
+  });
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */

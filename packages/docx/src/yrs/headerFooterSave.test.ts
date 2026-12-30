@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
+import { lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
@@ -166,6 +166,14 @@ const newHeader: SectionReferences = { ...none, headerReferences: [{ type: 'defa
 const withNew = (parts: Record<string, string>) => build({ 'word/header9.xml': header('New'),
   'word/_rels/document.xml.rels': relationships(relationship('rIdNew', 'header', 'header9.xml'), relationship('headerReference1', 'footer', 'footer1.xml'), relationship('rId1', 'header', 'header1.xml')),
   'word/header1.xml': header('One'), 'word/footer1.xml': header('Foot'), ...parts });
+
+test('the sections of the body say which headers they name themselves', () => {
+  const inside = paragraph('No', section(reference('rId9')));
+  const file = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rI&#100;1'), '<w:footerReference r:id="rId2"/>', '<!-- ' + reference('rId8') + ' -->')),
+    `<w:tbl><w:tr><w:tc>${inside}</w:tc></w:tr></w:tbl>`, `<w:sdt><w:sdtContent>${inside}</w:sdtContent></w:sdt>`, paragraph('Two', section()), section(reference('rId1', 'even'))) });
+  expect(namedReferences(file)).toEqual([{ headerReferences: [{ type: 'default', rId: 'rId1' }], footerReferences: [{ type: 'default', rId: 'rId2' }] }, none,
+    { headerReferences: [{ type: 'even', rId: 'rId1' }], footerReferences: [] }]);
+});
 
 test('the settings of the opened sections are only read for a header the list lacks', () => {
   const kept = { headers: new Map([['one', null]]) };
