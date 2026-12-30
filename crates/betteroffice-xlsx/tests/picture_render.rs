@@ -1,6 +1,7 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRange, CellRef, DisplayList, DrawCmd, GridGeometry, Op, PrintMetrics,
-    SheetId, Viewport, Workbook,
+    CalculationOptions, CellInput, CellRange, CellRef, DisplayList, DrawCmd, EditHistory,
+    EditOperation, EditRequest, EditStep, GridGeometry, Op, PrintMetrics, RangeAddress,
+    RangeTarget, SheetId, Viewport, Workbook,
 };
 use xlsx_model::PictureContent;
 
@@ -701,6 +702,94 @@ fn a_picture_in_a_cell_ends_when_its_cell_is_written() {
             .apply_ops(ops, CalculationOptions::default())
             .unwrap();
         assert_eq!(shown(&workbook), pictures);
+    }
+}
+
+/// Two cells with pictures hold the same value. One put over the other leaves no old picture, on
+/// every way an edit takes, and a fill keeps the picture it starts from.
+#[test]
+fn a_picture_ends_under_another_cell_with_the_same_value() {
+    let options = CalculationOptions::default();
+    let cell = |a1: &str| CellRef::parse_a1(a1).unwrap();
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let target = |a1: &str| RangeTarget {
+        sheet_id: "sheet:0".into(),
+        range: RangeAddress::A1 { a1: a1.into() },
+    };
+    let error = || String::from("#VALUE!");
+    let input = |a1: &str, input: String| CellInput {
+        cell: cell(a1),
+        input,
+    };
+    let batch = |workbook: &mut Workbook, operation: EditOperation| {
+        let request = EditRequest {
+            expect_version: workbook.version(),
+            source: Default::default(),
+            history: EditHistory::Separate,
+            calculation: Default::default(),
+            steps: vec![EditStep::new(operation)],
+        };
+        workbook.apply_edits(&request).unwrap().unwrap();
+    };
+    // a sheet with a drawing moves no cells
+    let mut parts = ooxml_opc::unzip_parts(&cell_pictures()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            *bytes = text.replace(r#"<drawing r:id="rIdDrawing"/>"#, "").into();
+        }
+    }
+    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    let left = |edit: &dyn Fn(&mut Workbook)| {
+        let mut workbook = Workbook::open(&book).unwrap();
+        edit(&mut workbook);
+        images(&workbook.display_list(&VIEWPORT).unwrap()).len()
+    };
+    assert_eq!(left(&|_| ()), 2);
+    let moved = left(&|workbook| {
+        let sheet = SheetId(0);
+        workbook
+            .move_range(sheet, range("B3"), cell("B2"), options)
+            .unwrap();
+    });
+    assert_eq!(moved, 0);
+    let filled = left(&|workbook| {
+        let (source, destination) = (range("B2"), range("B2:B4"));
+        workbook
+            .fill_range(SheetId(0), source, destination, options)
+            .unwrap();
+    });
+    assert_eq!(filled, 1);
+    let typed = left(&|workbook| {
+        let edits = [input("B2", error()), input("D9", "x".into())];
+        workbook.edit_cells(SheetId(0), &edits, options).unwrap();
+    });
+    assert_eq!(typed, 1);
+    for (operation, pictures) in [
+        (
+            EditOperation::MoveRange {
+                source: target("A3:B3"),
+                target: target("A2"),
+            },
+            0,
+        ),
+        (
+            EditOperation::FillRange {
+                source: target("B2"),
+                target: target("B2:B4"),
+            },
+            1,
+        ),
+        (
+            EditOperation::SetCellInputs {
+                target: target("B2:C2"),
+                inputs: vec![vec![error(), "x".into()]],
+            },
+            1,
+        ),
+    ] {
+        let shown = left(&|workbook| batch(workbook, operation.clone()));
+        assert_eq!(shown, pictures, "{operation:?}");
     }
 }
 

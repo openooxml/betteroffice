@@ -2886,6 +2886,7 @@ impl Workbook {
         }
         self.ensure_cells_writable(sheet, edits.iter().map(|edit| edit.cell), protection)?;
         let mut touched = Vec::with_capacity(edits.len());
+        let mut rewritten = Vec::new();
         let mut ops = Vec::with_capacity(edits.len());
         let mut preview = self.with_staged_model(WorkbookModel::clone);
         let names = DefinedFunctionNames::new(&preview.defined_names);
@@ -2905,6 +2906,7 @@ impl Workbook {
             let header = xlsx_ops::table_header_at(&preview.tables, sheet, edit.cell).is_some();
             validate_cell_input_state(&state, header)?;
             if format.is_none() && cell_write_is_unchanged(&preview, sheet, edit.cell, &state)? {
+                rewritten.push(CellRange::new(edit.cell, edit.cell));
                 continue;
             }
             touched.push((sheet, edit.cell, state.formula.clone()));
@@ -2945,6 +2947,9 @@ impl Workbook {
         )? {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, true)?;
+            for cell in rewritten {
+                self.end_overwritten_pictures(sheet, cell, None);
+            }
             self.publish(update);
             return Ok(mutation);
         }
@@ -2953,6 +2958,9 @@ impl Workbook {
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared_cell_inputs(prepared)?;
+        for cell in rewritten {
+            self.end_overwritten_pictures(sheet, cell, None);
+        }
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
@@ -2987,7 +2995,11 @@ impl Workbook {
         options: CalculationOptions,
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
-        self.apply_carried_ops(ops, options)
+        let result = self.apply_carried_ops(ops, options)?;
+        if result.applied {
+            self.end_overwritten_pictures(sheet, destination, Some(source));
+        }
+        Ok(result)
     }
 
     fn plan_fill_range(
@@ -3047,13 +3059,17 @@ impl Workbook {
             return Ok(MutationResult::default());
         }
         let moved_answers = self.moved_answers(sheet, source, target, &ops);
-        self.apply_ops_marked(
+        let result = self.apply_ops_marked(
             ops,
             options,
             FormulaEntry::Carried,
             &moved_answers,
             &mut |_| {},
-        )
+        )?;
+        if result.applied {
+            self.end_overwritten_pictures(sheet, target, None);
+        }
+        Ok(result)
     }
 
     fn move_range_target(
