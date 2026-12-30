@@ -5929,14 +5929,38 @@ fn position_deltas(previous: &LayoutInput, next: &LayoutInput) -> HashMap<String
         .collect()
 }
 
+/// Whether every block before `index` is where it was, and the text in its cells
+/// too. Their pages are kept as they are, and typing in hidden text moves what
+/// follows without changing a block.
+fn blocks_before_stay(previous: &LayoutInput, next: &LayoutInput, index: usize) -> bool {
+    fn cell_blocks(table: &docx_layout::types::TableBlock) -> impl Iterator<Item = &LayoutBlock> {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        cells.flat_map(|cell| &cell.blocks)
+    }
+    fn stays(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+        let starts = previous.pm_start().zip(next.pm_start());
+        starts.is_none_or(|(previous, next)| previous == next)
+            && match (previous, next) {
+                (LayoutBlock::Table(previous), LayoutBlock::Table(next)) => cell_blocks(previous)
+                    .zip(cell_blocks(next))
+                    .all(|(previous, next)| stays(previous, next)),
+                _ => true,
+            }
+    }
+    previous.measured[..index]
+        .iter()
+        .zip(&next.measured[..index])
+        .all(|(previous, next)| stays(&previous.block, &next.block))
+}
+
 fn incremental_eligible_plain(
     previous: &PaginationState,
     next: &LayoutInput,
     next_options_fingerprint: u64,
-    next_fingerprints: Option<&[Fingerprint]>,
+    next_fingerprints: &[Fingerprint],
 ) -> bool {
     previous.options_fingerprint == next_options_fingerprint
-        && incremental_structure_eligible(previous, next, next_fingerprints)
+        && incremental_structure_eligible(previous, next, Some(next_fingerprints))
 }
 
 fn incremental_eligible(
@@ -12536,8 +12560,7 @@ impl EngineSession {
                 previous,
                 input,
                 input_options_fingerprint,
-                (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                    .then_some(&*block_fingerprints),
+                block_fingerprints,
             )
             && let moved = (resident && previous.doc_epoch == self.doc_epoch())
                 .then(|| self.preview_changed_paragraphs(&previous.revision_preview, preview))
@@ -12711,10 +12734,14 @@ impl EngineSession {
                         &previous,
                         &input,
                         input_options_fingerprint,
-                        (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                            .then_some(block_fingerprints.as_slice()),
+                        &block_fingerprints,
                     )
                 }
+                && blocks_before_stay(
+                    previous.input.as_ref().expect("eligibility checked input"),
+                    &input,
+                    dirty_index,
+                )
                 && (!trigger.uses_region_path()
                     || (previous.doc_epoch != self.doc_epoch()
                         && revision_preview
@@ -20250,8 +20277,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &previous,
                         &next,
                         options_fingerprint(&next).unwrap(),
-                        (engine.certified_measurement_epoch.get() == Some(engine.doc_epoch()))
-                            .then_some(fingerprints.as_slice()),
+                        fingerprints,
                     ) {
                     docx_layout::place::layout_document_incremental_ranges(
                         &mut next,
@@ -25104,6 +25130,218 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 );
             }
         }
+    }
+
+    #[test]
+    fn unpatched_typing_before_neighbouring_shapes_updates_in_part() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let section = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
+        let left = INSIDE_SHAPE
+            .replace("relativeFrom=\"margin\"", "relativeFrom=\"column\"")
+            .replace("<wp:align>inside</wp:align>", "<wp:align>left</wp:align>");
+        let right = left
+            .replace("<wp:align>left</wp:align>", "<wp:align>right</wp:align>")
+            .replace("cx=\"1828800\"", "cx=\"914400\"")
+            .replace("id=\"1\"", "id=\"2\"");
+        for two_sections in [false, true] {
+            let mut body = String::new();
+            for index in 0..40 {
+                let mut content = String::new();
+                if two_sections && index == 31 {
+                    content.push_str(&format!("<w:pPr>{section}</w:pPr>"));
+                } else if index > 0 && index % 8 == 0 {
+                    content.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
+                }
+                content.push_str(&preview_fixture::run(&format!("Text {index}.")));
+                if index == 19 {
+                    content.push_str(&left);
+                    content.push_str(&right);
+                }
+                body.push_str(&preview_fixture::paragraph(index + 1, &content));
+            }
+            body.push_str(section);
+            let bytes = preview_fixture::document(&body);
+            let engine = EngineSession::new(9636);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(false);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            let cached = || {
+                let display = engine.display.borrow();
+                let input = format!("{:?}", display.resident_input.as_ref().unwrap());
+                input.split(',').next().unwrap().to_owned()
+            };
+            let names = || {
+                let pagination = engine.pagination.borrow();
+                let measured = &pagination.input.as_ref().unwrap().measured;
+                measured
+                    .iter()
+                    .filter_map(|measured| match &measured.block {
+                        LayoutBlock::Shape(shape) => Some(shape.id.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = cached();
+            for text in [Some("x"), Some("y"), Some("z"), None, None] {
+                let old = names();
+                let offset = certified_float_offset(&engine, 17);
+                engine
+                    .edit_resident_text(
+                        crate::StoryRange::new("body", offset, offset + u32::from(text.is_none())),
+                        text,
+                        true,
+                    )
+                    .unwrap();
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert!(engine.certified_measurement_epoch.get().is_none());
+                let new = names();
+                assert_eq!(new.len(), 2);
+                if text.is_some() {
+                    assert_eq!(new[0], old[1]);
+                } else {
+                    assert_eq!(new[1], old[0]);
+                }
+                assert!(
+                    engine.pagination.borrow().last_incremental,
+                    "two_sections={two_sections} {text:?}"
+                );
+                assert_certified_float_cold(&engine, &request, &mut retained);
+                assert_eq!(cached(), before, "two_sections={two_sections} {text:?}");
+            }
+
+            let mut offset = 0;
+            let mut stored = None;
+            for segment in engine.doc().story_segments("body").unwrap() {
+                match segment.content {
+                    crate::SegmentContent::Text(text) => {
+                        offset += text.encode_utf16().count() as u32;
+                    }
+                    crate::SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                        stored = Some(payload["shapeJson"].to_string());
+                        break;
+                    }
+                    _ => offset += 1,
+                }
+            }
+            let stored = stored.unwrap();
+            assert!(stored.contains("1828800"));
+            engine
+                .doc()
+                .set_embed_attrs(
+                    &crate::EditCtx::local("", "2030-01-02T03:04:05Z"),
+                    crate::Position::new("body", offset),
+                    vec![(
+                        "shapeJson".to_owned(),
+                        yrs::Any::from(stored.replace("1828800", "1371600")),
+                    )],
+                )
+                .unwrap();
+            let offset = certified_float_offset(&engine, 17);
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", offset, offset),
+                    Some("w"),
+                    true,
+                )
+                .unwrap();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            assert!(engine.pagination.borrow().last_incremental);
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            assert_eq!(cached(), before, "two_sections={two_sections} resized");
+        }
+    }
+
+    /// Runs `edits` (story, paragraph, typed text or a deletion) as one layout,
+    /// twice, in five pages with hidden paragraphs, one of them in a table cell.
+    fn assert_hidden_edits_match_cold(shape: bool, edits: &[(&str, u32, Option<&str>)]) {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let hidden = |id: u32| {
+            preview_fixture::paragraph(
+                id,
+                "<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden.</w:t></w:r>",
+            )
+        };
+        let visible = |id: u32, properties: &str, more: &str| {
+            let text = preview_fixture::run(&format!("Text {id}."));
+            preview_fixture::paragraph(id, &format!("{properties}{text}{more}"))
+        };
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}{}</w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            hidden(101),
+            visible(102, "", ""),
+            visible(103, "", ""),
+        );
+        let mut body = String::new();
+        for id in 1..=40 {
+            body.push_str(&match id {
+                3 | 21 => hidden(id),
+                9 | 17 | 25 | 33 => visible(id, "<w:pPr><w:pageBreakBefore/></w:pPr>", ""),
+                36 if shape => visible(id, "", INSIDE_SHAPE),
+                _ => visible(id, "", ""),
+            });
+            if id == 5 {
+                body.push_str(&table);
+                body.push_str(&hidden(41));
+            }
+        }
+        body.push_str(r#"<w:sectPr><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#);
+        let bytes = preview_fixture::document(&body);
+        for local in [false, true] {
+            let engine = EngineSession::new(9637);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(local);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            for _ in 0..2 {
+                for &(story, id, text) in edits {
+                    let index = engine.doc().paragraph_index(story).unwrap();
+                    let start = index.para_span(&format!("{id:08X}")).unwrap().0 + 1;
+                    let end = start + u32::from(text.is_none());
+                    engine
+                        .edit_resident_text(crate::StoryRange::new(story, start, end), text, true)
+                        .unwrap();
+                }
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert_certified_float_cold(&engine, &request, &mut retained);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_shape() {
+        assert_hidden_edits_match_cold(true, &[("body", 3, Some("x"))]);
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_later_edit() {
+        assert_hidden_edits_match_cold(false, &[("body", 3, Some("x")), ("body", 34, Some("y"))]);
+    }
+
+    #[test]
+    fn hidden_edits_that_cancel_out_move_the_pages_between_them() {
+        let edits = [
+            ("body", 3, Some("x")),
+            ("body", 21, None),
+            ("body", 34, Some("y")),
+        ];
+        assert_hidden_edits_match_cold(false, &edits);
+    }
+
+    #[test]
+    fn typing_in_hidden_text_of_a_cell_moves_the_other_cells() {
+        let cell = ("body:t0:r0c0", 101, Some("x"));
+        assert_hidden_edits_match_cold(true, &[cell]);
+        let edits = [cell, ("body", 41, None), ("body", 34, Some("y"))];
+        assert_hidden_edits_match_cold(false, &edits);
     }
 
     #[test]

@@ -1843,9 +1843,33 @@ fn round_to_multiple(
         (Ok(0.0), Ok(0.0)) => num(0.0),
         (Ok(_), Ok(0.0)) => no_step,
         (Ok(x), Ok(s)) if x > 0.0 && s < 0.0 => err(ErrorValue::Num),
-        (Ok(x), Ok(s)) => num(f(x / s) * s),
+        (Ok(x), Ok(s)) if x.fract() == 0.0 && s.fract() == 0.0 => finite(f(x / s) * s),
+        (Ok(x), Ok(s)) => finite(f(at_fifteen_digits(x / s)) * s),
         (Err(e), _) | (_, Err(e)) => err(e),
     }
+}
+
+/// the value a rule that picks a whole number has to see: excel takes it at
+/// fifteen significant digits, so 0.07 * 100 = 7.000000000000001 is 7. within
+/// 5e-16 that is always the whole number, beyond 1e-14 the rest stays. from
+/// 10^15 on fifteen digits hold no rest, and the value is kept.
+pub(super) fn at_fifteen_digits(value: f64) -> f64 {
+    let size = value.abs();
+    let whole = size.round();
+    let gap = (size - whole).abs();
+    if size >= 1e15 || gap > 1e-14 * size {
+        value
+    } else if gap <= 5e-16 * size {
+        whole.copysign(value)
+    } else {
+        fifteen(value)
+    }
+}
+
+/// `value` at fifteen significant digits.
+fn fifteen(value: f64) -> f64 {
+    let (m, e) = fifteen_digits(value.abs());
+    decimal_to_f64(m, e).copysign(value)
 }
 
 fn one_number(args: &[Expr], ctx: &EvalContext<'_>) -> Result<f64, ErrorValue> {
@@ -1862,7 +1886,9 @@ fn unary(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
     }
 }
 
-/// scale by 10^digits, apply a rounding rule, unscale.
+/// scale by 10^digits, apply a rounding rule, unscale. a number already exact
+/// at `digits` is kept, one asked for more than fifteen digits keeps fifteen,
+/// and one too small to scale still rounds up.
 fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> CellValue {
     if args.is_empty() || args.len() > 2 {
         return err(ErrorValue::Value);
@@ -1873,14 +1899,27 @@ fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> Ce
     };
     let digits = if args.len() == 2 {
         match nth_int(args, ctx, 1) {
-            Ok(d) => d as i32,
+            Ok(d) => d,
             Err(e) => return err(e),
         }
     } else {
         0
     };
-    let factor = fmath::powi(10.0, digits);
-    finite(rule(x * factor) / factor)
+    if x == 0.0 || exact_at(x, digits) {
+        return num(x);
+    }
+    let factor = fmath::powi(10.0, digits.clamp(-400, 400) as i32);
+    let scaled = match x * factor {
+        0.0 => f64::MIN_POSITIVE.copysign(x),
+        scaled => scaled,
+    };
+    if digits >= 0 && scaled.abs() >= 1e15 {
+        return num(fifteen(x));
+    }
+    match rule(at_fifteen_digits(scaled)) {
+        0.0 => num(0.0),
+        steps => finite(steps / factor),
+    }
 }
 
 pub(crate) fn tanh(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {

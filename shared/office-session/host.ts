@@ -2,6 +2,7 @@ import {
   hasOwn, isClientMessage, isDeferredReply, isTransferResult,
   type ClientMessage, type HostMessage, type ReplyError,
 } from './protocol';
+import { ENGINE_LOAD_FAILED, isEngineLoadError } from './engineLoad';
 import { createResidentScheduler, type TaskExecutor } from './scheduler';
 import type { SessionTransport } from './transport';
 import {
@@ -37,6 +38,7 @@ function replyError(error: unknown): ReplyError {
   };
   if (error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string') result.code = error.code;
   if (error !== null && typeof error === 'object' && 'refusal' in error) result.refusal = error.refusal;
+  if (isEngineLoadError(error)) result.code = ENGINE_LOAD_FAILED;
   return result;
 }
 
