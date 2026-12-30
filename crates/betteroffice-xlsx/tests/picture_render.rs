@@ -545,3 +545,138 @@ fn a_png_export_paints_the_picture() {
     assert_eq!(pixel(x, y), [255, 0, 0]);
     assert_eq!(pixel(geometry.col_x(4) + 4.0, y), [255, 255, 255]);
 }
+
+fn drawn_shape(geometry: &str) -> Workbook {
+    let anchor = format!(
+        r#"<xdr:twoCellAnchor>{}{}<xdr:sp><xdr:spPr><a:prstGeom prst="{geometry}"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></xdr:spPr></xdr:sp></xdr:twoCellAnchor>"#,
+        marker("from", 1, 1),
+        marker("to", 3, 5)
+    );
+    Workbook::open(&package(&anchor)).unwrap()
+}
+
+#[test]
+fn an_arc_is_filled_and_stroked_by_its_own_paths() {
+    for geometry in ["arc", "leftBracket", "rightBrace"] {
+        let painted: Vec<_> = paths(&drawn_shape(geometry))
+            .iter()
+            .map(|command| match command {
+                DrawCmd::Path { fill, stroke, .. } => (&**fill != "#FFFFFF00", stroke.is_some()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(painted, [(true, false), (false, true)], "{geometry}");
+    }
+}
+
+#[test]
+fn an_elbow_connector_turns_at_right_angles() {
+    use ooxml_drawingml::GeometryPathCommand::{Line, Move};
+    let drawn = paths(&drawn_shape("bentConnector3"));
+    let [DrawCmd::Path { commands, .. }] = drawn.as_slice() else {
+        panic!("{drawn:?}");
+    };
+    let points: Vec<_> = commands
+        .iter()
+        .map(|command| match *command {
+            Move { x, y } | Line { x, y } => (x, y),
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(points.len(), 4);
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| pair[0].0 == pair[1].0 || pair[0].1 == pair[1].1),
+        "{points:?}"
+    );
+}
+
+#[test]
+fn the_note_a_slicer_leaves_for_older_versions_is_not_drawn() {
+    let anchor = |choice: &str| {
+        format!(
+            r#"<xdr:twoCellAnchor>{}{}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="sle15">{choice}</mc:Choice><mc:Fallback><xdr:sp><xdr:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>This shape represents a table slicer.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent></xdr:twoCellAnchor>"#,
+            marker("from", 1, 1),
+            marker("to", 3, 5)
+        )
+    };
+    let drawn = |choice: &str| {
+        let workbook = Workbook::open(&package(&anchor(choice))).unwrap();
+        workbook.sheet_pictures(SheetId(0)).len()
+    };
+    assert_eq!(drawn("<xdr:graphicFrame/>"), 0);
+    assert_eq!(drawn("<xdr:sp/>"), 1);
+}
+
+#[test]
+fn a_picture_in_a_cell_ends_when_its_cell_is_written() {
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    let shown = |workbook: &Workbook| images(&workbook.display_list(&VIEWPORT).unwrap()).len();
+    assert_eq!(shown(&workbook), 2);
+    set(&mut workbook, "D9", "7");
+    assert_eq!(shown(&workbook), 2);
+    // An emptied cell gets its own picture back.
+    set(&mut workbook, "B2", "");
+    assert_eq!(shown(&workbook), 1);
+    workbook.undo(CalculationOptions::default()).unwrap();
+    assert_eq!(shown(&workbook), 2);
+    // The value of another picture, as a sort or a paste writes it.
+    let cell = |a1: &str| CellRef::parse_a1(a1).unwrap();
+    let other = workbook.model().sheets[0].cell(cell("B3")).unwrap();
+    let copy = Op::SetCell {
+        sheet: SheetId(0),
+        at: cell("B2"),
+        cell: other.clone().into(),
+    };
+    workbook
+        .apply_ops(vec![copy], CalculationOptions::default())
+        .unwrap();
+    assert_eq!(shown(&workbook), 1);
+}
+
+#[test]
+fn the_pictures_of_a_sheet_are_kept_until_it_changes() {
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    let first = workbook.sheet_pictures(SheetId(0));
+    workbook.display_list(&VIEWPORT).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &workbook.sheet_pictures(SheetId(0))
+    ));
+    set(&mut workbook, "D9", "7");
+    assert!(!std::sync::Arc::ptr_eq(
+        &first,
+        &workbook.sheet_pictures(SheetId(0))
+    ));
+}
+
+/// B2 and B3 each hold a picture as their value.
+fn cell_pictures() -> Vec<u8> {
+    package_with(
+        "",
+        r#"<row r="2"><c r="B2" t="e" vm="1"><v>#VALUE!</v></c></row><row r="3"><c r="B3" t="e" vm="1"><v>#VALUE!</v></c></row>"#,
+        &[
+            (
+                "xl/metadata.xml",
+                r#"<metadata><metadataTypes><metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><rvb i="0"/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t="1" v="0"/></bk></valueMetadata></metadata>"#.to_owned(),
+            ),
+            (
+                "xl/richData/rdrichvalue.xml",
+                r#"<rvData><rv s="0"><v>0</v><v>5</v></rv></rvData>"#.to_owned(),
+            ),
+            (
+                "xl/richData/rdrichvaluestructure.xml",
+                r#"<rvStructures><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/><k n="CalcOrigin" t="i"/></s></rvStructures>"#.to_owned(),
+            ),
+            (
+                "xl/richData/richValueRel.xml",
+                format!(r#"<richValueRels xmlns:r="{DOC_RELS}"><rel r:id="rId1"/></richValueRels>"#),
+            ),
+            (
+                "xl/richData/_rels/richValueRel.xml.rels",
+                relationships(&[("rId1", "image", "../media/image1.png")]),
+            ),
+        ],
+    )
+}

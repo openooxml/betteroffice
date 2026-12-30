@@ -35,7 +35,9 @@ mod write;
 mod xml;
 
 pub use axis::SheetAxes;
-pub use cell_pictures::{CELL_PICTURE_PARTS, cell_picture_media, sheet_cell_pictures};
+pub use cell_pictures::{
+    CELL_PICTURE_PARTS, cell_picture_media, sheet_cell_media, sheet_cell_pictures,
+};
 pub use chart::{
     ChartMetadata, ChartRefresh, ChartRefreshPlan, ChartSeriesInfo, agreed_chart_bytes,
     chart_bytes, chart_metadata, chart_references, chart_space, chart_user_shapes,

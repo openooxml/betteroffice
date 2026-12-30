@@ -310,6 +310,15 @@ impl Workbook {
         }
     }
 
+    /// Whether this session knows that no write reached source cell `cell`.
+    pub(super) fn keeps_source_content(&self, source_sheet: usize, cell: CellRef) -> bool {
+        !self.is_collaborative()
+            && self
+                .invalidated_text_sources
+                .as_ref()
+                .is_some_and(|written| !written.contains(&(source_sheet, cell.row, cell.col)))
+    }
+
     /// Whether `cell` was added to a source sheet without one of its strings.
     fn is_new_plain_text(&self, sheet: SheetId, cell: CellRef) -> bool {
         let index = sheet.0 as usize;

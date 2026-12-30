@@ -1012,6 +1012,24 @@ fn has_primary_xy_axes(space: &ChartSpace) -> bool {
         })
 }
 
+/// Whether an object at `anchor` can show in `viewport`; one behind a frozen pane may count.
+#[doc(hidden)]
+pub fn anchor_in_view(
+    anchor: ChartAnchor,
+    sheet: &Sheet,
+    geometry: &GridGeometry,
+    viewport: &Viewport,
+) -> bool {
+    let (frozen_rows, frozen_cols) = sheet
+        .freeze_pane
+        .map_or((0, 0), |pane| (pane.rows, pane.cols));
+    resolve_chart_anchor(anchor, geometry, frozen_rows, frozen_cols).is_ok_and(|resolved| {
+        let (rect, pane) =
+            viewport_pane(resolved, geometry, viewport, frozen_rows, frozen_cols);
+        intersect_f64(rect, pane).is_some()
+    })
+}
+
 pub(crate) fn viewport_geometry(
     anchor: ResolvedChartAnchor,
     geometry: &GridGeometry,

@@ -203,12 +203,14 @@ impl PackageSlot {
         wanted.push(sheet_rels.clone());
         let mut parts = inflate(&wanted);
 
-        let mut media = xlsx_parse::cell_picture_media(&parts);
-        let mut pictures = if media.is_empty() {
+        let mut pictures = if xlsx_parse::cell_picture_media(&parts).is_empty() {
             Vec::new()
         } else {
-            media.push(path.to_owned());
-            parts.extend(inflate(&media));
+            parts.extend(inflate(&[path.to_owned()]));
+            let media = xlsx_parse::sheet_cell_media(&parts, path);
+            if !media.is_empty() {
+                parts.extend(inflate(&media));
+            }
             xlsx_parse::sheet_cell_pictures(&parts, path)
         };
 

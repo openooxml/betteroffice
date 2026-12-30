@@ -35,22 +35,36 @@ pub fn cell_picture_media(parts: &[(String, Vec<u8>)]) -> Vec<String> {
     media.iter().map(|part| part.to_string()).collect()
 }
 
-/// The pictures in the cells of the sheet stored at `sheet_path`. `parts` must
-/// carry the sheet, [`CELL_PICTURE_PARTS`] and [`cell_picture_media`].
-pub fn sheet_cell_pictures(parts: &[(String, Vec<u8>)], sheet_path: &str) -> Vec<SheetPicture> {
+/// The image parts the cells of the sheet stored at `sheet_path` hold. `parts`
+/// must carry the sheet and [`CELL_PICTURE_PARTS`].
+pub fn sheet_cell_media(parts: &[(String, Vec<u8>)], sheet_path: &str) -> Vec<String> {
+    let media: BTreeSet<Arc<str>> = cells_with_images(parts, sheet_path)
+        .into_iter()
+        .map(|(_, media)| media)
+        .collect();
+    media.iter().map(|part| part.to_string()).collect()
+}
+
+fn cells_with_images(parts: &[(String, Vec<u8>)], sheet_path: &str) -> Vec<(CellRef, Arc<str>)> {
     let images = metadata_images(parts).unwrap_or_default();
     let Some(sheet) = find_part(parts, sheet_path).filter(|_| !images.is_empty()) else {
         return Vec::new();
     };
+    cells_with_metadata(sheet)
+        .into_iter()
+        .filter_map(|(cell, metadata)| {
+            let media = images.get(metadata.checked_sub(1)?)?.clone()?;
+            Some((cell, media))
+        })
+        .collect()
+}
+
+/// The pictures in the cells of the sheet stored at `sheet_path`. `parts` must
+/// carry the sheet, [`CELL_PICTURE_PARTS`] and [`sheet_cell_media`].
+pub fn sheet_cell_pictures(parts: &[(String, Vec<u8>)], sheet_path: &str) -> Vec<SheetPicture> {
     let mut pictures = Vec::new();
-    for (cell, metadata) in cells_with_metadata(sheet) {
-        let Some(media) = metadata
-            .checked_sub(1)
-            .and_then(|index| images.get(index)?.as_ref())
-        else {
-            continue;
-        };
-        let Some(size) = find_part(parts, media).and_then(image_size) else {
+    for (cell, media) in cells_with_images(parts, sheet_path) {
+        let Some(size) = find_part(parts, &media).and_then(image_size) else {
             continue;
         };
         pictures.push(SheetPicture {
@@ -319,6 +333,20 @@ mod tests {
             }
         );
         assert_eq!(pictures[0].anchor, cell_anchor(CellRef::new(1, 1)));
+    }
+
+    #[test]
+    fn a_sheet_names_only_the_images_of_its_own_cells() {
+        let mut parts = parts();
+        parts.push((
+            "xl/worksheets/sheet2.xml".into(),
+            br#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#.to_vec(),
+        ));
+        assert_eq!(
+            sheet_cell_media(&parts, "xl/worksheets/sheet1.xml"),
+            ["xl/media/image1.png"]
+        );
+        assert!(sheet_cell_media(&parts, "xl/worksheets/sheet2.xml").is_empty());
     }
 
     #[test]
