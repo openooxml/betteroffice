@@ -520,6 +520,9 @@ export interface WorkbookStructuralRefusalResult {
 
 const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
 
+/** A row or column edit that a table cannot follow. */
+const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
+
 const INVALID_TABLE = new RegExp(`^(?:${[
   '.+ is not a built-in table style$',
   '.+ is not a valid table name: ',
@@ -542,7 +545,7 @@ export function structuralRefusalCause(message: string): WorkbookStructuralRefus
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     message === 'fill cannot safely preserve Excel tables' ||
-    CREATED_TABLE_SHIFT.test(message) || isTableHeaderRefusal(message)) return 'table';
+    CREATED_TABLE_SHIFT.test(message) || TABLE_STAYS.test(message) || isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -586,6 +589,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {
     return new WorkbookCommandRefusal('unsupported');
   }
+  // the engine will not make the step, whatever it says
+  if (method === 'undo' || method === 'redo') return structuralRefusal(error.message);
   if (['applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'propose', 'acceptProposal'].includes(method ?? '') &&
     error.message === 'number format table is full') return new WorkbookCommandRefusal('limit-exceeded');
   if (method === 'applyOps' && (
@@ -595,6 +600,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('limit-exceeded');
   }
   if (method === 'applyOps' && (
+    TABLE_STAYS.test(error.message) ||
+    error.message === 'In this workbook, insert or delete rows and columns in a step of their own.' ||
     /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
     /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||

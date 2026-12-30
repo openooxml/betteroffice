@@ -544,9 +544,11 @@ function FontFamilyMenu() {
   const store = usePptxCommands();
   const state = usePptxCommandState('fontFamily');
   const { t } = useTranslation();
+  const value = state.value ?? t('toolbar.mixed');
   return (
     <ToolbarDropdownBase
       title={t('toolbar.fontFamily')}
+      value={value}
       disabled={!state.enabled}
       description={reasonOf(state as PptxCommandState)}
       menuWidth={210}
@@ -554,9 +556,7 @@ function FontFamilyMenu() {
       style={{ width: 120, justifyContent: 'space-between' }}
       trigger={
         <>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {state.value ?? t('toolbar.mixed')}
-          </span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</span>
           <ToolbarIcon name="chevronDown" size={18} />
         </>
       }

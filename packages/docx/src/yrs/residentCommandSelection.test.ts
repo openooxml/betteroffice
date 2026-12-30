@@ -15,7 +15,9 @@ import type { YrsLoc, YrsStoryRange, YrsStorySegment, YrsTableRange } from './in
 import { mintCommandSelection } from './residentCommandAnchors';
 import { cellSelectionHeadPosition } from './residentCommandTableSelection';
 import { ResidentSessionFonts } from './residentFontEnvironment';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { StagedEchoPages } from './residentStagedEcho';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import type { ResidentEngineSession } from './residentEngineSession';
@@ -555,7 +557,8 @@ function workerSelectionHooks(arm: CommandArm, frame: RetainedFrame, buildPages?
     sessionFonts: null, ResidentSessionFonts, scope: { fonts: undefined },
     createResidentCommandHost: (options: DocxCommandHostOptions) => options.hooks,
     displayPositionIndex: () => index, createDisplayListQueries: queryModule.createDisplayListQueries,
-    residentDisplayListQueries, releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries, releaseResidentDisplayListQueries, residentCaretQueries, releaseResidentCaretQueries,
+    StagedEchoPages,
     loadRustDisplayListQueryEngine: async () => {}, loadedRustDisplayListQueryEngine: () => undefined,
     applyFrameDelta: (_frame: RetainedFrame, next: RetainedFrame) => next,
     decodeFrameDelta: (next: RetainedFrame) => next,
@@ -985,7 +988,8 @@ test('d2a_worker_vertical_navigation_builds_unbuilt_neighbours_before_chained_ty
     sessionFonts: null, ResidentSessionFonts, scope: { fonts: undefined },
     createResidentCommandHost: (options: DocxCommandHostOptions) => options.hooks,
     displayPositionIndex: () => index, createDisplayListQueries: queryModule.createDisplayListQueries,
-    residentDisplayListQueries, releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries, releaseResidentDisplayListQueries, residentCaretQueries, releaseResidentCaretQueries,
+    StagedEchoPages,
     loadRustDisplayListQueryEngine, loadedRustDisplayListQueryEngine, applyFrameDelta, decodeFrameDelta,
     retainedPageByKey: (frame: RetainedFrame, pageId: string) => retainedFramePageById(frame, BigInt(pageId)),
   };
@@ -1106,7 +1110,7 @@ test('d2a_worker_navigation_reuses_queries_within_a_frame_and_refreshes_after_in
     for (const direction of ['down', 'up', 'down', 'up'] as const) await navigate(direction);
     expect(queries).toHaveBeenCalledTimes(2);
     expect(disposed).toBe(0);
-    const next = { ...frame, frameEpoch: 2 };
+    const next = { ...frame, displayList: { ...frame.displayList }, frameEpoch: 2 };
     worker.install(next, 1);
     await navigate('down');
     expect(queries).toHaveBeenCalledTimes(4);
@@ -1116,8 +1120,8 @@ test('d2a_worker_navigation_reuses_queries_within_a_frame_and_refreshes_after_in
     expect(disposed).toBe(2);
     worker.install(next, 2);
     await navigate('down');
-    expect(queries).toHaveBeenCalledTimes(5);
-    expect(disposed).toBe(3);
+    expect(queries, 'the same list is not built again for a layout revision').toHaveBeenCalledTimes(4);
+    expect(disposed).toBe(2);
   } finally {
     queries.mockRestore();
   }
@@ -1143,12 +1147,21 @@ test('d2a_repeated_multiline_headers_navigate_within_the_active_rendering', asyn
   }).selection;
   expect(arm.state.selection.focus).toMatchObject({ story: 'hf:head', paraId: 'hf:head-1' });
   const create = queryModule.createDisplayListQueries;
-  const scoped = spyOn(queryModule, 'createDisplayListQueries').mockImplementation((list, ...args) => create(list, ...args));
+  let disposed = 0;
+  const scoped = spyOn(queryModule, 'createDisplayListQueries').mockImplementation((list, ...args) => {
+    const queries = create(list, ...args);
+    const dispose = queries.dispose;
+    return Object.assign(queries, { dispose: () => { disposed += 1; dispose(); } });
+  });
   try {
     expect(runNavigation(arm, frame, { unit: 'line', direction: 'down', extend: false, goalX: 20 }).selection).toEqual(arm.state.selection);
     expect(runNavigation(arm, frame, { unit: 'line', direction: 'up', extend: false, goalX: 20 }).selection.focus.paraId).toBe('hf:head-0');
     expect(runNavigation(arm, frame, { unit: 'page', direction: 'up', extend: false, goalX: 20, distance: 20 }).selection.focus.paraId).toBe('hf:head-0');
     expect(scoped.mock.calls[0]![0].pages.map((page) => page.pageIndex)).toEqual([2]);
+    expect(disposed).toBe(0);
+    arm.state.selection = selection('body-0', 1);
+    runNavigation(arm, { ...frame, displayList: { ...frame.displayList }, frameEpoch: 2 }, { unit: 'line', direction: 'down', extend: false, goalX: 20 });
+    expect(disposed, 'the list of the header is closed once the caret moves in the body').toBe(1);
   } finally {
     scoped.mockRestore();
   }

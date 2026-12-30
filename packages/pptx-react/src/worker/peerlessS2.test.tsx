@@ -274,7 +274,7 @@ for (const target of ['edited_active', 'unloaded_inactive'] as const) {
     expect(errors).not.toHaveBeenCalled();
     expect(callbacks.size).toBe(0);
     expect(thumbnail.mock.calls.filter(([slideId]) => slideId === removedId)).toHaveLength(1);
-    expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+    expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
     expect(client.state.activeSlideId).toBe(liveId);
     const survivor = client.state.slides.find((slide) => slide.id !== liveId && slide.id !== removedId)!;
     fireEvent.click(view.items[survivor.index]);

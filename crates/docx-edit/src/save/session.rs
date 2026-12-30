@@ -5,13 +5,16 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox};
 use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
-use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
+use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::{InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1};
+use docx_parse::paragraph_patch::{
+    Attrs, InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1,
+};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
@@ -383,7 +386,7 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let result = self.save_native(options);
+        let result = self.as_opened(|| self.save_native(options));
         if !cfg!(target_family = "wasm")
             && let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
                 family: ProjectionFamily::Fields,
@@ -708,6 +711,7 @@ impl EditingDoc {
             prefix.is_some(),
             &mut 0,
             Some(&mut page_numbers),
+            !cfg!(target_family = "wasm"),
         );
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
@@ -748,6 +752,22 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
+        if !cfg!(target_family = "wasm") {
+            let content = &mut output.document.package.document.content;
+            let set = set_model_boxes(content, &source_body.content, &written.boxes);
+            let mut boxes = written.boxes.iter();
+            if let Some((key, _)) = boxes.find(|(_, (ordinal, _))| !set.contains(ordinal)) {
+                return Err(match keys.iter().position(|live| live == key) {
+                    Some(paragraph) => Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "sdt".to_owned(),
+                        paragraph,
+                    },
+                    None => Unsupported::NestedParagraph,
+                }
+                .into());
+            }
+        }
         let closers: Vec<_> = output
             .deferred
             .iter()
@@ -935,7 +955,7 @@ impl EditingDoc {
         for key in written
             .changed
             .iter()
-            .filter(|key| !top_level.contains(key.as_str()))
+            .filter(|key| !top_level.contains(key.as_str()) && !written.boxes.contains_key(*key))
         {
             let (ordinal, inherited) = *written
                 .plain_text
@@ -1668,7 +1688,9 @@ impl InlineInsertion {
         INLINE_RESEEDS.set(INLINE_RESEEDS.get() + 1);
         let seed = EditingDoc::new(0);
         let bytes = index.bytes();
-        crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits).ok()?;
+        index
+            .as_opened(|| crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits))
+            .ok()?;
         let baseline = seed.yrs_doc().transact();
         let story = crate::story_text(&baseline, BODY_STORY)?;
         let mut expected = story.diff(&baseline, YChange::identity).into_iter();
@@ -1711,12 +1733,14 @@ impl InlineInsertion {
             let bytes = ooxml_opc::rezip_parts_preserving(&parts, &source).ok()?;
             #[cfg(test)]
             INLINE_REOPENS.set(INLINE_REOPENS.get() + 1);
-            let (mut reopened, saved_parts) =
-                crate::seed::parse_docx_package_with_digest_and_limits(
-                    &bytes,
-                    index.package_digest().to_owned(),
-                    &index.parse_limits,
-                )
+            let (mut reopened, saved_parts) = index
+                .as_opened(|| {
+                    crate::seed::parse_docx_package_with_digest_and_limits(
+                        &bytes,
+                        index.package_digest().to_owned(),
+                        &index.parse_limits,
+                    )
+                })
                 .ok()?;
             normalize_inline_runs(&mut reopened.document.package, ordinal, kind)?;
             if reopened.document.package == projected && saved_parts == parts {
@@ -2038,6 +2062,9 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    /// The paragraphs whose checkboxes are set in place, each with its ordinal and the new
+    /// payloads of its controls, `None` for one that stays as it is.
+    boxes: BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
     later_comments: bool,
     /// What the write of a paragraph has to keep of its source, and the refusal where it does not.
     keeps: BTreeMap<u32, (Keeps, Unsupported)>,
@@ -2451,6 +2478,14 @@ fn written_body_paragraphs(
             return Err(Unsupported::NestedParagraph);
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        for patch in &part.paragraph_patches {
+            if !cfg!(target_family = "wasm")
+                && let Some(boxes) = set_boxes(patch)
+            {
+                let boxes = (patch.ordinal, boxes);
+                written.boxes.insert(patch.session_key.clone(), boxes);
+            }
+        }
         if retain_plain_text_edits {
             for patch in &part.paragraph_patches {
                 let attrs = patch.seed.units.first().and_then(|unit| match unit {
@@ -2520,6 +2555,123 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .attrs
             .iter()
             .all(|(key, value)| text.inherit.get(key) == Some(value))
+}
+
+/// The new payloads of the controls in a paragraph whose checkboxes `patch` sets, `None` for a
+/// control that stays as it is.
+fn set_boxes(patch: &ParagraphPatchV1) -> Option<Vec<Option<Attrs>>> {
+    let mut shown = patch.control_text.as_ref()?.chars();
+    let (mut boxes, mut checkbox) = (Vec::new(), false);
+    for unit in &patch.seed.units {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" {
+            continue;
+        }
+        let mut set = None;
+        if is_checkbox(payload) {
+            checkbox = true;
+            set = Some(checkbox_showing(payload, shown.next()?)?).filter(|next| next != payload);
+        }
+        boxes.push(set);
+    }
+    checkbox.then_some(boxes)
+}
+
+/// Gives the paragraphs with `boxes` the content of their source with those boxes set, but for
+/// those in a control that locks its content or takes it from data. The ordinals of the set ones.
+fn set_model_boxes(
+    blocks: &mut [BlockContent],
+    source: &[BlockContent],
+    boxes: &BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
+) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    let of =
+        |ordinal| (boxes.values()).find_map(|(at, boxes)| (Some(*at) == ordinal).then_some(boxes));
+    for block in blocks {
+        match block {
+            _ if boxes.is_empty() => break,
+            BlockContent::Paragraph(paragraph) => {
+                let Some(boxes) = of(paragraph.source_ordinal) else {
+                    continue;
+                };
+                set.extend(paragraph.source_ordinal);
+                let paragraph = Arc::make_mut(paragraph);
+                let source = (paragraph.source_ordinal).and_then(|at| source_paragraph(source, at));
+                if let Some(source) = source {
+                    let para_id = paragraph.para_id.take();
+                    *paragraph = (**source).clone();
+                    paragraph.para_id = para_id;
+                }
+                let controls = paragraph.content.iter_mut().filter_map(|item| match item {
+                    ParagraphContent::Inline(InlineNode::InlineSdt(control)) => Some(control),
+                    _ => None,
+                });
+                for (control, payload) in controls.zip(boxes) {
+                    if let Some(payload) = payload {
+                        set_model_box(control, payload);
+                    }
+                }
+            }
+            BlockContent::Table(table) => {
+                for row in &mut Arc::make_mut(table).rows {
+                    for cell in &mut row.cells {
+                        set.extend(set_model_boxes(&mut cell.content, source, boxes));
+                    }
+                }
+            }
+            // The lock of a group is for what stands around its controls.
+            BlockContent::BlockSdt(control)
+                if control.properties.data_binding.is_none()
+                    && (control.properties.sdt_type == "group"
+                        || !matches!(
+                            control.properties.lock.as_deref(),
+                            Some("contentLocked" | "sdtContentLocked")
+                        )) =>
+            {
+                let content = &mut Arc::make_mut(control).content;
+                set.extend(set_model_boxes(content, source, boxes));
+            }
+            BlockContent::BlockSdt(_) | BlockContent::RawXml(_) => {}
+        }
+    }
+    set
+}
+
+fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
+    let checked = payload["checked"].as_bool();
+    control.properties.checked = checked;
+    control.properties.raw_properties_xml = payload["rawPropertiesXml"].as_str().map(str::to_owned);
+    if let Some(state) = &mut control.properties.control_state {
+        state.checked = checked;
+    }
+    let state = if checked == Some(true) {
+        &control.properties.checked_state
+    } else {
+        &control.properties.unchecked_state
+    };
+    let font = state.as_ref().and_then(|state| state.font.clone());
+    let font = font.filter(|font| !font.is_empty());
+    for item in &mut control.content {
+        let InlineNode::Run(run) = item else {
+            continue;
+        };
+        let [RunContent::Text { text, .. }] = run.content.as_mut_slice() else {
+            continue;
+        };
+        *text = checkbox_glyph(payload).into_iter().collect();
+        if font.is_some() {
+            let formatting = run.formatting.get_or_insert_with(Default::default);
+            let family = formatting.font_family.get_or_insert_with(Default::default);
+            (family.ascii, family.ascii_theme) = (font.clone(), None);
+            (family.h_ansi, family.h_ansi_theme) = (font.clone(), None);
+            (family.east_asia, family.east_asia_theme) = (font.clone(), None);
+        }
+    }
 }
 
 fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) -> bool {
@@ -2741,9 +2893,15 @@ impl EditingDoc {
             source_ordinals: true,
             ..Default::default()
         };
-        let (parsed, reopened) =
-            docx_parse::parse_docx_s9_wire_parts_with_limits(&saved, options, &source.parse_limits)
-                .ok()?;
+        let (parsed, reopened) = source
+            .as_opened(|| {
+                docx_parse::parse_docx_s9_wire_parts_with_limits(
+                    &saved,
+                    options,
+                    &source.parse_limits,
+                )
+            })
+            .ok()?;
         let paragraph = source_paragraph(&parsed.document.package.document.content, ordinal)?;
         let offsets = paragraph.content.iter().filter_map(|item| match item {
             ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) => {
@@ -2763,7 +2921,11 @@ impl EditingDoc {
             return None;
         }
         let fresh = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits)
+            })
+            .ok()?;
         self.verify_bookmark_segments(&fresh, key, allocated, new, &renumbered)?;
         Some(SessionSave {
             bytes: saved,
@@ -2852,7 +3014,14 @@ impl EditingDoc {
         let length = utf16_len(&text);
         let at = self.bookmark_insert_offset(key, width, length)?;
         let seeded = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(
+                    &seeded,
+                    &source.bytes(),
+                    &source.parse_limits,
+                )
+            })
             .ok()?;
         let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         if text.is_empty() {
@@ -3039,7 +3208,9 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
-                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
+                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key)
+                        || deferral.kind != "sectionRanges" && written.boxes.contains_key(key)
+                    {
                         continue;
                     }
                     return Err(if deferral.kind == "sectionRanges" {

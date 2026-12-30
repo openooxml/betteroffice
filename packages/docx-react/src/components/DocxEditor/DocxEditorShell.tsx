@@ -7,7 +7,7 @@ import { LocaleProvider } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { ErrorBoundary, ErrorProvider } from '../ErrorBoundary';
 import { HorizontalRuler } from '../ui/HorizontalRuler';
-import { VerticalRuler, RULER_WIDTH } from '../ui/VerticalRuler';
+import { RULER_WIDTH } from '../ui/VerticalRuler';
 import {
   DocumentOutline,
   OUTLINE_LEFT_OFFSET,
@@ -15,6 +15,7 @@ import {
 } from '../DocumentOutline';
 import { OutlineToggleButton } from './OutlineToggleButton';
 import { PageIndicator } from './PageIndicator';
+import { PageRulers, type PageRulersProps } from './PageRulers';
 import { SIDEBAR_DOCUMENT_SHIFT } from '../sidebar/constants';
 import { trackedChangeRevisionId } from './internals/trackedChangeCardId';
 import { Z_INDEX } from '../../styles/zIndex';
@@ -47,17 +48,6 @@ interface HorizontalRulerProps {
   onFirstLineIndentChange: (twips: number) => void;
   tabStops: TabStop[] | null;
   onTabStopRemove: (positionTwips: number) => void;
-}
-
-interface VerticalRulerProps {
-  onDragStart?: () => void;
-  onDragEnd?: () => void;
-  sectionProps: SectionProperties | undefined;
-  zoom: number;
-  unit: 'inch' | 'cm';
-  editable: boolean;
-  onTopMarginChange: (marginTwips: number) => void;
-  onBottomMarginChange: (marginTwips: number) => void;
 }
 
 interface OutlineProps {
@@ -168,7 +158,7 @@ export function DocxEditorShell({
   onEditorBgMouseDown: (e: React.MouseEvent) => void;
   onEditorContextMenu: (e: React.MouseEvent) => void;
   horizontalRulerProps: HorizontalRulerProps;
-  verticalRulerProps: VerticalRulerProps;
+  verticalRulerProps: PageRulersProps;
   outlineProps: OutlineProps;
   onToggleOutline: () => void;
   scrollPageInfo: ScrollPageInfo;
@@ -292,23 +282,10 @@ export function DocxEditorShell({
                             onMouseDown={onEditorBgMouseDown}
                             onContextMenu={onEditorContextMenu}
                           >
-                            {/* Vertical ruler — sits at the editor content's left
-                                edge so it scrolls horizontally with the page. */}
+                            {/* Vertical rulers — sit at the editor content's left
+                                edge so they scroll horizontally with the pages. */}
                             {showRuler && !readOnlyProp && (
-                              <div
-                                style={{
-                                  position: 'absolute',
-                                  left: pageFitInsets ? -pageFitInsets.left : 0,
-                                  top: 0,
-                                  // Above the inline HF editor so it stays readable on horizontal scroll.
-                                  zIndex: Z_INDEX.ruler,
-                                  // Must match `.paged-editor__pages` padding-top
-                                  // (24 viewport + 24 pages container) in editor.css.
-                                  paddingTop: 48,
-                                }}
-                              >
-                                <VerticalRuler {...verticalRulerProps} />
-                              </div>
+                              <PageRulers {...verticalRulerProps} left={pageFitInsets ? -pageFitInsets.left : 0} />
                             )}
                             {/* Brightened highlight for the focused/expanded sidebar item. */}
                             {expandedSidebarItem && expandedSidebarItem.startsWith('comment-') && (
