@@ -34,7 +34,7 @@ describe('CDN font provider', () => {
     await createBundledFontProvider({ baseUrl }).resolve('Calibri', false, false)!();
     await createFontProvider({ baseUrl }).resolve('Calibri', false, false)!();
     expect(requests).toHaveLength(2);
-    expect(requests[0]).toBeUndefined();
+    expect(requests[0]).toEqual({ signal: expect.any(AbortSignal) });
     expect(requests[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(requests[1]?.credentials).toBe('omit');
     expect(requests[1]?.referrerPolicy).toBe('no-referrer');

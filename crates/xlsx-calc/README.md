@@ -50,9 +50,9 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `PRODUCT` | No numbers → 0. |
 | `ABS`, `SIGN` | none |
 | `ROUND` | Half away from zero. |
-| `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero). |
+| `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero), at fifteen digits. |
 | `MROUND(n, m)` | Nearest multiple, half away from zero; opposite signs → `#NUM!`; `m=0` → 0. |
-| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
+| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`, counted at fifteen digits; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
 | `INT` | Floor. |
 | `TRUNC(n, [digits])` | Toward zero. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |

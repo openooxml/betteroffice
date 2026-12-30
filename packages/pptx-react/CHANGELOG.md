@@ -1,5 +1,28 @@
 # @betteroffice/pptx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- 1d19e9c: Pasting text with Windows line endings into a slide no longer leaves a stray character at the end of each line.
+- 7b430cd: Undoing a move or resize that somebody else made to the same shape at the same moment no longer stops the editor or cuts everybody in the shared presentation off from each other.
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [46db3d3]
+- Updated dependencies [1d19e9c]
+- Updated dependencies [5b95838]
+- Updated dependencies [7ace6c3]
+- Updated dependencies [7b430cd]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+  - @betteroffice/pptx@0.8.1
+  - @betteroffice/pptx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
 ## 0.8.0
 
 ### Minor Changes

@@ -126,7 +126,7 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
     const input = controller.cellInput;
     if (!draft || !input || controller.isComposing('cell')) return;
     if (input.value !== draft.value) input.value = draft.value;
-    const active = input.ownerDocument.activeElement;
+    const active = (input.getRootNode() as Document | ShadowRoot).activeElement ?? input.ownerDocument.activeElement;
     if (active !== input) {
       const surface = input.closest('[tabindex]');
       if (active && active !== input.ownerDocument.body && !surface?.contains(active)) return;
@@ -154,7 +154,7 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
       else if (event.key === 'Tab') { controller.commit('cell', event.shiftKey ? 'left' : 'right'); event.preventDefault(); }
       else if (event.key === 'Escape') { controller.cancel(); event.preventDefault(); }
     }}
-    onKeyUp={() => controller.keyUp()} onBlur={() => controller.commit('cell')} />;
+    onKeyUp={() => controller.keyUp()} onBlur={(event) => controller.commit('cell', undefined, false, event.relatedTarget)} />;
 });
 
 function cellAddress(cell: { row: number; col: number }): string {
