@@ -85,7 +85,7 @@ fn data_in<'a>(xml: &'a str, tags: &[Tag<'a>], at: usize) -> Option<Data<'a>> {
         if !tag.end && local_name(tag.name) == "fldData" {
             break;
         }
-        if simple {
+        if simple || local_name(tag.name) == "fldChar" {
             return None;
         }
         index += 1;
@@ -103,10 +103,14 @@ impl Paragraph<'_> {
         self.marks.iter().filter_map(|mark| mark.data)
     }
 
-    /// The codes of the fields that hold data, or of those that do not.
-    fn codes(&self, with_data: bool) -> impl Iterator<Item = &str> {
-        let begins = self.marks.iter().filter_map(|mark| mark.begins.as_ref());
-        begins.filter_map(move |(code, holds)| (*holds == with_data).then_some(code.as_str()))
+    /// The codes of its fields and whether they hold data, those that do first.
+    fn fields(&self) -> impl Iterator<Item = (&str, bool)> {
+        let begins = || self.marks.iter().filter_map(|mark| mark.begins.as_ref());
+        let fields = |held: bool| {
+            begins()
+                .filter_map(move |(code, holds)| (*holds == held).then_some((code.as_str(), held)))
+        };
+        fields(true).chain(fields(false))
     }
 }
 
@@ -240,7 +244,7 @@ impl Groups {
 /// the written body, that `edited` does not name and that reads as before. The ones beside it
 /// must be the same too, whatever was typed there, as a paragraph that is joined or deleted may
 /// leave its ID to the next.
-/// `None` when nothing is missing or a part cannot be read.
+/// `None` when a part cannot be read.
 pub(super) fn restore<'a>(
     source: &str,
     written: &str,
@@ -248,10 +252,6 @@ pub(super) fn restore<'a>(
     ordinals: impl FnOnce() -> Option<&'a [Option<u32>]>,
     edited: impl Fn(u32) -> bool,
 ) -> Option<Restored> {
-    let count = |xml: &str| xml.matches("fldData>").count();
-    if count(written) >= count(source) {
-        return None;
-    }
     let before = paragraph_occurrences(source)?;
     let after = paragraph_occurrences(written)?;
     let (was, now) = (paragraphs(source)?, paragraphs(written)?);
@@ -337,64 +337,121 @@ pub(super) fn restore<'a>(
     }
     inserted.sort_unstable_by_key(|(mark, _)| mark.tag.start);
 
-    // The data in written paragraphs that are no certain one, and the fields that stand bare in
-    // one that did not hold as many before, as in one that another was joined to.
+    let lost = lost(&was, &now, &stands, &placed, &open);
+    let lost = lost.into_iter().map(|(at, bare)| {
+        let paragraph = &before[at];
+        let text = super::splice::paragraph_span(source, paragraph)
+            .and_then(|span| super::splice::paragraph_text(&source[span], 80));
+        let para_id = assigned
+            .get(&paragraph.ordinal)
+            .or(paragraph.para_id.as_ref());
+        Lost {
+            paragraph: DroppedParagraph {
+                ordinal: paragraph.ordinal,
+                para_id: para_id.cloned().unwrap_or_default(),
+                text: text.unwrap_or_default(),
+                dropped: vec![FIELD_DATA.to_owned()],
+            },
+            bare,
+        }
+    });
+    let lost = lost.collect();
+    let xml = (!inserted.is_empty()).then(|| with_data(written, &inserted));
+    Some(Restored { xml, lost })
+}
+
+/// Which of the `open` source paragraphs lost data, and whether a field of theirs may stand bare.
+/// `stands` and `placed` name the written paragraph of a source one and the other way round.
+fn lost(
+    was: &[Paragraph<'_>],
+    now: &[Paragraph<'_>],
+    stands: &[Option<usize>],
+    placed: &[Option<usize>],
+    open: &[usize],
+) -> Vec<(usize, bool)> {
+    let key = |at: usize, code: &str| format!("{at} {code}");
+    // The fields of each code in a paragraph, before and after: 1 for one that holds data.
+    let mut fields = Groups::default();
+    for (at, paragraph) in was.iter().enumerate() {
+        for (code, holds) in paragraph.fields() {
+            fields.at(&key(at, code))[0].push(usize::from(holds));
+        }
+    }
+    // Those that stand bare where there were not as many before, by their code and paragraph, and
+    // the data in paragraphs that are no certain one.
+    let mut strays = Groups::default();
     let mut loose = Groups::default();
     for (at, paragraph) in now.iter().enumerate() {
-        let mut own: Vec<&str> = Vec::new();
-        if let Some(was) = placed[at].map(|at: usize| &was[at]) {
-            own.extend(was.codes(true).chain(was.codes(false)));
-        } else {
+        for (code, holds) in paragraph.fields() {
+            let more = placed[at].is_none_or(|was| {
+                let [was, now] = fields.at(&key(was, code));
+                now.push(usize::from(holds));
+                now.len() > was.len()
+            });
+            if more && !holds {
+                strays.at(&key(at, code))[0].push(at);
+                strays.at(code)[1].push(at);
+            }
+        }
+        if placed[at].is_none() {
             for data in paragraph.data() {
                 loose.at(data.text)[0].push(at);
             }
         }
-        let fields = paragraph.codes(true).map(|code| (code, false));
-        for (code, bare) in fields.chain(paragraph.codes(false).map(|code| (code, true))) {
-            if let Some(known) = own.iter().position(|own| *own == code) {
-                own.swap_remove(known);
-            } else if bare {
-                loose.at(code)[1].push(at);
+    }
+
+    let mut lost: Vec<(usize, bool)> = Vec::new();
+    // The fields that left their paragraph, by its place in `lost`.
+    let mut left: Vec<(usize, &str, usize)> = Vec::new();
+    for at in open {
+        // Each of them stands for one paragraph.
+        let gone = stands[*at].is_none()
+            && was[*at]
+                .data()
+                .any(|data| loose.at(data.text)[0].pop().is_none());
+        let (mut missing, mut bare) = (gone, false);
+        for (code, _) in was[*at].fields().filter(|(_, holds)| *holds) {
+            // All of one code at once.
+            let [was, now] = std::mem::take(fields.at(&key(*at, code)));
+            let held = |fields: &[usize]| fields.iter().sum::<usize>();
+            missing |= stands[*at].is_some() && held(&now) < held(&was);
+            bare |= now.len() - held(&now) > was.len() - held(&was);
+            if now.len() < was.len() {
+                left.push((lost.len(), code, was.len() - now.len()));
+            }
+        }
+        if missing {
+            lost.push((*at, bare));
+        } else {
+            left.retain(|(place, ..)| *place < lost.len());
+        }
+    }
+    // They stand in the paragraphs beside it, as after Enter or in one it was joined to.
+    for (place, code, count) in &mut left {
+        let (at, bare) = &mut lost[*place];
+        let near: Vec<usize> = match stands[*at] {
+            Some(to) => vec![to],
+            None => was[*at]
+                .beside
+                .iter()
+                .flatten()
+                .filter_map(|at| stands[*at])
+                .collect(),
+        };
+        let beside = near.iter().flat_map(|to| now[*to].beside).flatten();
+        for to in near.iter().copied().chain(beside) {
+            while *count > 0 && strays.at(&key(to, code))[0].pop().is_some() {
+                strays.at(code)[1].pop();
+                *count -= 1;
+                *bare = true;
             }
         }
     }
-    let mut lost = Vec::new();
-    for at in open {
-        let paragraph = &was[at];
-        let own = stands[at].map(|at| &now[at]);
-        let missing = match own {
-            Some(own) => paragraph
-                .data()
-                .any(|data| own.data().all(|own| own.text != data.text)),
-            // Each of them stands for one paragraph.
-            None => paragraph
-                .data()
-                .any(|data| loose.at(data.text)[0].pop().is_none()),
-        };
-        // Bare in its own paragraph, or in one it may have come to.
-        let bare = paragraph.codes(true).any(|code| {
-            own.is_some_and(|own| own.codes(false).any(|own| own == code))
-                || !loose.at(code)[1].is_empty()
-        });
-        if missing {
-            let text = super::splice::paragraph_span(source, &before[at])
-                .and_then(|span| super::splice::paragraph_text(&source[span], 80));
-            let para_id = assigned
-                .get(&before[at].ordinal)
-                .or(before[at].para_id.as_ref());
-            lost.push(Lost {
-                paragraph: DroppedParagraph {
-                    ordinal: before[at].ordinal,
-                    para_id: para_id.cloned().unwrap_or_default(),
-                    text: text.unwrap_or_default(),
-                    dropped: vec![FIELD_DATA.to_owned()],
-                },
-                bare,
-            });
-        }
+    // Of the rest it cannot be told which are deleted and which stand elsewhere.
+    for (place, code, count) in left {
+        lost[place].1 |= count > 0 && !strays.at(code)[1].is_empty();
     }
-    let xml = (!inserted.is_empty()).then(|| with_data(written, &inserted));
-    Some(Restored { xml, lost })
+    lost
 }
 
 /// `xml` with each data in its mark. A carriage return, which a reader takes for a line feed, is
@@ -812,6 +869,41 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_citation_is_not_named_for_one_that_was_split_off() {
+        let source = part(&[
+            (1, text("One ") + &cite("[1]", "MTEx")),
+            (2, text("Two ") + &cite("[2]", "MjIy")),
+            (3, text("Last")),
+        ]);
+        let written = part(&[
+            (1, text("One ")),
+            (2, text("Two ")),
+            (9, cite("[2]", "")),
+            (3, text("Last")),
+        ]);
+        let lost = vec![(0, false), (1, true)];
+        assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
+    }
+
+    #[test]
+    fn a_copied_text_box_with_data_hides_no_loss() {
+        let boxed = format!(
+            "<w:txbxContent><w:p>{}</w:p></w:txbxContent>",
+            cite("(Doe)", "MTEx")
+        );
+        let list = |data: &str, last: &str| {
+            part(&[
+                (1, boxed.clone()),
+                (2, cite("[1]", data)),
+                (3, last.to_owned()),
+            ])
+        };
+        let source = list("MjIy", "");
+        let done = saved(&source, &list("", &boxed), None, &[3]);
+        assert_eq!(done, (list("MjIy", &boxed), vec![]));
+    }
+
+    #[test]
     fn two_separators_and_fields_without_an_end_are_left_alone() {
         let twice = mark("separate", "MTEx") + &mark("separate", "MTEx") + &text("(Doe)");
         let source = part(&[
@@ -848,8 +940,9 @@ mod tests {
 
     /// Citations and texts are moved, edited, renumbered and deleted, and paragraphs joined,
     /// split, moved, deleted and written like another, at random. A citation that holds data after
-    /// that holds its own, unless its paragraph reads as the one the data came from and stands
-    /// between the same two, which no one could tell from the document.
+    /// that holds its own, unless it stands at the place of the one the data came from, in a
+    /// paragraph that reads as before between two that do, which no one could tell from the
+    /// document.
     #[test]
     fn random_edits_never_give_data_to_another_citation() {
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
@@ -869,17 +962,23 @@ mod tests {
             };
             part(&lines.iter().map(line).collect::<Vec<_>>())
         };
-        let reads = |lines: &Lines, at: usize| -> (Vec<String>, [u32; 2]) {
+        // A line and the ones beside it, with their IDs, as they read.
+        let reads = |lines: &Lines, at: usize| -> [Option<(u32, String)>; 3] {
             let item = |item: &Item| match item {
                 Item::Text(value) => value.clone(),
                 Item::Cite(_, shown) => format!("\0{shown}\0"),
             };
-            let beside = |at: Option<usize>| at.and_then(|at| lines.get(at)).map_or(0, |it| it.0);
-            let line = lines[at].1.iter().map(item).collect::<String>();
-            (
-                vec![line],
-                [beside(at.checked_sub(1)), beside(Some(at + 1))],
-            )
+            [at.checked_sub(1), Some(at), Some(at + 1)].map(|at| {
+                let (id, items) = lines.get(at?)?;
+                Some((*id, items.iter().map(item).collect()))
+            })
+        };
+        let cited = |items: &[Item]| -> Vec<usize> {
+            let which = items.iter().filter_map(|item| match item {
+                Item::Cite(which, _) => Some(*which),
+                Item::Text(_) => None,
+            });
+            which.collect()
         };
         let (mut restored, mut bare, mut alike) = (0, 0, 0);
         for _ in 0..CASES {
@@ -959,10 +1058,12 @@ mod tests {
             let (xml, lost) = saved(&before, &after, None, &[]);
             let mut fields = xml.split("fldCharType=\"begin\"").skip(1);
             for (at, line) in written.iter().enumerate() {
+                let mut place = 0;
                 for item in &line.1 {
                     let Item::Cite(which, shown) = item else {
                         continue;
                     };
+                    place += 1;
                     let field = fields.next().expect("a field for each citation");
                     let field = field.split("</w:r>").next().unwrap_or_default();
                     let held = field
@@ -979,10 +1080,9 @@ mod tests {
                         alike += 1;
                         let from = source.iter().position(|from| from.0 == line.0);
                         let same = from.is_some_and(|from| {
+                            let other = cited(&source[from].1).get(place - 1).copied();
                             reads(&source, from) == reads(&written, at)
-                                && source[from].1.iter().any(|item| {
-                                    matches!(item, Item::Cite(other, look) if look == shown && data(*other) == held)
-                                })
+                                && other.is_some_and(|other| data(other) == held)
                         });
                         assert!(same, "{shown} holds {held}\n{before}\n{after}");
                     }
