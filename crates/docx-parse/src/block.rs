@@ -1786,6 +1786,23 @@ mod tests {
     }
 
     #[test]
+    fn a_strict_text_box_reads_as_in_every_other_file() {
+        let shape = r#"<wps:wsp><wps:cNvPr id="1"/><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="190500" y="95250"/><a:ext cx="762000" cy="381000"/></a:xfrm></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="9525" anchor="ctr"/></wps:wsp>"#;
+        let read = |shape: &str| {
+            let blocks = parse(&format!(
+                r#"<w:body xmlns:w="w" xmlns:wp="http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" xmlns:a="a" xmlns:wps="wps" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"><w:p><w:r><w:drawing><wp:inline><wp:extent cx="3810000" cy="1905000"/><wp:docPr id="1"/><a:graphic><a:graphicData>{shape}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body>"#
+            ));
+            serde_json::to_value(blocks).unwrap()
+        };
+        let strict = shape
+            .replace("w:txbxContent", "wne:txbxContent")
+            .replace("<wps:", "<wp:")
+            .replace("</wps:", "</wp:");
+        assert_eq!(read(&strict), read(shape));
+        assert!(read(&strict).to_string().contains(r#""text":"Boxed""#));
+    }
+
+    #[test]
     fn grouped_text_boxes_keep_recursive_block_stories_and_body_properties() {
         let blocks = parse(
             r#"<w:body xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:wps="wps" xmlns:wpg="wpg"><w:p><w:r><w:drawing>
