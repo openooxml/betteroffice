@@ -40,7 +40,7 @@ const REASONS = [
   ['row insertion would push a chart anchor past the sheet boundary', 'other'],
   ['column insertion would push a chart anchor past the sheet boundary', 'other'],
   ['Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
-  ['A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+  ['The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
   ['the anchor of xl/charts/chart1.xml would leave the sheet grid', 'other'],
   ['The step would change cells that an array formula fills, so it cannot be undone or redone.', 'other'],
   ['something the engine says for the first time', 'other'],
@@ -103,38 +103,27 @@ for (const [where, open] of [['in the page', createTestWorkbookSession], ['in a 
       expect((await column())[1]).toBe('99');
     }));
 
-    test('goes on beside a formula that no row edit can move', () => run(async (submit, session) => {
-      // a program writes a formula that reads another workbook, which no row edit can move
+    test('declines an older row edit after a write outside the history', () => run(async (submit, session) => {
+      const refused = declined('The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.');
       const write = (input: string) => submit('applyEdits', { args: [{
         expectVersion: session.confirmedBasis.version, history: 'none', steps: [{ op: 'setCellInputs',
           target: { sheetId: session.state.sheets[0].id, range: { kind: 'a1', a1: 'E1' } }, inputs: [[input]] }],
       }] });
       expect(await submit('applyOps', rows('deleteRows', 0))).toMatchObject({ status: 'applied' });
-      expect(await write('=[1]Sheet1!A1')).toMatchObject({ status: 'applied' });
-      expect((await session.call.cellInputs(0, 'E1')).cells[0][0]).toMatchObject({ input: '=[1]Sheet1!A1', isFormula: true });
-      const status = await submit('undo') as { result?: { failure?: { message?: string } } };
-      expect(status).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
-      expect(status.result?.failure?.message).toMatch(/cannot be safely rewritten$/);
-      expect(await write('')).toMatchObject({ status: 'applied' });
-      expect(await submit('undo')).toMatchObject({ status: 'applied' });
-    }));
-
-    test('keeps what was written into the last row', () => run(async (submit, session) => {
-      const refused = declined('row insertion would discard content at the sheet boundary');
-      const write = (input: string) => submit('applyEdits', { args: [{
-        expectVersion: session.confirmedBasis.version, history: 'none', steps: [{ op: 'setCellInputs',
-          target: { sheetId: session.state.sheets[0].id, range: { kind: 'a1', a1: 'A1048576' } }, inputs: [[input]] }],
-      }] });
-      expect(await submit('applyOps', rows('deleteRows', 0))).toMatchObject({ status: 'applied' });
       expect(await write('590')).toMatchObject({ status: 'applied' });
       expect(await submit('undo')).toMatchObject(refused);
-      expect(await write('')).toMatchObject({ status: 'applied' });
-      expect(await submit('undo')).toMatchObject({ status: 'applied' });
+      expect(await submit('undo')).toMatchObject(refused);
 
       expect(await submit('applyOps', rows('insertRows', 0))).toMatchObject({ status: 'applied' });
       expect(await submit('undo')).toMatchObject({ status: 'applied' });
-      expect(await write('590')).toMatchObject({ status: 'applied' });
+      expect(await write('591')).toMatchObject({ status: 'applied' });
       expect(await submit('redo')).toMatchObject(refused);
+    }));
+
+    test('declines a row edit that does not stand alone', () => run(async (submit) => {
+      const [insert] = rows('insertRows', 0).args[0];
+      expect(await submit('applyOps', { args: [[insert, insert]] }))
+        .toMatchObject(declined('In this workbook, insert or delete rows and columns in a step of their own.'));
     }));
   });
 }

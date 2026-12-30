@@ -299,12 +299,11 @@ impl Workbook {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
         let columns = self.model.tables.iter().map(|table| &table.columns);
-        let renamed = !collaborative
-            && !recorded
-            && columns.ne(model.tables.iter().map(|table| &table.columns));
+        let unrecorded = !collaborative && !recorded;
+        let renamed = unrecorded && columns.ne(model.tables.iter().map(|table| &table.columns));
         self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;
-        if renamed {
-            self.close_shifting_steps();
+        if unrecorded {
+            self.close_shifting_steps(renamed);
         }
         self.adopt_rebased_proposals(rebased);
         if let Some(structure) = new_structure {

@@ -667,11 +667,6 @@ fn an_edit_through_an_array_with_empty_formulas_is_refused() {
         let edited = kept(&workbook);
         workbook.undo(options).unwrap();
         assert_eq!(workbook.model(), &opened, "{op:?}");
-        // a whole array comes back, but goes again only by hand
-        if matches!(op, Op::DeleteRows { at: 2, .. } | Op::DeleteCols { .. }) {
-            refuses(&mut workbook, true, "array formula fills");
-            continue;
-        }
         workbook.redo(options).unwrap();
         assert_eq!(kept(&workbook), edited, "{op:?}");
         workbook.undo(options).unwrap();
@@ -694,80 +689,6 @@ fn shift_below(sheet: SheetId, insert: bool) -> Op {
     match insert {
         true => Op::InsertRows { sheet, at, count },
         false => Op::DeleteRows { sheet, at, count },
-    }
-}
-
-/// An array can be longer by the time a row edit beside it is undone or redone. The step would
-/// then take a row out of its result and move the number below it into its cells.
-#[test]
-fn undo_and_redo_do_not_cut_an_array_that_has_grown() {
-    let step = |workbook: &mut Workbook, redo: bool| match redo {
-        true => workbook.redo(OPTIONS),
-        false => workbook.undo(OPTIONS),
-    };
-    let refused = |workbook: &mut Workbook, redo: bool| {
-        let before = workbook.model().clone();
-        let error = step(workbook, redo).unwrap_err().to_string();
-        assert!(error.contains("array formula fills"), "{error}");
-        assert_eq!(workbook.model(), &before);
-        assert_eq!(value(workbook, "A6"), number(99.0));
-    };
-
-    // One step that makes room and fills it.
-    let mut workbook = Workbook::open(&growing_array("{1;2}", 5)).unwrap();
-    let sheet = other(&workbook);
-    let longer = formula_cell(sheet, "A3", "{1;2;3}");
-    workbook
-        .apply_ops(vec![shift_below(sheet, true), longer], OPTIONS)
-        .unwrap();
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    refused(&mut workbook, false);
-
-    // The length changes outside the history, before the undo of an insertion and the redo of a
-    // deletion. Both go through again once the array has its old length, also after a save and in
-    // a restored session.
-    let length = |workbook: &mut Workbook, rows: &str| {
-        write(workbook, at("F1"), &[rows], EditHistory::None);
-        workbook.recalculate_all(OPTIONS);
-    };
-    for (insert, row) in [(true, 5), (false, 6)] {
-        let shift = shift_below(sheet, insert);
-        let note = text(sheet, "H1", "note");
-        for ops in [
-            vec![shift.clone()],
-            vec![shift.clone(), note.clone()],
-            vec![note.clone(), shift.clone()],
-        ] {
-            let book = growing_array("SEQUENCE(Data!$F$1)", row);
-            let mut live = Workbook::open(&book).unwrap();
-            length(&mut live, "2");
-            let start = live.model().clone();
-            live.apply_ops(ops.clone(), OPTIONS).unwrap();
-            let edited = live.model().clone();
-            if !insert {
-                live.undo(OPTIONS).unwrap();
-            }
-            length(&mut live, "3");
-            assert_eq!(value(&live, "A5"), number(3.0), "{ops:?}");
-
-            let saved = live.save().unwrap();
-            let state = live
-                .recovery_checkpoint_with_history(1, None, true)
-                .unwrap();
-            let (restored, ..) = Workbook::restore_recovery_checkpoint(&state).unwrap();
-            for mut workbook in [live, restored] {
-                refused(&mut workbook, !insert);
-                length(&mut workbook, "2");
-                step(&mut workbook, !insert).unwrap();
-                let back = if insert { &start } else { &edited };
-                assert_eq!(workbook.model(), back, "{ops:?}");
-                assert_eq!(value(&workbook, "A5"), number(99.0), "{ops:?}");
-            }
-
-            let mut reopened = Workbook::open(&saved).unwrap();
-            assert!(!step(&mut reopened, !insert).unwrap().applied);
-            assert_eq!(value(&reopened, "A6"), number(99.0), "{ops:?}");
-        }
     }
 }
 
@@ -887,39 +808,108 @@ fn an_insertion_that_an_array_has_grown_into_is_not_undone() {
     }
 }
 
-/// An array can also stand where a deleted row would come back, or in cells that the step wrote
-/// into.
+/// A formula can get longer by a deletion, here a list of free places. The undo is refused where it
+/// fills the place of the deleted row by then.
 #[test]
-fn a_step_that_would_keep_a_result_as_a_value_is_refused() {
-    let open = || {
-        let book = growing_array("SEQUENCE(Data!$F$1)", 9);
-        let mut workbook = Workbook::open(&book).unwrap();
-        write(&mut workbook, at("F1"), &["2"], EditHistory::None);
-        workbook
-    };
+fn a_deletion_that_an_array_has_grown_into_is_not_undone() {
+    for (first, comes_back) in [(5, false), (8, true)] {
+        let filled: String = (first..first + 3)
+            .map(|row| format!(r#"<row r="{row}"><c r="B{row}"><v>{row}</v></c></row>"#))
+            .collect();
+        let last = first + 2;
+        let free = format!(
+            r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(5-COUNTA(B{first}:B{last}))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>{filled}"#
+        );
+        let mut workbook = Workbook::open_recalculated(&book_with(&free), OPTIONS).unwrap();
+        let start = workbook.model().clone();
+        let (sheet, at, count) = (other(&workbook), first - 1, 1);
+        edit(&mut workbook, Op::DeleteRows { sheet, at, count }).unwrap();
+        assert_eq!(value(&workbook, "A5"), number(3.0));
+        if comes_back {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &start);
+        } else {
+            refuses(&mut workbook, false, "array formula fills");
+        }
+    }
+}
 
-    let mut workbook = open();
-    program(&mut workbook, "B5", "5");
-    edit(&mut workbook, shift_below(SheetId(3), false)).unwrap();
-    write(&mut workbook, at("F1"), &["3"], EditHistory::None);
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    refuses(&mut workbook, false, "array formula fills");
+/// An edit outside the history can change what an array formula fills, so it closes the row and
+/// column edits before it that used to be refused, for undo and for redo and also after a crash.
+/// Those after it are open.
+#[test]
+fn an_edit_outside_the_history_closes_the_row_edits_before_it() {
+    let why = "changed outside the undo history";
+    let sheet = SheetId(3);
+    let (at, count) = (0, 1);
+    for op in [
+        Op::InsertRows { sheet, at, count },
+        Op::DeleteRows { sheet, at, count },
+        Op::InsertCols { sheet, at, count },
+        Op::DeleteCols { sheet, at, count },
+    ] {
+        for (redo, crash) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+            edit(&mut workbook, op.clone()).unwrap();
+            if redo {
+                workbook.undo(OPTIONS).unwrap();
+            }
+            program(&mut workbook, "D20", "7");
+            if crash {
+                workbook = recovered(&workbook);
+            }
+            refuses(&mut workbook, redo, why);
+            let before = workbook.model().clone();
+            edit(&mut workbook, insert_rows(3, 0)).unwrap();
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &before, "{op:?}");
+        }
+    }
+}
 
-    let mut workbook = open();
-    let typed = Op::SetCell {
-        sheet: SheetId(3),
-        at: at("A5"),
-        cell: betteroffice_xlsx::CellState {
-            value: number(7.0),
-            ..Default::default()
-        },
+/// Where every row and column edit used to be refused, one goes only as a step of its own: together
+/// with another edit its undo could not bring everything back.
+#[test]
+fn a_row_edit_stands_alone_where_it_used_to_be_refused() {
+    let named = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
+    let plain = without_table_formulas(COUNTED, &[]);
+    let sheet = SheetId(3);
+    let row = || insert_rows(3, 6);
+    let (index, name) = (0, String::from("New"));
+    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
+    let format = Op::SetRangeNumberFormat {
+        sheet,
+        range: betteroffice_xlsx::CellRange::new(at("A3"), at("A4")),
+        format: betteroffice_xlsx::NumberFormatMutation::Percent,
     };
-    let ops = vec![insert_rows(3, 9), typed];
-    workbook.apply_ops(ops, OPTIONS).unwrap();
-    program(&mut workbook, "A5", "");
-    write(&mut workbook, at("F1"), &["3"], EditHistory::None);
-    assert_eq!(value(&workbook, "A5"), number(3.0));
-    refuses(&mut workbook, false, "array formula fills");
+    let rename = Op::RenameSheet {
+        sheet: SheetId(0),
+        name: "Renamed".into(),
+    };
+    for (case, (book, ops)) in [
+        (&named, vec![row(), row()]),
+        (&named, vec![row(), Op::AddSheet { index, name }]),
+        (&named, vec![row(), Op::MoveSheet { from: 3, to: 0 }]),
+        (&named, vec![rename, row()]),
+        (&named, vec![format.clone(), row()]),
+        (&named, vec![row(), format]),
+        (&named, vec![text(sheet, "B1", "note"), row()]),
+        (&plain, vec![reads.clone(), row()]),
+        (&plain, vec![row(), reads, row()]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut workbook = Workbook::open_recalculated(book, OPTIONS).unwrap();
+        let start = workbook.model().clone();
+        let error = workbook.apply_ops(ops.clone(), OPTIONS).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("in a step of their own"), "{case}: {error}");
+        assert_eq!(workbook.model(), &start, "{case}");
+        for op in ops {
+            edit(&mut workbook, op).unwrap();
+        }
+    }
 }
 
 /// A deleted row can hold the very value that an array formula waits for, which would fill its place
@@ -1002,77 +992,6 @@ fn an_older_step_waits_until_no_formula_names_a_table() {
     }
 }
 
-/// Several row, column or sheet edits in one step stay refused where each used to be, or only one of
-/// them. One after the other they go through.
-#[test]
-fn several_edits_in_one_step_stay_refused() {
-    let named = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
-    let plain = without_table_formulas(COUNTED, &[]);
-    let sheet = SheetId(3);
-    let row = || insert_rows(3, 6);
-    let column = Op::InsertCols {
-        sheet,
-        at: 5,
-        count: 1,
-    };
-    let front = Op::AddSheet {
-        index: 0,
-        name: "New".into(),
-    };
-    let moved = Op::MoveSheet { from: 3, to: 0 };
-    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
-    for (case, (book, ops)) in [
-        (&named, vec![row(), row()]),
-        (&named, vec![row(), column]),
-        (&named, vec![row(), front]),
-        (&named, vec![row(), moved]),
-        (&plain, vec![row(), reads, row()]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut workbook = Workbook::open_recalculated(book, OPTIONS).unwrap();
-        let start = workbook.model().clone();
-        let error = workbook.apply_ops(ops.clone(), OPTIONS).unwrap_err();
-        let error = error.to_string();
-        assert!(
-            error.contains("cannot be safely rewritten"),
-            "{case}: {error}"
-        );
-        assert_eq!(workbook.model(), &start, "{case}");
-        for op in ops {
-            edit(&mut workbook, op).unwrap();
-        }
-    }
-}
-
-/// What a program writes into rows that an undo brought back goes and returns with them.
-#[test]
-fn rows_keep_what_was_written_into_them_between_undo_and_redo() {
-    let mut workbook = Workbook::open(&growing_array("SEQUENCE(2)", 6)).unwrap();
-    let sheet = other(&workbook);
-    workbook.recalculate_all(OPTIONS);
-    workbook
-        .apply_ops(vec![shift_below(sheet, true)], OPTIONS)
-        .unwrap();
-    workbook.undo(OPTIONS).unwrap();
-    workbook.redo(OPTIONS).unwrap();
-    write_on(
-        &mut workbook,
-        "sheet:3",
-        at("D5"),
-        &["590"],
-        EditHistory::None,
-    );
-    let written = workbook.model().clone();
-    for round in 0..3 {
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(value(&workbook, "D5"), CellValue::Empty, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &written, "{round}");
-    }
-}
-
 /// 1, 2, 3 in `A3:A5` by one formula, without empty ones, and 99 in `A6`.
 const COUNTED: &str = concat!(
     r#"<row r="3"><c r="A3"><f t="array" ref="A3:A5">SEQUENCE(3)</f><v>1</v></c></row>"#,
@@ -1108,87 +1027,10 @@ fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
         for _ in 0..2 {
             workbook.undo(OPTIONS).unwrap();
             assert_eq!(workbook.model(), &start, "{op:?}");
-            if matches!(op, Op::DeleteRows { .. }) {
-                refuses(&mut workbook, true, "array formula fills");
-                return;
-            }
             workbook.redo(OPTIONS).unwrap();
             assert_eq!(workbook.model(), &edited, "{op:?}");
         }
         workbook.undo(OPTIONS).unwrap();
-    }
-}
-
-/// The undo of a deletion would push a value off the sheet that a program wrote there since. It
-/// changes nothing then, stays the next one, and goes through once the value is gone. Also where the
-/// deletion took every formula that names a table, or a program did since, where the undo does
-/// something else first, and after a crash.
-#[test]
-fn an_undo_that_would_push_a_value_off_the_sheet_is_refused() {
-    let (row, rows, column) = ((true, 1), (true, 2), (false, 1));
-    for ((down, count), also) in [
-        (row, ""),
-        (rows, ""),
-        (rows, "formatted"),
-        (rows, "recovered"),
-        (rows, "redone and recovered"),
-        (row, "cleared"),
-        (column, ""),
-    ] {
-        let case = format!("{down} {count} {also}");
-        let formatted = also == "formatted";
-        let styled = r#"<row r="4" s="0" customFormat="1"/>"#;
-        let book = book_with(if formatted { styled } else { "" });
-        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
-        let sheet = other(&workbook);
-        let styles = &workbook.model().sheet(sheet).unwrap().row_styles;
-        assert_eq!(styles.is_empty(), !formatted);
-        let start = workbook.model().value(sheet, at("A1"));
-        let (deletion, last) = match down {
-            true => (
-                Op::DeleteRows {
-                    sheet,
-                    at: 0,
-                    count,
-                },
-                "A1048576",
-            ),
-            false => (
-                Op::DeleteCols {
-                    sheet,
-                    at: 0,
-                    count,
-                },
-                "XFD1",
-            ),
-        };
-        edit(&mut workbook, deletion).unwrap();
-        let place = "sheet:3";
-        if also == "redone and recovered" {
-            workbook.undo(OPTIONS).unwrap();
-            workbook.redo(OPTIONS).unwrap();
-        }
-        if also.ends_with("recovered") {
-            let saved = workbook.recovery_checkpoint_with_history(1, None, true);
-            workbook = Workbook::restore_recovery_checkpoint(&saved.unwrap())
-                .unwrap()
-                .0;
-        }
-        if also == "cleared" {
-            write_on(&mut workbook, place, at("A1"), &[""], EditHistory::None);
-        }
-        write_on(&mut workbook, place, at(last), &["590"], EditHistory::None);
-        let written = workbook.model().clone();
-        let depth = workbook.history_state().undo_depth;
-        for _ in 0..2 {
-            let error = workbook.undo(OPTIONS).unwrap_err().to_string();
-            assert!(error.contains("discard content"), "{case}: {error}");
-            assert_eq!(workbook.model(), &written, "{case}");
-            assert_eq!(workbook.history_state().undo_depth, depth, "{case}");
-        }
-        write_on(&mut workbook, place, at(last), &[""], EditHistory::None);
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model().value(sheet, at("A1")), start, "{case}");
     }
 }
 
@@ -1248,21 +1090,6 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
         assert_eq!(column(&workbook), edited, "{round}");
     }
 
-    // the formula goes with the rows of the whole array
-    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
-    let start = workbook.model().clone();
-    let deletion = Op::DeleteRows {
-        sheet,
-        at: 0,
-        count: 5,
-    };
-    workbook
-        .apply_ops(vec![reads(sheet, "B1"), deletion], OPTIONS)
-        .unwrap();
-    workbook.undo(OPTIONS).unwrap();
-    assert_eq!(workbook.model(), &start);
-    refuses(&mut workbook, true, "array formula fills");
-
     // the last one goes before it
     let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
     let write = |address, value| Op::SetCell {
@@ -1282,39 +1109,6 @@ fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
     ];
     workbook.apply_ops(ops, OPTIONS).unwrap();
     assert_eq!(value(&workbook, "A6"), number(98.0));
-
-    // a deletion cannot rewrite this formula, so the undo takes it out before the row goes
-    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
-    let start = workbook.model().clone();
-    let across = formula_cell(sheet, "A6", "SUM(First:Data!A1)");
-    workbook
-        .apply_ops(vec![insert_rows(3, 5), across], OPTIONS)
-        .unwrap();
-    for round in 0..3 {
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &start, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-    }
-
-    // so does the redo of an edit that cleared it before the row went
-    let extra = r#"<row r="8"><c r="A8"><f>SUM(First:Data!A1)</f><v>0</v></c></row>"#;
-    let mut workbook = Workbook::open_recalculated(&book_with(extra), OPTIONS).unwrap();
-    let start = workbook.model().clone();
-    let deletion = Op::DeleteRows {
-        sheet,
-        at: 7,
-        count: 1,
-    };
-    workbook
-        .apply_ops(vec![clear("A8"), deletion], OPTIONS)
-        .unwrap();
-    let edited = workbook.model().clone();
-    for round in 0..3 {
-        workbook.undo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &start, "{round}");
-        workbook.redo(OPTIONS).unwrap();
-        assert_eq!(workbook.model(), &edited, "{round}");
-    }
 
     // the undo clears it before the row goes, which a table with a formula on cells waits for
     let kept =
@@ -1769,17 +1563,12 @@ fn a_row_edit_from_before_a_rename_outside_the_history_is_refused() {
         at: 0,
         count: 1,
     };
-    let rename_sheet = Op::RenameSheet {
-        sheet: SheetId(0),
-        name: "Erste".into(),
-    };
     for (step, names) in [
         (vec![insert_rows(1, 0)], ["Quiet", "Qty"]),
         (vec![insert_rows(1, 3)], ["Amt", "Quiet"]),
         (vec![insert_column], ["Amt", "Quiet"]),
         (vec![insert_rows(0, 0)], ["Quiet", "Qty"]),
         (vec![insert_rows(0, 0)], ["Qty", "Amt"]),
-        (vec![rename_sheet, insert_rows(0, 50)], ["Quiet", "Qty"]),
     ] {
         for undone in [false, true] {
             let case = format!("{step:?} {names:?} {undone}");
@@ -1799,7 +1588,7 @@ fn a_row_edit_from_before_a_rename_outside_the_history_is_refused() {
                 false => workbook.undo(OPTIONS),
             };
             let error = refused.unwrap_err().to_string();
-            let expected = "renamed outside the undo history";
+            let expected = "changed outside the undo history";
             assert!(error.contains(expected), "{case}: {error}");
             assert_eq!(workbook.model(), &before, "{case}");
 
@@ -1827,63 +1616,30 @@ fn a_row_edit_from_before_a_rename_outside_the_history_is_refused() {
     }
 }
 
-/// Only a rename closes a step, and only a row or column edit: a value written outside the history,
-/// a formula whose column never existed and an older cell edit leave undo as it is.
+/// A rename that is in the history comes back with it, before the row edit or after it.
 #[test]
-fn a_step_stays_open_without_a_rename_outside_the_history() {
-    let source = book_with_table(&table(1, "Amounts", "A1:A7", "Amt"));
-    let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
-    let broken = "SUM(Amounts[Nope])";
-    edit(&mut workbook, formula_cell(SheetId(0), "B2", broken)).unwrap();
-    let before = workbook.model().sheets[0].clone();
-    let delete = Op::DeleteRows {
-        sheet: SheetId(0),
-        at: 1,
-        count: 1,
-    };
-    edit(&mut workbook, delete).unwrap();
-    write(&mut workbook, at("A2"), &["5"], EditHistory::None);
-    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
-    let (mut restored, _, _, reset) =
-        Workbook::restore_recovery_checkpoint(&saved.unwrap()).unwrap();
-    assert!(!reset);
-    for workbook in [&mut workbook, &mut restored] {
-        assert!(workbook.undo(OPTIONS).unwrap().applied);
-        assert_eq!(workbook.model().sheets[0], before);
-        assert_eq!(value(workbook, "A1"), number(25.0));
-    }
-
-    edit(&mut workbook, text(SheetId(0), "C1", "note")).unwrap();
-    write(&mut workbook, at("A1"), &["Quiet"], EditHistory::None);
-    assert!(workbook.undo(OPTIONS).unwrap().applied);
-    assert_eq!(workbook.model().sheets[0], before);
-    assert_eq!(workbook.model().tables[0].columns, ["Quiet"]);
-    assert_eq!(value(&workbook, "A1"), number(25.0));
-}
-
-/// A rename in the history is undone with its step, also after a checkpoint, which keeps the whole
-/// table list for it, and also where the header differs from the column name in case.
-#[test]
-fn a_recorded_rename_next_to_a_row_edit_is_undone_with_it() {
+fn a_recorded_rename_next_to_a_row_edit_is_undone_in_its_turn() {
     let sheet = SheetId(1);
     let source = book_with_table(&table(1, "Amounts", "A1:A7", "AMT"));
-    for step in [
-        vec![insert_rows(1, 0), text(sheet, "A2", "Total")],
-        vec![text(sheet, "A1", "Total"), insert_rows(1, 0)],
+    for steps in [
+        [insert_rows(1, 0), text(sheet, "A2", "Total")],
+        [text(sheet, "A1", "Total"), insert_rows(1, 0)],
     ] {
-        for restored in [false, true] {
+        for crash in [false, true] {
             let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
-            workbook.apply_ops(step.clone(), OPTIONS).unwrap();
+            for op in steps.clone() {
+                edit(&mut workbook, op).unwrap();
+            }
             for (undo, expected) in [(true, "AMT"), (false, "Total"), (true, "AMT")] {
-                if restored {
-                    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
-                    let saved = saved.unwrap();
-                    workbook = Workbook::restore_recovery_checkpoint(&saved).unwrap().0;
-                }
-                if undo {
-                    workbook.undo(OPTIONS).unwrap();
-                } else {
-                    workbook.redo(OPTIONS).unwrap();
+                for _ in 0..2 {
+                    if crash {
+                        workbook = recovered(&workbook);
+                    }
+                    let step = match undo {
+                        true => workbook.undo(OPTIONS),
+                        false => workbook.redo(OPTIONS),
+                    };
+                    assert!(step.unwrap().applied);
                 }
                 assert_eq!(workbook.model().tables[0].columns, [expected]);
                 assert_eq!(value(&workbook, "A1"), number(21.0));

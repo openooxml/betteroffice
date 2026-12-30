@@ -45,9 +45,11 @@ describe('refusal banner mapping', () => {
     }
   });
 
-  test('a step from before an unrecorded header rename is declined without a cause', () => {
-    const message = 'A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.';
-    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+  test('a step from before an unrecorded edit, or that has to stand alone, is declined without a cause', () => {
+    for (const message of [
+      'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.',
+      'In this workbook, insert or delete rows and columns in a step of their own.',
+    ]) expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
   });
 
   test('rows or columns that would leave the sheet are declined without a cause', () => {

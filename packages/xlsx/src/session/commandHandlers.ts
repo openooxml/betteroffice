@@ -601,6 +601,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if (method === 'applyOps' && (
     TABLE_STAYS.test(error.message) ||
+    error.message === 'In this workbook, insert or delete rows and columns in a step of their own.' ||
     /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
     /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||

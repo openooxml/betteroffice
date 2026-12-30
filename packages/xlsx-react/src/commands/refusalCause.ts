@@ -51,7 +51,8 @@ const APPLY_OPS_REFUSALS: readonly RegExp[] = [
   /^cannot move sheet \d+ tracks: .+$/,
   /^table .+ covers cells this edit would move, and tables cannot be moved yet$/,
   /^Table .+\. Edit it in another application\.$/,
-  /^A table column was renamed outside the undo history since this step, .+\.$/,
+  /^The workbook was changed outside the undo history since this step, .+\.$/,
+  /^In this workbook, insert or delete rows and columns in a step of their own\.$/,
   /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
 ];
 
