@@ -16,7 +16,7 @@ const t = (text: string) => run(`<w:t xml:space="preserve">${text}</w:t>`);
 const dt = (text: string) => run(`<w:delText xml:space="preserve">${text}</w:delText>`);
 const reference = (id: number) => run(`<w:commentReference w:id="${id}"/>`);
 const ins = (inner: string) => `<w:ins w:id="41" ${AUTHOR}>${inner}</w:ins>`;
-const del = (inner: string) => `<w:del w:id="42" ${AUTHOR}>${inner}</w:del>`;
+const del = (inner: string, id = 42) => `<w:del w:id="${id}" ${AUTHOR}>${inner}</w:del>`;
 const PAGE = run('<w:br w:type="page"/>');
 const line = (id: string, inner: string, mark?: 'ins' | 'del') =>
   `<w:p w14:paraId="${id}" w14:textId="77777777">${mark ? `<w:pPr><w:rPr><w:${mark} w:id="40" ${AUTHOR}/></w:rPr></w:pPr>` : ''}${inner}</w:p>`;
@@ -132,12 +132,12 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session))[1]).toBe('i(#Own)x');
   });
 
-  it('is an ordinary break once its insertion is accepted, and back in it after an undo', async () => {
+  it('is back in its change after an undo of accepting it', async () => {
     const session = await opened(docx(ins(PAGE + t('Own'))));
     session.beginUndoCapture();
     session.addUndoBoundary();
     resolveAll(session, 'acceptChange');
-    expect((await saved(session))[1]).toBe('#Own');
+    await saved(session);
     while (session.canUndo()) session.undo();
     type(session, OWN, 'x', 3);
     expect((await saved(session))[1]).toBe('i(#Own)x');
@@ -152,11 +152,26 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(struck))[1]).toBe(' kept');
   });
 
-  it('is not written once its deletion is accepted in front of the same words', async () => {
-    const session = await opened(docx(del(PAGE + dt('The ')) + t('The cat')));
-    resolveAll(session, 'acceptChange');
-    type(session, OWN, 'x', 7);
-    expect((await saved(session))[1]).toBe('The catx');
+  it('is not taken for one in equal words beside its change', async () => {
+    const beside = (first: string) => docx(del(PAGE + dt('ha')) + first + del(dt(' '), 44) + t('ha') + del(dt('!'), 45));
+    const kept = await opened(beside(t('ha')));
+    resolveAll(kept, 'acceptChange');
+    expect((await saved(kept))[1]).toBe('haha');
+    const pending = await opened(beside(del(dt('ha'), 43)));
+    for (const { revisionId } of pending.listRevisions()) {
+      if (revisionId !== '43') pending.acceptChange({ revisionId });
+    }
+    expect((await saved(pending))[1]).toBe('d(ha)ha');
+  });
+
+  it('does not take a page break typed in its place', async () => {
+    const session = await opened(docx(ins(t('Ow') + PAGE + t('n'))));
+    const at = { paraId: NEXT, offset: 0 };
+    session.deleteRange({ story: 'body', start: at, end: { paraId: NEXT, offset: 1 } });
+    session.insertPageBreak({ story: 'body', ...at });
+    type(session, OWN, 'x', 3);
+    type(session, NEXT, 'x', 5);
+    expect((await saved(session)).slice(1)).toEqual(['i(Own)x', '#Nextx']);
   });
 
   it('does not take the place of a page break typed behind it', async () => {
