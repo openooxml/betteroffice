@@ -3213,6 +3213,23 @@ fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     (maximum, multibyte)
 }
 
+/// The numbers of every quoted `rId<number>` in `xml`, also of one that names no entry.
+fn quoted_id_numbers(xml: &[u8]) -> impl Iterator<Item = u64> {
+    xml.windows(4).enumerate().filter_map(|(start, bytes)| {
+        if !matches!(bytes, [b'"' | b'\'', b'r', b'I', b'd']) {
+            return None;
+        }
+        let digits = xml[start + 4..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        std::str::from_utf8(&xml[start + 4..start + 4 + digits])
+            .ok()?
+            .parse()
+            .ok()
+    })
+}
+
 /// Attribute location: source XML span or staged `appended` element span.
 #[derive(Clone, Copy, Debug)]
 enum Attr {
@@ -4084,6 +4101,9 @@ fn process_hyperlink_part<'a>(
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
 ) -> Result<(), ParseError> {
     let mut relationships = read_rels_or_stub(package, relationships_path)?;
+    let (folder, name) = relationships_path.rsplit_once("_rels/").unwrap_or_default();
+    let mut owner = package.bytes(&format!("{folder}{}", name.trim_end_matches(".rels")));
+    let mut taken = HashSet::new();
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -4119,6 +4139,13 @@ fn process_hyperlink_part<'a>(
                 return;
             }
 
+            if let Some(xml) = owner.take() {
+                taken.extend(quoted_id_numbers(relationships.xml.as_bytes()));
+                taken.extend(quoted_id_numbers(xml));
+            }
+            while taken.contains(&relationships.next_number) {
+                relationships.next_number = relationships.next_number.wrapping_add(1);
+            }
             let new_relationship_id = relationships.next_id();
             relationships.push_new(
                 new_relationship_id.clone(),
@@ -4158,10 +4185,16 @@ fn block_has_hyperlink(block: &BlockContent) -> bool {
     }
 }
 
+/// Whether a link in a field, a control or a tracked change may need a new relationship: one
+/// without a relationship id, and every one in both a control and a tracked change.
+fn needs_relationship(link: &Hyperlink, control: bool, revision: bool) -> bool {
+    control && revision || link.relationship_id.as_deref().is_none_or(str::is_empty)
+}
+
 fn inline_has_hyperlink(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Hyperlink(link) => {
-            control && revision
+            needs_relationship(link, control, revision)
                 || link
                     .structured_children
                     .as_ref()
@@ -4199,7 +4232,7 @@ fn visit_inline_hyperlinks(
 ) {
     let children = match node {
         InlineNode::Hyperlink(link) => {
-            if control && revision {
+            if needs_relationship(link, control, revision) {
                 visit(link);
             }
             link.structured_children
@@ -7645,6 +7678,14 @@ mod tests {
         assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
         assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
         assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    #[test]
+    fn quoted_ids_are_read_in_both_quotes() {
+        let xml = r#"<a r:id="rId7"/><a r:id='rId3'/><a r:id="rId"/><a r:id="rIdOld9"/>
+            <a r:id="rId99999999999999999999"/><t>rId12</t><a r:id="rId5x"/>"#;
+        let numbers: Vec<_> = quoted_id_numbers(xml.as_bytes()).collect();
+        assert_eq!(numbers, [7, 3, 5]);
     }
 
     fn relationship_index(xml: &str) -> RelationshipsIndex {
