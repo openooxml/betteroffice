@@ -3043,6 +3043,33 @@ mod tests {
     }
 
     #[test]
+    fn pptx_save_gives_a_split_line_the_end_mark_of_its_paragraph() {
+        let bytes = test_fixtures::language_neutral_pptx();
+        let source = test_fixtures::write_pptx("pptx-end-mark", &bytes);
+        let mut document = load_document(&source, 0, 8_192).unwrap();
+        let probe = pptx_probe(&document, 0);
+        assert!(document.pptx_select_hit(probe.hit));
+        assert!(document.pptx_move_caret(MoveDirection::Right));
+        assert!(document.pptx_enter().unwrap());
+        let output = test_fixtures::write_pptx("pptx-end-mark-split", b"sentinel");
+        document.save_pptx_to(&output).unwrap();
+
+        let end_marks = |bytes: &[u8]| {
+            let slide = test_fixtures::part(bytes, "ppt/slides/slide1.xml");
+            String::from_utf8(slide)
+                .unwrap()
+                .matches("<a:endParaRPr")
+                .count()
+        };
+        assert_eq!(
+            end_marks(&fs::read(&output).unwrap()),
+            end_marks(&bytes) + 1
+        );
+        fs::remove_file(source).unwrap();
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
     fn pptx_save_refuses_a_paragraph_split_that_would_drop_run_language() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo/public/betteroffice-demo.pptx");

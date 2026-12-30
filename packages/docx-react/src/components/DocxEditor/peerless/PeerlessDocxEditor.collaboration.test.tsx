@@ -361,6 +361,23 @@ test('editor opens the requested room, reopens on room and document changes, and
   expect(next.mock.calls.at(-1)![0]).toBeNull();
 });
 
+test('a document that is shared after it was opened alone is opened again before its replica is handed out', async () => {
+  const open = mockWorkerEditor();
+  const onReplica = mock<(replica: CollaborationReplica | null) => void>(() => {});
+  const view = render(<DocxEditor documentBuffer={source} showToolbar={false} />);
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+  expect(open.mock.calls[0]![0]?.collaboration).toBeUndefined();
+  view.rerender(<DocxEditor documentBuffer={source} showToolbar={false} collaboration={{ clientId: 43, onReplica }} />);
+  await waitFor(() => expect(onReplica.mock.calls.at(-1)?.[0]?.clientId).toBe(43));
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(open.mock.calls[1]![0]?.collaboration?.clientId).toBe(43);
+  // Handed on, a state read alone saved 391 of 1,184 documents differently for the two people, some with less in them.
+  expect(open.mock.calls[0]![0]).toMatchObject({ bytes: source, fieldsInChanges: true });
+  expect(open.mock.calls[1]![0]).toMatchObject({ bytes: source, fieldsInChanges: false });
+  expect(open.mock.calls[1]![0]).not.toHaveProperty('state');
+  view.unmount();
+});
+
 test('a parsed document reopens its worker on a room change', async () => {
   const open = mockWorkerEditor();
   const document = hostDocument();

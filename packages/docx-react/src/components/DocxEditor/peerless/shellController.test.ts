@@ -627,7 +627,7 @@ test.each([
   expect(controller.trackedChanges()).toBeNull();
   expect(await decision).toEqual({ ok: true, status: 'executed' });
   expect(submit).toHaveBeenCalledWith(
-    { kind: command === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision', payload: { revisionId: '123:4' } },
+    { kind: command === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision', payload: { revisionId: '123:4', expectVersion: '0' } },
     { fence: true }
   );
 });

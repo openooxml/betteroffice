@@ -1,0 +1,73 @@
+.grab {
+  position: relative;
+  display: inline-block;
+  min-width: 2.65em;
+  vertical-align: baseline;
+  text-align: center;
+  font-weight: 570;
+  color: var(--bo-acc);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  line-height: 1.17;
+  margin-inline: .04em;
+}
+
+.grab[data-field="price"] { min-width: 3.65em; }
+.grab[data-field="staff"] { min-width: max(44px, 1.6em); }
+
+.grab [role="slider"], .grab input {
+  display: block;
+  width: 100%;
+  padding: 0 .23em;
+  border: 1.5px solid var(--bo-acc);
+  border-radius: 0;
+  background-color: var(--bo-acc-soft);
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  transition: background-color 160ms var(--bo-ease), color 160ms var(--bo-ease);
+}
+
+.grab [role="slider"]::after {
+  position: absolute;
+  content: "";
+  width: 8px;
+  height: 8px;
+  bottom: -3px;
+  right: -3px;
+  background: var(--bo-acc);
+  border: 1px solid var(--bo-bg);
+}
+
+.grab [role="slider"]:is(:hover, :focus-visible, :active) {
+  color: var(--bo-bg);
+  background-color: var(--bo-acc);
+}
+
+.grab input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  text-align: center;
+  padding: 0;
+  user-select: text;
+  cursor: text;
+  appearance: textfield;
+  background: var(--bo-surface);
+  font-size: .92em;
+}
+
+.grab input::-webkit-inner-spin-button,
+.grab input::-webkit-outer-spin-button { appearance: none; }
+
+.grab[data-field="sets"] { width: 3.2em; }
+.grab[data-field="fee"] { width: 3.5em; }
+.grab[data-field="minutes"] { min-width: max(44px, 2em); }
+
+@media (max-width: 639px) {
+  .grab [role="slider"] { padding-block: .1em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grab [role="slider"], .grab input { transition: none; }
+}

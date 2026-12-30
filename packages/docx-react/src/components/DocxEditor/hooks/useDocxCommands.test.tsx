@@ -353,6 +353,69 @@ describe('editor command binding', () => {
     expect(listing).not.toHaveBeenCalled();
   });
 
+  test('revision navigation stops at two changes side by side and decides the one it stopped at', async () => {
+    for (const [id, order] of [['reviewNext', [0, 1]], ['reviewPrevious', [1, 0]]] as const) {
+      const { session, paraId } = await newSession();
+      session.insertText({ story: 'body', paraId, offset: 2 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+      session.insertText({ story: 'body', paraId, offset: 5 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+      const revisions = session.listRevisions();
+      expect(revisions.map(({ range }) => [range.start.offset, range.end.offset])).toEqual([[2, 5], [5, 8]]);
+      const editor = mount(session, {
+        pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => {
+          const selected = session.selection();
+          const [anchor, head] = selected ? [selected.anchor.offset + 1, selected.head.offset + 1] : [0, 0];
+          return selected && { from: Math.min(anchor, head), to: Math.max(anchor, head) };
+        } } as unknown as PagedEditorRef },
+      });
+      const select = spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+      session.setSelection({ story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 }, { story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 });
+      for (const at of order) {
+        expect(code(await editor.store.execute(id, null))).toBe('executed');
+        const { range } = revisions[at]!;
+        expect(select).toHaveBeenLastCalledWith({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+      }
+      expect(code(await editor.store.execute('reviewAccept', null))).toBe('executed');
+      expect(session.listRevisions().map(({ revisionId }) => revisionId)).toEqual([revisions[order[0]]!.revisionId]);
+    }
+  });
+
+  test('a program that goes to one of two changes in the same place says which one the toolbar means', async () => {
+    const { session, paraId } = await newSession();
+    const range = { story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: 4 } };
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.formatRange(range, { bold: true }, { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const ids = session.listRevisions().map(({ revisionId }) => revisionId);
+    expect(ids).toHaveLength(2);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    const { stopAtRevision, markedRevision } = editor.hook.result.current.commands;
+    session.setSelection({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+    for (const id of [...ids, ids[0]!]) {
+      stopAtRevision(id);
+      expect(markedRevision()).toBe(id);
+    }
+    expect(code(await editor.store.execute('reviewReject', null))).toBe('executed');
+    expect(session.listRevisions().some(({ revisionId }) => revisionId === ids[0])).toBe(false);
+  });
+
+  test('a change the toolbar stopped at is meant until the selection moves, also when it comes back', async () => {
+    const { session, paraId } = await newSession();
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.insertText({ story: 'body', paraId, offset: 4 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const [first, second] = session.listRevisions().map(({ revisionId }) => revisionId);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+    const { markedRevision } = editor.hook.result.current.commands;
+    for (const id of [second, first, second]) {
+      expect(code(await editor.store.execute('reviewPrevious', null))).toBe('executed');
+      expect(markedRevision()).toBe(id);
+    }
+    const { anchor, head } = session.selection()!;
+    session.setSelection({ story: 'body', paraId, offset: 0 }, { story: 'body', paraId, offset: 0 });
+    expect(markedRevision()).toBeUndefined();
+    session.setSelection(anchor, head);
+    expect(markedRevision()).toBeUndefined();
+  });
+
   test('editor revision navigation remains ordered and selects document revisions', async () => {
     const { session, paraId } = await newSession();
     session.insertText({ story: 'body', paraId, offset: 5 }, ' new', { name: 'Reviewer', date: '2026-01-01T00:00:00Z' });

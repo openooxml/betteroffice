@@ -22,7 +22,7 @@ use yrs::{
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
 use crate::ops::{SuggestionEnds, paragraph_content_before, utf16_len};
-use crate::seed::border_side_sources;
+use crate::seed::{any_from_value, border_side_sources, same_any};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
     DEL, EditCtx, EditingDoc, HYPERLINK, INS, KIND_KEY, PARA_ID, PILCROW_KIND, ParagraphIdOrigin,
@@ -393,22 +393,35 @@ fn authored_border(value: &Any) -> Any {
     }
 }
 
-/// `tcPr.borders` for a freshly inserted table: Word's Table Grid rules, a
-/// single 0.5pt (`w:sz="4"`) black line on every edge.
-fn default_cell_borders() -> Any {
-    let edge = to_any_map(HashMap::from([
+/// The bottom side a command writes on a merged cell that was opened with the side `opened`, while
+/// its last row drew another line. It never equals `opened`, so that line no longer counts.
+fn written_bottom(value: Option<&Any>, opened: &Any) -> Any {
+    let none = || to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))]));
+    let value = value.filter(|value| !matches!(value, Any::Null));
+    let value = value.cloned().unwrap_or_else(none);
+    match &value {
+        Any::Map(side) if same_any(&value, opened) => {
+            let mut side = side.as_ref().clone();
+            let space = side.remove("space");
+            if any_number(space.as_ref()) != Some(0.0) {
+                side.insert("space".to_owned(), Any::Number(0.0));
+            }
+            to_any_map(side)
+        }
+        _ => value,
+    }
+}
+
+/// The edge of a new table that cannot take the Table Grid style: the rules of that style, a
+/// single 0.5pt (`w:sz="4"`) black line.
+fn default_edge() -> Any {
+    to_any_map(HashMap::from([
         ("style".to_owned(), Any::from("single")),
         ("size".to_owned(), Any::Number(4.0)),
         (
             "color".to_owned(),
             to_any_map(HashMap::from([("rgb".to_owned(), Any::from("000000"))])),
         ),
-    ]));
-    to_any_map(HashMap::from([
-        ("top".to_owned(), edge.clone()),
-        ("bottom".to_owned(), edge.clone()),
-        ("left".to_owned(), edge.clone()),
-        ("right".to_owned(), edge),
     ]))
 }
 
@@ -2271,19 +2284,33 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let borders = default_cell_borders();
+        let source = self.source_metadata();
+        // A copy in a document without the style, or a peer without the file, has only the borders
+        // of the cells. Row and column edits keep those in place, so a style that draws its edges
+        // differently is not taken.
+        let style = source.as_deref().and_then(|source| {
+            let id = source.table_style_named("Table Grid")?;
+            Some((source.uniform_table_edge(&id)?, id))
+        });
+        let (edge, style) = match style {
+            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
+            None => (default_edge(), None),
+        };
+        let sides = ["top", "bottom", "left", "right"];
+        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
         let mut table_rows = Vec::with_capacity(rows as usize);
         for row in 0..rows as usize {
             let mut cells = Vec::with_capacity(columns as usize);
             for column in 0..columns as usize {
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
                 let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
+                let tc_pr = HashMap::from([
+                    ("rowspan".to_owned(), Any::Number(1.0)),
+                    ("colspan".to_owned(), Any::Number(1.0)),
+                    ("borders".to_owned(), borders.clone()),
+                ]);
                 cells.push(CellData {
-                    tc_pr: HashMap::from([
-                        ("rowspan".to_owned(), Any::Number(1.0)),
-                        ("colspan".to_owned(), Any::Number(1.0)),
-                        ("borders".to_owned(), borders.clone()),
-                    ]),
+                    tc_pr,
                     story: story_id.clone(),
                 });
                 created_story_ids.push(story_id);
@@ -2296,11 +2323,15 @@ impl EditingDoc {
             table_rows.push(RowData { tr_pr, cells });
         }
         let width = (9360.0 / columns as f64).floor().max(1.0);
+        let mut tbl_pr = HashMap::from([
+            ("width".to_owned(), Any::Number(9360.0)),
+            ("widthType".to_owned(), Any::from("dxa")),
+        ]);
+        if let Some(style) = style {
+            tbl_pr.insert("styleId".to_owned(), Any::from(style));
+        }
         let data = TableData {
-            tbl_pr: HashMap::from([
-                ("width".to_owned(), Any::Number(9360.0)),
-                ("widthType".to_owned(), Any::from("dxa")),
-            ]),
+            tbl_pr,
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
@@ -3285,6 +3316,12 @@ impl EditingDoc {
         let rect = checked_rect(&data, range)?;
         let selected = selected_anchors(&data, range)?;
         let (all, _) = anchors(&data)?;
+        // A new grid has a style but no look and no formatting from a file. Where it lacks a
+        // side, the style's line shows only to peers with the styles, so a dropped side draws none.
+        let dropped = (data.tbl_pr.contains_key("styleId")
+            && !data.tbl_pr.contains_key("look")
+            && !data.tbl_pr.contains_key("_originalFormatting"))
+        .then(|| to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))])));
 
         let resolved: Vec<(&CellAnchor, Vec<(&'static str, Option<Any>)>)> = selected
             .iter()
@@ -3299,19 +3336,30 @@ impl EditingDoc {
                 .chain([("tl2br", "tl2br"), ("tr2bl", "tr2bl")])
                 .filter_map(|(edge, source)| {
                     let value = borders.get(source)?;
-                    let keep = !matches!(value, Any::Null | Any::Undefined);
-                    Some((edge, keep.then(|| authored_border(value))))
+                    Some(match value {
+                        Any::Null | Any::Undefined => (edge, dropped.clone()),
+                        _ => (edge, Some(authored_border(value))),
+                    })
                 })
                 .collect();
                 (anchor, edges)
             })
             .collect();
 
-        for (anchor, edges) in &resolved {
+        let source = self.source_metadata();
+        let mut write = |cell: &CellAnchor, edge: &'static str, value: &Option<Any>| {
+            let source = source.as_ref().filter(|_| edge == "bottom");
+            let opened = source.and_then(|source| source.opened_merge_bottom(&cell.cell.story));
+            let written = opened.map(|opened| Some(written_bottom(value.as_ref(), &opened)));
             merge_cell_borders(
-                &mut data.rows[anchor.row].cells[anchor.cell_index],
-                edges.iter().map(|(edge, value)| (*edge, value)),
+                &mut data.rows[cell.row].cells[cell.cell_index],
+                std::iter::once((edge, written.as_ref().unwrap_or(value))),
             );
+        };
+        for (anchor, edges) in &resolved {
+            for (edge, value) in edges {
+                write(anchor, edge, value);
+            }
         }
 
         // Keep shared edges symmetric. A resolved edge is mirrored onto the
@@ -3319,7 +3367,7 @@ impl EditingDoc {
         // the selection.
         for (anchor, edges) in &resolved {
             for (edge, value) in edges {
-                let (facing, slots): (&str, Vec<(usize, usize)>) = match *edge {
+                let (facing, slots): (&'static str, Vec<(usize, usize)>) = match *edge {
                     "top" if anchor.row > 0 => (
                         "bottom",
                         (anchor.column..anchor.column + anchor.colspan)
@@ -3354,10 +3402,7 @@ impl EditingDoc {
                     if !neighbors.insert(neighbor.cell.story.clone()) {
                         continue;
                     }
-                    merge_cell_borders(
-                        &mut data.rows[neighbor.row].cells[neighbor.cell_index],
-                        std::iter::once((facing, value)),
-                    );
+                    write(neighbor, facing, value);
                 }
             }
         }

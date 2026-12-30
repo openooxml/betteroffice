@@ -155,7 +155,8 @@ fn tracked_control_children_preserve_fields_and_math() {
 }
 
 #[test]
-fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
+fn deleted_links_and_simple_fields_write_deleted_text() {
+    docx_parse::xml::read_fields_in_changes(true);
     let content = format!(
         "{}{}{}",
         run("Deleted", true),
@@ -165,9 +166,10 @@ fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
     let original = package(&tracked("del", &content));
     let model = parse(&original);
     let children = model[0]["content"][0]["content"].as_array().unwrap();
-    assert_eq!(children.len(), 2);
+    assert_eq!(children.len(), 3);
     assert_eq!(children[0]["type"], "run");
     assert_eq!(children[1]["type"], "hyperlink");
+    assert_eq!(children[2]["type"], "simpleField");
     let saved = repack(&original, model);
     let xml = ooxml_opc::unzip_parts(&saved)
         .unwrap()
@@ -180,7 +182,9 @@ fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
     assert!(xml.contains(
         r#"<w:hyperlink w:anchor="target"><w:r><w:delText>Linked</w:delText></w:r></w:hyperlink>"#
     ));
-    assert!(!xml.contains("<w:fldSimple"));
+    assert!(xml.contains(
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:delText>Field</w:delText></w:r></w:fldSimple>"#
+    ));
 }
 
 fn repacked_document(original: &[u8]) -> (serde_json::Value, String) {
@@ -276,15 +280,56 @@ fn a_moved_away_field_in_a_control_keeps_its_instruction_tag() {
 }
 
 #[test]
-fn a_deleted_link_holding_a_field_is_read_as_before() {
-    let link = format!(
-        r#"<w:hyperlink w:anchor="target">{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>"#,
-        run("Linked", true),
-        run("1", true)
+fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let complex = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        run("41", true)
     );
-    let model = parse(&package(&tracked("del", &link))).to_string();
-    assert!(!model.contains("SEQ"), "{model}");
-    assert!(!model.contains("Linked"), "{model}");
+    let control = format!(
+        "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+        run("41", true)
+    );
+    let marked = format!(
+        r#"<w:bookmarkStart w:id="3" w:name="Mark"/>{complex}<w:bookmarkEnd w:id="3"/><w:r><w:commentReference w:id="5"/></w:r>"#
+    );
+    for held in [complex, control, marked] {
+        let link = format!(
+            r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
+            run("Linked", true)
+        );
+        let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+        assert!(xml.contains("Linked</w:delText>"), "{xml}");
+        assert!(xml.contains("41</w:delText>"), "{xml}");
+        assert!(!xml.contains("</w:t>"), "{xml}");
+        assert!(!xml.contains("</w:instrText>"), "{xml}");
+        assert_eq!(xml.contains("SEQ"), held.contains("SEQ"), "{xml}");
+    }
+}
+
+/// Whoever opens the file with others, or with an earlier version, reads no deleted text in it.
+#[test]
+fn a_deleted_link_holding_a_simple_field_writes_its_text_as_before() {
+    let field = format!(
+        r#"<w:fldSimple w:instr=" REF a ">{}</w:fldSimple>"#,
+        run("Chapter", true)
+    );
+    let control = |content: &str| format!("<w:sdt><w:sdtContent>{content}</w:sdtContent></w:sdt>");
+    for held in [field.clone(), control(&field), control(&control(&field))] {
+        let link = format!(
+            r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
+            run("Linked", true)
+        );
+        docx_parse::xml::read_fields_in_changes(true);
+        let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+        docx_parse::xml::read_fields_in_changes(false);
+        assert!(xml.contains("Linked</w:t>"), "{xml}");
+        assert!(xml.contains("Chapter</w:t>"), "{xml}");
+        let saved = xml.split_once("<w:p>").unwrap().1;
+        let shared = parse(&package(saved.split_once("</w:p>").unwrap().0)).to_string();
+        assert!(shared.contains("Linked"), "{shared}");
+        assert!(shared.contains("Chapter"), "{shared}");
+    }
 }
 
 fn without_source_drawings(value: &mut Value) {
@@ -315,4 +360,164 @@ fn a_text_box_in_a_deleted_link_keeps_its_live_text() {
     let xml = String::from_utf8(xml).unwrap();
     assert!(!xml.contains("<w:delText>Boxed"), "{xml}");
     assert!(xml.contains("Boxed"), "{xml}");
+}
+
+#[test]
+fn a_field_in_a_revision_round_trips() {
+    docx_parse::xml::read_fields_in_changes(true);
+    for (tag, kind) in REVISIONS {
+        let deleted = tag == "del";
+        let code = if deleted { "delInstrText" } else { "instrText" };
+        let char = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let result = run("7", deleted);
+        let simple = format!(r#"<w:fldSimple w:instr="PAGE">{result}</w:fldSimple>"#);
+        let complex = format!(
+            "{}<w:r><w:{code}>PAGE</w:{code}></w:r>{}{result}{}",
+            char("begin"),
+            char("separate"),
+            char("end")
+        );
+        for (field, name) in [(simple, "simpleField"), (complex, "complexField")] {
+            let original = package(&tracked(tag, &field));
+            let model = parse(&original);
+            assert_eq!(model[0]["content"][0]["type"], kind);
+            assert_eq!(model[0]["content"][0]["content"][0]["type"], name);
+            assert_eq!(model[0]["content"][0]["content"][0]["instruction"], "PAGE");
+            let saved = ooxml_opc::unzip_parts(&repack(&original, model)).unwrap();
+            let (_, xml) = saved
+                .iter()
+                .find(|(path, _)| path == "word/document.xml")
+                .unwrap();
+            let xml = std::str::from_utf8(xml).unwrap();
+            assert!(xml.contains(&format!("{field}</w:{tag}>")), "{xml}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_ends_outside_its_revision_keeps_only_its_text() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let open = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let close = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let model = parse(&package(&format!(
+        "{}{}",
+        tracked("ins", open),
+        tracked("ins", &format!("{}{close}", run("7", false)))
+    )));
+    assert_eq!(model[0]["content"][0]["content"], json!([]));
+    assert_eq!(model[0]["content"][1]["content"][0]["type"], "run");
+}
+
+#[test]
+fn a_field_in_a_revision_is_kept_when_it_ends_there_and_else_only_its_text() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let open = |code: &str, result: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}"#,
+            run(result, false)
+        )
+    };
+    let written = |content: &[String]| {
+        let content: String = content.iter().map(|part| tracked("ins", part)).collect();
+        let model = parse(&package(&content));
+        let revisions = model[0]["content"].as_array().unwrap();
+        revisions
+            .iter()
+            .map(|revision| {
+                let children = revision["content"].as_array().unwrap().iter();
+                children
+                    .filter_map(|child| match child["type"].as_str() {
+                        Some("complexField") => child["instruction"].as_str(),
+                        _ => child["content"][0]["text"].as_str(),
+                    })
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        written(&[
+            open("PAGE", "1"),
+            format!("{end}{}", open("DATE", "2")),
+            end.to_owned(),
+        ]),
+        [vec!["1"], vec!["2"], vec![]]
+    );
+    assert_eq!(
+        written(&[
+            format!("{}{end}{}", open("PAGE", "1"), open("DATE", "2")),
+            end.to_owned(),
+        ]),
+        [vec!["PAGE", "2"], vec![]]
+    );
+    assert_eq!(
+        written(&[
+            open("PAGE", "1"),
+            format!("{end}{}{end}", open("DATE", "2"))
+        ]),
+        [vec!["1"], vec!["DATE"]]
+    );
+}
+
+#[test]
+fn a_deleted_link_holding_a_field_is_read_as_before() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>"#,
+        run("Linked", true),
+        run("1", true)
+    );
+    let model = parse(&package(&tracked("del", &link))).to_string();
+    assert!(!model.contains("SEQ"), "{model}");
+    assert!(!model.contains("Linked"), "{model}");
+}
+
+#[test]
+fn a_field_in_a_revision_is_left_out_unless_the_document_is_opened_alone() {
+    for (tag, _) in REVISIONS {
+        let field = format!(
+            r#"<w:fldSimple w:instr="PAGE">{}</w:fldSimple>"#,
+            run("7", tag == "del")
+        );
+        let original = package(&tracked(tag, &field));
+        let read = |enabled| docx_parse::xml::with_fields_in_changes(enabled, || parse(&original));
+        assert!(!read(false).to_string().contains("PAGE"));
+        assert!(read(true).to_string().contains("PAGE"));
+        assert!(!parse(&original).to_string().contains("PAGE"));
+    }
+}
+
+#[test]
+fn a_change_inside_a_link_is_read_as_a_change_around_its_part_of_the_link() {
+    let link = |content: &str| format!(r#"<w:hyperlink w:anchor="top">{content}</w:hyperlink>"#);
+    for (tag, kind) in REVISIONS {
+        let inner = tracked(tag, &run("two", tag == "del"));
+        let original = package(&link(&format!(
+            "{}{inner}{}",
+            run("one", false),
+            run("three", false)
+        )));
+        let read = |enabled| docx_parse::xml::with_fields_in_changes(enabled, || parse(&original));
+        let model = read(true);
+        let parts = model[0]["content"].as_array().unwrap();
+        let types: Vec<_> = parts
+            .iter()
+            .map(|part| part["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["hyperlink", kind, "hyperlink"], "{tag}");
+        assert_eq!(parts[1]["content"][0]["type"], "hyperlink");
+        assert_eq!(parts[1]["content"][0]["anchor"], "top");
+        assert!(parts[1].to_string().contains("two"), "{tag}");
+        assert_eq!(read(false)[0]["content"].as_array().unwrap().len(), 1);
+    }
+    let char = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let across = link(&format!(
+        "{}{}",
+        char("begin"),
+        tracked("ins", &format!("{}{}", char("separate"), char("end")))
+    ));
+    docx_parse::xml::with_fields_in_changes(true, || {
+        let model = parse(&package(&across));
+        assert_eq!(model[0]["content"].as_array().unwrap().len(), 1);
+    });
 }

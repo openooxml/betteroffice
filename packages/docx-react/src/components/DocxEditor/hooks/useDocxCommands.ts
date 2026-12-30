@@ -63,6 +63,7 @@ import type {
   PagedEditorSelectedImage,
 } from './usePagedEditorRefApi';
 import { workerOpenReplicaPending } from '../internals/workerOpenReplica';
+import { changeBeside, changesStillInTurn } from '../../../../../../shared/office-session/docxReview';
 
 /** Outcome of the built-in save workflow. */
 export type DocxSaveOutcome = 'saved' | 'requested' | 'failed';
@@ -423,6 +424,10 @@ export interface DocxCommandsHandle {
 }
 
 interface DocxCommandBindingHandle extends DocxCommandsHandle {
+  /** The tracked change the toolbar stopped at, for the card that opens. */
+  markedRevision(): string | undefined;
+  /** A program went to a tracked change: the toolbar means it, also when another one has the same place. */
+  stopAtRevision(revisionId: string | number): void;
   acceptReviewChanges(revisionIds: readonly number[]): Promise<void>;
 }
 
@@ -430,6 +435,8 @@ interface DocxCommandBindingHandle extends DocxCommandsHandle {
 export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridlines?: boolean): DocxCommandBindingHandle {
   const [controller] = useState(createDocxCommandController);
   const tableGridlines = useRef(showTableGridlines === true);
+  /** The tracked change the toolbar stopped at or decided, and the list it stood in, for as long as the selection stays: several changes can share one place. */
+  const stop = useRef<{ session: YrsSession; selection: string | null; revisionId: string; order: readonly string[]; decided: boolean } | null>(null);
   useEffect(() => {
     tableGridlines.current = showTableGridlines === true;
     controller.refresh();
@@ -480,6 +487,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
       return (current: YrsSession | null) => current !== session || target() !== opened;
     };
 
+    const selectionOf = (session: YrsSession) => JSON.stringify(session.selection());
+    const stoppedAt = (session: YrsSession) => {
+      // Once the selection has moved, coming back to the same place does not count.
+      if (stop.current && (stop.current.session !== session || ![null, selectionOf(session)].includes(stop.current.selection))) stop.current = null;
+      return stop.current;
+    };
     const environment = (executing: boolean): DocxCommandEnvironment => {
       const current = latest.current;
       const editor = bridge();
@@ -562,6 +575,8 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
         get currentRevisionId() {
           if (currentRevision !== undefined) return currentRevision;
           currentRevision = null;
+          const at = status === 'ready' && session ? stoppedAt(session) : null;
+          if (at) return (currentRevision = at.decided || !index()?.ids.has(at.revisionId) ? null : at.revisionId);
           const head = status === 'ready' ? session?.selection()?.head : null;
           const spans = head ? index()?.spans : null;
           if (session && head && spans) {
@@ -777,8 +792,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const target = args as DocxCommandArgs['reviewAccept'];
           const revisionId = target?.revisionId ?? env.currentRevisionId;
           if (!session || !revisionId) return executed(false);
+          const at = stoppedAt(session);
+          const order = at?.order ?? env.revisions.map((revision) => revision.revisionId);
           if (id === 'reviewAccept') session.acceptChange({ revisionId });
           else session.rejectChange({ revisionId });
+          if (!target?.revisionId || at?.revisionId === revisionId)
+            stop.current = { session, selection: selectionOf(session), revisionId, order, decided: true };
           current.pagedEditorRef.current?.syncYrsInputState(true);
           current.refreshTrackedChanges(session);
           return executed(true);
@@ -789,23 +808,30 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const selection = current.pagedEditorRef.current?.getSelectionRange();
           const navigation = env.revisions;
           if (!session || navigation.length === 0) return executed(false);
-          const caret = selection ? (id === 'reviewNext' ? selection.to : selection.from) : -1;
-          const next =
-            id === 'reviewNext'
-              ? (navigation.find((revision) => revision.position > caret) ?? navigation[0])
-              : ([...navigation].reverse().find((revision) => revision.position < caret) ??
-                navigation[navigation.length - 1]);
-          const revision = session
-            .listRevisions()
-            .find((candidate) => candidate.revisionId === next.revisionId);
+          const direction = id === 'reviewNext' ? 'next' : 'previous';
+          const listed = navigation.map((revision) => revision.revisionId);
+          const at = stoppedAt(session);
+          const next = (at ? changesStillInTurn(listed, at, direction)[0] : undefined) ??
+            changeBeside(navigation, selection ?? null, direction, ({ revisionId }) => {
+              const range = session.listRevisions().find((candidate) => candidate.revisionId === revisionId)?.range;
+              return !!range && (range.start.paraId !== range.end.paraId || range.start.offset !== range.end.offset);
+            })!.revisionId;
+          const revision = session.listRevisions().find((candidate) => candidate.revisionId === next);
           if (!revision) return executed(false);
           const story = revision.range.story;
-          return executed(
-            editor!.select(
+          // The selection tells the page which card to open while it changes.
+          const from = stop.current;
+          stop.current = { session, selection: null, revisionId: next, order: listed, decided: false };
+          let selected = false;
+          try {
+            selected = editor!.select(
               { story, ...revision.range.start },
               { story, ...revision.range.end }
-            )
-          );
+            );
+          } finally {
+            stop.current = selected ? { session, selection: selectionOf(session), revisionId: next, order: listed, decided: false } : from;
+          }
+          return executed(selected);
         }
         case 'commentsSidebar':
           current.setShowCommentsSidebar((open) => !open);
@@ -1153,6 +1179,20 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
         },
       });
     };
-    return { controller, open: openDialog, complete, acceptReviewChanges };
+    const current = () => latest.current.session;
+    const markedRevision = () => {
+      const session = current();
+      if (!session) return undefined;
+      // Asked at every change of the selection, so a stop that is left is forgotten at once.
+      if (stop.current && ![null, JSON.stringify(session.selection())].includes(stop.current.selection)) stop.current = null;
+      return stop.current?.session === session && !stop.current.decided ? stop.current.revisionId : undefined;
+    };
+    const stopAtRevision = (id: string | number) => {
+      const session = current();
+      const revisionId = session?.listRevisions().find((revision) => revision.revisionId === String(id) || yrsIdToNumericId(revision.revisionId) === Number(id))?.revisionId;
+      stop.current = session && revisionId ? { session, selection: JSON.stringify(session.selection()), revisionId, order: binding.environment(false).revisions.map((revision) => revision.revisionId), decided: false } : null;
+      controller.refresh();
+    };
+    return { controller, open: openDialog, complete, acceptReviewChanges, markedRevision, stopAtRevision };
   }, [binding, controller, openDialog]);
 }
