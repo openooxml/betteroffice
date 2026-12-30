@@ -728,6 +728,20 @@ thread_local! {
     pub(crate) static CORRUPT_KEPT_EDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A shared workbook does not write data validation edits yet, so none may come in with its state:
+/// a released version ends its connection at one it cannot read.
+fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
+    let edited = |sheet: &Sheet| !sheet.data_validation_edits.is_empty();
+    if model.sheets.iter().any(edited) {
+        return Err(Error::InvalidOperation(
+            "this workbook cannot be shared: data validation rules were added or removed in it; \
+             save the file and share the saved file instead"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
 }
@@ -1042,6 +1056,7 @@ impl Workbook {
 
     /// Creates a replica from a model with a peer-unique client ID.
     pub fn from_model_collaborative(model: WorkbookModel, client_id: u64) -> Result<Self> {
+        ensure_rules_can_be_shared(&model)?;
         Self::from_parts(model, None, SheetId(0), true, Some(client_id))
     }
 
@@ -1375,8 +1390,15 @@ impl Workbook {
     /// Refuses once inserted or deleted rows or columns have moved a table that a cell calculates
     /// with.
     pub fn try_encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         Ok(self.authority()?.encode_state_as_update_v1())
+    }
+
+    fn ensure_can_be_shared(&self) -> Result<()> {
+        if !self.is_collaborative() {
+            ensure_rules_can_be_shared(&self.model)?;
+        }
+        self.ensure_tables_can_be_shared()
     }
 
     /// Whoever takes over this state has the tables where the opened file has them, so a cell that
@@ -1418,7 +1440,7 @@ impl Workbook {
 
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         validate_collaboration_size(remote_state_vector)?;
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         let update = self
             .authority()?
             .encode_diff_v1(remote_state_vector)

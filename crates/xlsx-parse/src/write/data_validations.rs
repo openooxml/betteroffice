@@ -15,6 +15,7 @@ use xlsx_model::{
 
 use super::annotations::{attribute_span, splice, xml_reader};
 use super::worksheet_child_rank;
+use crate::axis::SheetAxes;
 use crate::formula::translate_formula;
 use crate::future_functions::{FormulaNames, excel_formula};
 use crate::package::XmlTemplate;
@@ -75,7 +76,7 @@ pub(super) fn edited_template(
                 edited.children[index].bytes = template.qualify_fragment(&fragment)?;
             }
         } else if let Some(bytes) =
-            Fragment::read(source, extension)?.edited(&cuts, &added, names)?
+            Fragment::read(source, extension)?.edited(&cuts, &added, false, names)?
         {
             edited.children[index].bytes = bytes;
         }
@@ -85,6 +86,51 @@ pub(super) fn edited_template(
         edited = XmlTemplate::capture(&bytes)?;
     }
     Ok(Some(edited))
+}
+
+/// `template` without the cells `edits` take, before its rows and columns follow `axes`. A rule is
+/// cut where the file has it, so what is left keeps its references through edits to the others, and
+/// no row put in between cleared cells brings it back.
+pub(super) fn source_template_cut(
+    template: &XmlTemplate,
+    edits: &[DataValidationEdit],
+    axes: Option<&SheetAxes>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let Some(axes) = axes.filter(|_| !edits.is_empty()) else {
+        return Ok(None);
+    };
+    let mut cuts = Vec::new();
+    for DataValidationEdit { range, .. } in edits {
+        let cols = axes.cols.source_ranges(range.start.col..range.end.col + 1);
+        for rows in axes.rows.source_ranges(range.start.row..range.end.row + 1) {
+            cuts.extend(cols.iter().map(|cols| {
+                CellRange::new(
+                    CellRef::new(rows.start, cols.start),
+                    CellRef::new(rows.end - 1, cols.end - 1),
+                )
+            }));
+        }
+    }
+    // the element stays for the rules that go into it, with the attributes the file gave it
+    let filled = !settled(edits)?.is_empty();
+    let mut cut = template.clone();
+    for child in &mut cut.children {
+        let extension = child.local_name == "extLst";
+        if child.bytes.is_empty()
+            || !(extension || child.local_name == ELEMENT)
+            || !template.is_root_child_named(child, &child.local_name)
+        {
+            continue;
+        }
+        let source = std::str::from_utf8(&child.bytes).map_err(|_| unreadable())?;
+        let kept = filled && !extension;
+        let bytes =
+            Fragment::read(source, extension)?.edited(&cuts, &[], kept, FormulaNames::default())?;
+        if let Some(bytes) = bytes {
+            child.bytes = bytes;
+        }
+    }
+    Ok(Some(cut))
 }
 
 /// The `dataValidations` element of a sheet no file holds yet.
@@ -128,6 +174,21 @@ struct Placed {
     rule: DataValidationRule,
 }
 
+impl Placed {
+    /// Whether `next` is this rule on more cells, as the blocks around a cleared cell are.
+    fn reads_as(&self, next: &Self) -> bool {
+        let (from, to) = (next.ranges[0].start, self.ranges[0].start);
+        let mut rule = next.rule.clone();
+        for formula in rule.formulas_mut() {
+            match translate_formula(formula, from, to) {
+                Ok(moved) => *formula = moved,
+                Err(_) => return false,
+            }
+        }
+        rule == self.rule
+    }
+}
+
 /// The rules the edits leave, each on the cells no later edit takes.
 fn settled(edits: &[DataValidationEdit]) -> Result<Vec<Placed>, ParseError> {
     let mut placed: Vec<Placed> = Vec::new();
@@ -169,7 +230,14 @@ fn settled(edits: &[DataValidationEdit]) -> Result<Vec<Placed>, ParseError> {
             });
         }
     }
-    Ok(placed)
+    let mut joined: Vec<Placed> = Vec::with_capacity(placed.len());
+    for next in placed {
+        match joined.last_mut() {
+            Some(last) if last.reads_as(&next) => last.ranges.extend(next.ranges),
+            _ => joined.push(next),
+        }
+    }
+    Ok(joined)
 }
 
 /// Cells a carved rule keeps, and how far its formulas move when their first
@@ -208,7 +276,7 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
         if rest.iter().any(|range| range.overlaps(cut)) {
             rest = rest
                 .into_iter()
-                .flat_map(|range| without(range, *cut))
+                .flat_map(|range| range.without(*cut))
                 .collect();
         }
     }
@@ -218,8 +286,11 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
     if let Some(first) = rest.iter().position(|range| range.start == anchor) {
         rest[..=first].rotate_right(1);
     } else if formulas.iter().any(|formula| is_relative(formula)) {
+        let blocks = rest
+            .into_iter()
+            .flat_map(|range| on_sheet(range, anchor, formulas));
         return Some(
-            rest.into_iter()
+            blocks
                 .map(|range| Piece {
                     ranges: vec![range],
                     moved: Some((anchor, range.start)),
@@ -233,38 +304,51 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
     }])
 }
 
+/// `range` in blocks, so that the cells for which a reference of `formulas`, read from `anchor`,
+/// would lie left of or above the sheet do not cost the others theirs.
+fn on_sheet(range: CellRange, anchor: CellRef, formulas: &[&str]) -> Vec<CellRange> {
+    let lost = |formula: &str| formula.matches("#REF!").count();
+    let reads = |to: CellRef| {
+        formulas.iter().all(|formula| {
+            translate_formula(formula, anchor, to).is_ok_and(|moved| lost(&moved) == lost(formula))
+        })
+    };
+    // the farther left or up, the fewer references stay on the sheet, and all do at the anchor
+    let first = |from: u32, anchor: u32, reads: &dyn Fn(u32) -> bool| {
+        let (mut low, mut high) = (from, anchor.max(from));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if reads(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    };
+    let row = first(range.start.row, anchor.row, &|row| {
+        reads(CellRef::new(row, anchor.col))
+    });
+    let col = first(range.start.col, anchor.col, &|col| {
+        reads(CellRef::new(anchor.row, col))
+    });
+    if (row, col) == (range.start.row, range.start.col)
+        || row > range.end.row
+        || col > range.end.col
+    {
+        return vec![range];
+    }
+    let whole = CellRange::new(CellRef::new(row, col), range.end);
+    let mut blocks = vec![whole];
+    blocks.extend(range.without(whole));
+    blocks
+}
+
 fn is_relative(formula: &str) -> bool {
     let from = CellRef::new(0, 0);
     [CellRef::new(1, 0), CellRef::new(0, 1)]
         .into_iter()
         .any(|to| translate_formula(formula, from, to).is_ok_and(|moved| moved != formula))
-}
-
-fn without(range: CellRange, cut: CellRange) -> Vec<CellRange> {
-    if !range.overlaps(&cut) {
-        return vec![range];
-    }
-    let block = |top, left, bottom, right| CellRange {
-        start: CellRef::new(top, left),
-        end: CellRef::new(bottom, right),
-    };
-    let (start, end) = (range.start, range.end);
-    let top = cut.start.row.max(start.row);
-    let bottom = cut.end.row.min(end.row);
-    let mut rest = Vec::with_capacity(4);
-    if start.row < top {
-        rest.push(block(start.row, start.col, top - 1, end.col));
-    }
-    if start.col < cut.start.col {
-        rest.push(block(top, start.col, bottom, cut.start.col - 1));
-    }
-    if cut.end.col < end.col {
-        rest.push(block(top, cut.end.col + 1, bottom, end.col));
-    }
-    if bottom < end.row {
-        rest.push(block(bottom + 1, start.col, end.row, end.col));
-    }
-    rest
 }
 
 fn sqref(ranges: &[CellRange]) -> String {
@@ -563,11 +647,13 @@ impl<'s> Fragment<'s> {
     }
 
     /// The element without the cells of `cuts` in its rules and with `added`
-    /// after them; empty when nothing is left, `None` when it stays as it is.
+    /// after them; empty when nothing is left and it is not to be `kept`,
+    /// `None` when it stays as it is.
     fn edited(
         &self,
         cuts: &[CellRange],
         added: &[Placed],
+        kept: bool,
         names: FormulaNames<'_>,
     ) -> Result<Option<Vec<u8>>, ParseError> {
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
@@ -595,7 +681,7 @@ impl<'s> Fragment<'s> {
             if !changed[index] {
                 continue;
             }
-            if left[index] == 0 {
+            if left[index] == 0 && !(kept && Some(index) == last) {
                 let span = group.ext.as_ref().unwrap_or(&group.span);
                 edits.retain(|(edit, _)| edit.start < span.start || edit.end > span.end);
                 dropped += usize::from(!self.extension || group.ext.is_some());

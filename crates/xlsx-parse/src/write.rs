@@ -17,8 +17,8 @@ use xlsx_model::addr::{ColId, MAX_COLS, RowId};
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{Alignment, Border, BorderEdge, Color, Fill, Font, Stylesheet, Xf};
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DateSystem, DifferentialFormat,
-    RunUnderline, Sheet, SheetChart, SheetId, Workbook,
+    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DataValidationEdit, DateSystem,
+    DifferentialFormat, RunUnderline, Sheet, SheetChart, SheetId, Workbook,
 };
 
 use crate::ParseError;
@@ -753,13 +753,9 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                 followed_template(source, &edits, axes, &axes_by_name)?
             }
             Some(source) => {
-                let followed = followed_template(source, &edits, axes, &axes_by_name)?;
-                data_validations::edited_template(
-                    followed.as_ref().unwrap_or(&source.template),
-                    &sheet.data_validation_edits,
-                    defined_functions.visible_from(Some(SheetId(index as u32))),
-                )?
-                .or(followed)
+                let names = defined_functions.visible_from(Some(SheetId(index as u32)));
+                let own = &sheet.data_validation_edits;
+                followed_with_validations(source, own, names, &edits, axes, &axes_by_name)?
             }
             None => None,
         };
@@ -1606,9 +1602,19 @@ fn followed_template(
     axes: Option<&SheetAxes>,
     axes_by_name: &annotations::SheetAxesByName<'_>,
 ) -> Result<Option<XmlTemplate>, ParseError> {
-    let renamed = renamed_template_of(source, edits);
-    let template = renamed.as_ref().unwrap_or(&source.template);
-    Ok(annotations::followed_validations(template, &source.path, axes, axes_by_name)?.or(renamed))
+    followed(&source.template, &source.path, edits, axes, axes_by_name)
+}
+
+fn followed(
+    template: &XmlTemplate,
+    path: &str,
+    edits: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let renamed = renamed_template(template, edits);
+    let template = renamed.as_ref().unwrap_or(template);
+    Ok(annotations::followed_validations(template, path, axes, axes_by_name)?.or(renamed))
 }
 
 /// Whether the comments and data validations of `wb`'s source sheets move with the row and
@@ -1635,9 +1641,12 @@ pub(crate) fn annotations_follow(
             continue;
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
-        let template = renamed_template_of(source, &edits);
+        let own = &wb.sheets[index].data_validation_edits;
+        let cut = data_validations::source_template_cut(&source.template, own, axes)?;
+        let template = cut.as_ref().unwrap_or(&source.template);
+        let renamed = renamed_template(template, &edits);
         moves |= annotations::followed_validations(
-            template.as_ref().unwrap_or(&source.template),
+            renamed.as_ref().unwrap_or(template),
             &source.path,
             axes,
             &axes_by_name,
@@ -1672,15 +1681,32 @@ pub(crate) fn sheet_data_validations(
     if !source.is_worksheet() {
         return Ok(Vec::new());
     }
-    let followed = followed_template(
+    let followed = followed_with_validations(
         source,
+        edits,
+        names,
         &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
         sheet_axes.get(index).and_then(Option::as_ref),
         &annotations::sheet_axes_by_name(wb, sheet_axes),
     )?;
+    data_validations::validations(followed.as_ref().unwrap_or(&source.template))
+}
+
+/// [`followed_template`] with the data validation `edits` of the sheet in it.
+fn followed_with_validations(
+    source: &PreservedSheet,
+    edits: &[DataValidationEdit],
+    names: FormulaNames<'_>,
+    renames: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let cut = data_validations::source_template_cut(&source.template, edits, axes)?;
+    let template = cut.as_ref().unwrap_or(&source.template);
+    let followed = followed(template, &source.path, renames, axes, axes_by_name)?;
+    let followed = followed.or(cut);
     let template = followed.as_ref().unwrap_or(&source.template);
-    let edited = data_validations::edited_template(template, edits, names)?;
-    data_validations::validations(edited.as_ref().unwrap_or(template))
+    Ok(data_validations::edited_template(template, edits, names)?.or(followed))
 }
 
 /// The data validations of a workbook no file holds yet.
@@ -1692,11 +1718,11 @@ pub fn new_workbook_data_validations(
     sheet_data_validations(wb, index, None, &[], &[])
 }
 
-fn renamed_template_of(
-    source: &PreservedSheet,
+fn renamed_template(
+    template: &XmlTemplate,
     edits: &fragment_rename::SheetEdits,
 ) -> Option<XmlTemplate> {
-    fragment_rename::rename_preserved_fragments(&source.template, edits)
+    fragment_rename::rename_preserved_fragments(template, edits)
         .ok()
         .flatten()
 }

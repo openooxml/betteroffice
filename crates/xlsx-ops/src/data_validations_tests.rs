@@ -102,7 +102,8 @@ fn rules_are_added_changed_and_removed() {
     assert_eq!(
         round_trip(&mut wb, &add("$A$3:A4", list("=Lists!$A$1:$A$3"))),
         [
-            ("A1:A9".into(), Some("Yes|No".into())),
+            ("A1:A2".into(), Some("Yes|No".into())),
+            ("A5:A9".into(), Some("Yes|No".into())),
             ("A3:A4".into(), Some("Lists!$A$1:$A$3".into())),
         ]
     );
@@ -113,7 +114,8 @@ fn rules_are_added_changed_and_removed() {
     assert_eq!(
         round_trip(&mut wb, &remove),
         [
-            ("A1:A9".into(), Some("Yes|No".into())),
+            ("A1:A2".into(), Some("Yes|No".into())),
+            ("A6:A9".into(), Some("Yes|No".into())),
             ("A3:B5".into(), None),
         ]
     );
@@ -332,6 +334,41 @@ fn edits_follow_rows_and_columns() {
         assert_eq!(left, expected, "{op:?}");
         assert_eq!(edits(&wb, 1)[0].1.as_deref(), Some(on_lists), "{op:?}");
     }
+}
+
+/// A rule reads its references from a cell it still has, so a row only the others named may go.
+/// Rows put in at the edge of cleared cells are cleared too.
+#[test]
+fn cells_taken_from_a_rule_stay_out_of_later_row_edits() {
+    let sheet = SheetId(0);
+    let clear = |at: &str| Op::RemoveDataValidation {
+        sheet,
+        range: range(at),
+    };
+    let mut wb = book();
+    apply(&mut wb, &add("B1:B2", custom("A3>0"))).unwrap();
+    assert_eq!(
+        round_trip(&mut wb, &clear("B1")),
+        [
+            ("B2".into(), Some("A4>0".into())),
+            ("B1".into(), None::<String>)
+        ]
+    );
+    let (at, count) = (2, 1);
+    assert_eq!(
+        round_trip(&mut wb, &Op::DeleteRows { sheet, at, count }),
+        [("B2".into(), Some("A3>0".into())), ("B1".into(), None)]
+    );
+
+    let mut wb = book();
+    for cell in ["A1", "A2"] {
+        apply(&mut wb, &clear(cell)).unwrap();
+    }
+    let (at, count) = (1, 2);
+    assert_eq!(
+        round_trip(&mut wb, &Op::InsertRows { sheet, at, count }),
+        [("A1:A3".into(), None), ("A2:A4".into(), None)]
+    );
 }
 
 #[test]

@@ -96,6 +96,24 @@ impl AxisMap {
         })
     }
 
+    /// The source spans of a current span, without the indices put in since.
+    pub(crate) fn source_ranges(&self, current: Range<u32>) -> Vec<Range<u32>> {
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        for segment in &self.segments {
+            let start = segment.current.max(current.start);
+            let end = (segment.current + segment.len).min(current.end);
+            if start >= end {
+                continue;
+            }
+            let source = segment.source + (start - segment.current);
+            match ranges.last_mut() {
+                Some(last) if last.end == source => last.end = source + (end - start),
+                _ => ranges.push(source..source + (end - start)),
+            }
+        }
+        ranges
+    }
+
     /// Current spans of a source span, in order; gaps stay split.
     pub fn current_ranges(&self, source: Range<u32>) -> Vec<Range<u32>> {
         Self::ranges(&self.segments, source)

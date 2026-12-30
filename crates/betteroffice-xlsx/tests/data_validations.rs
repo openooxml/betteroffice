@@ -7,6 +7,7 @@ use betteroffice_xlsx::{
 };
 use serde_json::{Value, json};
 use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::Encode;
 use yrs::{Any, Doc, Map, MapRef, ReadTxn, Transact, Update};
 
 const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
@@ -406,6 +407,138 @@ fn rules_follow_rows_and_a_renamed_sheet() {
     );
     assert!(workbook.undo(OPTIONS).unwrap().applied);
     assert_eq!(listed(&workbook), before);
+}
+
+fn custom(at: &str, formula: &str) -> (String, Op) {
+    let rule = DataValidationRule {
+        formula1: Some(formula.into()),
+        ..DataValidationRule::new(DataValidationType::Custom)
+    };
+    let element = format!(
+        r#"<dataValidations count="1" disablePrompts="1"><dataValidation type="custom" sqref="{at}"><formula1>{}</formula1></dataValidation></dataValidations>"#,
+        formula.replace('>', "&gt;")
+    );
+    let range = range(at.split(' ').next().unwrap());
+    let sheet = SheetId(0);
+    (element, Op::AddDataValidation { sheet, range, rule })
+}
+
+fn listed_and_saved(workbook: &Workbook) -> Vec<(String, String)> {
+    let rules = listed(workbook);
+    let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(listed(&saved), rules);
+    rules
+}
+
+/// Cells taken from a rule, of the file or of this session, are out of it for good: a row that only
+/// they named may go, on any sheet, and one put in beside them gets no rule.
+#[test]
+fn cells_taken_from_a_rule_stay_out_when_rows_go_and_come() {
+    let rows = |sheet: u32, at: u32, insert: bool| {
+        let (sheet, count) = (SheetId(sheet), 1);
+        match insert {
+            true => Op::InsertRows { sheet, at, count },
+            false => Op::DeleteRows { sheet, at, count },
+        }
+    };
+    for (formula, cleared, op, left) in [
+        (
+            "A3>0",
+            &["B1"][..],
+            rows(0, 2, false),
+            &[("B2", "A3>0")][..],
+        ),
+        (
+            "Lists!A3>0",
+            &["B1"],
+            rows(1, 2, false),
+            &[("B2", "Lists!A3>0")],
+        ),
+        ("A3>0", &["B1", "B2"], rows(0, 1, true), &[]),
+    ] {
+        let (element, add) = custom("B1:B2", formula);
+        let mut added = Workbook::open(&package("", "")).unwrap();
+        added.apply_ops(vec![add], OPTIONS).unwrap();
+        for mut workbook in [Workbook::open(&package(&element, "")).unwrap(), added] {
+            for cell in cleared {
+                workbook.apply_ops(vec![clear(cell)], OPTIONS).unwrap();
+            }
+            let before = listed(&workbook);
+            workbook.apply_ops(vec![op.clone()], OPTIONS).unwrap();
+            let left = left
+                .iter()
+                .map(|(at, rule)| (*at, format!("custom {rule}")));
+            let left: Vec<_> = left.map(|(at, rule)| (at.to_owned(), rule)).collect();
+            assert_eq!(listed_and_saved(&workbook), left, "{formula} {op:?}");
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(listed(&workbook), before);
+        }
+    }
+
+    let mut workbook = Workbook::open(&source()).unwrap();
+    for cell in ["A3", "A4"] {
+        workbook.apply_ops(vec![clear(cell)], OPTIONS).unwrap();
+    }
+    workbook.apply_ops(vec![rows(0, 3, true)], OPTIONS).unwrap();
+    assert_eq!(listed_and_saved(&workbook)[0].0, "A1:A2 A6:A11");
+}
+
+/// A reference that leaves the sheet for one cell of a rule stays whole for the others.
+#[test]
+fn a_rule_without_its_first_cell_keeps_what_the_others_can_read() {
+    let (rules, _) = custom("C1 A2:C2", "B1>0");
+    let mut workbook = Workbook::open(&package(&rules, "")).unwrap();
+    workbook.apply_ops(vec![clear("C1")], OPTIONS).unwrap();
+    assert_eq!(
+        listed_and_saved(&workbook),
+        pairs(&[("B2:C2", "custom A2>0"), ("A2", "custom #REF!>0")])
+    );
+}
+
+/// New rules in place of all of the file's stay in its element, also once a row was put in.
+#[test]
+fn an_element_whose_rules_are_all_replaced_keeps_its_attributes() {
+    let (rules, _) = custom("B1:B2", "A3>0");
+    let mut workbook = Workbook::open(&package(&rules, "")).unwrap();
+    for op in [
+        clear("B1:B2"),
+        add("C1", &["x"]),
+        Op::InsertRows {
+            sheet: SheetId(0),
+            at: 0,
+            count: 1,
+        },
+    ] {
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+    }
+    assert_eq!(listed_and_saved(&workbook), pairs(&[("C2", "list x")]));
+    let xml = part(&workbook.save().unwrap(), SHEET);
+    let start = r#"<dataValidations count="1" disablePrompts="1"><dataValidation "#;
+    assert!(element(&xml).starts_with(start), "{xml}");
+}
+
+/// No rule edit leaves for shared editing: a released version ends its connection at one.
+#[test]
+fn a_workbook_with_rule_edits_is_not_shared() {
+    let refused = |result: Result<Vec<u8>, betteroffice_xlsx::Error>| {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("data validation rules were added"),
+            "{error}"
+        );
+    };
+    for op in [add("A1:A4", &["x"]), clear("A1")] {
+        let mut workbook = Workbook::open(&source()).unwrap();
+        let empty = Doc::new().transact().state_vector().encode_v1();
+        assert!(workbook.try_encode_state_as_update_v1().is_ok());
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+        refused(workbook.try_encode_state_as_update_v1());
+        refused(workbook.encode_diff_v1(&empty));
+        let model = workbook.model().clone();
+        refused(Workbook::from_model_collaborative(model, 7).map(|_| Vec::new()));
+        workbook.undo(OPTIONS).unwrap();
+        assert!(workbook.try_encode_state_as_update_v1().is_ok());
+    }
 }
 
 #[test]

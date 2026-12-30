@@ -5,7 +5,7 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::sheet_qualifier::sheet_names_equal;
 use xlsx_model::{
     CellRange, CellRef, DataValidationEdit, DataValidationOperator, DataValidationRule,
-    DataValidationType, SheetId, Workbook,
+    DataValidationType, Sheet, SheetId, Workbook,
 };
 
 use crate::apply::move_axis;
@@ -380,8 +380,21 @@ pub fn data_validation_range(range: CellRange) -> Result<CellRange, OpError> {
     Ok(range)
 }
 
-fn covers(outer: &CellRange, inner: &CellRange) -> bool {
-    outer.contains(inner.start) && outer.contains(inner.end)
+/// `edit` on the cells outside `cut`. Each block they form reads its rule from its own first cell,
+/// so no later edit meets a reference that only the cells taken away had.
+fn without(edit: &DataValidationEdit, cut: CellRange) -> Option<Vec<DataValidationEdit>> {
+    if !edit.range.overlaps(&cut) {
+        return Some(vec![edit.clone()]);
+    }
+    let from = edit.range.start;
+    let blocks = edit.range.without(cut).into_iter().map(|range| {
+        let mut rule = edit.rule.clone();
+        for formula in rule.iter_mut().flat_map(DataValidationRule::formulas_mut) {
+            *formula = rebased(formula, from, range.start)?;
+        }
+        Some(DataValidationEdit { range, rule })
+    });
+    blocks.collect()
 }
 
 pub(crate) fn edit_data_validations(
@@ -395,16 +408,19 @@ pub(crate) fn edit_data_validations(
     let rule = rule
         .map(|rule| authored_data_validation(wb, sheet, rule))
         .transpose()?;
-    let edits = &mut wb.sheets[sheet.0 as usize].data_validation_edits;
+    let Sheet {
+        name,
+        data_validation_edits: edits,
+        ..
+    } = &mut wb.sheets[sheet.0 as usize];
     let from = edits
         .iter()
-        .position(|edit| covers(&range, &edit.range))
+        .position(|edit| edit.range.overlaps(&range))
         .unwrap_or(edits.len());
-    let kept = edits[from..]
-        .iter()
-        .filter(|edit| !covers(&range, &edit.range))
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut kept = Vec::with_capacity(edits.len() - from);
+    for edit in &edits[from..] {
+        kept.extend(without(edit, range).ok_or_else(|| unrewritable(name))?);
+    }
     if from + kept.len() >= MAX_DATA_VALIDATION_EDITS {
         return Err(invalid("the sheet has too many data validation edits"));
     }
@@ -476,6 +492,10 @@ pub(crate) fn remap_data_validations(wb: &mut Workbook, op: &Op) -> Result<Vec<O
                 moved_range(edit.range, op).map_err(|()| unrewritable(&names[owner.0 as usize]))?
             else {
                 return Ok(None);
+            };
+            let range = match &edit.rule {
+                Some(_) => range,
+                None => with_inserted(edit.range, range, op),
             };
             if anchor != edit.range.start {
                 for formula in edit
@@ -619,6 +639,39 @@ fn moved_range(range: CellRange, op: &Op) -> Result<Option<(CellRange, CellRef)>
         },
         CellRef::new(rows.anchor, cols.anchor),
     )))
+}
+
+/// `now`, where the cleared cells `range` are after `op`, with the rows or columns `op` puts in at
+/// their edge: a rule taken from the cells beside them does not reach the new ones.
+fn with_inserted(range: CellRange, mut now: CellRange, op: &Op) -> CellRange {
+    type Ends = (u32, u32);
+    let grown = |(first, last): Ends, (start, end): Ends, at: u32, count: u32, limit: u32| {
+        if first == at {
+            (at, end)
+        } else if last + 1 == at {
+            (start, end.saturating_add(count).min(limit - 1))
+        } else {
+            (start, end)
+        }
+    };
+    match *op {
+        Op::InsertRows { at, count, .. } => {
+            let (rows, moved) = (
+                (range.start.row, range.end.row),
+                (now.start.row, now.end.row),
+            );
+            (now.start.row, now.end.row) = grown(rows, moved, at, count, MAX_ROWS);
+        }
+        Op::InsertCols { at, count, .. } => {
+            let (cols, moved) = (
+                (range.start.col, range.end.col),
+                (now.start.col, now.end.col),
+            );
+            (now.start.col, now.end.col) = grown(cols, moved, at, count, MAX_COLS);
+        }
+        _ => {}
+    }
+    now
 }
 
 /// A span of rows or columns after an edit, and where its first one was.
