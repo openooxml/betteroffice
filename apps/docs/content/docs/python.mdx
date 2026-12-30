@@ -221,7 +221,8 @@ When a symbol font changes what a reader sees, Markdown uses the run's
 `comments()` returns the deck's comments, and `comment_flavor` identifies the
 legacy or modern format. Modern comments support replies and resolved status in
 PowerPoint 365. Set the format with `set_comment_flavor` before adding comments.
-`reply_to_comment` and `set_comment_status` raise an error on legacy decks.
+Legacy decks accept `reply_to_comment` too, but cannot store a status: there
+`set_comment_status` raises an error.
 
 ```python
 from betteroffice_pptx import Presentation
