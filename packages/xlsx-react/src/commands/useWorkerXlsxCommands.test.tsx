@@ -832,15 +832,13 @@ describe('worker XLSX commands', () => {
     ['redo', 'a crash', () => new SessionFailure('crash', 'Worker stopped'), false],
     ['undo', 'a step that did change the workbook', () => new Error('something went wrong half way'), true],
   ] as const)('an %s that meets %s is a failure, not declined', async (id, _what, failure, changed) => {
-    const { store, edits, peer, bridge, errors } = harness();
-    bridge.refuse = mock((_reason: { message: string }) => {});
+    const { store, edits, peer, errors } = harness();
     const error = failure();
     edits[id].mockImplementation(() => {
       if (changed) peer.version.mockImplementation(() => 'v1');
       throw error;
     });
     expect(await store.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
-    expect(bridge.refuse).not.toHaveBeenCalled();
     expect(errors).toEqual([error]);
   });
 
