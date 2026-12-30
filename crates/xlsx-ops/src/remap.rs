@@ -1507,10 +1507,13 @@ fn contains_table_reference(expr: &Expr) -> bool {
 
 /// A name written with the range operator keeps the token rewriter, whose
 /// ambiguity checks the ast path does not reproduce — an unqualified end of a
-/// workbook name binds to whichever sheet is active, so it cannot be moved.
+/// workbook name binds to whichever sheet is active, so it cannot be moved. So
+/// does one with an unquoted link, which the parser hands over as a name, but not
+/// `[0]!Name`, a name of this workbook.
 fn contains_range_join(expr: &Expr) -> bool {
     match expr {
         Expr::RangeJoin { .. } => true,
+        Expr::Name { name, .. } => name.starts_with('[') && !name.starts_with("[0]!"),
         Expr::Unary { expr, .. } | Expr::Percent(expr) => contains_range_join(expr),
         Expr::Binary { lhs, rhs, .. } => contains_range_join(lhs) || contains_range_join(rhs),
         Expr::FuncCall { args, .. } => args.iter().any(contains_range_join),

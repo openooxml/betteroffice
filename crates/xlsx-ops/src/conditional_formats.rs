@@ -182,7 +182,8 @@ fn formula_affected(
                 || args.iter().any(child)
         }
         Expr::ArrayLiteral { values, .. } => values.iter().any(child),
-        Expr::RangeJoin { .. } | Expr::Name { .. } | Expr::TableRef { .. } => true,
+        Expr::Name { name, .. } => !name.starts_with('[') || name.starts_with("[0]!"),
+        Expr::RangeJoin { .. } | Expr::TableRef { .. } => true,
         _ => false,
     }
 }

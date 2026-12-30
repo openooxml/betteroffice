@@ -618,8 +618,31 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            Expr::Name { name, .. } if anchors.before != anchors.after && link_shifts(name) => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
+    }
+}
+
+/// Whether a link to another workbook has a part without `$`. Such a part counts from the first
+/// cell of the rule, and the link, kept as text, cannot follow when that cell changes.
+fn link_shifts(name: &str) -> bool {
+    let Some((_, target)) = name
+        .split_once('!')
+        .filter(|(book, _)| book.starts_with('['))
+    else {
+        return false;
+    };
+    let relative = |cell: CellRef| !cell.abs_row || !cell.abs_col;
+    match parse_formula_for_rewrite(target) {
+        Ok(Expr::Ref { cell, .. }) => relative(cell),
+        Ok(Expr::Range { range, .. }) => relative(range.start) || relative(range.end),
+        Ok(Expr::ColumnRange { range, .. }) => !range.abs_start || !range.abs_end,
+        Ok(Expr::RowRange { range, .. }) => !range.abs_start || !range.abs_end,
+        Ok(Expr::Name { .. } | Expr::TableRef { .. } | Expr::Error(_)) => false,
+        _ => true,
     }
 }
 
