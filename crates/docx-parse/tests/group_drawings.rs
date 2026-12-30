@@ -202,6 +202,70 @@ fn a_text_edit_in_a_group_never_lands_in_another_text_box() {
     assert!(xml.matches(">Second<").count() <= 1, "{xml}");
 }
 
+/// The `wp:docPr` ids of the document, in order.
+fn numbers(xml: &str) -> Vec<String> {
+    xml.split("<wp:docPr id=")
+        .skip(1)
+        .map(|rest| rest[1..].split(['"', '\'']).next().unwrap().to_owned())
+        .collect()
+}
+
+/// `source` saved with a copy of its first block that holds `text` behind it.
+fn with_copy(source: &[u8], text: &str) -> String {
+    let mut model = package(source);
+    let blocks = model["document"]["content"].as_array_mut().unwrap();
+    let at = blocks
+        .iter()
+        .position(|block| block.to_string().contains(text))
+        .unwrap();
+    let mut copy = blocks[at].clone();
+    copy["paraId"] = Value::Null;
+    blocks.insert(at + 1, copy);
+    save(source, &model)
+}
+
+fn body(xml: &str) -> &str {
+    let start = xml.find("Before</w:t></w:r></w:p>").unwrap() + 24;
+    &xml[start..xml.find("<w:sectPr").unwrap()]
+}
+
+#[test]
+fn a_copied_group_gets_a_number_no_drawing_has() {
+    let picture = r#"<w:r><w:drawing><wp:inline><wp:extent cx="1" cy="1"/><wp:docPr id="31" name="Shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr/><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    for quoted in [false, true] {
+        let drawing = group("group").replace(">Inner<", r#">Inner id="30"<"#);
+        let drawing = if quoted {
+            drawing.replace(r#"<wp:docPr id="30""#, "<wp:docPr id='30'")
+        } else {
+            drawing
+        };
+        let source = fixture(&format!(
+            r#"<w:p w14:paraId="40000001"><w:r><w:t>Host</w:t></w:r><w:r>{drawing}</w:r></w:p><w:p w14:paraId="40000009">{picture}</w:p>"#
+        ));
+        let once = with_copy(&source, "Host");
+        assert_eq!(numbers(&once), ["30", "32", "31"], "{once}");
+        let twice = with_copy(&fixture(body(&once)), "Host");
+        assert_eq!(numbers(&twice), ["30", "33", "32", "31"], "{twice}");
+        assert_eq!(twice.matches("<wpg:wgp>").count(), 3, "{twice}");
+        assert_eq!(twice.matches("Inner id=").count(), 3, "{twice}");
+        assert_eq!(twice.matches(r#">Inner id="30"<"#).count(), 3, "{twice}");
+    }
+}
+
+#[test]
+fn a_group_that_stands_once_keeps_its_number() {
+    let source = fixture(&format!(
+        r#"<w:p w14:paraId="40000001"><w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p>"#,
+        group("group")
+    ));
+    for id in [json!("40000002"), Value::Null] {
+        let mut model = package(&source);
+        model["document"]["content"][1]["paraId"] = id;
+        let xml = save(&source, &model);
+        assert!(xml.contains(&group("group")), "{xml}");
+    }
+}
+
 fn unbound_prefixes(xml: &str) -> Vec<String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
