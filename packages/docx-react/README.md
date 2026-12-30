@@ -121,6 +121,9 @@ when either preview or full-document pages first appear.
 `pageMirror="text"` keeps readable text, links, and tables with less DOM work. It omits on-page
 text positions for assistive technology and elements for plugin DOM range queries.
 
+In the default editor, Tab and Shift+Tab stay in the document while editing. Press Escape first to
+move focus out of it with them.
+
 `getTotalPages()` returns the current, possibly provisional, page count. Await
 `whenLayoutComplete()` for the final count; pages outside the viewport are built when shown.
 

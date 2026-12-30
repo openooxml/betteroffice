@@ -1519,6 +1519,7 @@ pub(crate) fn parse_xml_strict(
                     });
                 }
                 let mut element = decode_element(&reader, start, part, budget)?;
+                name_strict_shape(&mut element, &stack);
                 scope_name_matching(&mut element, &mut stack, &mut local_names);
                 let element = number(element, &stack);
                 stack.push(element);
@@ -1533,6 +1534,7 @@ pub(crate) fn parse_xml_strict(
                     });
                 }
                 let mut element = decode_element(&reader, start, part, budget)?;
+                name_strict_shape(&mut element, &stack);
                 scope_name_matching(&mut element, &mut stack, &mut local_names);
                 let mut element = number(element, &stack);
                 retain_bookmark_xml(&mut element, xml, offset, reader.buffer_position() as usize);
@@ -1664,6 +1666,37 @@ pub(crate) fn rebinds_standard_prefix(prefix: &str, uri: &str) -> bool {
     STANDARD_NAMESPACES.iter().any(|standard| {
         standard.prefix == prefix && uri != standard.transitional && standard.strict != Some(uri)
     })
+}
+
+/// Strict files name a shape and what is in it in the namespace of `wp` and its text in that of
+/// `wne`. Gives such an `element` of a drawing that is one shape the name it has in every other file.
+fn name_strict_shape(element: &mut XmlElement, ancestors: &[XmlElement]) {
+    let Some((prefix @ ("wp" | "wne"), local)) = element.name.split_once(':') else {
+        return;
+    };
+    let Some(parent) = ancestors.last().map(|parent| parent.name.as_str()) else {
+        return;
+    };
+    let name = match (parent, prefix, local) {
+        ("wps:txbx", "wne", "txbxContent") => "w:txbxContent".to_owned(),
+        ("a:graphicData", "wp", "wsp") => "wps:wsp".to_owned(),
+        (parent, "wp", local) if namespace_prefix(parent) == Some("wps") => format!("wps:{local}"),
+        _ => return,
+    };
+    let address = |prefix: &str| {
+        let declaration = format!("xmlns:{prefix}");
+        std::iter::once(&*element)
+            .chain(ancestors.iter().rev())
+            .find_map(|scope| scope.attributes.get(&declaration))
+            .map(String::as_str)
+    };
+    // The text is that of a Strict shape only where `wp` is Strict too.
+    let strict = address("wp") == strict_namespace(namespaces::WP)
+        && (prefix == "wp"
+            || address(prefix) == Some("http://schemas.microsoft.com/office/word/2006/wordml"));
+    if strict {
+        element.name = name;
+    }
 }
 
 fn scope_name_matching(element: &mut XmlElement, open: &mut [XmlElement], local_names: &mut bool) {
@@ -2865,6 +2898,65 @@ mod tests {
         assert_eq!(root.child("w", "shadow").unwrap().name, "w:shadow");
         assert_eq!(root.child("w14", "shadow").unwrap().name, "w14:shadow");
         assert_eq!(root.children_named("w", "shadow").count(), 1);
+    }
+
+    #[test]
+    fn strict_shape_names_are_read_inside_a_drawing_only() {
+        let names = |wp: &str, graphic: &str| {
+            let doc = parse(&format!(
+                r#"<w:drawing xmlns:wp="{wp}" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"><wp:anchor><wp:extent/><a:graphic><a:graphicData>{graphic}</a:graphicData></a:graphic></wp:anchor><wne:txbxContent/></w:drawing>"#
+            ))
+            .unwrap();
+            let mut names = Vec::new();
+            let mut pending = vec![doc.root().unwrap()];
+            while let Some(element) = pending.pop() {
+                names.push(element.name.clone());
+                pending.extend(element.child_elements());
+            }
+            names.retain(|name| !name.starts_with("a:"));
+            names.sort_unstable();
+            names
+        };
+        let shape = "<wp:wsp><wp:spPr/><wp:txbx><wne:txbxContent><w:p/></wne:txbxContent></wp:txbx></wp:wsp>";
+        let outside = ["w:drawing", "wne:txbxContent", "wp:anchor", "wp:extent"];
+        let sorted = |inside: &[&str]| {
+            let mut all: Vec<_> = outside
+                .iter()
+                .chain(inside)
+                .map(|name| name.to_string())
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let strict = strict_namespace(namespaces::WP).unwrap();
+        assert_eq!(
+            names(strict, shape),
+            sorted(&["w:p", "w:txbxContent", "wps:spPr", "wps:txbx", "wps:wsp"])
+        );
+        let kept = ["w:p", "wne:txbxContent", "wp:spPr", "wp:txbx", "wp:wsp"];
+        assert_eq!(names(namespaces::WP, shape), sorted(&kept));
+        let mut group = kept.to_vec();
+        group.push("wp:wgp");
+        assert_eq!(
+            names(strict, &format!("<wp:wgp>{shape}</wp:wgp>")),
+            sorted(&group)
+        );
+        let fill = r#"<wps:wsp><wps:spPr><wp:solidFill xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/main"/></wps:spPr></wps:wsp>"#;
+        assert_eq!(
+            names(strict, fill),
+            sorted(&["wp:solidFill", "wps:spPr", "wps:wsp"])
+        );
+        let ordinary = "<wps:wsp><wps:txbx><wne:txbxContent/><w:txbxContent><w:p/></w:txbxContent></wps:txbx></wps:wsp>";
+        assert_eq!(
+            names(namespaces::WP, ordinary),
+            sorted(&[
+                "w:p",
+                "w:txbxContent",
+                "wne:txbxContent",
+                "wps:txbx",
+                "wps:wsp"
+            ])
+        );
     }
 
     #[test]

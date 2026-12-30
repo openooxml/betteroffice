@@ -852,7 +852,7 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
           onChange={(family) => choose('fontFamily', { family })}
           disabled={disabled}
           description={description}
-          width={60}
+          width={120}
           placeholder="Arial"
         />
       );

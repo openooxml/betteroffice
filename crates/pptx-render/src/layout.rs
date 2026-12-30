@@ -24,7 +24,7 @@ use ooxml_text::{
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
+    ListCounters, ListMarker, ParagraphCascade, SlideParents, field_spans, find_placeholder,
     normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
     table_style_text_body, table_text_levels,
 };
@@ -5631,7 +5631,11 @@ fn paragraph_marker(
             paragraph.level,
             paragraph.runs.iter().any(|run| !run.text.is_empty()),
         )
-        .map(|marker| marker.text())
+        .map(|marker| match marker {
+            // PowerPoint draws the first character of a longer `buChar`.
+            ListMarker::Character(value) => value.chars().take(1).collect(),
+            number => number.text(),
+        })
 }
 
 fn resolve_content(
@@ -6689,12 +6693,8 @@ fn resolve_tab_stops(stops: Option<&[i64]>, margin_left: i64, indent: i64) -> Ve
     resolved
 }
 
-/// `a:pPr/@indent` as the first line's own offset from the paragraph's left
-/// margin. A marker takes the indent instead — it is drawn there and the text
-/// still starts at the margin — so only an unmarked paragraph moves, and never
-/// past the left edge of the text box.
-fn first_line_indent(paragraph: &ResolvedParagraph) -> f32 {
-    if paragraph.marker.is_some() || !paragraph.indent_px.is_finite() {
+fn clamped_indent(paragraph: &ResolvedParagraph) -> f32 {
+    if !paragraph.indent_px.is_finite() {
         return 0.0;
     }
     paragraph.indent_px.max(-paragraph.margin_left_px.max(0.0))
@@ -6750,7 +6750,7 @@ fn layout_paragraph(
     stacked: bool,
     wraps: bool,
 ) -> Result<Vec<PositionedTextLine>, RenderError> {
-    let mut clusters = shape_paragraph(fonts, paragraph, scale)?;
+    let mut clusters = shape_runs(fonts, &paragraph.runs, scale)?;
     if clusters.is_empty() {
         let style = &paragraph.runs[0].style;
         let line_box = spaced_line_box(
@@ -6774,6 +6774,18 @@ fn layout_paragraph(
             }],
         }]);
     }
+    let bullet = shape_bullet(fonts, paragraph, scale)?;
+    let offset = clamped_indent(paragraph);
+    let bullet_width = line_advance(&bullet);
+    let (first_indent, marker_slot) = if paragraph.marker.is_none() {
+        (offset, 0.0)
+    } else if paragraph.rtl || (!stacked && clusters[0].text == "\n") {
+        // Right to left it takes no room, and before a leading break it is not drawn.
+        (0.0, 0.0)
+    } else {
+        let slot = offset.abs().max(bullet_width);
+        (offset.min(0.0) + slot, slot)
+    };
     let ranges = if stacked {
         // A hard break shapes to no glyph, so stacking it would leave a blank cell.
         (0..clusters.len())
@@ -6785,7 +6797,7 @@ fn layout_paragraph(
             &mut clusters,
             if wraps { width } else { NO_WRAP_WIDTH_PX },
             paragraph.margin_left_px.max(0.0),
-            first_line_indent(paragraph),
+            first_indent,
             &paragraph.tab_stops,
             paragraph.default_tab_px,
         )
@@ -6796,11 +6808,14 @@ fn layout_paragraph(
     for (line_index, (start, end)) in ranges.into_iter().enumerate() {
         let slice = &clusters[start..end];
         let natural_width = line_advance(aligned_slice(slice));
+        let indent = if line_index == 0 { first_indent } else { 0.0 };
+        let line_room = width - indent;
         let stretchable = paragraph.justify
             && line_index + 1 < line_count
             && !slice.last().is_some_and(|cluster| cluster.mandatory);
         let padding = if stretchable {
-            justification_padding(&justify_clusters(slice), width)
+            let room = if paragraph.rtl { width } else { line_room };
+            justification_padding(&justify_clusters(slice), room)
         } else {
             vec![0.0; slice.len()]
         };
@@ -6827,13 +6842,7 @@ fn layout_paragraph(
             })
             .collect::<Vec<_>>();
         let line_width = advances.iter().sum::<f32>() - trailing_tracking(&slice[..visible]);
-        let indent = if line_index == 0 {
-            first_line_indent(paragraph)
-        } else {
-            0.0
-        };
         let line_start = if paragraph.rtl { x } else { x + indent };
-        let line_room = width - indent;
         let line_x = match paragraph.align {
             TextAlign::Center => line_start + ((line_room - natural_width) / 2.0).max(0.0),
             TextAlign::Right => line_start + (line_room - natural_width).max(0.0),
@@ -6880,7 +6889,18 @@ fn layout_paragraph(
         });
         line_y += line_box.height();
     }
-    prepend_bullet(fonts, paragraph, (x, width), &mut output, scale)?;
+    if let Some(first) = output.first_mut()
+        && !bullet.is_empty()
+        && !first.runs.is_empty()
+    {
+        let bullet_x = if paragraph.rtl {
+            // It hangs off the right edge, wherever the line starts.
+            x + width - offset - bullet.iter().map(|cluster| cluster.width).sum::<f32>()
+        } else {
+            first.x - marker_slot
+        };
+        prepend_bullet(first, &bullet, bullet_x, scale);
+    }
     Ok(output)
 }
 
@@ -7002,68 +7022,35 @@ fn split_by_direction(run: ResolvedRun, out: &mut Vec<ResolvedRun>) {
     }
 }
 
-/// Prepends a marker outside the story's character space.
-fn prepend_bullet(
+fn shape_bullet(
     fonts: &FontStore,
     paragraph: &ResolvedParagraph,
-    (x, width): (f32, f32),
-    lines: &mut [PositionedTextLine],
     scale: f32,
-) -> Result<(), RenderError> {
-    let Some(value) = &paragraph.marker else {
-        return Ok(());
+) -> Result<Vec<ShapedCluster>, RenderError> {
+    let (Some(value), Some(style)) = (&paragraph.marker, &paragraph.bullet_style) else {
+        return Ok(Vec::new());
     };
-    let (Some(first), Some(style)) = (lines.first_mut(), paragraph.bullet_style.as_ref()) else {
-        return Ok(());
-    };
-    if value.trim().is_empty() || first.runs.is_empty() {
-        return Ok(());
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
     }
-    let bullet_x = (x + paragraph.indent_px).max(x - paragraph.margin_left_px.max(0.0));
-    let marker = ResolvedParagraph {
-        languages: Vec::new(),
-        links: Vec::new(),
-        align: paragraph.align,
-        justify: false,
-        level: paragraph.level,
-        margin_left_px: 0.0,
-        margin_right_px: 0.0,
-        line_spacing: None,
-        space_before: None,
-        space_after: None,
-        line_space_reduction: 0.0,
-        indent_px: 0.0,
-        tab_stops: Vec::new(),
-        default_tab_px: resolve_default_tab(None),
-        marker: None,
-        bullet_style: None,
-        rtl: false,
-        runs: vec![ResolvedRun {
-            text: value.clone(),
-            start: paragraph.runs[0].start,
-            style: style.clone(),
-        }],
+    let marker = ResolvedRun {
+        text: value.clone(),
+        start: paragraph.runs[0].start,
+        style: style.clone(),
     };
-    let clusters = shape_paragraph(fonts, &marker, scale)?;
-    if clusters.is_empty() {
-        return Ok(());
-    }
-    let advances = clusters
-        .iter()
-        .map(|cluster| cluster.width)
-        .collect::<Vec<_>>();
-    // A right-to-left marker hangs off the right edge the way a left-to-right
-    // one hangs off the left.
-    let bullet_x = if paragraph.rtl {
-        let right =
-            (x + width - paragraph.indent_px).min(x + width + paragraph.margin_left_px.max(0.0));
-        right - advances.iter().sum::<f32>()
-    } else {
-        bullet_x
-    };
-    let mut runs = positioned_runs(&clusters, &advances, bullet_x, first.baseline, scale);
+    shape_runs(fonts, &[marker], scale)
+}
+
+/// Prepends a marker outside the story's character space.
+fn prepend_bullet(
+    first: &mut PositionedTextLine,
+    clusters: &[ShapedCluster],
+    bullet_x: f32,
+    scale: f32,
+) {
+    let mut runs = positioned_runs(clusters, &[], bullet_x, first.baseline, scale);
     for run in &mut runs {
-        run.start = paragraph.runs[0].start;
+        run.start = first.start;
         run.end = run.start;
         for glyph in &mut run.glyphs {
             glyph.cluster = run.start;
@@ -7071,7 +7058,6 @@ fn prepend_bullet(
     }
     runs.append(&mut first.runs);
     first.runs = runs;
-    Ok(())
 }
 
 struct ShapedCluster {
@@ -7100,23 +7086,19 @@ struct ClusterGlyph {
     y_offset: f32,
 }
 
-fn shape_paragraph(
+fn shape_runs(
     fonts: &FontStore,
-    paragraph: &ResolvedParagraph,
+    runs: &[ResolvedRun],
     scale: f32,
 ) -> Result<Vec<ShapedCluster>, RenderError> {
-    let full_text = paragraph
-        .runs
-        .iter()
-        .map(|run| run.text.as_str())
-        .collect::<String>();
+    let full_text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
     let breaks = presentation_break_opportunities(&full_text)
         .into_iter()
         .map(|value| (value.byte_index, value.mandatory))
         .collect::<HashMap<_, _>>();
     let mut clusters = Vec::new();
     let mut global_byte = 0_usize;
-    for (run_index, run) in paragraph.runs.iter().enumerate() {
+    for (run_index, run) in runs.iter().enumerate() {
         let mut segment_start = 0_usize;
         let mut source_start = run.start;
         for (byte_index, character) in run.text.char_indices() {
@@ -11075,6 +11057,106 @@ mod tests {
     }
 
     #[test]
+    fn only_the_part_of_a_number_outside_the_hanging_indent_moves_the_first_line() {
+        let renderer = renderer();
+        let mut item = paragraph(&renderer, "l", "one two three four five");
+        item.marker = Some("10.".to_owned());
+        item.bullet_style = Some(item.runs[0].style.clone());
+        item.margin_left_px = 60.0;
+        let layout = |item: &ResolvedParagraph, scale| {
+            layout_paragraph(&renderer.fonts, item, 60.0, 0.0, 100.0, scale, false, true).unwrap()
+        };
+        let full = layout(&item, 1.0);
+        let width = full[0].runs[0].width;
+        assert!(width > 0.0);
+        assert_eq!(full[0].runs[1].text, "one ");
+        assert_eq!(full[1].x, 60.0);
+        for scale in [0.5, 1.0] {
+            for remaining in [-0.1, 0.0, 0.1, 2.0] {
+                item.indent_px = remaining - width * scale;
+                let lines = layout(&item, scale);
+                let first = &lines[0];
+                assert!((first.x - (60.0 + remaining.max(0.0))).abs() < 0.01);
+                assert!((first.runs[0].x - (60.0 + item.indent_px)).abs() < 0.01);
+                assert!(first.runs[1].text.starts_with("one two "));
+            }
+        }
+    }
+
+    #[test]
+    fn a_centred_marker_keeps_the_authored_gap_as_it_moves_with_the_text() {
+        let renderer = renderer();
+        let mut item = paragraph(&renderer, "ctr", "text");
+        item.marker = Some("•".to_owned());
+        item.bullet_style = Some(item.runs[0].style.clone());
+        for (margin, indent) in [(36.0, -36.0), (0.0, 36.0)] {
+            item.margin_left_px = margin;
+            item.indent_px = indent;
+            let lines = layout_paragraph(
+                &renderer.fonts,
+                &item,
+                margin,
+                0.0,
+                300.0 - margin,
+                1.0,
+                false,
+                true,
+            )
+            .unwrap();
+            let first = &lines[0];
+            let marker = &first.runs[0];
+            assert!((first.x - marker.x - 36.0).abs() < 0.01);
+            assert!((marker.x + first.x + first.width - 300.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_leading_break_leaves_no_room_for_the_marker_it_hides() {
+        let renderer = renderer();
+        for (margin, indent) in [(0.0, 0.0), (20.0, -20.0)] {
+            let mut item = paragraph(&renderer, "l", "\none two");
+            item.margin_left_px = margin;
+            let layout = |item: &ResolvedParagraph| {
+                layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true).unwrap()
+            };
+            let plain = layout(&item);
+            item.indent_px = indent;
+            item.marker = Some("•".to_owned());
+            item.bullet_style = Some(item.runs[0].style.clone());
+            assert_eq!(layout(&item), plain);
+            let stacked =
+                layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 60.0, 1.0, true, true).unwrap();
+            let (marker, letter) = (&stacked[0].runs[0], &stacked[0].runs[1]);
+            assert!(marker.x + marker.width <= letter.x + 0.01, "stacked");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_marker_hangs_off_the_edge_and_leaves_the_text_alone() {
+        let renderer = renderer();
+        for alignment in ["r", "l", "ctr", "just"] {
+            for indent in [0.0, -20.0, 20.0] {
+                let mut item = paragraph(&renderer, alignment, "one two three four");
+                item.rtl = true;
+                item.margin_left_px = 20.0;
+                let layout = |item: &ResolvedParagraph| {
+                    layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true)
+                        .unwrap()
+                };
+                let plain = layout(&item);
+                assert!(plain.len() > 1);
+                item.indent_px = indent;
+                item.marker = Some("•".to_owned());
+                item.bullet_style = Some(item.runs[0].style.clone());
+                let mut marked = layout(&item);
+                let marker = marked[0].runs.remove(0);
+                assert!((marker.x + marker.width - (60.0 - indent)).abs() < 0.01);
+                assert_eq!(marked, plain);
+            }
+        }
+    }
+
+    #[test]
     fn an_unmarked_hanging_indent_starts_its_first_line_at_the_indent() {
         let renderer = renderer();
         let mut paragraph = paragraph(&renderer, "l", "one two three four five six seven");
@@ -11482,7 +11564,7 @@ mod tests {
         let renderer = renderer();
         let text = "alpha beta    gamma delta";
         let justified = paragraph(&renderer, "just", text);
-        let clusters = shape_paragraph(&renderer.fonts, &justified, 1.0).unwrap();
+        let clusters = shape_runs(&renderer.fonts, &justified.runs, 1.0).unwrap();
         let second_break = clusters
             .iter()
             .enumerate()
@@ -14766,10 +14848,10 @@ mod tests {
             )
             .unwrap();
         let mut paragraph = paragraph(&renderer, "l", "fi a\u{301}");
-        let plain = shape_paragraph(&renderer.fonts, &paragraph, 1.0).unwrap();
+        let plain = shape_runs(&renderer.fonts, &paragraph.runs, 1.0).unwrap();
         assert!(plain.iter().any(|cluster| cluster.text == "fi"));
         paragraph.runs[0].style.spacing_pt = 3.0;
-        let tracked = shape_paragraph(&renderer.fonts, &paragraph, 1.0).unwrap();
+        let tracked = shape_runs(&renderer.fonts, &paragraph.runs, 1.0).unwrap();
         assert_eq!(
             tracked
                 .iter()

@@ -79,6 +79,8 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
 const MAX_FONT_BYTES = 64 * 1024 * 1024;
+/** The renderer draws no text with more paragraphs, and finds out only after an edit was written. */
+const MAX_TEXT_PARAGRAPHS = 20_000;
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
 export const commandDefaultFontModule = { load: (): Promise<FontModule> => import('./commandDefaultFonts') };
@@ -1523,6 +1525,9 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'compositionCommit' && text === '') {
       return { kind: 'text', selection: { ...at }, start, end, text };
     }
+    const breaks = text.split('\n').length - 1;
+    if (breaks > 0 && breaks + story.paragraphs.filter((paragraph) => paragraph.end < start || paragraph.end >= end).length >
+      MAX_TEXT_PARAGRAPHS) return 'unsupported';
     const cached = stories.get(storyKey(at))!;
     const joinsParagraphs = story.paragraphs.some((paragraph) => start <= paragraph.end && paragraph.end < end);
     for (const paragraph of story.paragraphs) {

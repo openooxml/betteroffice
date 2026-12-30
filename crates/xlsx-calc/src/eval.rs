@@ -1652,7 +1652,7 @@ fn parse_mixed_fraction(s: &str) -> Option<f64> {
     let whole = digits(whole)?;
     let numerator = digits(numerator)?;
     let denominator = digits(denominator).filter(|value| *value != 0.0)?;
-    Some(sign * (whole + numerator / denominator))
+    Some(sign * (whole + numerator / denominator)).filter(|value| value.is_finite())
 }
 
 /// a text time — `"0:15"`, `"12:30:45"`, either with a meridiem — as the
@@ -1682,7 +1682,7 @@ pub(crate) fn parse_clock(s: &str) -> Option<f64> {
         Some(false) if hour == 12.0 => 0.0,
         _ => hour,
     };
-    Some((hour * 3600.0 + minute * 60.0 + second) / 86400.0)
+    Some((hour * 3600.0 + minute * 60.0 + second) / 86400.0).filter(|day| day.is_finite())
 }
 
 /// the longest plain form, sign excluded, excel writes for a number in text;
@@ -2112,6 +2112,10 @@ mod tests {
         assert_eq!(parse_num("1:60"), None);
         assert_eq!(parse_num("1:2:3:4"), None);
         assert_eq!(parse_num("13:00 PM"), None);
+        let huge = format!("{:.0}", f64::MAX);
+        assert_eq!(parse_num(&format!("1 {huge}/1")), Some(f64::MAX));
+        assert_eq!(parse_num(&format!("1 {huge}0/1")), None);
+        assert_eq!(parse_num(&format!("{huge}:00")), None);
     }
     use super::*;
     use crate::parse_formula;

@@ -1,6 +1,6 @@
 import { docxInputText } from '@betteroffice/shared/docxText';
 import { isKeyReleasedFromInput, takeClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
-import { Suspense, lazy, useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
+import { Suspense, lazy, useCallback, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
 import { effectiveZoom } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import { clipboardFragmentHasPictures, type DocxClipboardFragment, type DocxCommandSelection } from '@betteroffice/docx/yrs';
@@ -78,6 +78,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
   const { t } = useTranslation();
   const { admission, viewStore, textareaRef, autoFocus, className, ariaLabel } = props;
   const textarea = useRef<HTMLTextAreaElement | null>(null);
+  const leaveHint = useId();
   const composing = useRef(false);
   const scrolledBeforeFirstCaret = useRef(false);
   useLayoutEffect(() => {
@@ -459,7 +460,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const editState = viewStore.getSnapshot().editState ?? admission.session.state.editState;
       const tableTab = tab && !!editState?.tableContext;
       const numPr = editState?.toolbar?.paragraphProperties.numPr as { numId?: number } | null | undefined;
-      if (tab && event.shiftKey && !tableTab && !admission.getSnapshot().tail && !(numPr?.numId && numPr.numId > 0)) { active = null; return; }
+      if (tab && event.shiftKey && !tableTab && !admission.getSnapshot().tail && !(numPr?.numId && numPr.numId > 0)) { event.preventDefault(); active = null; return; }
       const inputType = tab ? 'insertText' : event.key === 'Backspace' ? 'deleteContentBackward'
         : event.key === 'Delete' ? 'deleteContentForward'
         : event.key === 'Enter' ? 'insertParagraph' : null;
@@ -694,6 +695,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     ref={attach}
     className={className ?? 'paged-editor__input'}
     aria-label={ariaLabel ?? t('editor.documentInput')}
+    aria-describedby={readOnly ? undefined : leaveHint}
     readOnly={readOnly}
     rows={1}
     spellCheck
@@ -702,6 +704,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     style={{ position: 'fixed', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none',
       padding: 0, border: 0, resize: 'none', overflow: 'hidden', caretColor: 'transparent' }}
   />
+  <span id={leaveHint} hidden>{t('editor.leaveDocument')}</span>
   {pasteOptions.visible && pasteOptions.anchor && (
     <Suspense fallback={null}>
       <LazyPasteOptionsControl

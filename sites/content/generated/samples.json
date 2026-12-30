@@ -1,0 +1,1171 @@
+{
+  "engine": {
+    "@betteroffice/pptx": "0.8.1",
+    "@betteroffice/docx": "0.8.1",
+    "@betteroffice/xlsx": "0.8.1"
+  },
+  "samples": [
+    {
+      "id": "pptx/text-and-shapes",
+      "format": "pptx",
+      "file": "/samples/pptx/text-and-shapes.pptx",
+      "title": "Text and shapes",
+      "description": "Two slides with rounded boxes, connected arrows, circles and formatted text about a farm box service.",
+      "bytes": 9385,
+      "edit": "Changed the title of slide 1 from “From field to front door in one day” to “From field to front door before seven”",
+      "partsTotal": 15,
+      "partsIdentical": 14,
+      "partsChanged": [
+        "ppt/slides/slide1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide1.xml": {
+          "bytesBefore": 8210,
+          "bytesAfter": 8212,
+          "before": "in one day",
+          "after": "before seven"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/table",
+      "format": "pptx",
+      "file": "/samples/pptx/table.pptx",
+      "title": "Table",
+      "description": "One slide with a native PowerPoint table that compares the delivery results of four depots.",
+      "bytes": 7826,
+      "edit": "Changed one table cell on slide 1 from “18,420” to “18,655”",
+      "partsTotal": 13,
+      "partsIdentical": 12,
+      "partsChanged": [
+        "ppt/slides/slide1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide1.xml": {
+          "bytesBefore": 17928,
+          "bytesAfter": 17928,
+          "before": "420",
+          "after": "655"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/chart",
+      "format": "pptx",
+      "file": "/samples/pptx/chart.pptx",
+      "title": "Chart",
+      "description": "One slide with a native bar chart and its embedded Excel workbook, two years side by side.",
+      "bytes": 12197,
+      "edit": "Changed the title of slide 1 from “Every quarter was busier than the year before” to “Repairs grew in every quarter of 2025”",
+      "partsTotal": 16,
+      "partsIdentical": 15,
+      "partsChanged": [
+        "ppt/slides/slide1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide1.xml": {
+          "bytesBefore": 3263,
+          "bytesAfter": 3255,
+          "before": "Every quarter was busier than the year before",
+          "after": "Repairs grew in every quarter of 2025"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/layouts-and-theme",
+      "format": "pptx",
+      "file": "/samples/pptx/layouts-and-theme.pptx",
+      "title": "Layouts and theme",
+      "description": "Three slides built on one slide master, two layouts, theme colours, theme fonts and placeholders.",
+      "bytes": 10537,
+      "edit": "Changed the title of slide 2 from “Your first week” to “Your first five days”",
+      "partsTotal": 19,
+      "partsIdentical": 18,
+      "partsChanged": [
+        "ppt/slides/slide2.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide2.xml": {
+          "bytesBefore": 2326,
+          "bytesAfter": 2331,
+          "before": "week",
+          "after": "five days"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/speaker-notes",
+      "format": "pptx",
+      "file": "/samples/pptx/speaker-notes.pptx",
+      "title": "Speaker notes",
+      "description": "Two slides with speaker notes and a notes master, for a talk about evening opening hours.",
+      "bytes": 12237,
+      "edit": "Replaced the speaker notes of slide 1",
+      "partsTotal": 22,
+      "partsIdentical": 21,
+      "partsChanged": [
+        "ppt/notesSlides/notesSlide1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {
+        "ppt/notesSlides/notesSlide1.xml": {
+          "a:p": [
+            3,
+            2
+          ],
+          "a:pPr": [
+            3,
+            2
+          ],
+          "a:r": [
+            3,
+            2
+          ],
+          "a:rPr": [
+            3,
+            2
+          ],
+          "a:t": [
+            3,
+            2
+          ]
+        }
+      },
+      "differences": {
+        "ppt/notesSlides/notesSlide1.xml": {
+          "bytesBefore": 1351,
+          "bytesAfter": 1316
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/pictures",
+      "format": "pptx",
+      "file": "/samples/pptx/pictures.pptx",
+      "title": "Pictures",
+      "description": "One slide with two PNG pictures, captions and alternative text.",
+      "bytes": 13754,
+      "edit": "Changed the title of slide 1 from “A tea room with the best morning view” to “A tea room above the valley”",
+      "partsTotal": 15,
+      "partsIdentical": 14,
+      "partsChanged": [
+        "ppt/slides/slide1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide1.xml": {
+          "bytesBefore": 3690,
+          "bytesAfter": 3680,
+          "before": "with the best morning view",
+          "after": "above the valley"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "pptx/transitions-and-animation",
+      "format": "pptx",
+      "file": "/samples/pptx/transitions-and-animation.pptx",
+      "title": "Transitions and animation",
+      "description": "Two slides with a fade and a push transition, and three boxes that fade in one click at a time.",
+      "bytes": 10135,
+      "edit": "Changed the title of slide 2 from “Three goals, one at a time” to “Three goals for the spring”",
+      "partsTotal": 17,
+      "partsIdentical": 16,
+      "partsChanged": [
+        "ppt/slides/slide2.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "ppt/slides/slide2.xml": {
+          "bytesBefore": 7677,
+          "bytesAfter": 7677,
+          "before": ", one at a time",
+          "after": " for the spring"
+        }
+      },
+      "reopened": true,
+      "editFound": true
+    },
+    {
+      "id": "docx/tracked-changes",
+      "format": "docx",
+      "file": "/samples/docx/tracked-changes.docx",
+      "title": "Tracked changes",
+      "description": "A two-page services agreement with insertions, deletions, a formatting change and a moved paragraph from two reviewers.",
+      "bytes": 7693,
+      "edit": "Accepted the insertion “before 12:15” and rejected the deletion of “No notice is needed.”",
+      "partsTotal": 11,
+      "partsIdentical": 9,
+      "partsChanged": [
+        "docProps/core.xml",
+        "word/document.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {
+        "word/document.xml": {
+          "w:del": [
+            4,
+            3
+          ],
+          "w:delText": [
+            4,
+            3
+          ],
+          "w:ins": [
+            6,
+            5
+          ],
+          "w:r": [
+            54,
+            51
+          ],
+          "w:t": [
+            50,
+            48
+          ]
+        }
+      },
+      "differences": {
+        "docProps/core.xml": {
+          "bytesBefore": 625,
+          "bytesAfter": 629,
+          "note": "Only the last-modified date: the engine sets it to the time of saving"
+        },
+        "word/document.xml": {
+          "bytesBefore": 11916,
+          "bytesAfter": 11567
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "paragraphs": {
+        "total": 42,
+        "identical": 40
+      },
+      "revisions": {
+        "before": {
+          "w:ins": {
+            "count": 6,
+            "withAuthor": 6,
+            "authors": [
+              "Client Reviewer",
+              "Supplier Reviewer"
+            ]
+          },
+          "w:del": {
+            "count": 4,
+            "withAuthor": 4,
+            "authors": [
+              "Client Reviewer",
+              "Supplier Reviewer"
+            ]
+          },
+          "w:moveFrom": {
+            "count": 2,
+            "withAuthor": 2,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          },
+          "w:moveTo": {
+            "count": 2,
+            "withAuthor": 2,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          },
+          "w:rPrChange": {
+            "count": 1,
+            "withAuthor": 1,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          }
+        },
+        "after": {
+          "w:ins": {
+            "count": 5,
+            "withAuthor": 5,
+            "authors": [
+              "Client Reviewer",
+              "Supplier Reviewer"
+            ]
+          },
+          "w:del": {
+            "count": 3,
+            "withAuthor": 3,
+            "authors": [
+              "Client Reviewer",
+              "Supplier Reviewer"
+            ]
+          },
+          "w:moveFrom": {
+            "count": 2,
+            "withAuthor": 2,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          },
+          "w:moveTo": {
+            "count": 2,
+            "withAuthor": 2,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          },
+          "w:rPrChange": {
+            "count": 1,
+            "withAuthor": 1,
+            "authors": [
+              "Supplier Reviewer"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "docx/comments",
+      "format": "docx",
+      "file": "/samples/docx/comments.docx",
+      "title": "Comments",
+      "description": "A one-page newsletter draft with a comment, a reply to it and a second comment.",
+      "bytes": 6221,
+      "edit": "Added a reply to the second comment",
+      "partsTotal": 11,
+      "partsIdentical": 5,
+      "partsChanged": [
+        "[Content_Types].xml",
+        "docProps/core.xml",
+        "word/_rels/document.xml.rels",
+        "word/comments.xml",
+        "word/commentsExtended.xml",
+        "word/document.xml"
+      ],
+      "partsAdded": [
+        "word/commentsIds.xml",
+        "word/commentsExtensible.xml"
+      ],
+      "partsRemoved": [],
+      "elementCountChanges": {
+        "[Content_Types].xml": {
+          "Override": [
+            8,
+            10
+          ]
+        },
+        "word/_rels/document.xml.rels": {
+          "Relationship": [
+            5,
+            7
+          ]
+        },
+        "word/comments.xml": {
+          "w:annotationRef": [
+            3,
+            4
+          ],
+          "w:comment": [
+            3,
+            4
+          ],
+          "w:p": [
+            3,
+            4
+          ],
+          "w:r": [
+            6,
+            8
+          ],
+          "w:rPr": [
+            3,
+            4
+          ],
+          "w:rStyle": [
+            3,
+            4
+          ],
+          "w:t": [
+            3,
+            4
+          ]
+        },
+        "word/commentsExtended.xml": {
+          "w15:commentEx": [
+            3,
+            4
+          ]
+        },
+        "word/document.xml": {
+          "w:commentRangeEnd": [
+            3,
+            4
+          ],
+          "w:commentRangeStart": [
+            3,
+            4
+          ],
+          "w:commentReference": [
+            3,
+            4
+          ],
+          "w:r": [
+            15,
+            16
+          ],
+          "w:rPr": [
+            4,
+            5
+          ],
+          "w:rStyle": [
+            3,
+            4
+          ]
+        }
+      },
+      "differences": {
+        "[Content_Types].xml": {
+          "bytesBefore": 1337,
+          "bytesAfter": 1625,
+          "before": "",
+          "after": "Override PartName=\"/word/commentsIds.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml\"/><Override PartName=\"/word/commentsExtensible.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml\"/><"
+        },
+        "docProps/core.xml": {
+          "bytesBefore": 632,
+          "bytesAfter": 636,
+          "note": "Only the last-modified date: the engine sets it to the time of saving"
+        },
+        "word/_rels/document.xml.rels": {
+          "bytesBefore": 812,
+          "bytesAfter": 1080,
+          "before": "",
+          "after": "Relationship Id=\"rId6\" Type=\"http://schemas.microsoft.com/office/2016/09/relationships/commentsIds\" Target=\"commentsIds.xml\"/><Relationship Id=\"rId7\" Type=\"http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible\" Target=\"commentsExtensible.xml\"/><"
+        },
+        "word/comments.xml": {
+          "bytesBefore": 1562,
+          "bytesAfter": 1815,
+          "before": "",
+          "after": "w:comment w:id=\"3\" w:author=\"Writer\" w:initials=\"\" w:date=\"2026-01-12T10:05:00Z\"><w:p w14:paraId=\"35826C0F\"><w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:annotationRef/></w:r><w:r><w:t>Checked: 212 is correct.</w:t></w:r></w:p></w:comment><"
+        },
+        "word/commentsExtended.xml": {
+          "bytesBefore": 643,
+          "bytesAfter": 723,
+          "before": "",
+          "after": "w15:commentEx w15:paraId=\"35826C0F\" w15:done=\"0\" w15:paraIdParent=\"2B000303\" /><"
+        },
+        "word/document.xml": {
+          "bytesBefore": 2945,
+          "bytesAfter": 3076,
+          "before": "r><w:t xml:space=\"preserve\">212 items</w:t></w:r><w:commentRangeEnd w:id=\"2\"/",
+          "after": "commentRangeStart w:id=\"3\"/><w:r><w:t>212 items</w:t></w:r><w:commentRangeEnd w:id=\"2\"/><w:commentRangeEnd w:id=\"3\"/><w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"3\"/></w:r"
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "paragraphs": {
+        "total": 9,
+        "identical": 8
+      },
+      "revisions": {
+        "before": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        },
+        "after": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        }
+      },
+      "comments": [
+        {
+          "author": "Editor",
+          "date": "2026-01-12T09:10:00Z",
+          "text": "Can we name the exact opening hours here?",
+          "replyTo": null
+        },
+        {
+          "author": "Writer",
+          "date": "2026-01-12T09:42:00Z",
+          "text": "Yes. It is 10:00 to 18:00, I will add it to the final version.",
+          "replyTo": "0"
+        },
+        {
+          "author": "Editor",
+          "date": "2026-01-12T09:15:00Z",
+          "text": "Please check this number with the workshop team.",
+          "replyTo": null
+        },
+        {
+          "author": "Writer",
+          "date": "2026-01-12T10:05:00Z",
+          "text": "Checked: 212 is correct.",
+          "replyTo": "2"
+        }
+      ]
+    },
+    {
+      "id": "docx/headers-and-numbering",
+      "format": "docx",
+      "file": "/samples/docx/headers-and-numbering.docx",
+      "title": "Headers and numbering",
+      "description": "A moving guide with a header, page numbers in the footer, numbered headings, lettered lists and bullets.",
+      "bytes": 6503,
+      "edit": "Changed “Moving day” to “The day of the move” in “Moving day”",
+      "partsTotal": 11,
+      "partsIdentical": 9,
+      "partsChanged": [
+        "docProps/core.xml",
+        "word/document.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "docProps/core.xml": {
+          "bytesBefore": 626,
+          "bytesAfter": 630,
+          "note": "Only the last-modified date: the engine sets it to the time of saving"
+        },
+        "word/document.xml": {
+          "bytesBefore": 5960,
+          "bytesAfter": 5969,
+          "before": "Moving day",
+          "after": "The day of the move"
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "paragraphs": {
+        "total": 29,
+        "identical": 28
+      },
+      "revisions": {
+        "before": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        },
+        "after": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        }
+      }
+    },
+    {
+      "id": "docx/table",
+      "format": "docx",
+      "file": "/samples/docx/table.docx",
+      "title": "Table",
+      "description": "A course plan with a table: repeating header row, shaded rows and a merged total row.",
+      "bytes": 5454,
+      "edit": "Changed “EUR 48” to “EUR 52” in “EUR 48”",
+      "partsTotal": 9,
+      "partsIdentical": 7,
+      "partsChanged": [
+        "docProps/core.xml",
+        "word/document.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "docProps/core.xml": {
+          "bytesBefore": 618,
+          "bytesAfter": 622,
+          "note": "Only the last-modified date: the engine sets it to the time of saving"
+        },
+        "word/document.xml": {
+          "bytesBefore": 8580,
+          "bytesAfter": 8580,
+          "before": "48",
+          "after": "52"
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "paragraphs": {
+        "total": 26,
+        "identical": 25
+      },
+      "revisions": {
+        "before": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        },
+        "after": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        }
+      }
+    },
+    {
+      "id": "docx/contract-clean",
+      "format": "docx",
+      "file": "/samples/docx/contract-clean.docx",
+      "title": "Contract without revisions",
+      "description": "The same services agreement before review, without tracked changes.",
+      "bytes": 7277,
+      "edit": "Changed “two months’” to “three months’” in “Either party may end it earlier with two months’ written notice to the end of a month.”",
+      "partsTotal": 11,
+      "partsIdentical": 9,
+      "partsChanged": [
+        "docProps/core.xml",
+        "word/document.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "docProps/core.xml": {
+          "bytesBefore": 625,
+          "bytesAfter": 629,
+          "note": "Only the last-modified date: the engine sets it to the time of saving"
+        },
+        "word/document.xml": {
+          "bytesBefore": 9617,
+          "bytesAfter": 9619,
+          "before": "wo",
+          "after": "hree"
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "paragraphs": {
+        "total": 40,
+        "identical": 39
+      },
+      "revisions": {
+        "before": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        },
+        "after": {
+          "w:ins": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:del": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveFrom": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:moveTo": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          },
+          "w:rPrChange": {
+            "count": 0,
+            "withAuthor": 0,
+            "authors": []
+          }
+        }
+      }
+    },
+    {
+      "id": "xlsx/budget",
+      "format": "xlsx",
+      "file": "/samples/xlsx/budget.xlsx",
+      "title": "Budget",
+      "description": "A yearly budget with input cells, SUM, IF and SUMIFS, number formats, a frozen header and a conditional format.",
+      "bytes": 5200,
+      "edit": "Changed the input cell D9 (Teachers, actual) from 47,900 to 45,800 and recalculated",
+      "partsTotal": 9,
+      "partsIdentical": 4,
+      "partsChanged": [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/sheet1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "[Content_Types].xml": {
+          "bytesBefore": 1054,
+          "bytesAfter": 1053,
+          "before": "\n",
+          "after": ""
+        },
+        "_rels/.rels": {
+          "bytesBefore": 587,
+          "bytesAfter": 586,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/workbook.xml": {
+          "bytesBefore": 412,
+          "bytesAfter": 431,
+          "before": "",
+          "after": " fullCalcOnLoad=\"1\""
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "bytesBefore": 565,
+          "bytesAfter": 564,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/worksheets/sheet1.xml": {
+          "bytesBefore": 5695,
+          "bytesAfter": 5696
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "cells": {
+        "total": 88,
+        "identical": 81,
+        "changed": [
+          "D9",
+          "E9",
+          "F9",
+          "E14",
+          "D17",
+          "D18",
+          "D21"
+        ]
+      },
+      "recalculated": [
+        {
+          "cell": "E9",
+          "formula": "IF(B9=\"Income\",D9-C9,C9-D9)",
+          "before": "-1,400",
+          "after": "+700",
+          "expected": 700,
+          "correct": true
+        },
+        {
+          "cell": "F9",
+          "formula": "IF(E9<0,\"Check\",\"On track\")",
+          "before": "Check",
+          "after": "On track",
+          "expected": "On track",
+          "correct": true
+        },
+        {
+          "cell": "E14",
+          "formula": "SUM(E5:E13)",
+          "before": "+1,930",
+          "after": "+4,030",
+          "expected": 4030,
+          "correct": true
+        },
+        {
+          "cell": "D17",
+          "formula": "SUMIFS(D5:D13,$B$5:$B$13,\"Cost\")",
+          "before": "89,070",
+          "after": "86,970",
+          "expected": 86970,
+          "correct": true
+        },
+        {
+          "cell": "D18",
+          "formula": "D16-D17",
+          "before": "16,130",
+          "after": "18,230",
+          "expected": 18230,
+          "correct": true
+        },
+        {
+          "cell": "D21",
+          "formula": "IF(D18>0,D18*D20,0)",
+          "before": "4,033",
+          "after": "4,558",
+          "expected": 4557.5,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "id": "xlsx/lookup-and-dates",
+      "format": "xlsx",
+      "file": "/samples/xlsx/lookup-and-dates.xlsx",
+      "title": "Lookups and dates",
+      "description": "A rental list that uses XLOOKUP, INDEX and MATCH, EDATE, NETWORKDAYS with holidays, ISOWEEKNUM and TEXT.",
+      "bytes": 6213,
+      "edit": "Changed the input cell E7 (months of rental R-103) from 3 to 4 and recalculated",
+      "partsTotal": 10,
+      "partsIdentical": 5,
+      "partsChanged": [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/sheet1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "[Content_Types].xml": {
+          "bytesBefore": 1190,
+          "bytesAfter": 1189,
+          "before": "\n",
+          "after": ""
+        },
+        "_rels/.rels": {
+          "bytesBefore": 587,
+          "bytesAfter": 586,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/workbook.xml": {
+          "bytesBefore": 545,
+          "bytesAfter": 564,
+          "before": "",
+          "after": " fullCalcOnLoad=\"1\""
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "bytesBefore": 706,
+          "bytesAfter": 705,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/worksheets/sheet1.xml": {
+          "bytesBefore": 6059,
+          "bytesAfter": 6061
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "cells": {
+        "total": 79,
+        "identical": 74,
+        "changed": [
+          "E7",
+          "F7",
+          "H7",
+          "I7",
+          "K7"
+        ]
+      },
+      "recalculated": [
+        {
+          "cell": "F7",
+          "formula": "D7*E7",
+          "before": "€ 780",
+          "after": "€ 1,040",
+          "expected": 1040,
+          "correct": true
+        },
+        {
+          "cell": "H7",
+          "formula": "EDATE(G7,E7)",
+          "before": "16 May 2026",
+          "after": "16 Jun 2026",
+          "expected": 46189,
+          "correct": true
+        },
+        {
+          "cell": "I7",
+          "formula": "NETWORKDAYS(G7,H7,Holidays)",
+          "before": "62",
+          "after": "84",
+          "expected": 84,
+          "correct": true
+        },
+        {
+          "cell": "K7",
+          "formula": "\"Return by \"&TEXT(H7,\"d mmmm yyyy\")",
+          "before": "Return by 16 May 2026",
+          "after": "Return by 16 June 2026",
+          "expected": "Return by 16 June 2026",
+          "correct": true
+        }
+      ]
+    },
+    {
+      "id": "xlsx/formatting",
+      "format": "xlsx",
+      "file": "/samples/xlsx/formatting.xlsx",
+      "title": "Formatting",
+      "description": "A monthly report with a merged header, borders, column widths, custom number formats and a native bar chart.",
+      "bytes": 7233,
+      "edit": "Changed the input cell B8 (trips in April) from 1,425 to 1,500 and recalculated",
+      "partsTotal": 13,
+      "partsIdentical": 7,
+      "partsChanged": [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/sheet1.xml",
+        "xl/charts/chart1.xml"
+      ],
+      "partsAdded": [],
+      "partsRemoved": [],
+      "elementCountChanges": {},
+      "differences": {
+        "[Content_Types].xml": {
+          "bytesBefore": 1298,
+          "bytesAfter": 1297,
+          "before": "\n",
+          "after": ""
+        },
+        "_rels/.rels": {
+          "bytesBefore": 587,
+          "bytesAfter": 586,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/workbook.xml": {
+          "bytesBefore": 414,
+          "bytesAfter": 433,
+          "before": "",
+          "after": " fullCalcOnLoad=\"1\""
+        },
+        "xl/_rels/workbook.xml.rels": {
+          "bytesBefore": 565,
+          "bytesAfter": 564,
+          "before": "\n",
+          "after": ""
+        },
+        "xl/worksheets/sheet1.xml": {
+          "bytesBefore": 3309,
+          "bytesAfter": 3308
+        },
+        "xl/charts/chart1.xml": {
+          "bytesBefore": 3951,
+          "bytesAfter": 3951,
+          "before": "425",
+          "after": "500"
+        }
+      },
+      "reopened": true,
+      "editFound": true,
+      "cells": {
+        "total": 56,
+        "identical": 52,
+        "changed": [
+          "B8",
+          "F8",
+          "F9",
+          "B11"
+        ]
+      },
+      "recalculated": [
+        {
+          "cell": "B11",
+          "formula": "SUM(B5:B10)",
+          "before": "8,905",
+          "after": "8,980",
+          "expected": 8980,
+          "correct": true
+        },
+        {
+          "cell": "F8",
+          "formula": "B8/B7-1",
+          "before": "-3.7%",
+          "after": "+1.4%",
+          "expected": 0.013513513513513598,
+          "correct": true
+        },
+        {
+          "cell": "F9",
+          "formula": "B9/B8-1",
+          "before": "+18.6%",
+          "after": "+12.7%",
+          "expected": 0.1266666666666667,
+          "correct": true
+        }
+      ]
+    }
+  ]
+}
