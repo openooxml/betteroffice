@@ -377,20 +377,26 @@ fn lost(
             fields.at(&key(at, code))[0].push(usize::from(holds));
         }
     }
-    // Those that stand bare where there were not as many before, by their code and paragraph, and
-    // the data in paragraphs that are no certain one.
+    // Those that stand bare where there were not as many before, by their code and paragraph and by
+    // their code, and the data in paragraphs that are no certain one. In an edited paragraph that
+    // held none, a bare one may have taken the place of another: second by code and paragraph.
     let mut strays = Groups::default();
     let mut loose = Groups::default();
     for (at, paragraph) in now.iter().enumerate() {
+        let edited = placed[at].is_some_and(|from| was[from].reads != paragraph.reads);
         for (code, holds) in paragraph.fields() {
-            let more = placed[at].is_none_or(|was| {
-                let [was, now] = fields.at(&key(was, code));
+            let (mut more, mut unsure) = (true, false);
+            if let Some(from) = placed[at] {
+                let [was, now] = fields.at(&key(from, code));
                 now.push(usize::from(holds));
-                now.len() > was.len()
-            });
+                more = now.len() > was.len();
+                unsure = edited && was.first() == Some(&0);
+            }
             if more && !holds {
                 strays.at(&key(at, code))[0].push(at);
                 strays.at(code)[1].push(at);
+            } else if unsure && !holds {
+                strays.at(&key(at, code))[1].push(at);
             }
         }
         if placed[at].is_none() {
@@ -440,6 +446,11 @@ fn lost(
                 .filter_map(|at| stands[*at])
                 .collect(),
         };
+        let gone = stands[*at].is_none();
+        *bare |= gone
+            && near
+                .iter()
+                .any(|to| !strays.at(&key(*to, code))[1].is_empty());
         let beside = near.iter().flat_map(|to| now[*to].beside).flatten();
         for to in near.iter().copied().chain(beside) {
             while *count > 0 && strays.at(&key(to, code))[0].pop().is_some() {
@@ -878,7 +889,18 @@ mod tests {
         ]);
         let written = part(&[(1, text("One ") + &cite("[2]", "")), (2, text("Last"))]);
         let lost = vec![(0, true)];
-        assert_eq!(saved(&source, &written, None, &[0]), (written, lost));
+        assert_eq!(
+            saved(&source, &written, None, &[0]),
+            (written.clone(), lost)
+        );
+        // It came from the next paragraph, which was joined to this one.
+        let source = part(&[
+            (1, text("One ") + &cite("[1]", "")),
+            (3, cite("[2]", "MjIy")),
+            (2, text("Last")),
+        ]);
+        let lost = vec![(1, true)];
+        assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
     }
 
     #[test]
