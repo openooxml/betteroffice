@@ -409,7 +409,7 @@ fn lost(
             && was[*at]
                 .data()
                 .any(|data| loose.at(data.text)[0].pop().is_none());
-        let (mut missing, mut bare) = (gone, false);
+        let (mut missing, mut bare, known) = (gone, false, left.len());
         for (code, _) in was[*at].fields().filter(|(_, holds)| *holds) {
             // All of one code at once.
             let [was, now] = std::mem::take(fields.at(&key(*at, code)));
@@ -423,7 +423,7 @@ fn lost(
         if missing {
             lost.push((*at, bare));
         } else {
-            left.retain(|(place, ..)| *place < lost.len());
+            left.truncate(known);
         }
     }
     // They stand in the paragraphs beside it, as after Enter or in one it was joined to.
