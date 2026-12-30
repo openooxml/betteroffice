@@ -4412,6 +4412,33 @@ fn emit_area<S: PlotSink + ?Sized>(
     }
 }
 
+/// Whether an x axis can hold its ticks, and no two neighbouring labels touch or read the same.
+fn x_labels_stand_apart(family: PlotFamily<'_>, plot: PlotArea, scale: ValueScale) -> bool {
+    // Arial's digits, wider than the ones the estimate knows.
+    const DIGIT_EM: f64 = 0.56;
+    if (scale.max - scale.min) / scale.unit >= MAX_PLOT_AXIS_TICKS as f64 {
+        return false;
+    }
+    if axis_labels_hidden(family.x_axis) {
+        return true;
+    }
+    let format = family.x_axis.and_then(|axis| axis.number_format);
+    let labels: Vec<(f64, f64, String)> = axis_ticks(scale, None)
+        .into_iter()
+        .map(|value| {
+            let text = scale.format(value, format);
+            let width = estimated_width(&text, &family.label().font, |character| {
+                fallback_advance(character).max(DIGIT_EM)
+            });
+            (scale.x(plot, value), width, text)
+        })
+        .collect();
+    labels.windows(2).all(|pair| {
+        let ((x, width, text), (next_x, next_width, next_text)) = (&pair[0], &pair[1]);
+        text != next_text && (next_x - x).abs() > (width + next_width) / 2.0
+    })
+}
+
 /// The x scale of a scatter or bubble family.
 fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
     let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -4490,7 +4517,8 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
         );
     }
     // Office starts an automatic axis at zero unless the values lie within a
-    // sixth of their maximum, then scales it like any other value axis.
+    // sixth of their maximum, then scales it like any other value axis. Where that
+    // leaves the labels no room, the axis stays with the values.
     if seen
         && unpinned
         && axis.is_none_or(|axis| axis.log_base.is_none())
@@ -4500,30 +4528,22 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
         let scale = normalized((min.min(0.0), max), ValueRangeRule::Value);
         let span = scale.max - scale.min;
         let roomy = nice_unit(span / target_intervals(plot.w));
-        if axis.is_none_or(|axis| axis.major_unit.is_none()) {
-            if scale.unit >= roomy || roomy >= span {
-                return scale;
-            }
-            return ValueScale {
+        let scale = if axis.is_some_and(|axis| axis.major_unit.is_some())
+            || scale.unit >= roomy
+            || roomy >= span
+        {
+            scale
+        } else {
+            ValueScale {
                 min: round_to_unit(scale.min, roomy, false),
                 max: round_to_unit(scale.max, roomy, true),
                 unit: roomy,
                 ..scale
-            };
+            }
+        };
+        if x_labels_stand_apart(family, plot, scale) {
+            return scale;
         }
-        // Where only the headroom takes a fixed unit past the ticks an axis can hold, it goes.
-        let bare = ValueScale {
-            min: round_to_unit(min.min(0.0), scale.unit, false),
-            max: round_to_unit(max, scale.unit, true),
-            ..scale
-        };
-        let holds =
-            |scale: ValueScale| (scale.max - scale.min) / scale.unit < MAX_PLOT_AXIS_TICKS as f64;
-        return if holds(bare) && !holds(scale) {
-            bare
-        } else {
-            scale
-        };
     }
     if !(max - min).is_finite() || max <= min {
         (min, max) = (min.min(0.0), min.min(0.0) + 1.0);
@@ -7429,10 +7449,18 @@ mod tests {
     fn a_narrow_scatter_chart_labels_fewer_x_ticks() {
         let x = [1.0, 9.0];
         let data = source(&[1.0, 2.0]);
-        let ticks = |width: f64| {
+        let ticks = |width: f64, unit: Option<f64>| {
             let mut xy = series("XY", &data);
             xy.x_values = &x;
-            let chart = grouped("scatter", group("scatter", vec![xy]));
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                major_unit: unit,
+                ..PlotAxis::default()
+            }];
             let label = PlotTextStyle::default().resolve(CHART_LABEL_SIZE_PX, 400);
             let views = vec![series_views(
                 &chart.plot_groups[0].series,
@@ -7447,8 +7475,70 @@ mod tests {
                 None,
             )
         };
-        assert_eq!(ticks(240.0).len(), 11);
-        assert_eq!(ticks(80.0), [0.0, 5.0, 10.0]);
+        assert_eq!(ticks(240.0, None).len(), 11);
+        assert_eq!(ticks(80.0, None), [0.0, 5.0, 10.0]);
+        assert_eq!(ticks(80.0, Some(0.0)), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+    }
+
+    #[test]
+    fn an_x_axis_from_zero_gives_way_where_its_labels_touch_or_repeat() {
+        let drawn = |x: [f64; 2], (width, px): (f64, f64), axis: PlotAxis<'_>| {
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                ..axis
+            }];
+            let label = PlotTextStyle::default().resolve(px, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            let scale = scatter_x_scale(plot_families(&chart, &views, &label)[0], plot);
+            (scale.min, scale.max, scale.unit)
+        };
+        let plain = PlotAxis::default();
+        let hidden = PlotAxis {
+            tick_label_position: Some("none"),
+            ..plain
+        };
+        let ones = PlotAxis {
+            major_unit: Some(1.0),
+            ..plain
+        };
+        let tenths = PlotAxis {
+            number_format: Some("0.0"),
+            ..plain
+        };
+        let money = PlotAxis {
+            number_format: Some("$#,##0"),
+            ..plain
+        };
+        let wide = PlotAxis {
+            number_format: Some("0\"万元\""),
+            ..plain
+        };
+        for (x, size, axis, expected) in [
+            ([6e4, 9e4], (480.0, 12.0), plain, (0.0, 1e5, 1e4)),
+            ([6e4, 9e4], (240.0, 12.0), plain, (6e4, 9e4, 5e3)),
+            ([6e4, 9e4], (240.0, 12.0), hidden, (0.0, 1e5, 1e4)),
+            ([4e4, 5e4], (160.0, 10.0), money, (4e4, 5e4, 2e3)),
+            ([2.0, 9.0], (210.0, 10.0), wide, (2.0, 9.0, 1.0)),
+            ([60.0, 80.0], (600.0, 10.0), ones, (60.0, 80.0, 1.0)),
+            ([0.0, 0.045], (44.0, 10.0), tenths, (0.0, 0.05, 0.05)),
+            ([0.0, 0.04], (240.0, 10.0), tenths, (0.0, 0.04, 0.005)),
+        ] {
+            assert_eq!(drawn(x, size, axis), expected, "{x:?} {size:?}");
+        }
     }
 
     #[test]
@@ -7779,11 +7869,11 @@ mod tests {
             let (scale, _) = xy_scales(&chart);
             assert_scale_bits(
                 scale,
-                (0.0, 105.0),
+                (1.0, 100.0),
                 1.0,
-                &[0.0, 26.25, 52.5, 78.75, 105.0],
+                &[1.0, 25.75, 50.5, 75.25, 100.0],
                 2.0,
-                2.0 / 105.0,
+                1.0 / 99.0,
             );
         }
     }
@@ -7970,6 +8060,25 @@ mod tests {
         }
     }
 
+    fn keeps_zero(family: PlotFamily<'_>, (low, high): (f64, f64), unit: Option<f64>) -> bool {
+        let (min, max, unit, log_base) = normalize_value_range(
+            Some((low.min(0.0), high)),
+            PlotAxisRange::default(),
+            ValueRangeRule::Value,
+            None,
+            unit,
+        );
+        let scale = ValueScale {
+            min,
+            max,
+            unit,
+            log_base,
+            reversed: false,
+            percent: false,
+        };
+        x_labels_stand_apart(family, xy_plot(), scale)
+    }
+
     #[test]
     fn value_axes_extreme_range_sweep() {
         let values = [
@@ -8073,7 +8182,8 @@ mod tests {
                                         && min.is_none()
                                         && max.is_none()
                                         && data_bounds.1 > 0.0
-                                        && data_bounds.1 - data_bounds.0 > data_bounds.1 / 6.0;
+                                        && data_bounds.1 - data_bounds.0 > data_bounds.1 / 6.0
+                                        && keeps_zero(family, data_bounds, major_unit);
                                     if from_zero {
                                         expected_min = expected_min.min(0.0);
                                     }
