@@ -31,7 +31,7 @@ pub(crate) struct PatchContext<'a> {
     pub page_numbers: &'a [Range<u32>],
     /// Whether the part holds a mark that a line written on its own may leave twice or nowhere.
     pub loose_marks: Option<&'a dyn Fn() -> bool>,
-    /// Whether the save also writes the story's next paragraph, or adds or removes one.
+    /// Whether the save may also write the story's next paragraph, or adds or removes one.
     pub next_changes: Option<&'a dyn Fn() -> bool>,
 }
 
@@ -665,13 +665,13 @@ fn alignment(
             if !homogeneous_replacement(
                 &before[shared_prefix..old_end],
                 &after[shared_prefix..new_end],
-            ) || (before[..old_end].iter().any(field_atom)
-                && (old_end - shared_prefix > REPLACED_TEXT || context.may_misplace_mark()))
+            ) || (before[..old_end].iter().any(field_atom) && context.may_misplace_mark())
                 || !context
                     .source_paragraph
                     .and_then(|load| load())
                     .is_some_and(|source| {
-                        homogeneous_source_replacement(source, before, shared_prefix..old_end)
+                        source_runs(source, before)
+                            .is_some_and(|runs| runs.one_format(&(shared_prefix..old_end)))
                     })
             {
                 return Err("ambiguous: nonunique content alignment");
@@ -778,22 +778,14 @@ fn homogeneous_replacement(before: &[Token], after: &[Token]) -> bool {
         && !subsequence(after, before)
 }
 
-/// The longest text one edit may replace by position or behind a field: each of its runs is looked
-/// up in the source.
-const REPLACED_TEXT: usize = 1_024;
-
 /// Whether `inserted` gets the same run properties from each source run it may continue: those of
 /// the text it replaces at `range`, and the one before it where that has its formatting.
 fn replaces_one_format(
     old: &[Token],
     mut range: Range<usize>,
     inserted: &[Token],
-    context: &PatchContext<'_>,
-    parsed: &OnceCell<Option<docx_parse::xml::XmlDocument>>,
+    runs: Option<&SourceRuns>,
 ) -> bool {
-    if range.len() > REPLACED_TEXT {
-        return false;
-    }
     if let Some(before) = range.start.checked_sub(1).and_then(|at| old.get(at))
         && before.is_text()
         && inserted
@@ -802,147 +794,60 @@ fn replaces_one_format(
     {
         range.start -= 1;
     }
-    context
-        .source_paragraph
-        .and_then(|load| load())
-        .is_some_and(|source| {
-            parsed
-                .get_or_init(|| parse_paragraph(source))
-                .as_ref()
-                .is_some_and(|document| one_source_format(source, document, old, range))
-        })
+    runs.is_some_and(|runs| runs.one_format(&range))
 }
 
-fn parse_paragraph(source: &str) -> Option<docx_parse::xml::XmlDocument> {
-    let limits = docx_parse::xml::ParseLimits::default();
-    let mut budget = docx_parse::xml::ParseBudget::new(&limits);
-    docx_parse::xml::parse_xml(source.as_bytes(), "", &mut budget).ok()
+/// The source runs of a paragraph by the units they hold, read in one walk.
+struct SourceRuns {
+    /// The units of each run, and a number that neighbours with the same `w:rPr` share.
+    runs: Vec<(Range<usize>, usize)>,
+    /// The units in front of the first content that is not told apart here.
+    end: usize,
 }
 
-fn homogeneous_source_replacement(
-    source: &str,
-    before: &[Token],
-    range: std::ops::Range<usize>,
-) -> bool {
-    parse_paragraph(source)
-        .is_some_and(|document| one_source_format(source, &document, before, range))
+impl SourceRuns {
+    fn one_format(&self, range: &Range<usize>) -> bool {
+        let first = self.runs.partition_point(|(run, _)| run.end <= range.start);
+        let last = self.runs.partition_point(|(run, _)| run.start < range.end);
+        range.end <= self.end && (first >= last || self.runs[first].1 == self.runs[last - 1].1)
+    }
 }
 
-fn one_source_format(
-    source: &str,
-    document: &docx_parse::xml::XmlDocument,
-    before: &[Token],
-    range: std::ops::Range<usize>,
-) -> bool {
+fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
     #[derive(Default)]
     struct Walk<'a> {
         cursor: usize,
         field_depth: usize,
-        properties: Option<&'a str>,
+        properties: Option<Option<&'a docx_parse::XmlElement>>,
+        runs: Vec<(Range<usize>, usize)>,
     }
     fn visit<'a>(
-        source: &'a str,
-        element: &docx_parse::XmlElement,
-        path: &mut Vec<u32>,
+        element: &'a docx_parse::XmlElement,
         before: &[Token],
-        range: &std::ops::Range<usize>,
         walk: &mut Walk<'a>,
     ) -> Option<()> {
-        let Walk {
-            cursor,
-            field_depth,
-            properties,
-        } = walk;
-        if *cursor >= range.end {
-            return Some(());
-        }
         match element.name.as_str() {
             "w:p" | "w:hyperlink" | "w:smartTag" | "w:dir" | "w:bdo" => {
-                for (index, child) in element.child_elements().enumerate() {
-                    path.push(index as u32);
-                    visit(source, child, path, before, range, walk)?;
-                    path.pop();
+                for child in element.child_elements() {
+                    visit(child, before, walk)?;
                 }
             }
             "w:r" => {
-                let start = *cursor;
-                for child in element.child_elements() {
-                    if *cursor >= range.end {
-                        break;
-                    }
-                    let text = match child.name.as_str() {
-                        "w:rPr" => continue,
-                        "w:fldChar" => {
-                            match child.attribute(Some("w"), "fldCharType") {
-                                Some("begin") => {
-                                    if *field_depth == 0 {
-                                        if !field_atom(before.get(*cursor)?) {
-                                            return None;
-                                        }
-                                        *cursor += 1;
-                                    }
-                                    *field_depth += 1;
-                                }
-                                Some("end") => *field_depth = field_depth.checked_sub(1)?,
-                                _ => {}
-                            }
-                            continue;
-                        }
-                        _ if *field_depth > 0 => continue,
-                        "w:t" => child.text_content(),
-                        "w:tab" => "\t".to_owned(),
-                        "w:softHyphen" => "\u{ad}".to_owned(),
-                        "w:noBreakHyphen" => "\u{2011}".to_owned(),
-                        "w:drawing" | "w:pict" => {
-                            if before.get(*cursor)?.is_text() {
-                                return None;
-                            }
-                            *cursor += 1;
-                            continue;
-                        }
-                        _ if child.local_name() == "AlternateContent" => {
-                            if before.get(*cursor)?.is_text() {
-                                return None;
-                            }
-                            *cursor += 1;
-                            continue;
-                        }
-                        _ => return None,
-                    };
-                    for value in text.chars() {
-                        if *cursor >= range.end {
-                            break;
-                        }
-                        if before.get(*cursor)?.content != Content::Text(value) {
-                            return None;
-                        }
-                        *cursor += 1;
-                    }
-                }
-                if start < range.end && range.start < *cursor {
-                    let rpr = element
-                        .child_elements()
-                        .enumerate()
-                        .find(|(_, child)| child.name == "w:rPr");
-                    let raw = if let Some((index, _)) = rpr {
-                        path.push(index as u32);
-                        let span = docx_parse::serializer::element_span(source, path)?;
-                        path.pop();
-                        &source[span]
-                    } else {
-                        ""
-                    };
-                    if properties.is_some_and(|previous| previous != raw) {
-                        return None;
-                    }
-                    *properties = Some(raw);
-                }
+                let start = walk.cursor;
+                let read = visit_run(element, before, walk);
+                let properties = element.child_elements().find(|child| child.name == "w:rPr");
+                let number = walk.runs.last().map_or(0, |(_, number)| {
+                    number + usize::from(walk.properties != Some(properties))
+                });
+                walk.properties = Some(properties);
+                walk.runs.push((start..walk.cursor, number));
+                read?;
             }
-            "w:fldSimple" if *field_depth == 0 => {
-                if !field_atom(before.get(*cursor)?) {
+            "w:fldSimple" if walk.field_depth == 0 => {
+                if !field_atom(before.get(walk.cursor)?) {
                     return None;
                 }
-                *cursor += 1;
+                walk.cursor += 1;
             }
             "w:pPr"
             | "w:proofErr"
@@ -957,12 +862,64 @@ fn one_source_format(
         }
         Some(())
     }
-    let Some(root) = document.root() else {
-        return false;
-    };
+    fn visit_run(
+        element: &docx_parse::XmlElement,
+        before: &[Token],
+        walk: &mut Walk<'_>,
+    ) -> Option<()> {
+        for child in element.child_elements() {
+            let text = match child.name.as_str() {
+                "w:rPr" => continue,
+                "w:fldChar" => {
+                    match child.attribute(Some("w"), "fldCharType") {
+                        Some("begin") => {
+                            if walk.field_depth == 0 {
+                                if !field_atom(before.get(walk.cursor)?) {
+                                    return None;
+                                }
+                                walk.cursor += 1;
+                            }
+                            walk.field_depth += 1;
+                        }
+                        Some("end") => walk.field_depth = walk.field_depth.checked_sub(1)?,
+                        _ => {}
+                    }
+                    continue;
+                }
+                _ if walk.field_depth > 0 => continue,
+                "w:t" => child.text_content(),
+                "w:tab" => "\t".to_owned(),
+                "w:softHyphen" => "\u{ad}".to_owned(),
+                "w:noBreakHyphen" => "\u{2011}".to_owned(),
+                name if matches!(name, "w:drawing" | "w:pict")
+                    || child.local_name() == "AlternateContent" =>
+                {
+                    if before.get(walk.cursor)?.is_text() {
+                        return None;
+                    }
+                    walk.cursor += 1;
+                    continue;
+                }
+                _ => return None,
+            };
+            for value in text.chars() {
+                if before.get(walk.cursor)?.content != Content::Text(value) {
+                    return None;
+                }
+                walk.cursor += 1;
+            }
+        }
+        Some(())
+    }
+    let limits = docx_parse::xml::ParseLimits::default();
+    let mut budget = docx_parse::xml::ParseBudget::new(&limits);
+    let document = docx_parse::xml::parse_xml(source.as_bytes(), "", &mut budget).ok()?;
     let mut walk = Walk::default();
-    visit(source, root, &mut Vec::new(), before, &range, &mut walk).is_some()
-        && walk.cursor == range.end
+    let _ = visit(document.root()?, before, &mut walk);
+    Some(SourceRuns {
+        runs: walk.runs,
+        end: walk.cursor,
+    })
 }
 
 fn middle_alignment(before: &[Token], after: &[Token]) -> Option<Vec<(usize, usize)>> {
@@ -2077,7 +2034,7 @@ fn plan_paragraph_inner(
     let mut run_edits: Vec<RunEditV1> = Vec::new();
     let mut replay = Vec::new();
     let mut previous_run: Option<(usize, usize)> = None;
-    let parsed = OnceCell::new();
+    let source_runs = OnceCell::new();
     let misplaces = OnceCell::new();
     let mut run_changes = Vec::new();
     let mut previous = (0, 0);
@@ -2139,7 +2096,14 @@ fn plan_paragraph_inner(
                 && recorded_donor.is_none()
                 && !removed.is_empty()
                 && !inserted.is_empty()
-                && !replaces_one_format(&old, previous.0..i, inserted, &context, &parsed)
+                && !replaces_one_format(
+                    &old,
+                    previous.0..i,
+                    inserted,
+                    source_runs
+                        .get_or_init(|| self::source_runs(context.source_paragraph?()?, &old))
+                        .as_ref(),
+                )
             {
                 return Err(unproven_paragraph(context.ordinal));
             }

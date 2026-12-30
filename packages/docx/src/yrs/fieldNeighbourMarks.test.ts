@@ -173,6 +173,12 @@ describe('with a page break in the document', () => {
     expect(marks(await save(source, swap, restyle(1)))).toEqual([['77ba', ...cells, 'Next'], '~|']);
   });
 
+  test('a letter behind a field and a new margin leave the page break in front of a comment once', async () => {
+    const margin: Edit = (session) => session.setSectionProperties('final', { margins: { left: 1800 } });
+    const saved = await save(lines(`${FIELD}${text('ab')}${LINE}${PAGE}`, `${START}${text('Next')}${END}${REFERENCE}`), type(0, 1), margin);
+    expect(marks(saved)).toEqual([['77Xab', 'Next'], '~|[]*']);
+  });
+
   test('letters in two lines leave each page break once', async () => {
     const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
     expect(count(saved).breaks).toBe(2);

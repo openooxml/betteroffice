@@ -639,8 +639,8 @@ pub(crate) struct ProvenEdit {
 /// Lookups in one story before an index of its units is cheaper than walking to each.
 const STORY_WALKS: u32 = 64;
 
-/// The edits of one paragraph found by position before its text is written from the model, as text
-/// too long to align is: planning each one walks through the paragraph's source again.
+/// The most edits of one paragraph found by position. With more, its text is written from the
+/// model, as text too long to align is.
 const POSITIONED_EDITS: usize = 256;
 
 /// Where the units of a document's stories stand, by their ids.

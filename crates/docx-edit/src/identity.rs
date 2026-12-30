@@ -5064,9 +5064,10 @@ impl EditingDoc {
                             (seeded.markers(&was.markers), live.markers(&now.markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
-                        // The story's next paragraph may stand behind a table.
+                        // The story's next paragraph may stand behind a table. One with a comment's
+                        // mark is also written where a break in front moves the mark.
                         let next_changes = || {
-                            let last = spliced.changed.last().copied().unwrap_or_default();
+                            let last = spliced.paragraphs.last().map_or(0, |(last, _)| *last);
                             !steady
                                 || (ordinal + 1..=last)
                                     .find_map(|at| {
@@ -5074,8 +5075,13 @@ impl EditingDoc {
                                             return Some(true);
                                         }
                                         let key = part.backed.get(&at)?.first()?;
-                                        let (next, _) = seeded_units.get(key.as_str())?;
-                                        (*next == story).then_some(false)
+                                        let (next, was) = seeded_units.get(key.as_str())?;
+                                        (*next == story).then(|| {
+                                            !was.markers.is_empty()
+                                                || live_units
+                                                    .get(key.as_str())
+                                                    .is_none_or(|(_, now)| !now.markers.is_empty())
+                                        })
                                     })
                                     .unwrap_or_default()
                         };
