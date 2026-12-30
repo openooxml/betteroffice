@@ -577,7 +577,7 @@ fn an_element_whose_rules_are_all_replaced_keeps_its_attributes() {
     assert!(element(&xml).starts_with(start), "{xml}");
 }
 
-/// No rule edit leaves for shared editing: a released version ends its connection at one.
+/// No rule edit leaves for shared editing, where one release reads them before the next writes them.
 #[test]
 fn a_workbook_with_rule_edits_is_not_shared() {
     let refused = |result: Result<Vec<u8>, betteroffice_xlsx::Error>| {

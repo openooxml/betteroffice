@@ -732,8 +732,8 @@ thread_local! {
     pub(crate) static CORRUPT_KEPT_EDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// A shared workbook does not write data validation edits yet, so none may come in with its state:
-/// a released version ends its connection at one it cannot read.
+/// Data validation edits are read one release before they are written in shared workbooks, so none
+/// may come in with the state of one.
 fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
     let edited = |sheet: &Sheet| !sheet.data_validation_edits.is_empty();
     match model.sheets.iter().any(edited) {
@@ -7073,8 +7073,8 @@ fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
             Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetAutoFilter { .. } => {}
-            // a released version ends its connection at an edit it cannot read, so
-            // one release reads data validation edits before any writes them
+            // data validation edits are read one release before they are written, so
+            // tabs of both releases agree
             op if is_structural_op(op) && !is_collaborative_local_layout_op(op) => {
                 return Err(Error::CollaborativeStructureOperation);
             }
