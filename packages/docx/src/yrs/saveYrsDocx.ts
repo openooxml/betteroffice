@@ -19,12 +19,12 @@ import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
-import { withoutMissingHeadersFooters } from './headerFooterSave';
+import { lackingReferences, removedHeadersFooters, withoutMissingHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
-import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
+import { headerFooterStory, sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
   DocxParagraphIdentitySnapshot,
@@ -860,11 +860,15 @@ async function writeSessionSaveInternal(
 const headerFooterReferences = (sections: readonly (SectionProperties | undefined)[]): string[] =>
   sections.flatMap((section) => [...(section?.headerReferences ?? []), ...(section?.footerReferences ?? [])].map(({ rId }) => rId));
 
+/** The settings each section of `document` has itself. */
+const authoredSections = ({ package: { document } }: Document): (SectionProperties | undefined)[] =>
+  [...document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
+
 /** The headers and footers the sections of `session` name and the opened `document` neither holds nor names. */
-function addedHeaderFooterReferences(session: YrsSession, { package: { headers, footers, document } }: Document): Set<string> {
-  const marks = document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined);
+function addedHeaderFooterReferences(session: YrsSession, source: Document): Set<string> {
+  const { headers, footers, document } = source.package;
   const opened = new Set([...(headers?.keys() ?? []), ...(footers?.keys() ?? []),
-    ...headerFooterReferences([...marks, ...(document.sections ?? []).map(({ properties }) => properties), document.finalSectionProperties])]);
+    ...headerFooterReferences([...authoredSections(source), ...(document.sections ?? []).map(({ properties }) => properties)])]);
   return new Set(headerFooterReferences((session.listSections?.() ?? []).map(({ authored }) => authored)).filter((id) => !opened.has(id)));
 }
 
@@ -896,6 +900,23 @@ function withAddedHeadersFooters(document: Document, listed: ResidentPartMetadat
 }
 
 /**
+ * The package `saved` with every section naming the headers and footers that `listed` shows in it and the opened `source` lacks, and without
+ * the headers and footers of `source` that were removed.
+ */
+function withListedHeadersFooters(session: YrsSession, saved: ArrayBuffer, source: Document, listed: ResidentPartMetadata): ArrayBuffer {
+  const { headers, footers } = source.package;
+  const storyOf = (rId: string) => headerFooterStory(session, rId);
+  const hasStory = (story: string) => session.hasStory(story);
+  const added = new Set([...(listed.headers ?? []), ...(listed.footers ?? [])].map(([id]) => id).filter((id) => !headers?.has(id) && !footers?.has(id)));
+  const removed = removedHeadersFooters({ headers, footers }, {
+    headers: listed.headers && new Map(listed.headers), footers: listed.footers && new Map(listed.footers),
+  }, authoredSections(source), storyOf, hasStory);
+  const lacking = added.size ? lackingReferences((session.listSections?.() ?? []).slice(0, -1),
+    new Map(listed.body.sections?.map(({ id, properties }) => [id, properties])), added, (rId) => hasStory(storyOf(rId))) : null;
+  return removed.size || lacking ? withoutMissingHeadersFooters(saved, new Set(), removed, lacking) : saved;
+}
+
+/**
  * Saves a session opened from DOCX bytes and reports each saved paragraph's
  * persisted anchor, read from the same projection the bytes are written
  * from and kept only where the written part holds its Word paragraph ID.
@@ -916,6 +937,7 @@ export async function saveYrsDocx(
     throw new Error('saveYrsDocx requires a session opened from DOCX bytes');
   }
   const listed = sessionPartMetadata(session);
+  const opened = base;
   const added = listed && addedHeaderFooterReferences(session, base);
   if (listed) base = withAddedHeadersFooters(base, listed);
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
@@ -968,10 +990,11 @@ export async function saveYrsDocx(
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
   );
-  if (!added?.size) return saved;
+  if (!listed || !added) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;
-  const whole = withoutMissingHeadersFooters(file, added);
-  if (whole === file) return saved;
-  console.warn('Saved without an added header or footer whose part is missing');
-  return { ...saved, bytes: new Uint8Array(whole) };
+  const whole = added.size ? withoutMissingHeadersFooters(file, added) : file;
+  if (whole !== file) console.warn('Saved without an added header or footer whose part is missing');
+  // Deleting a comment writes the last saved file, which has them already.
+  const complete = options.commentDeletion ? whole : withListedHeadersFooters(session, whole, opened, listed);
+  return complete === file ? saved : { ...saved, bytes: new Uint8Array(complete) };
 }

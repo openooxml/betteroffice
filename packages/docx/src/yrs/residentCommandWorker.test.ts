@@ -2603,6 +2603,94 @@ for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) test(`a new heade
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+for (const kind of ['header', 'footer'] as const) for (const clientId of [8300, 8302]) {
+  test(`page setup by colleague ${clientId} at the same time as a first ${kind} is in both files, and so is the ${kind} the page shows`, async () => {
+    const { client, engine, initial } = await openWorker(PAGE_SETUP_SECTIONS);
+    const colleague = await createResidentEngineSession(undefined, clientId);
+    try {
+      const bytes = syntheticDocument(false, false, false, PAGE_SETUP_SECTIONS.bodyXml, PAGE_SETUP_SECTIONS.sectPr);
+      const hostJson = colleague.openSourceDocx(bytes.slice(), { state: engine.encodeState() });
+      const added = await client.edit(intent(1, 0, 'ensurePart', { kind, section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: initial.frame.payload.documentVersion! }));
+      expect(added.outcomes[0]?.status).toBe('applied');
+      const document = colleague.propertyDocument(), body = document.package.document;
+      colleague.setPropertyDocument({ ...document, package: { ...document.package, document: { ...body,
+        sections: body.sections!.map((section, index) => index ? section : { ...section, properties: { ...section.properties, pageWidth: 10000 } }) } } });
+      const mine = engine.encodeStateAsUpdate(colleague.encodeStateVector());
+      engine.applyUpdate(colleague.encodeStateAsUpdate(engine.encodeStateVector()));
+      colleague.applyUpdate(mine);
+      const shown = engine.sectionProperties().sections.map(({ properties }) => properties[`${kind}References`]?.length ?? 0);
+      if (clientId < 8301) expect(shown).toEqual([1, 0, 0]);
+      for (const save of [async () => (await client.save({ comments: [] })).bytes, () => colleague.save(bytes.slice(), hostJson, undefined, [], { full: false })]) {
+        const marks = new TextDecoder().decode(unzipContainer(new Uint8Array(await save()))['word/document.xml']!).match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)!;
+        expect(marks.map(mark => /w:w="(\d+)"/.exec(mark)?.[1])).toEqual(['10000', '12240', '12240']);
+        expect(marks.map(mark => mark.split(`<w:${kind}Reference`).length - 1)).toEqual(shown);
+      }
+    } finally { colleague.destroy(); client.destroy(); }
+  }, TIMEOUT);
+}
+
+for (const source of [undefined, 'bytes', 'parsed'] as const) test(`a header of an earlier section goes from the file with the page, also after a save, and comes back with undo: ${source ?? 'opened'}`, async () => {
+  const { client, engine } = await openWorker({ source, ...PAGE_SETUP_SECTIONS });
+  try {
+    const target = { kind: 'header', section: engine.paragraphs('body')[1]!.paraId, page: 1 };
+    let version = 0, seq = 0;
+    const edit = async (command: string, payload: object = {}) => {
+      const receipt = await client.edit(intent(++seq, version, command, payload as never));
+      expect(receipt.outcomes[0]?.status).toBe('applied');
+      version = receipt.version;
+    };
+    const named = async () => {
+      const { files, marks } = await savedParts(client);
+      return [files.length, ...marks.map(mark => mark.split('<w:headerReference').length - 1)];
+    };
+    await edit('ensurePart', { ...target, expectVersion: engine.proposalEngine.version() });
+    await edit('insertText', { text: 'Kept' });
+    expect(await named()).toEqual([1, 0, 1, 0]);
+    await edit('removePart', { ...target, expectVersion: engine.proposalEngine.version() });
+    expect(await named()).toEqual([0, 0, 0, 0]);
+    await edit('undo');
+    expect(await named()).toEqual([1, 0, 1, 0]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a header that two sections of the file name stays in it when it is removed from the page, and a new one takes its place in its section', async () => {
+  const reference = '<w:headerReference w:type="default" r:id="rIdHeader"/>';
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr: '<w:sectPr/>',
+    bodyXml: `${['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>` });
+  try {
+    let version = 0, seq = 0;
+    const edit = async (command: string, payload: object) => {
+      const receipt = await client.edit(intent(++seq, version, command, { ...payload, ...command.endsWith('Part') ? { expectVersion: engine.proposalEngine.version() } : {} } as never));
+      expect(receipt.outcomes[0]?.status).toBe('applied');
+      version = receipt.version;
+    };
+    const target = { kind: 'header', section: engine.paragraphs('body')[1]!.paraId, page: 1 };
+    await edit('removePart', target);
+    const kept = await savedParts(client);
+    expect(kept.marks.map(mark => mark.includes(reference))).toEqual([true, true, false]);
+    expect(kept.files).toContain('word/header.xml');
+    await edit('ensurePart', target);
+    await edit('insertText', { text: 'Mine' });
+    const { marks, files, text } = await savedParts(client);
+    expect(marks.map(mark => mark.includes(reference))).toEqual([true, false, false]);
+    expect(marks.map(mark => mark.split('<w:headerReference').length - 1)).toEqual([1, 1, 0]);
+    expect(files.filter(name => name.startsWith('word/header')).map(name => text(name).replace(/<[^>]*>/g, '')).sort()).toEqual(['H', 'Mine']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('page setup by a program, which lists no headers, takes none out of the file', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true });
+  try {
+    expect(engine.applyEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } as never)).toMatchObject({ ok: true });
+    const { marks, files } = await savedParts(client);
+    expect(marks[0]).toContain('w:w="15000"');
+    expect(marks[0]).toContain('r:id="rIdHeader"');
+    expect(marks[0]).toContain('r:id="rIdFooter"');
+    expect(files.sort()).toEqual(['word/footer.xml', 'word/header.xml']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const clientId of [8300, 8302]) {
   test(`a new header survives page setup by colleague ${clientId} at the same time, and undo removes it`, async () => {
     const bodyXml = '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>';

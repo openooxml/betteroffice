@@ -364,6 +364,16 @@ const DOCX_COMMAND_POLICIES = {
   setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'trackedChangeAppearance', 'reservations'], exact: true },
 } satisfies Record<DocxCommandKind, DocxCommandPolicy>;
 
+/**
+ * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
+ * writes at the same time one is lost, so a section whose margins changed takes none.
+ */
+function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxCommandPayloads['ensurePart']): boolean {
+  if (kind !== 'header' && kind !== 'footer') return true;
+  const named = engine.partDocument().package.document.sections?.find(({ id, properties }) => id === section || properties.sectionId === section)?.id;
+  return section === 'final' || named === undefined || engine.storesAddedReferences(named);
+}
+
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
   return Object.hasOwn(DOCX_COMMAND_POLICIES, kind) ? DOCX_COMMAND_POLICIES[kind as DocxCommandKind] : undefined;
 }
@@ -832,7 +842,8 @@ export function preflightDocxCommand(
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
     if (readOnly && command.kind !== 'openPart') return refuse('read-only');
     if (command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
-    if (!resolvePart(engine, command.payload) && (command.kind !== 'ensurePart' || !ensurePartDocument(engine, command.payload))) return refuse('unknown-part');
+    if (!resolvePart(engine, command.payload) && (command.kind !== 'ensurePart' || !ensurePartDocument(engine, command.payload) ||
+      environment?.collaboration && !partFitsBesideOthers(engine, command.payload))) return refuse('unknown-part');
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
   if (propertyCommand(command.kind)) {

@@ -1179,6 +1179,64 @@ for (const kind of ['header', 'footer'] as const) test(`a_${kind}_added_in_the_p
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+for (const kind of ['header', 'footer'] as const) test(`a_${kind}_added_to_an_earlier_section_in_the_page_is_in_that_section_of_the_server_file`, async () => {
+  const bytes = documentBytes(undefined, `${['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const section = page.engine.paragraphs('body')[1]!.paraId;
+    expect((await page.session.submit('ensurePart' as 'insertText',
+      { kind, section, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    expect((await page.session.submit('insertText', { text: 'Written here' }).ack).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    const marks = read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!;
+    expect(marks.map(mark => mark.split(`<w:${kind}Reference`).length - 1)).toEqual([0, 1, 0]);
+    const id = /r:id="([^"]*)"/.exec(marks[1]!)![1];
+    const target = new RegExp(`<Relationship[^>]*Id="${id}"[^>]*>`).exec(read('word/_rels/document.xml.rels'))?.[0].match(/Target="([^"]*)"/)?.[1];
+    expect(read(`word/${target}`)).toContain('Written here');
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 'stays_in_the_server_file_when_two_sections_name_it' : 'is_gone_from_the_server_file'}`, async () => {
+  const reference = '<w:headerReference w:type="default" r:id="rIdH1"/>';
+  const files = unzipContainer(documentBytes('Header', `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
+  const xml = new TextDecoder().decode(files['word/document.xml']);
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([...Object.entries(files),
+    ['word/document.xml', toBytes(twice ? xml : xml.replace(`<w:sectPr>${reference}</w:sectPr></w:body>`, '<w:sectPr/></w:body>'))]])));
+  const server = await openServer(bytes);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const named = (await savedParts(server))('word/document.xml').split('w:headerReference').length - 1;
+    expect(named).toBe(twice ? 2 : 1);
+    expect((await page.session.submit('removePart' as 'insertText',
+      { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const read = await savedParts(server);
+    expect(read('word/document.xml').split('w:headerReference')).toHaveLength(twice ? 3 : 1);
+    expect(read('word/header1.xml') !== '').toBe(twice);
+    expect(read('word/_rels/document.xml.rels').includes('rIdH1')).toBe(twice);
+    expect(read('[Content_Types].xml').includes('header1.xml')).toBe(twice);
+    expect(read('word/document.xml')).toContain('One');
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('in a shared document an earlier section whose margins changed takes no first header', async () => {
+  const bytes = documentBytes(undefined, `${['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>`);
+  const page = await open(9292, undefined, undefined, bytes);
+  try {
+    const [first, second] = page.engine.paragraphs('body').map(({ paraId }) => paraId);
+    const submit = (command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+    expect((await submit('setSectionProperties', { section: first, patch: { pageWidth: 10000 } })).status).toBe('applied');
+    expect((await submit('setSectionMargins', { section: first, margins: { marginLeft: 2880 } })).status).toBe('applied');
+    const before = page.engine.proposalEngine.version();
+    expect(await submit('ensurePart', { kind: 'header', section: first, page: 0 })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
+    expect(page.engine.proposalEngine.version()).toBe(before);
+    expect((await submit('ensurePart', { kind: 'header', section: second, page: 0 })).status).toBe('applied');
+    expect((await submit('ensurePart', { kind: 'header', section: 'final', page: 0 })).status).toBe('applied');
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
 test('page_setup_leaves_a_header_whose_id_is_written_with_a_character_reference_in_the_server_file', async () => {
   const files = unzipContainer(documentBytes('Header'));
   const xml = new TextDecoder().decode(files['word/document.xml']).replace('r:id="rIdH1"', 'r:id="rIdH&#49;"');

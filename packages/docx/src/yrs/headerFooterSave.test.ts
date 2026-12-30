@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { missingHeadersFooters, withoutMissingHeadersFooters } from './headerFooterSave';
+import { lackingReferences, missingHeadersFooters, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
@@ -102,4 +102,58 @@ test('a removed header takes its reference with a quoted end of tag along', () =
   const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
   expect(after['word/document.xml']).toBe(document(paragraph('One', section(reference('rId2', 'first'))), section()));
   expect(after['word/header1.xml']).toBeUndefined();
+});
+
+test('a section names a header it lacks, in place of a lost one of its type, and every other byte stays', () => {
+  const changed = '<w:sectPr><w:formProt/><w:sectPrChange w:id="1" w:author="A"><w:sectPr><w:pgSz w:w="1"/></w:sectPr></w:sectPrChange></w:sectPr>';
+  const xml = (first: string, second: string, third: string) => document(paragraph('One', first), '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>',
+    paragraph('Two', second), paragraph('Three', third), section(reference('rId2')));
+  const before = build({
+    'word/document.xml': xml('<w:sectPr/>', changed, section(reference('rIdLost'), reference('rId1', 'first'))),
+    'word/_rels/document.xml.rels': relationships(relationship('rId1', 'header', 'header1.xml'), relationship('rId2', 'header', 'header2.xml')),
+    'word/header1.xml': header('One'),
+    'word/header2.xml': header('Two'),
+  });
+  const none = { headerReferences: [], footerReferences: [] };
+  const withSectionReferences = (saved: ArrayBuffer, sections: SectionReferences[]) => withoutMissingHeadersFooters(saved, new Set(), new Set(), sections);
+  const names = (rId: string, type: 'default' | 'first' = 'default') => ({ ...none, headerReferences: [{ type, rId }] });
+  const { 'word/document.xml': after, ...others } = read(withSectionReferences(before, [names('rId2'), names('rId1', 'first'), names('rId2')]));
+  expect(after).toBe(xml(`<w:sectPr>${reference('rId2')}</w:sectPr>`, changed.replace('<w:sectPr>', `<w:sectPr>${reference('rId1', 'first')}`), section(reference('rId2'), reference('rId1', 'first'))));
+  const { 'word/document.xml': _document, ...source } = read(before);
+  expect(others).toEqual(source);
+  expect(withSectionReferences(before, [names('rIdNoPart'), none, none])).toBe(before);
+  expect(withSectionReferences(before, [names('rId2'), none])).toBe(before);
+});
+
+for (const bound of [true, false]) test(`a section names a header in the words of its file: another prefix, the strict namespaces, ${bound ? 'with' : 'without'} one for relationships`, () => {
+  const strict = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
+  const xml = (first: string) => `<x:document xmlns:x="http://purl.oclc.org/ooxml/wordprocessingml/main"${bound ? ` xmlns:rel="${strict}"` : ''}><x:body><x:p><x:pPr>${first}</x:pPr></x:p><x:sectPr/></x:body></x:document>`;
+  const before = build({ 'word/document.xml': xml('<x:sectPr><x:pgSz x:w="1"/></x:sectPr>'),
+    'word/_rels/document.xml.rels': relationships(relationship('rId1', 'footer', 'header1.xml')), 'word/header1.xml': header('One') });
+  const after = withoutMissingHeadersFooters(before, new Set(), new Set(), [{ headerReferences: [], footerReferences: [{ type: 'even', rId: 'rId1' }] }]);
+  expect(read(after)['word/document.xml']).toBe(xml(`<x:sectPr><x:footerReference${bound ? '' : ` xmlns:r="${strict}"`} x:type="even" ${bound ? 'rel' : 'r'}:id="rId1"/><x:pgSz x:w="1"/></x:sectPr>`));
+});
+
+test('a section lacks only a new header that it shows itself and does not name', () => {
+  const headers = (...references: [type: 'default' | 'first', rId: string][]) => ({ headerReferences: references.map(([type, rId]) => ({ type, rId })) });
+  const lacking = (own: ReturnType<typeof headers>[], shown: ReturnType<typeof headers>[]) => lackingReferences(own.map((authored, index) => ({ closingParagraphId: `${index}`, authored })),
+    new Map(shown.map((properties, index) => [`${index}`, properties])), new Set(['new', 'other']), id => id !== 'dead')?.map(({ headerReferences }) => headerReferences.map(({ rId }) => rId));
+  expect(lacking([headers(), headers()], [headers(['default', 'new']), headers(['default', 'new'])])).toEqual([['new'], []]);
+  expect(lacking([headers(['default', 'dead'])], [headers(['default', 'new'])])).toEqual([['new']]);
+  expect(lacking([headers(['default', 'other'])], [headers(['default', 'new'], ['first', 'new'])])).toEqual([['new']]);
+  expect(lacking([headers(['default', 'opened'])], [headers(['default', 'new'])])).toBeUndefined();
+  expect(lacking([headers()], [headers(['default', 'opened'])])).toBeUndefined();
+});
+
+test('a header is taken for removed only when the list lacks it, its text is gone and one section at most named it', () => {
+  const headers = (...ids: string[]) => ({ headers: new Map(ids.map(id => [id, null])) });
+  const names = (...ids: string[]) => ({ headerReferences: ids.map(rId => ({ type: 'default' as const, rId })) });
+  const removed = (listed: Parameters<typeof removedHeadersFooters>[1], sections: ReturnType<typeof names>[], texts: string[] = []) =>
+    [...removedHeadersFooters(headers('one', 'alias', 'kept'), listed, sections, id => id === 'alias' ? 'one' : id, story => texts.includes(story))];
+  expect(removed(headers('kept'), [names('one'), names('kept')])).toEqual(['one', 'alias']);
+  expect(removed(headers('kept'), [])).toEqual(['one', 'alias']);
+  expect(removed(headers('kept'), [names('one'), names('alias')])).toEqual([]);
+  expect(removed(headers('kept'), [names('one')], ['one'])).toEqual([]);
+  expect(removed({}, [names('one')])).toEqual([]);
+  expect(removed({ footers: new Map() }, [names('one')])).toEqual([]);
 });
