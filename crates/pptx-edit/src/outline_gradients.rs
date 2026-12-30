@@ -34,8 +34,7 @@ pub(crate) fn import_source(
         return Ok(());
     }
     if merged {
-        import.package =
-            serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+        import.package = crate::deck::reread_package(package)?;
     }
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
     let shapes = txn

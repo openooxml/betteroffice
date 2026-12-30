@@ -10,7 +10,7 @@ use yrs::{
     StateVector, StickyIndex, Text, TextRef, Transact, WriteTxn,
 };
 
-use crate::deck::{SourceImport, map_string};
+use crate::deck::{SourceImport, map_string, reread_package};
 use crate::links::{self, Link};
 use crate::story::style_from_attrs;
 use crate::{
@@ -981,8 +981,7 @@ fn merge_package(import: &mut SourceImport<'_>, source: &Value, keys: &[&str]) -
     for key in keys {
         merge_property(&mut package, source, key);
     }
-    import.package =
-        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    import.package = reread_package(package)?;
     Ok(())
 }
 

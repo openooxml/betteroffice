@@ -2960,6 +2960,16 @@ fn validate_schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<()>
     schema_version(meta, txn).map(|_| ())
 }
 
+/// Reads a package that was changed as JSON. It takes the reader that opens stored packages: one
+/// for `Value` would be a second copy of everything a package holds.
+pub(crate) fn reread_package(package: serde_json::Value) -> EditResult<PptxPackage> {
+    let bytes = serde_json::to_vec(&package);
+    drop(package);
+    bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| EditError::Json(crate::model::message_without_place(&error)))
+}
+
 fn package_from_meta<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<PptxPackage> {
     let Some(Out::Any(Any::Buffer(bytes))) = meta.get(txn, "packageJson") else {
         return Err(EditError::InvalidState("missing package data".to_owned()));
