@@ -240,25 +240,31 @@ impl Groups {
 }
 
 /// Whether `written` plainly holds all field data of `source`: the same paragraphs by their IDs
-/// and the same fields in a row, each with the same data or with none. A paragraph without an ID
-/// could be another one, so then it does not say.
+/// and in each the same fields in a row, with the same data or with none. It does not say so of a
+/// paragraph without an ID, which could be another one, nor of a part with a comment or CDATA,
+/// where a tag may be text.
 pub(super) fn all_there(source: &str, written: &str) -> bool {
+    const UNSURE: (&str, Option<&str>) = ("p", None);
     fn row(xml: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
         xml.split('<').filter_map(|tag| {
-            let name = tag.split([' ', '>', '/', '\n', '\r', '\t']).next()?;
-            match local_name(name) {
-                "p" if name == "w:p" => {
+            let name = tag.split([' ', '>', '\n', '\r', '\t']).next()?;
+            match local_name(name.trim_end_matches('/')) {
+                _ if tag.starts_with('!') => Some(UNSURE),
+                "p" if name.starts_with("w:") => {
                     let id = tag.split_once("paraId=").and_then(|(_, id)| id.get(1..9));
                     Some(("p", id))
                 }
-                "fldData" => Some(("data", tag.split_once('>').map(|(_, data)| data))),
-                "fldChar" | "fldSimple" => Some(("field", None)),
+                "p" if name.starts_with("/w:") => Some(("end", None)),
+                "fldData" if !name.starts_with('/') => {
+                    Some(("data", tag.split_once('>').map(|(_, data)| data)))
+                }
+                "fldChar" | "fldSimple" if !name.starts_with('/') => Some(("field", None)),
                 _ => None,
             }
         })
     }
     let mut now = row(written);
-    row(source).all(|was| was != ("p", None) && now.next() == Some(was)) && now.next().is_none()
+    row(source).all(|was| was != UNSURE && now.next() == Some(was)) && now.next().is_none()
 }
 
 /// `written` with the field data of `source` in each paragraph nobody touched: the one that has
@@ -958,9 +964,23 @@ mod tests {
             (2, whole.clone()),
             (3, text("Three")),
         ]);
-        let written = part(&[(1, text("One")), (2, simple(CITE, "")), (3, whole)]);
+        let written = part(&[(1, text("One")), (2, simple(CITE, "")), (3, whole.clone())]);
         assert!(!all_there(&source, &written));
+        // The copy stands right behind the text box that holds the bare one.
+        let boxed = |inside: &str, behind: &str| {
+            let inner = paragraph(&(2, inside.to_owned()));
+            let content = format!("<w:txbxContent>{inner}</w:txbxContent>{behind}");
+            part(&[(1, content)])
+        };
+        let page = simple("PAGE", "");
+        let written = boxed(&simple(CITE, ""), &whole);
+        assert!(!all_there(&boxed(&format!("{page}{whole}"), ""), &written));
+        for text in [format!("<!--{page}-->"), format!("<![CDATA[{page}]]>")] {
+            let source = boxed(&format!("{text}{whole}"), "");
+            assert!(!all_there(&source, &written) && !all_there(&source, &source));
+        }
         // Without IDs a paragraph may be another one.
+        let source = part(&[(1, whole.clone()), (2, whole)]);
         let nameless = source.replace("w14:paraId", "w:rsidR");
         assert!(all_there(&source, &source) && !all_there(&nameless, &nameless));
     }
