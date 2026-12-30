@@ -122,7 +122,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const pending = new Map<CommandTicket, number>();
   const prefixes = new WeakMap<CommandTicket, Promise<boolean>>();
   const reviewDependencies = new WeakMap<CommandTicket, CommandTicket | undefined>();
-  const decisions = new WeakSet<CommandTicket>();
+  /** What each admitted decision on a tracked change was asked for. */
+  const decisions = new WeakMap<CommandTicket, PeerlessRevisionIntent['payload']>();
   /** What waits for the answer to a decision, and what was admitted behind it. */
   const waiting = new WeakSet<CommandTicket>();
   const deferred = new WeakMap<CommandTicket, Promise<{ ticket?: CommandTicket; blocked?: boolean }>>();
@@ -430,7 +431,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         }
         const payload = intent.kind === 'formatRange'
           ? { ...intent.payload, selection: requireSelection(selection) }
-          : isRevision(intent) ? { revisionId: revisionId ?? '', expectVersion: documentVersion() }
+          : isRevision(intent) ? { revisionId: revisionId ?? '', expectVersion: intent.payload.expectVersion ?? documentVersion() }
           : vertical && intent.kind === 'navigate' && goalX !== undefined
             ? { ...intent.payload, goalX }
             : target?.kind === 'worker-selection' && target.snapshot.workerSelection && isText(intent)
@@ -468,8 +469,12 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           return outcome.status === 'applied' && outcome.committed !== false;
         } }).then(() => deletion);
       });
+      // Both halves of a replacement leave together, so nobody's edit comes between them.
+      const before = after && decisions.get(after);
+      const otherHalf = isRevision(intent) && before?.revisionId !== undefined && intent.payload.revisionId !== undefined && intent.payload.expectVersion !== undefined &&
+        before.expectVersion === intent.payload.expectVersion && before.revisionId !== intent.payload.revisionId;
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
-        isRevision(intent) || deletionExtension || vertical !== undefined;
+        (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined;
       // The worker drops text for an older version, and a refused decision would take what hangs on it along.
       const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured &&
         (isText(intent) || intent.kind === 'undo' || intent.kind === 'redo');
@@ -485,7 +490,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
         : send(after) ?? defer(after, false, () => undefined));
       if (behindDecision) waiting.add(ticket);
-      if (isRevision(intent)) decisions.add(ticket);
+      if (isRevision(intent)) decisions.set(ticket, intent.payload);
       if (fenceEcho && barrier) barrier.ticket = ticket;
       if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       if (echoTicket) {
@@ -737,6 +742,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       viewStore.setProvisionalCaret(null);
       abortEchoFence(echoFence, true);
       compositionSlot = ++nextSlot;
+      countCaretInput(admission);
       notifySelectionActivity(session);
       const target: PeerlessAdmissionTarget = tail
         ? { kind: 'predecessor', ticket: tail, suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } }
@@ -967,6 +973,7 @@ export function admitDeferredPaste(
   const deferPaste = deferredPastes.get(admission);
   if (!deferPaste) throw new Error('Input admission is unavailable');
   flushPointerExtension(admission);
+  countCaretInput(admission);
   return deferPaste(options);
 }
 
@@ -977,7 +984,23 @@ function submitAdmission(
   const submit = admissions.get(admission);
   if (!submit) throw new Error('Input admission is unavailable');
   flushPointerExtension(admission);
+  if (movesCaret(intent)) countCaretInput(admission);
   return submit(intent, options, deletionExtension);
+}
+
+const caretInputs = new WeakMap<PeerlessInputAdmission, number>();
+
+/** @internal How many inputs so far moved the caret or wrote at it. */
+export function caretInputsOf(admission: PeerlessInputAdmission): number {
+  return caretInputs.get(admission) ?? 0;
+}
+
+function countCaretInput(admission: PeerlessInputAdmission): void {
+  caretInputs.set(admission, caretInputsOf(admission) + 1);
+}
+
+function movesCaret(intent: AdmissionIntent): boolean {
+  return isSelection(intent) || intent.kind === 'ensurePart' || intent.kind === 'undo' || intent.kind === 'redo' || (SUGGESTED[intent.kind] === true && intent.kind !== 'applyEdits');
 }
 
 function latestSelection(session: DocxWorkerEditSession<PeerlessEchoIntent>, viewStore: PeerlessViewStore) {
