@@ -598,7 +598,7 @@ fn a_workbook_with_rule_edits_is_not_shared() {
     assert!(workbook.try_encode_state_as_update_v1().is_ok());
 }
 
-/// `B4:B$5` two rows further down is `B$5:B6`, as Excel writes it.
+/// Each end moves for itself, so `B4:B$5` two rows further down is the cells `B$5:B6`.
 #[test]
 fn an_area_with_one_fixed_end_follows_deleted_rows() {
     let (element, add) = custom("A1:A5", "SUM(B4:B$5)>0");

@@ -7,7 +7,7 @@ use crate::parser::{Expr, parse_formula_for_rewrite};
 use crate::{ColumnRange, RowRange};
 
 /// `formula` as written for `to` where it was written for `from`, and whether it still says all it
-/// said. A reference that leaves the sheet comes in again on the other side, as Excel reads it; an
+/// said. A reference that leaves the sheet comes in again on the other side; an
 /// area whose ends part that way has no such form and becomes `#REF!`. `None` for a formula that
 /// does not parse, or that links to another workbook: the parser hands a link over as a name.
 #[doc(hidden)]
@@ -49,8 +49,8 @@ fn index(index: u32, by: i64, absolute: bool, limit: u32) -> u32 {
     }
 }
 
-/// Both ends of a span, where a fixed end and one that passed it change places, as in Excel; `None`
-/// where only one of them comes in on the other side.
+/// Both ends of a span, each moved for itself, the first one first again where a loose end has
+/// passed a fixed one. `None` where only one of them comes in on the other side.
 fn span(ends: [(u32, bool); 2], by: i64, limit: u32) -> Option<[(u32, bool); 2]> {
     let [(start, abs_start), (end, abs_end)] = ends;
     // all rows or columns are all of them from anywhere
