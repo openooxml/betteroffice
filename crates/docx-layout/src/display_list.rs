@@ -8580,7 +8580,10 @@ fn emit_line<'a>(
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
     let usable_width = (band_width - inline_advance).max(0.0);
-    if let Some(items) = authoritative_items.as_mut().filter(|_| !geom.is_rtl) {
+    if ctx.field_widths.is_some()
+        && !geom.is_rtl
+        && let Some(items) = &mut authoritative_items
+    {
         let stops = attrs
             .and_then(|attrs| attrs.tabs.as_deref())
             .unwrap_or_default();
