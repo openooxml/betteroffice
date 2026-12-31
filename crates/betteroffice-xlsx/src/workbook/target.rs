@@ -599,9 +599,9 @@ impl Workbook {
             | EditOperation::SetDefinedName { .. }
             | EditOperation::DeleteDefinedName { .. } => None,
             EditOperation::AddConditionalFormat { .. }
-            | EditOperation::RemoveConditionalFormat { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            | EditOperation::RemoveConditionalFormat { .. }
+            | EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => self.sheet_write_refusal(target.sheet),
             _ => unreachable!("structure steps use their own planner"),
         }
     }
@@ -788,7 +788,7 @@ impl Workbook {
         }
         let mut text_bytes = 0_usize;
         let mut ranges = Vec::with_capacity(resolved.len());
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         for range in resolved {
             let id = range.sheet;
             let sheet = &self.model.sheets[id.0 as usize];
@@ -1027,7 +1027,7 @@ impl Workbook {
         text_bytes: &mut usize,
     ) -> std::result::Result<bool, (EditFailureCode, String)> {
         let FindOptions { request, limit } = *options;
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(sheet));
         for (at, cell) in cells {
             let display = display_text(&self.model.styles, self.model.date_system, cell);

@@ -1,6 +1,7 @@
 mod adapter;
 mod budget;
 mod geometry;
+mod navigation;
 mod pictures;
 mod shapes;
 mod text;
@@ -30,6 +31,8 @@ pub use budget::{
     MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGE_PIXELS, MAX_PAGE_PIXELS, MAX_PAGE_SCRATCH_BYTES_PER_PIXEL,
     MAX_PAGE_SVG_WORK, MAX_WRITER_MEMORY, MIN_PAGE_SCRATCH_BYTES, PATH_SEGMENT_BYTES,
 };
+#[doc(hidden)]
+pub use navigation::Navigation;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdfAdapterError {
@@ -210,12 +213,22 @@ impl<'a> PdfPainter<'a> {
                 return Err(error);
             }
         };
+        self.resources.navigation.painted(index);
         self.resources.document.pages.push(painted);
         Ok(())
     }
 
+    #[doc(hidden)]
+    pub fn set_navigation(&mut self, navigation: Navigation) {
+        self.resources.navigation = navigation;
+    }
+
     pub fn finish(self) -> (ooxml_pdf::Document, Vec<PdfWarning>) {
-        (self.resources.document, self.resources.warnings)
+        let mut resources = self.resources;
+        resources
+            .navigation
+            .finish(&mut resources.document, &mut resources.warnings);
+        (resources.document, resources.warnings)
     }
 
     #[doc(hidden)]

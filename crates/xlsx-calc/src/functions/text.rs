@@ -13,6 +13,7 @@ use crate::parser::Expr;
 
 use xlsx_model::numfmt;
 
+use super::criteria::{has_wildcard, wildcard_find};
 use super::nth_int;
 
 pub(crate) fn len(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
@@ -243,7 +244,7 @@ pub(crate) fn find(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, true)
 }
 
-/// SEARCH(find_text, within_text, [start]): case-insensitive.
+/// SEARCH(find_text, within_text, [start]): case-insensitive, with wildcards.
 pub(crate) fn search(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     locate(args, ctx, false)
 }
@@ -515,8 +516,18 @@ pub(crate) fn text_fn(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         v @ CellValue::Text { .. } => convert_text_value(v, &format, ctx),
         v => v,
     };
-    let formatted = numfmt::format_value(&value, &format, ctx.date_system);
-    limited_text(ctx, formatted.text)
+    let shown = |value: &CellValue| numfmt::format_value(value, &format, ctx.date_system).text;
+    let formatted = shown(&value);
+    // a negative number that rounds to nothing has no sign, unless the format
+    // has a section of its own for negative numbers
+    if matches!(value, CellValue::Number { value } if value < 0.0)
+        && !format.contains(';')
+        && let Some(size) = formatted.strip_prefix('-')
+        && size == shown(&num(0.0))
+    {
+        return limited_text(ctx, size.to_owned());
+    }
+    limited_text(ctx, formatted)
 }
 
 /// a text value excel would read as a number, formatted as that number,
@@ -542,10 +553,7 @@ fn convert_text_value(value: CellValue, format: &str, ctx: &EvalContext<'_>) -> 
 
 /// the number a text value stands for, if any: the plain number, percent,
 /// time, or workbook-currency reading `ctx.parse_number` (what `VALUE`
-/// uses) accepts, a year-first date with its time of day, or a date the
-/// DATEVALUE parser reads in full. a date parse the parser would only
-/// make by ignoring a time chunk (anything with a `:` it did not use)
-/// does not count.
+/// uses) accepts, or a date with or without a time of day.
 fn text_number(raw: &str, ctx: &EvalContext<'_>) -> Option<f64> {
     if let Some(n) = ctx.parse_number(raw) {
         return Some(n);
@@ -553,10 +561,8 @@ fn text_number(raw: &str, ctx: &EvalContext<'_>) -> Option<f64> {
     if let Some(n) = super::datetime::year_first_date_text(raw, ctx.date_system) {
         return Some(n);
     }
-    if raw.contains(':') {
-        return None;
-    }
-    super::datetime::parse_date_text(raw, ctx).map(|serial| serial as f64)
+    let date = || super::datetime::parse_date_text(raw, ctx).map(|serial| serial as f64);
+    super::datetime::moment_text(raw, ctx).or_else(|| (!raw.contains(':')).then(date)?)
 }
 
 /// FIXED(number, [decimals], [no_commas]): round half away from zero to
@@ -820,6 +826,8 @@ fn locate(args: &[Expr], ctx: &EvalContext<'_>, case_sensitive: bool) -> CellVal
     let tail: String = hay[start - 1..].iter().collect();
     let offset = if case_sensitive {
         char_index_of(&tail, &needle)
+    } else if has_wildcard(&needle) {
+        wildcard_find(&needle, &tail)
     } else {
         case_insensitive_char_index_of(&tail, &needle)
     };

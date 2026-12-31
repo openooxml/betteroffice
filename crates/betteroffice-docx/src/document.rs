@@ -1398,10 +1398,12 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     })
                     .collect(),
                 removed: part.removed,
+                replaced: part.replaced,
                 paragraph_patches: part.paragraph_patches,
                 legacy_paragraphs: part.legacy_paragraphs,
                 table_patches: part.table_patches,
                 format_only: part.format_only,
+                stayed: part.stayed,
             })
             .collect(),
         whole_parts: plan
@@ -1416,8 +1418,19 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
         touched_parts: plan
             .touched_parts
             .into_iter()
-            .map(|(part, touched)| S13TouchedPart { part, touched })
+            .map(|(part, touched)| {
+                let unedited = plan.unedited_parts.iter().find(|(path, _)| *path == part);
+                let lines = plan.edited_parts.iter().find(|(path, _)| *path == part);
+                S13TouchedPart {
+                    unedited: unedited.map_or_else(Vec::new, |(_, lines)| lines.clone()),
+                    lines: lines.map(|(_, lines)| lines.clone()),
+                    part,
+                    touched,
+                }
+            })
             .collect(),
+        page_numbers: None,
+        opened_watermarks: Vec::new(),
     }
 }
 

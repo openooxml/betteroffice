@@ -608,22 +608,19 @@ fn a_defined_name_change_beside_a_table_and_a_spill_keeps_the_graph() {
 }
 
 #[test]
-fn a_refused_row_insert_leaves_the_graph_current() {
+fn a_refused_row_delete_leaves_the_graph_current() {
     for seed in SEEDS {
         let mut workbook = workbook(generated(seed, true));
         let before = workbook.model().clone();
         let epoch = workbook.model_epoch;
-        let op = Op::InsertRows {
-            sheet: SheetId(0),
-            at: 2,
+        let op = Op::DeleteRows {
+            sheet: SheetId(3),
+            at: 0,
             count: 1,
         };
         let refused = workbook.apply_ops(vec![op], options());
         assert!(
-            matches!(
-                refused,
-                Err(Error::Operation(OpError::FormulaNotRewritable { .. }))
-            ),
+            matches!(refused, Err(Error::Operation(OpError::InvalidTable(_)))),
             "seed {seed}: {refused:?}"
         );
         assert_eq!(workbook.model(), &before, "seed {seed}");

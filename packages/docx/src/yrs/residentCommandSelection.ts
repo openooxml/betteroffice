@@ -5,10 +5,11 @@ import { createDisplayListQueries, type DisplayListQueries, type DisplayListRect
 import { loadedRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { findWordBoundaries } from '../utils/textSelection';
 import { DisplayPositionIndex } from './displayPositionIndex';
-import { residentDisplayListQueries } from './residentDisplayListQueries';
+import { residentCaretQueries, residentDisplayListQueries } from './residentDisplayListQueries';
 import { displayPositionToYrsLoc } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
 import { cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { leadingBlockCount } from './sectionBreak';
 import type { YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import type { YrsPositionProjection } from './yrsPositionProjection';
 import type {
@@ -62,6 +63,8 @@ interface SelectionReads {
     spans: ReturnType<DocxWorkerCommandEngine['geometryReader']['paragraphSpans']>;
     indices: Map<string, number>;
   }>;
+  /** Where the text of a paragraph starts, by story and paraId. */
+  starts: Map<string, number>;
   frame?: RetainedFrame;
   frameEpoch?: number;
   queries: Map<string, DisplayListQueries>;
@@ -82,7 +85,7 @@ function readsFor(engine: DocxWorkerCommandEngine): SelectionReads {
     for (const queries of reads?.queries.values() ?? []) queries.dispose();
     reads = {
       version, indexes: new Map(), positions: new Map(),
-      roots: new Map(), parts: reads?.parts ?? new Map(), paragraphs: new Map(), queries: new Map(),
+      roots: new Map(), parts: reads?.parts ?? new Map(), paragraphs: new Map(), starts: new Map(), queries: new Map(),
     };
     selectionReads.set(engine, reads);
   }
@@ -115,12 +118,14 @@ function paragraphsFor(reads: SelectionReads, engine: DocxWorkerCommandEngine, s
   return paragraphs;
 }
 
-function paragraphText(reads: SelectionReads, engine: DocxWorkerCommandEngine, at: YrsLoc): string {
+/** A paragraph's units as text, and the offset its text starts at: behind the tables and other blocks in front of it. */
+function paragraphText(reads: SelectionReads, engine: DocxWorkerCommandEngine, at: YrsLoc): { text: string; first: number } {
   const ordinal = paragraphsFor(reads, engine, at.story).indices.get(at.paraId);
   if (ordinal === undefined) throw new Error('Selection lacks paragraph');
-  return (engine.paragraphSegments(at.story, [ordinal])[0] ?? []).map((segment) =>
+  const segments = engine.paragraphSegments(at.story, [ordinal])[0] ?? [];
+  return { first: leadingBlockCount(segments), text: segments.map((segment) =>
     segment.kind === 'text' ? segment.text : segment.kind === 'embed' ? '\uFFFC' : ''
-  ).join('');
+  ).join('') };
 }
 
 /** Inline controls of a paragraph's content as `[display start, display units]`, in order. */
@@ -222,15 +227,15 @@ function scopedList(list: DisplayList, root: string, pageIndex?: number): Displa
 }
 
 function queriesFor(
-  reads: SelectionReads, engine: DocxWorkerCommandEngine | null, frame: RetainedFrame, root = 'body'
+  reads: SelectionReads, engine: DocxWorkerCommandEngine, frame: RetainedFrame, root = 'body', ofBody = residentDisplayListQueries
 ): DisplayListQueries {
-  if (root === 'body' && engine) return residentDisplayListQueries(engine, frame.displayList);
   if (reads.frame !== frame || reads.frameEpoch !== frame.frameEpoch) {
     for (const queries of reads.queries.values()) queries.dispose();
     reads.queries.clear();
     reads.frame = frame;
     reads.frameEpoch = frame.frameEpoch;
   }
+  if (root === 'body') return ofBody(engine, frame);
   let queries = reads.queries.get(root);
   if (!queries) {
     if (reads.queries.size >= 4) {
@@ -372,13 +377,29 @@ export function resolveDocxSelectionIntent(
     if (!story || !first) throw new Error('Document has no valid caret');
     return { story, paraId: first.paraId, offset: 0 };
   };
-  const base = previous.ok ? previous.selection : { anchor: fallback(), focus: fallback() };
+  const current = previous.ok ? previous.selection : { anchor: fallback(), focus: fallback() };
   const preserve = (): ResolveDocxSelectionIntentResult => {
-    const range = previous.ok ? previous.range : commandSelectionRange(engine, base);
+    const range = previous.ok ? previous.range : commandSelectionRange(engine, current);
     if (!range) throw new Error('Document has no valid selection');
-    return { status: 'clamped', selection: base, range };
+    return { status: 'clamped', selection: current, range };
   };
   const reads = readsFor(engine);
+  const texts = new Map<string, ReturnType<typeof paragraphText>>();
+  const textAt = (at: YrsLoc) => {
+    const key = `${at.story}\0${at.paraId}`;
+    let text = texts.get(key);
+    if (!text) texts.set(key, text = paragraphText(reads, engine, at));
+    reads.starts.set(key, text.first);
+    return text;
+  };
+  // A caret in front of a paragraph's tables is drawn at its first letter, so a selection from there would hold them
+  // unseen. Only going to the start of the document means what stands in front.
+  const whole = command.kind === 'navigate' && command.payload.unit === 'document-boundary';
+  const inText = (at: YrsLoc): YrsLoc => {
+    const first = reads.starts.get(`${at.story}\0${at.paraId}`) ?? textAt(at).first;
+    return at.offset < first ? { story: at.story, paraId: at.paraId, offset: first } : at;
+  };
+  const base = whole ? current : { anchor: inText(current.anchor), focus: inText(current.focus) };
   const atDisplay = (root: string, position: number): YrsLoc | null => {
     return locationAt(reads, engine, root, position);
   };
@@ -406,7 +427,7 @@ export function resolveDocxSelectionIntent(
       const layout = input.readLayout();
       const origin = navigation.unit === 'page' ? cellSelectionHeadPosition(engine, focus) ?? focus : focus;
       const root = rootFor(reads, engine, origin);
-      const queries = queriesFor(reads, null, layout.frame, root);
+      const queries = queriesFor(reads, engine, layout.frame, root, residentCaretQueries);
       const position = indexFor(reads, engine, root).positionOf(origin, root);
       if (position !== null && queries.isReady()) {
         if (navigation.direction === 'up' || navigation.direction === 'down') {
@@ -435,18 +456,17 @@ export function resolveDocxSelectionIntent(
         focus = { story: focus.story, paraId: focus.paraId, offset: backward ? 0 : spans[paragraph]!.length };
       }
     } else {
-      const text = paragraphText(reads, engine, focus);
+      const { text, first } = textAt(focus);
       let offset = focus.offset;
-      if (backward && offset === 0 && paragraph > 0) {
-        paragraph--;
-        offset = spans[paragraph]!.length;
+      if (backward && offset === first) {
+        if (paragraph > 0) offset = spans[--paragraph]!.length;
       } else if (!backward && offset === spans[paragraph]!.length && paragraph + 1 < spans.length) {
         paragraph++;
         offset = 0;
       } else if (navigation.unit === 'word') {
         if (backward) {
-          while (offset > 0 && /\s/u.test(text[offset - 1]!)) offset--;
-          while (offset > 0 && !/\s/u.test(text[offset - 1]!)) offset--;
+          while (offset > first && /\s/u.test(text[offset - 1]!)) offset--;
+          while (offset > first && !/\s/u.test(text[offset - 1]!)) offset--;
         } else {
           while (offset < text.length && !/\s/u.test(text[offset]!)) offset++;
           while (offset < text.length && /\s/u.test(text[offset]!)) offset++;
@@ -525,14 +545,16 @@ export function resolveDocxSelectionIntent(
     } else {
       anchor = focus;
       if (point.clickCount >= 2) {
-        const text = paragraphText(reads, engine, focus);
+        const { text } = textAt(focus);
         const [start, end] = point.clickCount >= 3 ? [0, text.length] : findWordBoundaries(text, focus.offset);
         anchor = { story: focus.story, paraId: focus.paraId, offset: start };
         focus = { story: focus.story, paraId: focus.paraId, offset: end };
       }
     }
   }
-  let selection: DocxCommandSelection = { anchor, focus };
+  const start = whole ? undefined : commandSelectionRange(engine, { anchor, focus })?.start.paraId;
+  const drawn = (at: YrsLoc) => at.paraId === start ? inText(at) : at;
+  let selection: DocxCommandSelection = { anchor: drawn(anchor), focus: drawn(focus) };
   let range = commandSelectionRange(engine, selection);
   if (!range) {
     focus = fallback();

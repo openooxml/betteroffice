@@ -161,8 +161,11 @@ impl Document {
         context: &str,
         host: Host,
     ) -> Result<Self, EngineError> {
-        Self::opened(host, || Session::open_with_calculation_json(bytes, context))
-            .map_err(type_error)
+        let now_serial = (host.now_serial)()?;
+        Self::opened(host, || {
+            Session::open_with_calculation_json(bytes, context, now_serial)
+        })
+        .map_err(type_error)
     }
 
     pub fn open_recalculating_stale(
@@ -170,10 +173,7 @@ impl Document {
         context: Option<&str>,
         host: Host,
     ) -> Result<Self, EngineError> {
-        let now_serial = match context {
-            Some(_) => None,
-            None => (host.now_serial)()?,
-        };
+        let now_serial = (host.now_serial)()?;
         Self::opened(host, || {
             Session::open_recalculating_stale(bytes, now_serial, context)
         })
@@ -184,9 +184,12 @@ impl Document {
         })
     }
 
+    /// Sets the clock and the seed, and by `formulaLocale` the language criteria
+    /// are read in besides English.
     pub fn set_calculation_context_json(&mut self, context: &str) -> Result<(), EngineError> {
+        let now_serial = (self.host.now_serial)()?;
         self.session
-            .set_calculation_context_json(context)
+            .set_calculation_context_json(context, now_serial)
             .map_err(type_error)
     }
 
@@ -211,8 +214,8 @@ impl Document {
         self.session.encode_state_vector()
     }
 
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.session.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, EngineError> {
+        self.session.encode_state_as_update().map_err(message)
     }
 
     pub fn encode_diff(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>, EngineError> {
@@ -362,6 +365,14 @@ impl Document {
             .map_err(message)
     }
 
+    #[cfg(feature = "pdf")]
+    pub fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.session.export_pdf(options)
+    }
+
     #[cfg(feature = "raster")]
     pub fn render_png(&self, viewport_json: &str) -> Result<Vec<u8>, EngineError> {
         self.session.render_png(viewport_json).map_err(message)
@@ -496,6 +507,16 @@ impl Document {
     pub fn conditional_formats_json(&self, sheet: u32) -> Result<String, EngineError> {
         self.session
             .conditional_formats_json(sheet)
+            .map_err(message)
+    }
+
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<&str>,
+    ) -> Result<String, EngineError> {
+        self.session
+            .data_validations_json(sheet, range)
             .map_err(message)
     }
 

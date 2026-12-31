@@ -1,6 +1,7 @@
 import type { Document, SectionProperties, HeaderFooterType, HeaderFooter, Footnote, Endnote, Relationship } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { RetainedFrame } from '../layout/render/frameDelta';
+import { withWatermarkPaint, withoutWatermarkPaint } from '../docx/layoutWatermarks';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
 
 export interface DocxPartTarget {
@@ -36,7 +37,7 @@ export interface ResidentPartMetadata {
 export function partMetadata(document: Document): ResidentPartMetadata {
   const pkg = document.package;
   return { body: { sections: pkg.document.sections?.map(section => ({ ...section, content: [] })), finalSectionProperties: pkg.document.finalSectionProperties },
-    headers: pkg.headers ? [...pkg.headers].map(([id, part]) => [id, { ...part, content: [] }]) : undefined,
+    headers: pkg.headers ? [...pkg.headers].map(([id, part]) => [id, { ...withoutWatermarkPaint(part), content: [] }]) : undefined,
     footers: pkg.footers ? [...pkg.footers].map(([id, part]) => [id, { ...part, content: [] }]) : undefined,
     footnotes: pkg.footnotes?.map(note => ({ ...note, content: [] })),
     endnotes: pkg.endnotes?.map(note => ({ ...note, content: [] })),
@@ -46,7 +47,8 @@ export function partMetadata(document: Document): ResidentPartMetadata {
 export function withPartMetadata(document: Document, metadata: ReturnType<typeof partMetadata>): Document {
   const value = metadata;
   return { ...document, package: { ...document.package, document: { ...document.package.document, ...value.body },
-    headers: value.headers ? new Map(value.headers) : undefined, footers: value.footers ? new Map(value.footers) : undefined,
+    headers: value.headers ? new Map(value.headers.map(([id, part]) => [id, withWatermarkPaint(part, document.package.headers?.get(id))])) : undefined,
+    footers: value.footers ? new Map(value.footers) : undefined,
     footnotes: value.footnotes, endnotes: value.endnotes, relationships: value.relationships ? new Map(value.relationships) : undefined } };
 }
 

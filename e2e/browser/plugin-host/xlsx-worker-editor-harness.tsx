@@ -79,13 +79,14 @@ async function workbook() {
   <sheetViews><sheetView workbookViewId="0"/></sheetViews>
   <sheetFormatPr defaultRowHeight="24"/>
   <cols><col min="1" max="2" width="24" customWidth="1"/></cols>
-  <sheetData><row r="1"><c r="A1" s="${variant === 'formatted' ? 2 : variant === 'styled' ? 1 : 0}" t="inlineStr"><is><t>initial</t></is></c>${variant === 'merged' || variant === 'overflow' ? '' : '<c r="B1"><v>1</v></c>'}</row></sheetData>
+  <sheetData><row r="1"><c r="A1" s="${variant === 'formatted' ? 2 : variant === 'styled' ? 1 : 0}" t="inlineStr"><is><t>initial</t></is></c>${variant === 'merged' || variant === 'overflow' ? '' : '<c r="B1"><v>1</v></c>'}</row>${variant === 'link' ? '<row r="4"><c r="A4" t="inlineStr"><is><t>link</t></is></c></row>' : ''}</sheetData>
 ${variant === 'merged' ? '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>' : ''}
 ${variant === 'merged-grid' ? '<mergeCells count="1"><mergeCell ref="B2:C3"/></mergeCells>' : ''}
+${variant === 'link' ? '<hyperlinks><hyperlink ref="A4" r:id="rId2"/></hyperlinks>' : ''}
 <drawing r:id="rId1"/>
 </worksheet>`);
   zip.file('xl/worksheets/sheet2.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>other</t></is></c></row></sheetData></worksheet>');
-  zip.file('xl/worksheets/_rels/sheet1.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>');
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>${variant === 'link' ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/>' : ''}</Relationships>`);
   zip.file('xl/drawings/drawing1.xml', `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1714500" cy="1143000"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Route chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`);
   zip.file('xl/drawings/_rels/drawing1.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>');
@@ -106,7 +107,11 @@ CanvasRenderingContext2D.prototype.fillText = function (this: CanvasRenderingCon
   paints.get(this.canvas)?.add(args[0]);
 };
 
-const rootElement = document.getElementById('worker-editor-root')!;
+const hostElement = document.getElementById('worker-editor-root')!;
+const rootElement = parameters.has('shadow')
+  ? hostElement.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'))
+  : hostElement;
+rootElement.style.height = '100%';
 const root = createRoot(rootElement);
 const commitOrder: WorkerEditorProbe['commitOrder'] = [];
 let holdingHydration = parameters.has('holdHydration');

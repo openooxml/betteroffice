@@ -973,13 +973,12 @@ test('prefix queued click waits for the layout after an identity assigning save'
   };
   const f = await commandFixture('echo', false, { virtualTime: true, prepare });
   const full = await commandFixture('echo', false, { full: true, virtualTime: true, prepare });
-  const native = await loadRustDisplayListQueryEngine();
-  const hit = native.hitTestRegionsByHandle;
-  if (!hit) throw new Error('Missing retained hit testing');
+  const pages = f.engine.drawnPages!;
+  const hit = pages.displayHitTestRegionsJson;
   const completedBeforeHit: boolean[] = [];
-  native.hitTestRegionsByHandle = (...args) => {
+  pages.displayHitTestRegionsJson = (...args) => {
     completedBeforeHit.push(f.calls.includes('layoutDocumentWithRegionsRetained'));
-    return hit.apply(native, args);
+    return hit(...args);
   };
   try {
     expect(f.initial.frame.payload.layoutProvisional).toBe(true);
@@ -991,7 +990,7 @@ test('prefix queued click waits for the layout after an identity assigning save'
     expect(save.version).not.toBe(before);
     expect(completedBeforeHit.length).toBeGreaterThan(0);
     expect(completedBeforeHit.every(Boolean)).toBe(true);
-    native.hitTestRegionsByHandle = hit;
+    pages.displayHitTestRegionsJson = hit;
     const fullSave = full.w.send({ type: 'save', comments: [] });
     const referenceClick = sendCommand(full, 1, 'selectPoint', commandPoint(full));
     const [savedFull, reference] = await Promise.all([fullSave, referenceClick]);
@@ -999,7 +998,7 @@ test('prefix queued click waits for the layout after an identity assigning save'
     expectAnsweredSelectionParity(ack, reference);
     expect(ack.frame!.payload.documentVersion).toBe(save.version);
     expect(ack.frame!.payload.layoutProvisional).not.toBe(true);
-  } finally { native.hitTestRegionsByHandle = hit; f.destroy(); full.destroy(); }
+  } finally { pages.displayHitTestRegionsJson = hit; f.destroy(); full.destroy(); }
 });
 
 test('prefix text caret click and character and word moves retain complete caret frames without completion', async () => {
