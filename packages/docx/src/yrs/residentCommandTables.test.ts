@@ -568,6 +568,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
     ['setTableHeaderRows', { count: 1 }],
   ];
   for (const [kind, extra] of kinds) {
@@ -870,6 +871,67 @@ test('rows_repeated_on_every_page_stay_first', async () => {
   expect(firstColumn(arm)).toEqual(['x', 'a', 'b']);
 }, TIMEOUT);
 
+test('rows_set_to_repeat_stay_first_until_they_repeat_no_longer', async () => {
+  const arm = await inCell('c', table([cell('d'), cell('c'), cell('b'), cell('a')], 1) + paragraph('After'));
+  const repeat = (count: number) => expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count })).status).toBe('applied');
+  const sorted = (from: Arm) => [firstColumn(from), payload(from)!.rows.map((row) => row.trPr?.isHeader === true)];
+  const by = (direction: string, header: boolean) => expect(sortBy(arm, { keys: [{ column: 0, direction }], header }).status).toBe('applied');
+  repeat(2);
+  by('ascending', true);
+  expect(sorted(arm)).toEqual([['d', 'c', 'a', 'b'], [true, true, false, false]]);
+  by('descending', false);
+  expect(sorted(arm)).toEqual([['d', 'c', 'b', 'a'], [true, true, false, false]]);
+  expect(sorted(await reopened(arm))).toEqual(sorted(arm));
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [1, 0, 2, 3])).toThrow('headers');
+  repeat(0);
+  by('ascending', true);
+  expect(firstColumn(arm)).toEqual(['d', 'a', 'b', 'c']);
+  by('ascending', false);
+  expect(sorted(arm)).toEqual([['a', 'b', 'c', 'd'], [false, false, false, false]]);
+}, TIMEOUT);
+
+test('rows_joined_by_a_merge_are_not_sorted', async () => {
+  const keys = [{ column: 0, direction: 'descending' }];
+  const refused = (arm: Arm) => {
+    const before = payload(arm);
+    expect(sortBy(arm, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
+    expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 0, 1])).toThrow('merged cells');
+    expect(payload(arm)).toEqual(before);
+  };
+  const arm = await inCell('A', table([cell('A') + cell('B'), cell('C') + cell('D'), cell('E') + cell('F')]) + paragraph('After'));
+  selectCells(arm, [0, 0], [1, 1]);
+  expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})).status).toBe('applied');
+  const saved = await reopened(arm);
+  for (const from of [arm, saved]) {
+    expect(payload(from)!.rows.map((row) => row.cells.length)).toEqual([1, 0, 2]);
+    await inCellOn(from, 'E');
+    refused(from);
+  }
+  // A covered row that holds text of its own keeps its cells, which Word hides.
+  const merged = (merge: string, first: string, second: string) => cell(first, merge) + cell(second, merge);
+  const hidden = await inCell('E', table([merged('<w:vMerge w:val="restart"/>', 'A', 'B'), merged('<w:vMerge/>', 'C', 'D'), cell('E') + cell('F')]) + paragraph('After'));
+  expect(payload(hidden)!.rows.map((row) => row.cells.length)).toEqual([2, 2, 2]);
+  refused(hidden);
+}, TIMEOUT);
+
+test('a_diagonal_border_moves_with_its_cell_and_not_into_a_row_added_beside_it', async () => {
+  const line = (side: string) => `<w:tcBorders><w:${side} w:val="single" w:sz="8" w:space="0" w:color="0000FF"/></w:tcBorders>`;
+  const arm = await inCell('b', table([cell('c', line('tl2br')), cell('b', line('tr2bl')), cell('a')], 1) + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  const drawn = (from: Arm) => payload(from)!.rows.map(({ cells: [entry] }) => {
+    const borders = entry!.tcPr?.borders as YrsCellBorders | null | undefined;
+    return [cellText(from, entry!.story), !!borders?.tl2br, !!borders?.tr2bl];
+  });
+  const other = await openCommandEngine(['Other']);
+  other.engine.insertTableFragment({ story: 'body', paraId: other.engine.paragraphs('body')[0]!.paraId!, offset: 0 }, readTableFragment({
+    tablePayload: arm.engine.tablePayload, storySegments: arm.engine.geometryReader.storySegments,
+  }, { story: 'body', tableIndex: 0 }));
+  for (const from of [arm, await reopened(arm), other, await reopened(other)]) {
+    expect(drawn(from)).toEqual([['a', false, false], ['b', false, true], ['c', true, false], ['', false, false]]);
+  }
+}, TIMEOUT);
+
 test('sorting_keeps_the_banding_of_the_table_style_and_saves_none_of_it', async () => {
   const stylesXml = tableStyle('Banded', '<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
     '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr>');
@@ -972,7 +1034,9 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   insertTableRow: [{ side: 'below' }], insertTableColumn: [{ side: 'right' }], deleteTableRow: [{}], deleteTableColumn: [{}], deleteTable: [{}],
   mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
-  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }], setTableHeaderRows: [{ count: 1 }],
+  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } },
+    { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
+  setTableHeaderRows: [{ count: 1 }],
 };
 
 test('no table command changes a table whose content control locks its contents', async () => {

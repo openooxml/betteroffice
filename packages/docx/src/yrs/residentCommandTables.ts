@@ -1,5 +1,5 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { embedPlainText, tableAnchors, tableRowGrid, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { embedPlainText, leadingHeaderRows, tableAnchors, tableRowGrid, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import { sortRows } from './tableSort';
 import type {
   DocxCommandIntent,
@@ -183,14 +183,16 @@ function sortedOrder(
   const { rows } = payload;
   const columns = rows[0]!.cells.length;
   if (rows.some((row) => row.trPr?.trIns || row.trPr?.trDel)) return 'pending-revisions';
-  if (rows.some((row) => row.cells.length !== columns || tableRowGrid(row.trPr).before || tableRowGrid(row.trPr).after) ||
+  // A cell that the file merges with the one above, but that holds something of its own, has no span here.
+  const continuesMerge = (cell: { tcPr?: Record<string, unknown> }) =>
+    (cell.tcPr?._originalFormatting as { vMerge?: unknown } | null | undefined)?.vMerge === 'continue';
+  if (rows.some((row) => row.cells.length !== columns || tableRowGrid(row.trPr).before || tableRowGrid(row.trPr).after || row.cells.some(continuesMerge)) ||
     tableAnchors(payload).anchors.some((cell) => cell.rowspan > 1 || cell.colspan > 1)) return 'merged-cells';
   if (keys.some((key) => key.column >= columns)) return 'invalid-cell-target';
   const [top, last] = chosen === 'all' ? [0, rows.length - 1]
     : [Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row)];
   // Rows repeated on every page have to stay first, so they are the header of the whole table.
-  let first = rows.findIndex((row) => !row.trPr?.isHeader);
-  first = first < 0 ? rows.length : Math.max(top, first);
+  let first = Math.max(top, leadingHeaderRows(payload));
   if (header && first === top) first += 1;
   if (last <= first) return 'too-few-rows';
   const moved = sortRows(rows.slice(first, last + 1).map((row) => row.cells.map((cell) => cellText(engine, cell.story))), keys, language);

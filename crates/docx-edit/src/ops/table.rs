@@ -1114,6 +1114,12 @@ fn style_fill(cell: &CellData) -> Option<Option<Any>> {
     (!own && fill == cell.tc_pr.get(RESOLVED_FILL)).then(|| fill.cloned())
 }
 
+/// Whether the file merges a cell with the one above it, also where it keeps its own story.
+fn continues_merge(cell: &CellData) -> bool {
+    matches!(cell.tc_pr.get("_originalFormatting"),
+        Some(Any::Map(original)) if original.get("vMerge") == Some(&Any::from("continue")))
+}
+
 /// The table in the shape its style is resolved with.
 fn style_table<T: ReadTxn>(table: &MapRef, txn: &T, data: &TableData) -> Value {
     let rows = match table.get(txn, "rows") {
@@ -1401,9 +1407,19 @@ fn added_cell(source: CellData) -> CellData {
         let none = None;
         merge_cell_borders(
             &mut cell,
-            diagonals.into_iter().map(|side| (side, &none)),
+            diagonals.iter().map(|side| (*side, &none)),
             false,
         );
+        if let Some(Any::Map(original)) = cell.tc_pr.get_mut("_originalFormatting") {
+            let original = Arc::make_mut(original);
+            if let Some(Any::Map(sides)) = original.get_mut("borders") {
+                let sides = Arc::make_mut(sides);
+                sides.retain(|side, _| !diagonals.contains(&side.as_str()));
+                if sides.is_empty() {
+                    original.remove("borders");
+                }
+            }
+        }
     }
     cell
 }
@@ -3634,7 +3650,8 @@ impl EditingDoc {
             if row.cells.len() != columns
                 || omitted_columns(row, "gridBefore")? != 0
                 || omitted_columns(row, "gridAfter")? != 0
-                || !(row.cells.iter()).all(|cell| matches!(span(cell), Ok((1, 1))))
+                || !(row.cells.iter())
+                    .all(|cell| matches!(span(cell), Ok((1, 1))) && !continues_merge(cell))
             {
                 return Err(invalid("cannot reorder rows with merged cells"));
             }
@@ -3944,6 +3961,67 @@ mod tests {
         });
         assert!(doc.reorder_rows(&direct(), &table, &[1, 0]).is_err());
         doc.reorder_rows(&direct(), &table, &[0, 1]).unwrap();
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        doc.reorder_rows(&direct(), &table, &[1, 0]).unwrap();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert!(doc.reorder_rows(&direct(), &table, &[1, 0]).is_err());
+    }
+
+    fn opened(rows: &str) -> EditingDoc {
+        let grid = "<w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>";
+        let body = format!("<w:tbl>{grid}{rows}</w:tbl><w:p/>");
+        let doc = EditingDoc::new(86);
+        let bytes = crate::seed::fixture::Package::new(&body).bytes();
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        doc
+    }
+
+    #[test]
+    fn reorder_refuses_rows_that_a_merge_joins() {
+        let table = TableLocator::new("body", 0);
+        let row = |merge: &str, text: &str| {
+            format!(
+                "<w:tr><w:tc><w:tcPr>{merge}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>"
+            )
+        };
+        let first = row(r#"<w:vMerge w:val="restart"/>"#, "a");
+        for (below, cells) in [("", 0), ("hidden", 1)] {
+            let below = match below {
+                "" => "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>".to_owned(),
+                text => row("<w:vMerge/>", text),
+            };
+            let doc = opened(&(first.clone() + &below + &row("", "c")));
+            let before = table_value(&doc);
+            assert_eq!(before.2[1]["cells"].as_array().unwrap().len(), cells);
+            for order in [[2, 0, 1], [0, 2, 1]] {
+                let refused = doc.reorder_rows(&direct(), &table, &order).unwrap_err();
+                assert!(refused.to_string().contains("merged cells"), "{refused}");
+            }
+            assert_eq!(table_value(&doc), before);
+        }
+        let doc = opened(&(first + &row("", "b")));
+        doc.reorder_rows(&direct(), &table, &[1, 0]).unwrap();
+    }
+
+    #[test]
+    fn a_cell_added_beside_a_diagonal_from_the_file_keeps_only_its_other_formatting() {
+        let line = |side: &str| format!(r#"<w:{side} w:val="single" w:sz="4"/>"#);
+        for others in [String::new(), line("top")] {
+            let borders = others.clone() + &line("tl2br");
+            let doc = opened(&format!(
+                "<w:tr><w:tc><w:tcPr><w:tcBorders>{borders}</w:tcBorders></w:tcPr><w:p/></w:tc></w:tr>"
+            ));
+            doc.insert_row(&direct(), &cell(0, 0), true).unwrap();
+            let (_, _, rows) = table_value(&doc);
+            for (row, kept) in [(0, true), (1, false)] {
+                let properties = &rows[row]["cells"][0]["tcPr"];
+                let original = &properties["_originalFormatting"]["borders"];
+                for borders in [&properties["borders"], original] {
+                    assert_eq!(borders["tl2br"].is_object(), kept, "{row} {borders}");
+                }
+                assert_eq!(original["top"].is_object(), !others.is_empty(), "{row}");
+            }
+        }
     }
 
     #[test]
