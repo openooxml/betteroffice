@@ -1,5 +1,43 @@
 # @betteroffice/docx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- c08eef2: In a shared document, resolving, deleting and answering a comment now work while somebody else is typing. An answer keeps its text until it was added, and the editor says so when a comment action could not be done.
+- 098ceb6: The first bold or italic text in a DOCX file no longer throws the line out of place while its font loads. Text typed with bold or italic already on now loads that font too.
+- c88ab3e: A picture copied from a web page keeps its alternative text when it is pasted into a DOCX document.
+- 39d9dfc: A reply that is refused after you left its document no longer shows its notice over the next one.
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- a019540: On a line behind a table, selecting words by mouse or keys no longer takes the table along unseen. Backspace at the start of a line behind a block content control, such as a table of contents, no longer deletes the control.
+- Updated dependencies [d2a0bfd]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [098ceb6]
+- Updated dependencies [37a375e]
+- Updated dependencies [451a8d0]
+- Updated dependencies [2e3a28b]
+- Updated dependencies [c7d8208]
+- Updated dependencies [aa71ffd]
+- Updated dependencies [0d9e677]
+- Updated dependencies [33ab437]
+- Updated dependencies [0bb29d8]
+- Updated dependencies [33ab437]
+- Updated dependencies [d1cea51]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [cb6652d]
+- Updated dependencies [7116b2a]
+- Updated dependencies [c4e48f7]
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [a019540]
+- Updated dependencies [cb113ff]
+  - @betteroffice/docx@0.8.1
+  - @betteroffice/docx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
 ## 0.8.0
 
 ### Minor Changes

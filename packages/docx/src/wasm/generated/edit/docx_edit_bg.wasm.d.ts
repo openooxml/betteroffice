@@ -171,8 +171,6 @@ export const editsession_persist_paragraph_ids: (a: number) => [number, number, 
 export const editsession_prime_last_slice_cost: (a: number) => number;
 export const editsession_prime_save_seed_states: (a: number, b: number, c: number) => number;
 export const editsession_prime_save_seed_states_slice: (a: number, b: number, c: number, d: number) => number;
-export const editsession_project_document_json: (a: number, b: number, c: number) => [number, number, number, number];
-export const editsession_project_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_proposal_revision_ranges_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_read_paragraphs_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_read_stories_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -206,7 +204,6 @@ export const editsession_run_inheritance: (a: number, b: number, c: number) => [
 export const editsession_save_docx_native: (a: number) => [number, number, number, number];
 export const editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_section_margins_json: (a: number) => [number, number];
-export const editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_seed_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const editsession_seed_from_docx: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_seed_opaque_sequences: (a: number, b: number, c: number) => [number, number];
@@ -241,6 +238,7 @@ export const editsession_set_row_height: (a: number, b: number, c: number, d: nu
 export const editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const editsession_set_style_language: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+export const editsession_set_table_header_rows: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_set_table_properties: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_set_table_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_set_undo_capture_mode: (a: number, b: number, c: number) => [number, number];
@@ -283,7 +281,6 @@ export const hit_test_json: (a: number, b: number, c: number, d: number, e: numb
 export const hit_test_regions_by_handle: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hit_test_regions_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const install_panic_hook: () => void;
-export const layout_document_json: (a: number, b: number) => [number, number, number, number];
 export const list_docx_content_controls_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
 export const memory: WebAssembly.Memory;
@@ -306,6 +303,7 @@ export const range_rects_on_pages_by_handle: (a: number, b: number, c: number, d
 export const range_rects_on_pages_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const range_rects_region_by_handle: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const range_rects_region_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+export const read_fields_in_changes: (a: number) => void;
 export const register_measure_font: (a: number, b: number) => [number, number, number];
 export const register_substitute_measure_font: (a: number, b: number, c: number) => [number, number, number];
 export const render_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];

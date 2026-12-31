@@ -2,10 +2,10 @@ import { FONT_FALLBACK_MESSAGE } from './fontFaces';
 import { expect, mock, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { act, render, waitFor } from '@testing-library/react';
-import { useCallback, useEffect, useState } from 'react';
+import { createRef, useCallback, useEffect, useState } from 'react';
 import type { AsyncCollaborationReplica } from '@betteroffice/pptx';
 import { CollaborationProvider, type CollaborationTransportEvent } from '@betteroffice/pptx';
-import { deck, open, story } from './worker/peerlessTestHarness';
+import { deck, fonts, open, story } from './worker/peerlessTestHarness';
 import * as wasm from '../../pptx/src/wasm/loader';
 import { workerEditorSessionOpener } from './worker/useEditableSessionPresentation';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
@@ -13,6 +13,35 @@ import { PptxEditor } from './PptxEditor';
 import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import * as peerlessEditorApi from './worker/createPeerlessEditorApi';
 import { resetPptxEngineWarningsForTests } from './engineWarnings';
+
+for (const worker of [true, false]) {
+  test(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing ends`, async () => {
+    let notify!: (event: { status: string; ended?: 'reload' }) => void;
+    const plain = { peers: [], setCursor() {}, onPresence: () => () => {}, ended: 'retry' };
+    const source = {
+      ...plain,
+      onStatus(listener: typeof notify) { notify = listener; return () => {}; },
+      connect() { notify({ status: 'connecting' }); },
+    };
+    const ui = (presence: typeof plain, readOnly = false) => <PptxEditor fonts={[]} experimentalWorkerOpen={worker}
+      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, presence }} />;
+    const view = render(ui(source));
+    const line = await view.findByTestId('connection-ended');
+    expect(line.getAttribute('role')).toBe('status');
+    expect(line.textContent).toContain('What you type now');
+    act(() => view.getByRole('button', { name: 'Connect again' }).click());
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+    act(() => notify({ status: 'disconnected', ended: 'reload' }));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    view.rerender(ui(source, true));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+    view.rerender(ui(plain));
+    expect(view.getByRole('application', { name: 'Presentation slide editor' })).toBeTruthy();
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+  });
+}
 
 test('default readiness uses one worker engine and no eager main-thread engine', async () => {
   const hybrid = spyOn(workerEditorSessionOpener, 'open');
@@ -83,6 +112,61 @@ test('the editor api save property is the notifying one and its shape matches th
     expect(api.hydrated).toBe(true);
   } finally { created.mockRestore(); }
 });
+
+for (const experimentalWorkerOpen of [undefined, false] as const) {
+  const engine = experimentalWorkerOpen === false ? 'in-thread' : 'default';
+  test(`${engine} ref shares the ready API and clears between presentations`, async () => {
+    const ref = createRef<PptxAsyncEditorApi>();
+    const onSave = mock((_bytes: Uint8Array) => {});
+    const cleanup = mock(() => {});
+    const onReady = mock((api: PptxAsyncEditorApi) => {
+      expect(ref.current).toBe(api);
+      return cleanup;
+    });
+    const file = await deck();
+    const props = { fonts, experimentalWorkerOpen, ref, onReady, onSave };
+    const view = render(<PptxEditor {...props} file={file} />);
+    expect(ref.current).toBeNull();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    const first = onReady.mock.calls[0]![0];
+    expect(ref.current).toBe(first);
+    const saved = await ref.current!.save();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]![0]).toBe(saved);
+    view.rerender(<PptxEditor {...props} file={file.slice()} />);
+    expect(ref.current).toBeNull();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(2));
+    expect(ref.current).toBe(onReady.mock.calls[1]![0]);
+    expect(ref.current).not.toBe(first);
+    view.unmount();
+    expect(ref.current).toBeNull();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  test(`${engine} publishes to a ref alone and switches refs without reopening`, async () => {
+    const props = { fonts, experimentalWorkerOpen, file: await deck() };
+    const ref = createRef<PptxAsyncEditorApi>();
+    const detach = mock(() => {});
+    const callback = mock((_api: PptxAsyncEditorApi | null) => detach);
+    const engines = spyOn(wasm, 'openPresentation');
+    try {
+      const view = render(<PptxEditor {...props} ref={ref} />);
+      await waitFor(() => expect(ref.current?.hydrated).toBe(true));
+      const api = ref.current;
+      view.rerender(<PptxEditor {...props} ref={callback} />);
+      expect(ref.current).toBeNull();
+      expect(callback.mock.calls[0]![0]).toBe(api);
+      view.rerender(<PptxEditor {...props} ref={ref} />);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(ref.current).toBe(api);
+      expect(engines).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(ref.current).toBeNull();
+    } finally { engines.mockRestore(); }
+  });
+}
 
 for (const operation of ['handle', 'host'] as const) {
   test(`onReady ${operation} failures reach onError and the console once`, async () => {
@@ -227,6 +311,35 @@ test('in-thread room changes connect a desktop-style provider host without a dis
   } finally { view.unmount(); }
 });
 
+test('an onReady that throws is reported and leaves the ref of the open presentation', async () => {
+  const ref = createRef<PptxAsyncEditorApi>();
+  const failure = new Error('app');
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const view = render(<PptxEditor file={await deck()} fonts={fonts} ref={ref} onError={onError}
+      onReady={() => { throw failure; }} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]).toEqual([failure, { recoverable: true }]);
+    expect(await ref.current!.version()).toBeString();
+    view.unmount();
+    expect(ref.current).toBeNull();
+  } finally { log.mockRestore(); }
+});
+
+test('a cleanup that throws does not keep the in-thread presentation open', async () => {
+  const engines = spyOn(wasm, 'openPresentation');
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const ready = mock(() => () => { throw new Error('cleanup'); });
+    const view = render(<PptxEditor file={await deck()} fonts={fonts} experimentalWorkerOpen={false} onReady={ready} />);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const dispose = spyOn(engines.mock.results[engines.mock.results.length - 1]!.value as wasm.PresentationHandle, 'dispose');
+    try { view.unmount(); } catch {}
+    expect(dispose).toHaveBeenCalledTimes(1);
+  } finally { engines.mockRestore(); log.mockRestore(); }
+});
+
 for (const change of ['room', 'disconnect'] as const) {
   test(`in-thread collaboration ${change} disposes the old session and drops its edits`, async () => {
     const initial = await open();
@@ -234,9 +347,16 @@ for (const change of ['room', 'disconnect'] as const) {
     const font = await readFile(new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
     const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
     const apis: PptxAsyncEditorApi[] = [];
+    const ref = createRef<PptxAsyncEditorApi>();
     const publications: (AsyncCollaborationReplica | null)[] = [];
     const publish = (value: AsyncCollaborationReplica | null) => { publications.push(value); };
-    const ui = (roomId?: string) => <PptxEditor experimentalWorkerOpen={false} fonts={fonts} file={initial.bytes} clientId={700}
+    const seen: unknown[] = [];
+    const Host = ({ roomId }: { roomId?: string }) => {
+      useEffect(() => { seen.push(ref.current); }, [roomId]);
+      return editor(roomId);
+    };
+    const ui = (roomId?: string) => <Host roomId={roomId} />;
+    const editor = (roomId?: string) => <PptxEditor ref={ref} experimentalWorkerOpen={false} fonts={fonts} file={initial.bytes} clientId={700}
       collaboration={roomId ? { roomId, clientId: 700, onReplica: publish } : undefined}
       onReady={(api) => { apis.push(api); }} />;
     const view = render(ui('first'));
@@ -248,7 +368,10 @@ for (const change of ['room', 'disconnect'] as const) {
       await act(async () => { await access.setSlideNotes(snapshot.slides[0]!.id, 'ROOM_A'); });
       expect((await access.snapshot()).slides[0]!.notes).toBe('ROOM_A');
       view.rerender(ui(change === 'room' ? 'second' : undefined));
+      expect(seen).toEqual([null, null]);
+      expect(ref.current).toBeNull();
       await waitFor(() => expect(apis).toHaveLength(2));
+      expect(ref.current).toBe(apis[1]!);
       expect((await (await apis[1]!.handleAsync()).snapshot()).slides[0]!.notes).toBe(snapshot.slides[0]!.notes);
       await expect(old.saveAsync()).rejects.toThrow('no longer open');
       await expect(publications[0]!.encodeStateVector()).rejects.toThrow();

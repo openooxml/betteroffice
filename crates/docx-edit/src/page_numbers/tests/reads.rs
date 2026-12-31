@@ -101,6 +101,44 @@ fn the_preview_of_a_deleted_contents_line_shows_its_page_number() {
 }
 
 #[test]
+fn the_preview_of_a_deleted_contents_line_follows_its_page_number() {
+    let alone = unlinked(&contents(&["12"], 1), false, false);
+    for bytes in [linked(&["12"]), Package::new(&alone).bytes()] {
+        let doc = seed(&bytes);
+        let start = line_start(&doc, 1);
+        doc.delete_range(
+            &EditCtx::local("Ada", "2026-01-01T00:00:00Z").suggesting(),
+            StoryRange::new(BODY, start, start + 7),
+        )
+        .unwrap();
+        let preview = || doc.list_revisions().unwrap()[0].preview.clone();
+        assert_eq!(preview(), "Intro\t12");
+        assert_eq!(write(&doc, &["13"]), 1);
+        assert_eq!(preview(), "Intro\t13");
+    }
+}
+
+#[test]
+fn the_preview_of_a_deleted_first_contents_line_reads_like_the_line() {
+    let body = contents(&["12"], 1);
+    for (name, body) in [
+        ("in a link", body.replacen("</w:p><w:p>", "", 1)),
+        ("a field of its own", unlinked(&body, false, true)),
+        ("a simple field", unlinked(&body, true, true)),
+    ] {
+        let doc = seed(&Package::new(&body).bytes());
+        doc.delete_range(
+            &EditCtx::local("Ada", "2026-01-01T00:00:00Z").suggesting(),
+            StoryRange::new(BODY, 0, line_start(&doc, 1) - 1),
+        )
+        .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        let previews: Vec<_> = listed.iter().map(|listed| &listed.preview[..]).collect();
+        assert_eq!(previews, ["Intro\t12"], "{name}");
+    }
+}
+
+#[test]
 fn a_selection_shows_its_page_numbers_and_the_texts_beside_it_keep_offsets() {
     let doc = seed(&linked(&["12", "345"]));
     let paragraphs = doc.paragraphs(BODY).unwrap();

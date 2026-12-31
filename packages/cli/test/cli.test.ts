@@ -81,6 +81,20 @@ function edited(args: string[], summary: string) {
   expect(stderr).toBe(`${summary}\n`);
 }
 
+test('plain text keeps a table row on one line and other line breaks', () => {
+  expect(markdownToText('| <br>a_b<br>c | d_e<br> | f_g |\n| --- | --- | --- |\n> | h<br><br>i | j |'))
+    .toBe('a_b c\td_e\tf_g\n\nh i\tj');
+  const nested = '<table>\n<tr><td><p>user_id|user_name|</p><table>\n<tr><td><p>b|c</p></td></tr>\n</table>\n<p>d|e</p></td></tr>\n</table>';
+  expect(markdownToText(nested.replaceAll('|', '<br>'))).toBe(nested.replaceAll('|', ' '));
+  expect(markdownToText('| **$x$b$y$**<br>1$z$ | a_<br>_b |')).toBe('$x$b$y$ 1$z$\ta_ _b');
+  expect(markdownToText('# Title<br>second line\n\n- **Ann**: one<br>two')).toBe('Title\nsecond line\n\nAnn: one\ntwo');
+  expect(markdownToText('<table>\n<tr><td>a<br>b</td></tr>\n</table>\n\n<u>First</u><br>Second'))
+    .toBe('<table>\n<tr><td>a b</td></tr>\n</table>\n\n<u>First</u>\nSecond');
+  expect(markdownToText('| First<br>Second')).toBe('| First\nSecond');
+  expect(markdownToText('# First<br/>Second')).toBe('First\nSecond');
+  expect(markdownToText('First\vSecond')).toBe('First\vSecond');
+});
+
 test('plain text keeps equations as written and shows escaped dollar signs', () => {
   const equation = String.raw`$x_{1}\text{\_}y_{2}=\{4\}\text{ a*b*c}$`;
   expect(markdownToText(String.raw`**Pay** \$5 when ${equation} and $$a\ast b\ast c$$`))

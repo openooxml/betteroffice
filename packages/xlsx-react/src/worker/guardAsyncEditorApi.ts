@@ -1,4 +1,4 @@
-import { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
+import { XlsxAsyncApiSyncAccessError } from './workerEditorErrors';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
 
 const legacyAlternatives: Readonly<Record<string, string>> = {
@@ -8,10 +8,10 @@ const legacyAlternatives: Readonly<Record<string, string>> = {
   readCellsSync: 'readCells(request)',
   editCell: 'applyEdits(request)', editCellAsync: 'applyEdits(request)',
   selectCells: 'plugin.navigation.selectCells', selectCellsAsync: 'plugin.navigation.selectCells',
-  clearSelection: 'plugin.navigation.selectCells', getPositionAtPoint: 'plugin.geometry.getPositionAtPoint',
+  getPositionAtPoint: 'plugin.geometry.getPositionAtPoint',
   undo: 'commands.execute("undo", null)', redo: 'commands.execute("redo", null)',
   refreshProposals: 'commands.getState("proposalAccept") for the automatically refreshed list',
-  flush: 'version()', flushPendingInput: 'version()',
+  flush: 'version()',
 };
 
 export function guardAsyncEditorApi(api: XlsxAsyncEditorApi): XlsxAsyncEditorApi {

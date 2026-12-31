@@ -1298,16 +1298,39 @@ test('Escape then Tab leaves document input in either direction', async ({ page 
   await open(page);
   const input = await focusDocument(page);
   const start = await commandCount(page);
-  for (const key of ['Tab', 'Shift+Tab']) {
+  for (const [key, side] of [['Tab', 'after'], ['Shift+Tab', 'before']] as const) {
     await input.focus();
     await input.press('Escape');
     await input.press(key);
     await expect(input).not.toBeFocused();
+    expect(await input.evaluate((element) => {
+      const focused = document.activeElement!;
+      if (focused.contains(element)) return 'nowhere';
+      return element.compareDocumentPosition(focused) & Node.DOCUMENT_POSITION_FOLLOWING ? 'after' : 'before';
+    })).toBe(side);
   }
-  await input.focus();
-  await input.press('Shift+Tab');
-  await expect(input).not.toBeFocused();
   expect(await commandsSince(page, start)).toEqual([]);
+});
+
+test('the document input says how to leave it', async ({ page }) => {
+  await open(page);
+  await expect(await focusDocument(page)).toHaveAccessibleDescription(/release Escape, then press Tab/);
+});
+
+test('text typed after Shift+Tab in a plain paragraph stays in the document', async ({ page }) => {
+  await open(page);
+  const input = await focusDocument(page);
+  await settled(page);
+  await input.evaluate((element) => {
+    element.addEventListener('focus', () => { element.dataset.focusedAgain = 'true'; });
+  });
+  await input.press('Shift+Tab');
+  await page.keyboard.type('kept ');
+  await settled(page);
+  const focused = await input.evaluate((element) => element === document.activeElement);
+  expect(await savedText(page)).toBe('kept abcd');
+  expect(focused).toBe(true);
+  expect(await input.getAttribute('data-focused-again')).toBeNull();
 });
 
 test('read-only Tab leaves document input in either direction', async ({ page }) => {

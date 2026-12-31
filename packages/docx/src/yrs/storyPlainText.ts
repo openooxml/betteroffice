@@ -25,6 +25,12 @@ export interface TablePayload {
   rows: TablePayloadRow[];
 }
 
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export function leadingHeaderRows(payload: TablePayload): number {
+  const end = payload.rows.findIndex((row) => row.trPr?.isHeader !== true);
+  return end < 0 ? payload.rows.length : end;
+}
+
 /** @internal */
 export interface TableCellAnchor {
   row: number;
@@ -32,6 +38,24 @@ export interface TableCellAnchor {
   rowspan: number;
   colspan: number;
   story: string;
+}
+
+/** @internal The rows a cell selection covers, grown until no merged cell of the table, whose `anchors` come row by row, reaches out of them. */
+export function selectedTableRows(
+  anchors: readonly Pick<TableCellAnchor, 'row' | 'rowspan'>[], { anchor, head }: { anchor: { row: number }; head: { row: number } }
+): { first: number; last: number } {
+  let first = Math.min(anchor.row, head.row);
+  let last = Math.max(anchor.row, head.row);
+  for (let index = anchors.length - 1; index >= 0; index -= 1) {
+    const { row, rowspan } = anchors[index]!;
+    if (row >= first || row + rowspan <= first) continue;
+    first = row;
+    last = Math.max(last, row + rowspan - 1);
+  }
+  for (const { row, rowspan } of anchors) {
+    if (row <= last) last = Math.max(last, row + rowspan - 1);
+  }
+  return { first, last };
 }
 
 interface TableVerticalMerge {

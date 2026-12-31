@@ -1,5 +1,11 @@
 # @betteroffice/cli
 
+## 0.2.1
+
+### Patch Changes
+
+- 8f71aed: `betteroffice text --format txt` keeps a table row on one line when a cell has a line break in it.
+
 ## 0.2.0
 
 ### Minor Changes

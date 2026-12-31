@@ -654,6 +654,8 @@
       "bottom": "Rand onder",
       "left": "Rand links",
       "right": "Rand rechts",
+      "diagonalDown": "Diagonale rand omlaag",
+      "diagonalUp": "Diagonale rand omhoog",
       "styleAriaLabel": "Randstijl",
       "tooltip": "Randen"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Opgeloste opmerking",
     "comment": "Opmerking"
   },
+  "connection": {
+    "ended": "De verbinding is verbroken.",
+    "notShared": "Anderen kunnen niet zien wat u nu typt.",
+    "saveCopy": "Sla eerst een kopie op.",
+    "connectAgain": "Opnieuw verbinden"
+  },
   "editor": {
     "toggleCommentsSidebar": "Zijbalk met opmerkingen in-/uitschakelen",
     "showDocumentOutline": "Documentoverzicht weergeven",
@@ -743,8 +751,9 @@
     "linkCopied": "Koppeling gekopieerd naar klembord",
     "pasteFailed": "Plakken kon niet worden voltooid. Er is niets gewijzigd.",
     "cutRefused": "De selectie bevat objecten die niet kunnen worden geknipt. Er is niets gewijzigd.",
-    "failedToSave": "Kan document niet opslaan",
+    "failedToSave": "Het document kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "documentInput": "Documentinvoer",
+    "leaveDocument": "Druk op Esc en laat de toets los om de focus buiten het document te plaatsen; druk daarna op Tab, of tegelijk op Shift en Tab om terug te gaan.",
     "documentPreview": "Documentvoorbeeld",
     "closeNote": "Notitie sluiten",
     "recoverableText": "Herstelbare documenttekst",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Item verwijderen"
   },
   "commands": {
+    "insertFootnote": "Voetnoot invoegen",
+    "deleteFootnote": "Voetnoot verwijderen",
     "paragraphStyle": "Alineastijl",
     "fontFamily": "Lettertype",
     "imageWrap": "Tekstterugloop",

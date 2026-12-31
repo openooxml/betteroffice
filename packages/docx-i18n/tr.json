@@ -654,6 +654,8 @@
       "bottom": "Alt kenarlık",
       "left": "Sol kenarlık",
       "right": "Sağ kenarlık",
+      "diagonalDown": "Aşağı çapraz kenarlık",
+      "diagonalUp": "Yukarı çapraz kenarlık",
       "styleAriaLabel": "Kenarlık stili",
       "tooltip": "Kenarlıklar"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Çözülen yorum",
     "comment": "Yorum"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "toggleCommentsSidebar": "Yorum kenar çubuğunu aç/kapa",
     "showDocumentOutline": "Belge ana hattını göster",
@@ -743,8 +751,9 @@
     "linkCopied": "Bağlantı panoya kopyalandı",
     "pasteFailed": "Yapıştırma tamamlanamadı. Hiçbir şey değiştirilmedi.",
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
-    "failedToSave": "Belge kaydedilemedi",
+    "failedToSave": "Belge kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "documentInput": "Belge girişi",
+    "leaveDocument": "Odağı belgenin dışına taşımak için Esc tuşuna basıp bırak, ardından Tab tuşuna, geri gitmek için Shift ve Tab tuşlarına aynı anda bas.",
     "documentPreview": "Belge önizlemesi",
     "closeNote": "Notu kapat",
     "recoverableText": "Kurtarılabilir belge metni",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "imageWrap": "Metin Kaydırma",

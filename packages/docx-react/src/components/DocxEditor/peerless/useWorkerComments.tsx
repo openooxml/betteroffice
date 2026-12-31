@@ -16,14 +16,16 @@ export function useWorkerComments(options: {
   focus(): void;
   onError(error: Error): void;
   notify(result: DocxCommandResult, answer?: string): void;
+  /** Called at a press that resolves, reopens or deletes a thread. */
+  pressed?(): void;
 }) {
-  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError, notify } = options;
+  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError, notify, pressed } = options;
   const [draft, setDraft] = useState<{ draft: WorkerCommentDraft; y: number } | null>(null);
   /** Presses under way, and the threads they deleted: a second press on either is part of the first. */
   const presses = useRef({ running: new Map<string, Promise<boolean>>(), deleted: new Set<number>() });
   useLayoutEffect(() => {
     setDraft(null);
-    presses.current = { running: new Map(), deleted: new Set() };
+    return () => { presses.current = { running: new Map(), deleted: new Set() }; };
   }, [documentKey]);
   const beginAddComment = useCallback(async () => {
     try {
@@ -39,7 +41,7 @@ export function useWorkerComments(options: {
       const answer = action.kind === 'reply' || action.kind === 'changeReply' ? action.text : undefined;
       const pressed = presses.current;
       const { deleted } = pressed;
-      // The document may be another by the time the answer comes: what was pressed in the last one is not told over it.
+      // The document may be another or the editor gone by the time the answer comes: what was pressed in the last one is not told over the next.
       const tell = (result: DocxCommandResult) => { if (presses.current === pressed) notify(result, answer); };
       try {
         const result = await controller.comment(action);
@@ -58,6 +60,7 @@ export function useWorkerComments(options: {
       }
     };
     const once = (action: Extract<WorkerCommentAction, { kind: 'resolve' | 'reopen' | 'delete' }>) => {
+      pressed?.();
       const { running } = presses.current;
       const key = `${action.kind} ${action.id}`;
       const press = running.get(key) ?? run(action).finally(() => running.delete(key));
@@ -76,7 +79,7 @@ export function useWorkerComments(options: {
       },
       onCancelAddComment: () => { setDraft(null); focus(); },
     };
-  }, [controller, draft, focus, notify, onError, setExpanded]);
+  }, [controller, draft, focus, notify, onError, setExpanded, pressed]);
   return { callbacks, beginAddComment, adding: draft !== null, composerHidden: draft !== null && readOnly, addCommentY: draft?.y ?? null };
 }
 

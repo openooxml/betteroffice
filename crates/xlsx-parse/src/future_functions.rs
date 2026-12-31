@@ -9,7 +9,9 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
+use xlsx_calc::FormulaLocale;
 use xlsx_model::DefinedName;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS, SheetId};
 
@@ -588,18 +590,42 @@ const LAMBDA_HELPERS: &[(&str, Callback)] = &[
 /// their scopes. Built once per workbook read or save; every formula then
 /// takes the [`FormulaNames`] of its scope from it.
 #[derive(Debug, Default)]
-pub struct DefinedFunctionNames(HashSet<(Option<SheetId>, &'static str)>);
+pub struct DefinedFunctionNames {
+    functions: HashSet<(Option<SheetId>, &'static str)>,
+    /// upper-cased names that are a function's name in another language.
+    localized: HashSet<(Option<SheetId>, String)>,
+}
 
 impl DefinedFunctionNames {
-    /// The names among `defined` that match a worksheet function, ignoring
-    /// ASCII case as Excel does.
+    /// The names among `defined` that match a worksheet function, in English
+    /// or a language formulas can be typed in, ignoring ASCII case as Excel does.
     pub fn new(defined: &[DefinedName]) -> Self {
-        Self(
-            defined
+        Self::matching(defined, FormulaLocale::all())
+    }
+
+    /// [`Self::new`] for formulas typed or shown in `locale` alone, or in
+    /// English without one, which takes less work.
+    #[doc(hidden)]
+    pub fn for_locale(defined: &[DefinedName], locale: Option<&FormulaLocale>) -> Self {
+        Self::matching(defined, locale.as_slice())
+    }
+
+    fn matching(defined: &[DefinedName], locales: &[&FormulaLocale]) -> Self {
+        Self {
+            functions: defined
                 .iter()
                 .filter_map(|name| Some((name.local_sheet, canonical(&name.name)?)))
                 .collect(),
-        )
+            localized: locales
+                .iter()
+                .flat_map(|locale| {
+                    defined
+                        .iter()
+                        .filter(move |name| locale.english(&name.name).is_some())
+                })
+                .map(|name| (name.local_sheet, name.name.to_uppercase()))
+                .collect(),
+        }
     }
 
     /// The names a formula on `sheet` resolves, or a workbook-scoped name's
@@ -607,7 +633,7 @@ impl DefinedFunctionNames {
     /// scoped to that sheet.
     pub fn visible_from(&self, sheet: Option<SheetId>) -> FormulaNames<'_> {
         FormulaNames {
-            names: (!self.0.is_empty()).then_some(self),
+            names: (!self.functions.is_empty() || !self.localized.is_empty()).then_some(self),
             sheet,
         }
     }
@@ -625,10 +651,23 @@ pub struct FormulaNames<'a> {
 impl FormulaNames<'_> {
     fn contains(self, function: &'static str) -> bool {
         self.names.is_some_and(|names| {
-            names.0.contains(&(None, function))
+            names.functions.contains(&(None, function))
                 || self
                     .sheet
-                    .is_some_and(|sheet| names.0.contains(&(Some(sheet), function)))
+                    .is_some_and(|sheet| names.functions.contains(&(Some(sheet), function)))
+        })
+    }
+
+    /// Whether `text`, a function name in another language, is a defined name.
+    pub(crate) fn defines(self, text: &str) -> bool {
+        self.names.is_some_and(|names| {
+            !names.localized.is_empty() && {
+                let mut name = (None, text.to_uppercase());
+                names.localized.contains(&name) || {
+                    name.0 = self.sheet;
+                    names.localized.contains(&name)
+                }
+            }
         })
     }
 }
@@ -682,6 +721,28 @@ pub fn display_formula<'a>(formula: &'a str, names: FormulaNames<'_>) -> Cow<'a,
         }
     }
     Cow::Borrowed(formula)
+}
+
+/// Where `formula` names a worksheet function or, given a locale, a boolean,
+/// with its English name, read in English and in that language. Names a `LET`, `LAMBDA`
+/// or defined name gives keep out; `prefer_english` settles a name both
+/// languages have. Text past the formula length limit names none.
+pub(crate) fn function_names(
+    formula: &str,
+    names: FormulaNames<'_>,
+    locale: Option<&FormulaLocale>,
+    prefer_english: bool,
+) -> Vec<(Range<usize>, &'static str)> {
+    if formula.len() > MAX_FORMULA_BYTES {
+        return Vec::new();
+    }
+    let tokens = tokenize(formula);
+    let mut pass = Pass::new(formula, &tokens, names);
+    pass.locale = locale;
+    pass.prefer_english = prefer_english;
+    pass.functions = Some(Vec::new());
+    pass.run();
+    pass.functions.unwrap_or_default()
 }
 
 /// Whether formula text people typed or were shown saves as exactly `stored`,
@@ -883,15 +944,19 @@ fn parameter_name(text: &str) -> bool {
     {
         return false;
     }
+    !cell_shaped(text) && !r1c1_shaped(text)
+}
+
+/// an A1 reference to one cell without `$`.
+fn cell_shaped(text: &str) -> bool {
     let letters = text.bytes().take_while(u8::is_ascii_alphabetic).count();
     let (column, row) = text.split_at(letters);
-    let cell = column_shaped(column)
+    column_shaped(column)
         && !row.is_empty()
         && row.bytes().all(|byte| byte.is_ascii_digit())
         && row
             .parse::<u32>()
-            .is_ok_and(|row| (1..=MAX_ROWS).contains(&row));
-    !cell && !r1c1_shaped(text)
+            .is_ok_and(|row| (1..=MAX_ROWS).contains(&row))
 }
 
 /// `RnCn` with either number left out, as in `R1C1`, `RC2` or `RC`.
@@ -949,6 +1014,12 @@ struct Pass<'a> {
     /// the defined names a bare callback name may stand for.
     names: FormulaNames<'a>,
     edits: Vec<Edit>,
+    /// the language function names may be written in besides English.
+    locale: Option<&'a FormulaLocale>,
+    prefer_english: bool,
+    /// every function name met, in source order, for a pass that asks for them;
+    /// for one stored under a prefix, with a locale, the prefix alone.
+    functions: Option<Vec<(Range<usize>, &'static str)>>,
 }
 
 impl<'a> Pass<'a> {
@@ -984,6 +1055,9 @@ impl<'a> Pass<'a> {
             eta: vec![false; tokens.len()],
             names,
             edits: Vec::new(),
+            locale: None,
+            prefer_english: false,
+            functions: None,
         }
     }
 
@@ -1041,8 +1115,15 @@ impl<'a> Pass<'a> {
         }
         let text = &self.source[token.start..token.end];
         let parameter = strip_prefix(text, PARAMETER_PREFIX);
-        let call = self.kind(index + 1) == Some(Kind::Open);
-        let used = if call {
+        // a pass that collects names finds one before a spaced bracket too,
+        // where a cell or a bound name stays what it is
+        let open = if self.functions.is_some() && !cell_shaped(text) && !self.is_bound(text) {
+            self.after(index, 1)
+        } else {
+            Some(index + 1)
+        };
+        let open = open.filter(|&open| self.kind(open) == Some(Kind::Open));
+        let used = if open.is_some() {
             !builtin(parameter.unwrap_or(text))
         } else {
             !self.reference_part(index, text)
@@ -1053,11 +1134,22 @@ impl<'a> Pass<'a> {
             }
             return;
         }
-        if !call {
+        let text = self.english(text);
+        let Some(open) = open else {
+            if used
+                && self.locale.is_some()
+                && let Some(functions) = &mut self.functions
+                && let Some(name @ ("TRUE" | "FALSE")) = canonical(text)
+            {
+                functions.push((token.start..token.end, name));
+            }
             if self.eta[index]
                 && let Some(name) = eta_function(text)
                 && !self.names.contains(name)
             {
+                if let Some(functions) = &mut self.functions {
+                    functions.push((token.start..token.end, name));
+                }
                 self.insert(token.start, ETA_PREFIX);
                 self.edits.push(Edit {
                     start: token.start,
@@ -1066,10 +1158,23 @@ impl<'a> Pass<'a> {
                 });
             }
             return;
-        }
+        };
         let bare = match strip_prefix(text, FUNCTION_PREFIX) {
-            Some(rest) => strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest),
+            Some(rest) => {
+                if self.locale.is_some()
+                    && let Some(functions) = &mut self.functions
+                {
+                    let prefix = token.start..token.end - rest.len();
+                    functions.push((prefix, FUNCTION_PREFIX));
+                }
+                strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest)
+            }
             None => {
+                if let Some(functions) = &mut self.functions
+                    && let Some(name) = canonical(text)
+                {
+                    functions.push((token.start..token.end, name));
+                }
                 if let Some((canonical, prefix)) = future_function(text) {
                     self.insert(token.start, prefix);
                     self.edits.push(Edit {
@@ -1088,9 +1193,9 @@ impl<'a> Pass<'a> {
         } else {
             if let Ok(helper) =
                 LAMBDA_HELPERS.binary_search_by(|(probe, _)| compare_upper(probe, bare))
-                && let Some(close) = self.partners[index + 1]
+                && let Some(close) = self.partners[open]
             {
-                let arguments = self.arguments(index + 1, close);
+                let arguments = self.arguments(open, close);
                 let slot = match LAMBDA_HELPERS[helper].1 {
                     Callback::At(slot) => Some(slot),
                     Callback::Last => arguments.len().checked_sub(1).filter(|&last| last > 0),
@@ -1104,9 +1209,20 @@ impl<'a> Pass<'a> {
             }
             return;
         };
-        if let Some(close) = self.partners[index + 1] {
-            let arguments = self.arguments(index + 1, close);
+        if let Some(close) = self.partners[open] {
+            let arguments = self.arguments(open, close);
             self.bind(binder, &arguments, close);
+        }
+    }
+
+    /// the English name `text` stands for in the pass's language, or `text`.
+    fn english<'t>(&self, text: &'t str) -> &'t str {
+        match self.locale {
+            Some(locale) if !(self.prefer_english && builtin(text)) => locale
+                .english(text)
+                .filter(|_| !self.names.defines(text))
+                .unwrap_or(text),
+            _ => text,
         }
     }
 
@@ -1301,6 +1417,16 @@ mod tests {
         names: None,
         sheet: None,
     };
+
+    #[test]
+    fn every_language_names_every_function() {
+        for locale in FormulaLocale::all() {
+            let names = locale.functions().iter().map(|(english, _)| *english);
+            let mut functions = [CLASSIC_FUNCTIONS, FUTURE_FUNCTIONS].concat();
+            functions.sort_unstable();
+            assert!(names.eq(functions));
+        }
+    }
 
     #[track_caller]
     fn written(source: &str, expected: &str) {
@@ -2032,6 +2158,23 @@ mod tests {
         let huge = "_xlfn.SEQUENCE(1)+".repeat(200_000);
         assert!(matches!(display_formula(&huge, NONE), Cow::Borrowed(_)));
         assert!(matches!(excel_formula(&huge, NONE), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_defined_name_called_as_a_dutch_function_stays_a_name() {
+        let names = DefinedFunctionNames::new(&[DefinedName {
+            name: "WAAR".to_owned(),
+            formula: "Blad1!$A$1".to_owned(),
+            local_sheet: None,
+            hidden: false,
+        }]);
+        let dutch = FormulaLocale::find("nl").unwrap();
+        for (names, expected) in [
+            (names.visible_from(Some(SheetId(0))), "WAAR+1"),
+            (NONE, "TRUE+1"),
+        ] {
+            assert_eq!(crate::formula_from_locale("WAAR+1", dutch, names), expected);
+        }
     }
 
     #[test]

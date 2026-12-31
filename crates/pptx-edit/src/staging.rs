@@ -33,7 +33,7 @@ pub(crate) enum Adoption {
     Untracked,
 }
 
-fn pending<T: ReadTxn>(txn: &T) -> bool {
+pub(crate) fn pending<T: ReadTxn>(txn: &T) -> bool {
     txn.store().pending_update().is_some() || txn.store().pending_ds().is_some()
 }
 
@@ -51,6 +51,7 @@ impl DeckSession {
         )?;
         stage.collaborative.set(self.is_collaborative());
         stage.typing_link.replace(self.typing_link.borrow().clone());
+        stage.undo.borrow_mut().adopt_put_back(&self.undo.borrow());
         Ok(stage)
     }
 
