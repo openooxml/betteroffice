@@ -262,20 +262,49 @@ fn unusable_options_are_refused_as_data() {
     );
 }
 
+fn with_block_before_the_section(package: &[u8], block: &str) -> Vec<u8> {
+    with_document_xml(package, |xml| {
+        xml.replacen("<w:sectPr>", &format!("{block}<w:sectPr>"), 1)
+    })
+}
+
 #[test]
 fn a_structural_difference_is_refused_without_a_document() {
     let original = sample_docx();
-    let revised = with_document_xml(&original, |xml| {
-        xml.replacen(
-            "<w:sectPr>",
-            "<w:p><w:r><w:t>Added paragraph</w:t></w:r></w:p><w:sectPr>",
-            1,
-        )
-    });
+    let table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>";
+    let revised = with_block_before_the_section(&original, table);
     assert_eq!(
         refusal(compare_docx(&original, &revised, &options()).unwrap()),
-        vec![CompareDiagnosticCode::ParagraphInsertion]
+        vec![CompareDiagnosticCode::TableChange]
     );
+}
+
+#[test]
+fn an_added_paragraph_is_tracked_whole() {
+    let original = sample_docx();
+    let added = "<w:p><w:r><w:t>Added paragraph</w:t></w:r></w:p>";
+    let revised = with_block_before_the_section(&original, added);
+    let result = compare_docx(&original, &revised, &options()).unwrap();
+    let CompareResult::Compared {
+        docx,
+        changes,
+        diagnostics,
+    } = result
+    else {
+        panic!("refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Insertion);
+    assert_eq!(changes[0].original.text, "");
+    assert_eq!(changes[0].revised.text, "Added paragraph");
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics[0].code,
+        CompareDiagnosticCode::ParagraphInsertion
+    );
+    let parts = parts_of(&docx);
+    let xml = part(&parts, "word/document.xml");
+    assert_eq!(xml.matches("<w:ins ").count(), 2, "{xml}");
 }
 
 fn with_comment(package: &[u8], anchor_part: &str, text: &str) -> Vec<u8> {
