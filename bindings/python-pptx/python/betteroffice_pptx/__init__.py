@@ -7,6 +7,7 @@ import json
 from typing import Any, TypedDict, Callable, Iterator, Literal, Mapping, Sequence, Union, overload
 
 from .edits import (
+    PptxAddTableStep,
     PptxEditFailure,
     PptxEditFailureCode,
     PptxEditHistory,
@@ -149,6 +150,7 @@ __all__ = [
     "PresentationInspection",
     "PptxAnchor",
     "PptxAnchorScope",
+    "PptxAddTableStep",
     "PptxEditFailure",
     "PptxEditFailureCode",
     "PptxEditHistory",
