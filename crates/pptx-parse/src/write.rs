@@ -5661,6 +5661,7 @@ fn table_shape_element(
     Ok(frame)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slide_xml(
     name: Option<&str>,
     shapes: &[ShapeWrite],
