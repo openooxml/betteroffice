@@ -3536,17 +3536,21 @@ impl EditingDoc {
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let selected = selected_anchors(&data, range)?;
+        let mut changed = false;
         for anchor in selected {
             let cell = &mut data.rows[anchor.row].cells[anchor.cell_index];
             for (key, value) in patch {
                 if matches!(value, Any::Null | Any::Undefined) {
-                    cell.tc_pr.remove(key);
+                    changed |= cell.tc_pr.remove(key).is_some();
                 } else {
-                    cell.tc_pr.insert(key.clone(), value.clone());
+                    changed |=
+                        cell.tc_pr.insert(key.clone(), value.clone()).as_ref() != Some(value);
                 }
             }
         }
-        write_table(&mut txn, &table, &data);
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
@@ -5830,6 +5834,38 @@ mod tests {
             .filter(|attribute| attribute["name"] == "w14:paraId")
             .count();
         assert_eq!(para_ids, 1);
+    }
+
+    #[test]
+    fn the_same_cell_formatting_again_writes_nothing() {
+        let doc = seed_table();
+        let range = TableRange {
+            anchor: cell(0, 0),
+            head: cell(1, 1),
+        };
+        let turn = |value: Any| {
+            let before = doc.encode_state_vector_v1();
+            let patch = HashMap::from([("textDirection".to_owned(), value)]);
+            doc.set_cell_text_format(&direct(), &range, &patch).unwrap();
+            before != doc.encode_state_vector_v1()
+        };
+        assert!(!turn(Any::Null));
+        assert!(turn(Any::from("btLr")));
+        assert!(!turn(Any::from("btLr")));
+        assert!(turn(Any::from("tbRl")));
+        assert!(turn(Any::Null));
+        assert!(!turn(Any::Null));
+
+        let one = TableRange::cell(cell(1, 0));
+        let shade = |range: &TableRange, color: &str| {
+            let before = doc.encode_state_vector_v1();
+            doc.set_cell_shading(&direct(), range, Some(color)).unwrap();
+            before != doc.encode_state_vector_v1()
+        };
+        assert!(shade(&one, "#AABBCC"));
+        assert!(!shade(&one, "AABBCC"));
+        assert!(shade(&range, "AABBCC"));
+        assert!(!shade(&range, "AABBCC"));
     }
 
     #[test]

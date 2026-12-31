@@ -154,7 +154,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             legacy_dimensions.push(LegacySheetDimensions::default());
             continue;
         }
-        let (_, bytes) = found.ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+        let (own, bytes) = found.ok_or_else(|| ParseError::MissingPart(path.clone()))?;
         let sheet_rels = find_part(parts, &relationship_part_path(&path))
             .map(parse_rels)
             .transpose()?
@@ -173,6 +173,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             &styles.dxfs,
             meta.date_system,
         )?;
+        facts.part = own.to_owned();
         sheet.charts = crate::chart::parse_sheet_charts(parts, &path, &mut declined_parts)?;
         if included.is_none() {
             collect_tables(parts, &path, &sheet_rels, SheetId(idx as u32), &mut tables)?;
@@ -879,6 +880,9 @@ pub(crate) struct WorksheetCellFacts {
     pub(crate) alternate_cells: BTreeSet<(u32, u32)>,
     // The XML and model disagree about whether these cells hold a cache.
     cache_presence_overrides: BTreeSet<(u32, u32)>,
+    /// The part the cells were read from, and where they stand in it; see [`cells_apart`].
+    pub(crate) part: String,
+    pub(crate) cells: Option<Range<usize>>,
 }
 
 impl WorksheetCellFacts {
@@ -1157,10 +1161,11 @@ fn parse_worksheet(
     }
     shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);
+    facts.cells = cells_apart(data, cells);
     let names = |name: &[u8]| memchr::memmem::find(data, name).is_some();
     let (rules, filter) = (names(b"conditionalFormatting"), names(b"autoFilter"));
     if rules || filter {
-        let rest = without_cells(data, cells);
+        let rest = without_cells(data, &facts.cells);
         if rules {
             sheet.conditional_formats = parse_conditional_formats(&rest, dxfs)?;
         }
@@ -1171,24 +1176,28 @@ fn parse_worksheet(
     Ok(sheet)
 }
 
-/// `data` with an empty `<sheetData>`: `cells` is what stands in it, as a reader counts its
-/// bytes. Conditional formats and the filter are children of the root, so none is in there.
-/// Cells that declare a namespace or an encoding stay, for what a reader makes of either.
-fn without_cells(data: &[u8], cells: Option<Range<usize>>) -> Cow<'_, [u8]> {
+/// Where in `data` the cells stand that a reader counted at `cells`, when the rest of the sheet
+/// reads the same without them. Cells that declare a namespace or an encoding must stay, for
+/// what a reader makes of either.
+fn cells_apart(data: &[u8], cells: Option<Range<usize>>) -> Option<Range<usize>> {
     let bom = crate::xml::utf8_bom_len(data);
-    let Some(cells) = cells.map(|cells| bom + cells.start..bom + cells.end) else {
-        return Cow::Borrowed(data);
-    };
-    let (before, after) = (&data[..cells.start], &data[cells.end..]);
+    let cells = cells.map(|cells| bom + cells.start..bom + cells.end)?;
     let declares = |name: &[u8]| memchr::memmem::find(&data[cells.clone()], name).is_some();
-    if !before.ends_with(b">")
-        || !after.starts_with(b"</")
-        || declares(b"xmlns")
-        || declares(b"<?xml")
-    {
-        return Cow::Borrowed(data);
+    let apart = !cells.is_empty()
+        && data[..cells.start].ends_with(b">")
+        && data[cells.end..].starts_with(b"</")
+        && !declares(b"xmlns")
+        && !declares(b"<?xml");
+    apart.then_some(cells)
+}
+
+/// `data` with an empty `<sheetData>` where [`cells_apart`] found the cells. Conditional
+/// formats, the filter and all else directly under the root is still in it.
+pub(crate) fn without_cells<'a>(data: &'a [u8], cells: &Option<Range<usize>>) -> Cow<'a, [u8]> {
+    match cells {
+        Some(cells) => Cow::Owned([&data[..cells.start], &data[cells.end..]].concat()),
+        None => Cow::Borrowed(data),
     }
-    Cow::Owned([before, after].concat())
 }
 
 fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
