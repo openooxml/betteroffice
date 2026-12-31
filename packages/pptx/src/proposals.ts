@@ -10,6 +10,7 @@ import type {
   ShapeSnapshot,
   ShapeStroke,
   SlideDisplayList,
+  TableDraft,
   TextParagraphDraft,
   TextStyleSnapshot,
 } from './types';
@@ -19,6 +20,7 @@ export type ProposalEdit =
   | { type: 'addShape'; ref?: string; slideId: string; draft: PresetShapeDraft }
   | { type: 'addLine'; ref?: string; slideId: string; draft: LineDraft }
   | { type: 'addPicture'; ref?: string; slideId: string; draft: PictureDraft }
+  | { type: 'addTable'; ref?: string; slideId: string; draft: TableDraft }
   | { type: 'removeShape'; slideId: string; shapeId: string }
   | { type: 'groupShapes'; ref?: string; slideId: string; shapeIds: string[] }
   | { type: 'ungroupShapes'; slideId: string; shapeId: string }

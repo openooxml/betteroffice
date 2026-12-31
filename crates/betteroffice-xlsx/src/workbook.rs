@@ -9527,6 +9527,18 @@ impl Workbook {
         Some((package, &self.preserved.origins, &self.preserved.axes))
     }
 
+    /// For betteroffice-agents, no promise: of each sheet its index in the opened file and where
+    /// the rows and columns of that sheet are now, and a number that changes with the structure.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn opened_places(
+        &self,
+    ) -> Result<(&[Option<usize>], &[Option<xlsx_parse::SheetAxes>], i64)> {
+        let structure = self.authority()?.structure_generation();
+        let structure = structure.map_err(authority_error)?;
+        Ok((&self.preserved.origins, &self.preserved.axes, structure))
+    }
+
     /// `space` with the shapes of the chart's `c:userShapes` part.
     fn with_user_shapes(&self, chart: &SheetChart, mut space: ChartSpace) -> ChartSpace {
         space.user_shapes = self
