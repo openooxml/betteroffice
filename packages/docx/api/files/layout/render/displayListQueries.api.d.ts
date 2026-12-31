@@ -241,6 +241,11 @@ export interface DisplayListQueries {
  * same line is built. Call it when the session behind the line goes away.
  */
 export declare function endDisplayListQueriesLine(line: object): void;
+/**
+ * @internal As {@link endDisplayListQueriesLine}, with the store handles let go instead of closed: their
+ * engine trapped and is asked nothing more.
+ */
+export declare function abandonDisplayListQueriesLine(line: object): void;
 /** True while `queries` holds its list parsed in the Rust store, for a facade built from it to adopt. */
 export declare function displayListQueriesHoldParsedList(queries: DisplayListQueries): boolean;
 type DisplayListQuerySource = RustDisplayListQueryEngine | ResidentDisplayListQueryEngine;
@@ -248,6 +253,11 @@ type DisplayListQuerySource = RustDisplayListQueryEngine | ResidentDisplayListQu
 export declare function isDisplayListQuerySourceDead(engine: DisplayListQuerySource | null | undefined): boolean;
 /** Subscribe to wasm traps so the host can rebuild the dead session. */
 export declare function onDisplayListQuerySourceFailure(listener: (error: Error) => void): () => void;
+/**
+ * @internal Pages whose body positions can answer a query over `[from, to]`, plus
+ * `spread` pages on either side of each (a vertical move reads neighbours).
+ */
+export declare function pagesTouchingPositions(list: DisplayList, from: number, to: number, spread?: number, firstPage?: number, lastPage?: number): number[];
 /**
  * Build a query facade for one display list. The optional `engine` makes the
  * facade synchronous and deterministic in tests; without it the shared wasm
