@@ -268,15 +268,19 @@ pub(super) fn kept_source(shape: &Shape) -> Option<&str> {
 /// The XML of its own drawing that a stored shape holds.
 #[doc(hidden)]
 pub fn stored_drawing_xml(shape: &Value) -> Option<&str> {
-    ["/drawingRunXml", "/drawingXml", "/drawingModel/shapeXml"]
-        .into_iter()
-        .find_map(|key| shape.pointer(key)?.as_str())
+    [
+        &shape["drawingRunXml"],
+        &shape["drawingXml"],
+        &shape["drawingModel"]["shapeXml"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
 }
 
 /// [`kept_source`] for a shape that is still JSON.
 #[doc(hidden)]
 pub fn kept_shape_source(shape: &Value) -> Option<String> {
-    shape.pointer("/drawingModel/shapeSource")?;
+    shape.get("drawingModel")?.get("shapeSource")?;
     let shape = serde_json::from_value(shape.clone()).ok()?;
     kept_source(&shape).map(str::to_owned)
 }
