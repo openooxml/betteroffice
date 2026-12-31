@@ -23,6 +23,7 @@ export const pptxdocument_addCommentJson: (a: number, b: number, c: number) => [
 export const pptxdocument_addLineJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addPictureJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addShapeJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_addTableJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addTextBoxJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addTextBoxProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addUndoBoundary: (a: number) => void;

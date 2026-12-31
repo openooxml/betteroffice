@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
     CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TableDraft, TextStyle,
+    TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -86,6 +87,7 @@ enum Op {
     AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
+    AddTable(String, TableDraft),
     GroupShapes(String, Vec<String>),
     UngroupShapes(String, String),
     RemoveShape(String, String),
@@ -543,6 +545,10 @@ impl WireOp {
                     },
                 )
             }
+            "addTable" => {
+                let (id, draft) = tuple(a, 2, 2)?;
+                Op::AddTable(id, draft)
+            }
             "groupShapes" => {
                 let (slide, shapes) = tuple(a, 2, 2)?;
                 Op::GroupShapes(slide, shapes)
@@ -720,6 +726,7 @@ impl Op {
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
+            Self::AddTable(id, draft) => value(session.add_table(&ctx, id, draft)?),
             Self::GroupShapes(slide, shapes) => value(session.group_shapes(&ctx, slide, shapes)?),
             Self::UngroupShapes(slide, shape) => value(session.ungroup_shapes(&ctx, slide, shape)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),

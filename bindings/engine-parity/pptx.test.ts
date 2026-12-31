@@ -440,6 +440,14 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
   },
   {
+    method: 'PptxDocument.addTableJson',
+    mutates: true,
+    call: ({ doc }) => doc.addTableJson(json({
+      slideId: slideId(doc, 1),
+      draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
+    })),
+  },
+  {
     method: 'PptxDocument.groupShapesJson',
     mutates: true,
     call: ({ doc }) => doc.groupShapesJson(json({

@@ -538,6 +538,27 @@ pub struct PresetShapeDraft {
     pub text_anchor: Option<TextVerticalAnchor>,
 }
 
+/// A new table with even column widths and row heights, a header row and banded rows, in the
+/// deck's default table style.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableDraft {
+    #[serde(default = "default_table_name")]
+    pub name: String,
+    pub rect: ShapeRect,
+    /// 1 to 75, as in PowerPoint.
+    pub rows: u32,
+    /// 1 to 75, as in PowerPoint.
+    pub columns: u32,
+    /// Cell texts row by row; missing rows and cells stay empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<Vec<String>>,
+}
+
+fn default_table_name() -> String {
+    "Table".to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureDraft {
@@ -688,7 +709,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

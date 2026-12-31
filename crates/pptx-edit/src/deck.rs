@@ -41,8 +41,8 @@ use crate::{
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
-/// Of a deck in which shapes were grouped or ungrouped or a slide was hidden or shown, so that
-/// releases which would save that incompletely do not open it.
+/// Of a deck in which shapes were grouped or ungrouped, a slide was hidden or shown or a table was
+/// added, so that releases which would save that incompletely do not open it.
 const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
@@ -841,6 +841,7 @@ impl DeckSession {
         slide_id: &str,
         index: u32,
     ) -> EditResult<SlideReceipt> {
+        let mut new_tables = Vec::new();
         let (new_id, order, position, slides, shapes, stories, mut slide, copies) = {
             let txn = self.doc.transact();
             let order = required_order(&txn)?;
@@ -872,6 +873,12 @@ impl DeckSession {
                 let source_shape = shape_ref(&txn, &id)?;
                 let mut shape = source_shape.as_prelim(&txn);
                 let new_shape_id = rename(&id);
+                if crate::table::is_new(&source_shape, &txn) {
+                    if self.collaborative.get() {
+                        return Err(EditError::CollaborativeStructureOperation);
+                    }
+                    new_tables.push(new_shape_id.clone());
+                }
                 shape.insert("id".into(), new_shape_id.clone().into());
                 if let Some(group) =
                     map_string(&source_shape, &txn, GROUP_ID).filter(|group| !group.is_empty())
@@ -931,6 +938,7 @@ impl DeckSession {
             )
         };
         slide.insert("id".into(), new_id.clone().into());
+        let start = self.written();
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         for (story, id, value) in copies {
@@ -964,6 +972,10 @@ impl DeckSession {
         order.insert(&mut txn, position, new_id.as_str());
         drop(txn);
         self.automatic_undo_barrier();
+        for shape_id in &new_tables {
+            self.track_table_since(shape_id, start);
+            self.drop_history_when_shared();
+        }
         Ok(SlideReceipt {
             slide_id: new_id,
             from_index: None,

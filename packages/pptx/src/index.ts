@@ -192,6 +192,7 @@ export type {
   SlideHiddenReceipt,
   SlideReceipt,
   SlideSnapshot,
+  TableDraft,
   SlideLayoutSnapshot,
   HeaderFooterSettings,
   SlideHeaderFooterText,

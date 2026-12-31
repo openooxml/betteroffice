@@ -18,7 +18,7 @@ use pptx_edit::{
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
-    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt,
+    StorySnapshot, TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TableReceipt,
     TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt,
     UndoCaptureMode, UngroupReceipt, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
@@ -692,6 +692,16 @@ impl Presentation {
         draft: &PictureDraft,
     ) -> Result<ShapeReceipt> {
         Ok(self.session.add_picture(context, slide_id, draft)?)
+    }
+
+    /// Adds a table with even columns and rows, a header row and the deck's default table style.
+    pub fn add_table(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &TableDraft,
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.add_table(context, slide_id, draft)?)
     }
 
     pub fn set_shape_fill(

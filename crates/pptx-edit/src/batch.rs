@@ -27,7 +27,7 @@ use crate::target::{
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TableDraft, TextStyle, TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -300,6 +300,11 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Adds a table on top of the slide's shapes; its receipt targets the new shape.
+    AddTable {
+        target: SlideTarget,
+        draft: TableDraft,
+    },
     /// Groups two or more of the slide's shapes; its receipt targets the new group.
     GroupShapes {
         target: SlideTarget,
@@ -322,6 +327,9 @@ impl EditStep {
             Self::InsertText { text, .. }
             | Self::ReplaceText { text, .. }
             | Self::SetSlideNotes { text, .. } => units(text),
+            Self::AddTable { draft, .. } => {
+                draft.cells.iter().flatten().map(|text| units(text)).sum()
+            }
             _ => 0,
         }
     }
@@ -582,6 +590,7 @@ enum Effect {
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Table(Box<TableDraft>),
     Group(Vec<String>),
     Ungroup,
     Rotation(f64),
@@ -1476,6 +1485,25 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 effect,
             ))
         }
+        EditStep::AddTable { target, draft } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            crate::table::validate_draft(draft).map_err(|error| invalid(error, &requested))?;
+            Ok(Planned {
+                index,
+                target: requested,
+                slide_id: slide.id.clone(),
+                shape_id: None,
+                story_id: None,
+                claims: Vec::new(),
+                paragraphs: Vec::new(),
+                exclusive: false,
+                property: None,
+                regrouped: Vec::new(),
+                effect: Some(Effect::Table(Box::new(draft.clone()))),
+                location: Location::Target,
+            })
+        }
         EditStep::SetShapeRotation { target, degrees } => {
             let requested = EditTarget::Shape(target.clone());
             let shape = top_level_shape(deck, target, &requested)?;
@@ -1623,6 +1651,12 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, Strin
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
             }
+            Some(Effect::Table(draft)) => {
+                added.push((
+                    planned.index,
+                    stage.add_table(&context, slide, draft)?.shape_id,
+                ));
+            }
             Some(Effect::Group(shape_ids)) => {
                 added.push((
                     planned.index,
@@ -1724,6 +1758,7 @@ impl DeckSession {
                 let index = index as u32;
                 let unshared = match step {
                     EditStep::SetSlideHidden { target, .. }
+                    | EditStep::AddTable { target, .. }
                     | EditStep::GroupShapes { target, .. } => {
                         Some(EditTarget::Slide(target.clone()))
                     }
