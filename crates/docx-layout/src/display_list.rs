@@ -8439,6 +8439,87 @@ fn east_asian_justify_share(
     eligible.then_some(share)
 }
 
+/// Lets the tabs of a line take up what its page numbers are wider or narrower here than the
+/// stored text they were measured with, so that the text beside them stays at its stop.
+/// `start` and `edge` bound the line in the coordinates of the stops, which it must not pass for it.
+fn hold_tab_stops(
+    items: &mut [LinePaintItem<'_>],
+    stops: &[TabStopIn],
+    ctx: &RenderCtx<'_>,
+    start: f64,
+    edge: f64,
+) {
+    const NEAR: f64 = 0.05;
+    // As measured, and here. A total that is not known yet counts as stored.
+    let widths = |item: &LinePaintItem<'_>| {
+        let field = match item {
+            LinePaintItem::Text(text) => text.field,
+            _ => None,
+        };
+        match field.and_then(|field| ctx.field_width(field.pm_start)) {
+            Some((stored, here)) if here > 0.0 => (stored, here),
+            Some((stored, _)) => (stored, stored),
+            None => (item.width(), item.width()),
+        }
+    };
+    let mut held_tabs = Vec::new();
+    let mut measured_x = start;
+    let mut shift = 0.0;
+    let mut shift_as_measured = 0.0;
+    for (index, item) in items.iter().enumerate() {
+        let measured = widths(item).0;
+        if !matches!(item, LinePaintItem::Tab { .. }) {
+            shift += item.width() - measured;
+            shift_as_measured += item.width() - measured;
+            measured_x += measured;
+            continue;
+        }
+        let after = items[index + 1..].iter().take_while(|item| {
+            !matches!(
+                item,
+                LinePaintItem::Tab { .. } | LinePaintItem::LineBreak { .. }
+            )
+        });
+        let (following, grown) = after.fold((0.0, 0.0), |(following, grown), item| {
+            let (measured, here) = widths(item);
+            (following + measured, grown + here - measured)
+        });
+        let text_start = measured_x + measured;
+        let text_end = text_start + following;
+        let taken = stops
+            .iter()
+            .filter_map(|stop| Some((stop.val.as_deref()?, stop.pos? / 15.0)))
+            .find_map(|(kind, stop)| {
+                let anchors = matches!(kind, "end" | "right" | "center" | "decimal");
+                let at = |x: f64| (x - stop).abs() < NEAR;
+                if matches!(kind, "end" | "right") && at(text_end)
+                    || anchors && stop > edge - NEAR && (text_end - edge).abs() < NEAR
+                {
+                    Some(grown)
+                } else if kind == "center" && at((text_start + text_end) / 2.0) {
+                    Some(grown / 2.0)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0);
+        let held = measured - shift - taken;
+        if held >= 1.0 && held != measured {
+            held_tabs.push((index, held));
+            shift += held - measured;
+        }
+        measured_x = text_start;
+    }
+    if measured_x + shift > edge + NEAR && shift > shift_as_measured {
+        return;
+    }
+    for (index, held) in held_tabs {
+        if let LinePaintItem::Tab { width, .. } = &mut items[index] {
+            *width = held;
+        }
+    }
+}
+
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
 /// line width), decorations ride with their run in paint order (highlight and
@@ -8475,9 +8556,6 @@ fn emit_line<'a>(
         texts,
     );
     let authoritative_active = authoritative_items.is_some();
-    let authoritative_width = authoritative_items
-        .as_ref()
-        .map(|items| items.iter().map(LinePaintItem::width).sum::<f64>());
 
     // The first line carries the hanging or first-line shift.
     let overrun = if geom.is_first_line
@@ -8515,6 +8593,24 @@ fn emit_line<'a>(
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
     let usable_width = (band_width - inline_advance).max(0.0);
+    let picture_outside = |run: &RunIn| {
+        matches!(run, RunIn::Image(image) if is_floating_image_run(image)
+            || image.display_mode.as_deref() == Some("block"))
+    };
+    if ctx.field_widths.is_some()
+        && !geom.is_rtl
+        && !block.runs.iter().any(picture_outside)
+        && let Some(items) = &mut authoritative_items
+    {
+        let stops = attrs
+            .and_then(|attrs| attrs.tabs.as_deref())
+            .unwrap_or_default();
+        let start = pad_left + text_indent + left_offset + inline_advance;
+        hold_tab_stops(items, stops, ctx, start, start + usable_width);
+    }
+    let authoritative_width = authoritative_items
+        .as_ref()
+        .map(|items| items.iter().map(LinePaintItem::width).sum::<f64>());
 
     // distribute the measured line width over runs whose advance we don't know
     // individually: fixed-width runs (tabs, inline images) subtract first, the

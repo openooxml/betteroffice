@@ -65,7 +65,7 @@ export function readSidebar(
     }),
     revisions: revisions.map((revision) => ({
       key: `revision-${yrsIdToNumericId(revision.revisionId)}`,
-      start: projection.locToDisplayPoint({ story: revision.story, ...revision.range.start }),
+      start: projection.locToDisplayPoint({ story: revision.range.story, ...revision.range.start }),
     })),
     trackedChanges: { entries: tracked.entries, commentToRevision: [...tracked.commentToRevision] },
   };
@@ -85,7 +85,7 @@ export function readAdjacentRevision(
     if (excluded.has(revision.revisionId) || positions.has(revision.revisionId)) continue;
     const { start, end } = revision.range;
     if (start.paraId !== end.paraId || start.offset !== end.offset) withLength.add(revision.revisionId);
-    const point = projection.locToDisplayPoint({ story: revision.story, ...revision.range.start });
+    const point = projection.locToDisplayPoint({ story: revision.range.story, ...revision.range.start });
     if (point && !point.hfRid) positions.set(revision.revisionId, point.position);
   }
   const navigation = [...positions].map(([revisionId, position]) => ({ revisionId, position })).sort((first, second) => first.position - second.position);
