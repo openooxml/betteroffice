@@ -1,10 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { CommentCallbacks } from '../../../hooks/useCommentSidebarItems';
 import { Tooltip } from '../../ui/Tooltip';
 import { MaterialSymbol } from '../../ui/Icons';
 import type { createPeerlessShellController, WorkerCommentAction, WorkerCommentDraft } from './shellController';
 import { useTranslation } from '../../../i18n';
 import type { DocxCommandResult } from '../../../commands/types';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 
 export function useWorkerComments(options: {
   controller: ReturnType<typeof createPeerlessShellController>;
@@ -23,7 +24,7 @@ export function useWorkerComments(options: {
   const [draft, setDraft] = useState<{ draft: WorkerCommentDraft; y: number } | null>(null);
   /** Presses under way, and the threads they deleted: a second press on either is part of the first. */
   const presses = useRef({ running: new Map<string, Promise<boolean>>(), deleted: new Set<number>() });
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setDraft(null);
     return () => { presses.current = { running: new Map(), deleted: new Set() }; };
   }, [documentKey]);
