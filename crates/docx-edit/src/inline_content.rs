@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use yrs::Any;
 
-pub(crate) fn visit(content: &Any, visitor: &mut impl FnMut(&HashMap<String, Any>)) {
+pub(crate) fn visit(content: &Any, visitor: &mut dyn FnMut(&HashMap<String, Any>)) {
     let Any::Array(children) = content else {
         return;
     };

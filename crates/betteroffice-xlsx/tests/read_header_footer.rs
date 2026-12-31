@@ -196,3 +196,64 @@ fn header_footer_survives_save_and_unrelated_cell_edit_byte_identically() {
         assert_facts(&reopened, &expected());
     }
 }
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_prints_the_paginated_header_on_fractional_paper() {
+    use betteroffice_xlsx::PdfOptions;
+    use xlsx_render::{paginate, with_print_layout_input};
+
+    let mut parts = ooxml_opc::unzip_parts(&package()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *xml = String::from_utf8(std::mem::take(xml))
+        .unwrap()
+        .replace(
+            "<headerFooter>",
+            r#"<pageSetup paperWidth="8.0625in"/><headerFooter>"#,
+        )
+        .replace(
+            "</worksheet>",
+            r#"<rowBreaks><brk id="2" man="1"/></rowBreaks></worksheet>"#,
+        )
+        .into_bytes();
+    let setup = xlsx_parse::parse_page_setup(xml).unwrap();
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let sheet = SheetId(0);
+    let cells = ["A1", "A3"]
+        .into_iter()
+        .map(|address| Op::SetCell {
+            sheet,
+            at: CellRef::parse_a1(address).unwrap(),
+            cell: CellState {
+                value: CellValue::Text {
+                    value: address.into(),
+                },
+                ..Default::default()
+            },
+        })
+        .collect();
+    workbook
+        .apply_ops(cells, CalculationOptions::default())
+        .unwrap();
+    let ranges = xlsx_parse::SheetPrintRanges {
+        print_area: vec![workbook.sheet(sheet).unwrap().used_range().unwrap()],
+        ..Default::default()
+    };
+    let expected = with_print_layout_input(&setup, &ranges, &[15.0; 3], &[55.0], 10, |input| {
+        paginate(&input).unwrap()
+    });
+    let options = PdfOptions::default();
+    let pdf = workbook.export_pdf(&options).unwrap();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(pdf.page_sources.len(), expected.len());
+    assert_eq!(pdf.page_sources, [(sheet, 0), (sheet, 1)]);
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+    let bytes = String::from_utf8_lossy(&pdf.bytes);
+    assert_eq!(bytes.matches("/MediaBox [0 0 580.5 792]").count(), 2);
+    assert!(bytes.contains("/Outlines"));
+    let error = workbook.export_pdf(&options.max_pages(1)).unwrap_err();
+    assert!(error.to_string().contains("2 pages (limit 1)"));
+}

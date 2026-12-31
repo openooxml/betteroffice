@@ -764,7 +764,7 @@ fn attr_deltas(before: &Attrs, after: &Attrs) -> Vec<AttrDeltaV1> {
 }
 
 fn apply_bytes(source: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, Failure> {
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = String::new();
     let mut cursor = 0;
     for (span, replacement) in edits {
