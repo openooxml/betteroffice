@@ -162,6 +162,15 @@ impl CellRange {
             && other.start.col <= self.end.col
     }
 
+    /// The top left corner of the rectangle around `ranges`, from which the formulas of a rule on
+    /// all of them count. It stands in none of them where one starts lower and one further right.
+    #[doc(hidden)]
+    pub fn corner_of(ranges: &[CellRange]) -> Option<CellRef> {
+        let starts = || ranges.iter().map(|range| range.start);
+        let row = starts().map(|start| start.row).min()?;
+        Some(CellRef::new(row, starts().map(|start| start.col).min()?))
+    }
+
     /// The cells outside `cut`, as at most four blocks from the top.
     #[doc(hidden)]
     pub fn without(&self, cut: CellRange) -> Vec<CellRange> {
