@@ -2859,14 +2859,18 @@ function bookmarkBoundaries(properties: Attrs): BookmarkBoundary[] {
   return result;
 }
 
-/** Paragraphs nested in inline content, such as text-box paragraphs, in document order. */
+/** Whether `key` holds the box an opaque drawing shows: a save writes the drawing's XML, never the box. */
+const isShownBox = (record: Record<string, unknown>, key: string): boolean =>
+  key === 'textBox' && record.type === 'opaqueDrawing';
+
+/** The saved paragraphs nested in inline content, such as text-box paragraphs, in document order. */
 function nestedParagraphs(value: unknown, found: Record<string, unknown>[] = []): Record<string, unknown>[] {
   if (Array.isArray(value)) {
     for (const item of value) nestedParagraphs(item, found);
   } else if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (record.type === 'paragraph') found.push(record);
-    for (const child of Object.values(record)) nestedParagraphs(child, found);
+    for (const [key, child] of Object.entries(record)) if (!isShownBox(record, key)) nestedParagraphs(child, found);
   }
   return found;
 }
@@ -4368,7 +4372,9 @@ function restoreTextBoxBookmarks(content: ParagraphContent[], base: readonly Par
           copies.push(body as { content: BlockContent[] });
           found.set(id, copies);
         }
-        for (const [key, child] of Object.entries(record)) if (key !== 'drawingModel') visit(child);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'drawingModel' && !isShownBox(record, key)) visit(child);
+        }
       }
     };
     visit(value);

@@ -121,7 +121,8 @@ interface XlsxHostProps {
   formatLocale?: string;
   /**
    * BCP-47 tag of the language formulas are typed and shown in, such as `nl`. The workbook keeps English formulas,
-   * and a language without translations shows English. Defaults to English.
+   * and a language without translations shows English. Conditions in quotes, such as `">0,5"`, are read in it after
+   * English. Defaults to English.
    */
   formulaLocale?: string;
   /** Receives the version after a committed edit changes the workbook. */

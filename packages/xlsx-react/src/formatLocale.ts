@@ -1,3 +1,4 @@
+import { useMemo, useRef } from 'react';
 import type { Viewport } from '@betteroffice/xlsx';
 
 export type FormatConventions = NonNullable<Viewport['formatConventions']>;
@@ -54,6 +55,21 @@ export function inputConventions(formatLocale?: string, formulaLocale?: string):
   const { baseName, language } = new Intl.Locale(formulaLocale);
   if (language === 'en') return conventions;
   return { ...conventions ?? { decimal: '.', group: ',' }, formulaLocale: baseName };
+}
+
+/**
+ * `inputConventions` of an editor with `file` open. Once formulas had a language in that file, English is named as
+ * well: the workbook reads conditions such as `">0,5"` in the last language it was told.
+ */
+export function useInputConventions(formatLocale?: string, formulaLocale?: string, file?: unknown): FormatConventions | undefined {
+  const named = useRef<{ file: unknown } | null>(null);
+  return useMemo(() => {
+    const conventions = inputConventions(formatLocale, formulaLocale);
+    if (conventions?.formulaLocale) named.current = { file };
+    else if (named.current?.file !== file) named.current = null;
+    else if (named.current) return { ...conventions ?? { decimal: '.', group: ',' }, formulaLocale: 'en' };
+    return conventions;
+  }, [formatLocale, formulaLocale, file]);
 }
 
 export function formatConventions(locale?: string): FormatConventions | undefined {

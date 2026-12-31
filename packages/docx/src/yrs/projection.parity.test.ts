@@ -15,7 +15,7 @@ import {
   checkStory,
   collectProjectionKinds,
   compareSnapshots,
-  createEditSession,
+  createProjectionSession,
   edit,
   nativeProjection,
   nativeStoryProjection,
@@ -85,7 +85,7 @@ describe('Native DOCX projection parity', () => {
   beforeAll(async () => {
     checkDisagreementFixture(fixtures);
     await preloadProjectionWasm();
-    const raw = createEditSession(CLIENT);
+    const raw = createProjectionSession(CLIENT);
     try {
       projectionExport(raw, 'project_document_json');
       projectionExport(raw, 'project_story_json');
@@ -95,7 +95,7 @@ describe('Native DOCX projection parity', () => {
   }, 30_000);
 
   it('repro_m10_defers_suggested_deletion_inside_a_hyperlink', () => {
-    const raw = createEditSession(CLIENT);
+    const raw = createProjectionSession(CLIENT);
     const session = wrapSession(raw, CLIENT);
     try {
       const bytes = buildDocxFromParts(new Map([
@@ -136,7 +136,7 @@ describe('Native DOCX projection parity', () => {
 
   for (const name of fixtures) {
     it(`matches the TypeScript projection of ${name} through deterministic edits`, () => {
-      const raw = createEditSession(CLIENT);
+      const raw = createProjectionSession(CLIENT);
       const session = wrapSession(raw, CLIENT);
       try {
         const bytes = buildFixtureDocx(name);

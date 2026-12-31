@@ -132,8 +132,8 @@ impl Presentation {
     /// [`VisibilityUnknown`](PdfWarningKind::VisibilityUnknown) warning each. Reopen with
     /// the source file to recover their visibility.
     ///
-    /// Unsupported effects (shadows, picture filters, tiling, line ends) are dropped
-    /// and reported as warnings.
+    /// With `raster`, picture filters, tiles and outer shadows are rendered as pixels.
+    /// Omitted effects are reported as warnings.
     pub fn export_pdf(&self, options: &PdfOptions) -> Result<PdfExport> {
         let hidden = self.session.slide_hidden_flags()?;
         options.validate(hidden.len())?;
@@ -159,9 +159,16 @@ impl Presentation {
             .collect();
         let policy = FontPolicy::default();
         let mut builder = PdfBuilder::new();
+        let package = self.session.package();
+        let assets: HashMap<_, _> = package
+            .media
+            .iter()
+            .map(|part| (part.part_path.as_str(), part.bytes.as_slice()))
+            .collect();
+        #[cfg(feature = "raster")]
+        let mut pictures = pptx_raster::PdfPictures::default();
         for &index in &selected {
             let (rendered, fallback) = self.render_slide_with_renderer(index, policy)?;
-            let package = self.session.package();
             let pending: Vec<(String, Vec<u8>)> = rendered
                 .display_list
                 .primitives
@@ -175,17 +182,12 @@ impl Presentation {
                 .map(|id| Ok((id.to_owned(), self.session.media_bytes(id)?)))
                 .collect::<Result<_>>()?;
             let media = |asset: &str| -> Option<Vec<u8>> {
-                package
-                    .media
-                    .iter()
-                    .find(|part| part.part_path == asset)
-                    .map(|part| part.bytes.clone())
-                    .or_else(|| {
-                        pending
-                            .iter()
-                            .find(|(id, _)| id == asset)
-                            .map(|(_, bytes)| bytes.clone())
-                    })
+                assets.get(asset).map(|bytes| bytes.to_vec()).or_else(|| {
+                    pending
+                        .iter()
+                        .find(|(id, _)| id == asset)
+                        .map(|(_, bytes)| bytes.clone())
+                })
             };
             let page = Some(builder.page_count() as u32);
             if hidden[index].is_none() {
@@ -223,13 +225,17 @@ impl Presentation {
                 fallback_guard = self.renderer();
                 fallback_guard.fonts()
             };
-            builder.add_slide(PdfSlide {
+            let slide = PdfSlide {
                 list: &rendered.display_list,
                 fonts,
                 media: &media,
                 index: index as u32,
                 destination: &destination,
-            })?;
+            };
+            #[cfg(feature = "raster")]
+            builder.add_slide_with_pictures(slide, Some(&mut pictures), Some(&assets))?;
+            #[cfg(not(feature = "raster"))]
+            builder.add_slide(slide)?;
         }
         let (mut document, mut warnings) = builder.finish();
         document.metadata = options.metadata();

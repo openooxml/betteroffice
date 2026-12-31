@@ -3648,6 +3648,7 @@ impl Workbook {
                     changed: true,
                     moved_references: self.moved_references_since_open,
                 },
+                None,
                 self.active_sheet,
                 false,
             )
@@ -3764,6 +3765,20 @@ impl Workbook {
         self.apply_edits_with_policy(request, false)
     }
 
+    /// Ends the pictures in the cells `steps` wrote, and whether there were any.
+    fn end_pictures_under<'a>(&mut self, steps: impl Iterator<Item = &'a Planned>) -> bool {
+        let mut ended = false;
+        for step in steps.filter(|step| step.claims.content && step.replace.is_none()) {
+            let range = match step.effect {
+                Effect::MoveRange { destination, .. } => destination,
+                _ => step.resolved.range,
+            };
+            let kept = step.claims.fill_source;
+            ended |= self.end_overwritten_pictures(step.resolved.sheet, range, kept);
+        }
+        ended
+    }
+
     fn apply_edits_with_policy(
         &mut self,
         request: &EditRequest,
@@ -3789,6 +3804,13 @@ impl Workbook {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let Some((prepared, recalculated)) = outcome else {
+            // of the steps that changed nothing, only a fill tells that it put another picture there
+            let fills = steps
+                .iter()
+                .filter(|step| step.claims.fill_source.is_some());
+            if self.end_pictures_under(fills) {
+                self.bump_model_epoch();
+            }
             return Ok(Ok(application));
         };
         let moved_answers = move_answers(&steps);
@@ -3812,16 +3834,7 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
-        for step in steps
-            .iter()
-            .filter(|step| step.claims.content && step.replace.is_none())
-        {
-            let range = match step.effect {
-                Effect::MoveRange { destination, .. } => destination,
-                _ => step.resolved.range,
-            };
-            self.end_overwritten_pictures(step.resolved.sheet, range, step.claims.fill_source);
-        }
+        self.end_pictures_under(steps.iter());
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };

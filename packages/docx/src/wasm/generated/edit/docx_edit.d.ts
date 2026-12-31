@@ -987,14 +987,6 @@ export class EditSession {
      * stories: 0 once the states are known, 1 when more slices are needed, 2 when declined.
      */
     prime_save_seed_states_slice(paragraphs: number, inflated: number, max_bytes: number): number;
-    /**
-     * @internal
-     */
-    project_document_json(input_json: string): string;
-    /**
-     * @internal
-     */
-    project_story_json(story_id: string, input_json: string): string;
     proposal_revision_ranges_json(ids_json: string): string;
     /**
      * Versioned paragraph texts:
@@ -1711,11 +1703,6 @@ export function hit_test_regions_json(display_list: string, page_index: number, 
 export function install_panic_hook(): void;
 
 /**
- * wasm wrapper over [`layout_to_json`].
- */
-export function layout_document_json(input: string): string;
-
-/**
  * The content controls of DOCX bytes as a snapshot; `options` as for
  * [`EditSession::list_content_controls_json`]. No session is created.
  */
@@ -2141,8 +2128,6 @@ export interface InitOutput {
     readonly editsession_prime_last_slice_cost: (a: number) => number;
     readonly editsession_prime_save_seed_states: (a: number, b: number, c: number) => number;
     readonly editsession_prime_save_seed_states_slice: (a: number, b: number, c: number, d: number) => number;
-    readonly editsession_project_document_json: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly editsession_project_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_proposal_revision_ranges_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_paragraphs_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_read_stories_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2176,7 +2161,6 @@ export interface InitOutput {
     readonly editsession_save_docx_native: (a: number) => [number, number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
-    readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_seed_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_seed_from_docx: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_seed_opaque_sequences: (a: number, b: number, c: number) => [number, number];
@@ -2258,7 +2242,6 @@ export interface InitOutput {
     readonly hit_test_regions_by_handle: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hit_test_regions_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly install_panic_hook: () => void;
-    readonly layout_document_json: (a: number, b: number) => [number, number, number, number];
     readonly list_docx_content_controls_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;

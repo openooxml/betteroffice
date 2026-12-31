@@ -8,6 +8,9 @@ pub(super) static LOCALE: FormulaLocale = FormulaLocale {
         array_column: '\\',
         array_row: ';',
     },
+    group: '.',
+    sheets_heading: "Werkbladen",
+    normal_style: "Standaard",
     errors: &[
         ("#DIV/0!", "#DELING.DOOR.0!"),
         ("#DIV/0!", "#DEEL/0!"),

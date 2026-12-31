@@ -1660,8 +1660,9 @@ fn patch_slide_id_list(
         let position = root
             .children
             .iter()
-            .position(|child| {
-                matches!(child, XmlNode::Element(element) if element.local_name() == "sldMasterIdLst")
+            .rposition(|child| {
+                let masters = ["sldMasterIdLst", "notesMasterIdLst", "handoutMasterIdLst"];
+                matches!(child, XmlNode::Element(element) if masters.contains(&element.local_name()))
             })
             .map(|index| index + 1)
             .unwrap_or(0);
@@ -4464,7 +4465,7 @@ fn apply_run_properties(
             .children
             .iter()
             .position(
-                |child| !matches!(child, XmlNode::Element(element) if element.local_name() == "ln"),
+                |child| matches!(child, XmlNode::Element(element) if element.local_name() != "ln"),
             )
             .unwrap_or(base.children.len());
         base.children.insert(
@@ -4555,6 +4556,7 @@ fn apply_paragraph_properties(
             child,
             XmlNode::Element(element)
                 if matches!(element.local_name(), "buNone" | "buChar" | "buAutoNum")
+                    || (write.bullet.is_some() && element.local_name() == "buBlip")
         )
     });
     let bullet = match &write.bullet {
@@ -5710,6 +5712,215 @@ mod tests {
         assert!(!serialized.contains("gradFill"));
         assert!(serialized.contains("solidFill"));
         assert_eq!(parse_run_properties(Some(&element)).color, properties.color);
+    }
+
+    /// The children of `a:rPr` in the order `CT_TextCharacterProperties` asks for.
+    const RUN_PROPERTY_ORDER: [&[&str]; 14] = [
+        &["ln"],
+        &FILL_ELEMENTS,
+        &["effectLst", "effectDag"],
+        &["highlight"],
+        &["uLnTx", "uLn"],
+        &["uFillTx", "uFill"],
+        &["latin"],
+        &["ea"],
+        &["cs"],
+        &["sym"],
+        &["hlinkClick"],
+        &["hlinkMouseOver"],
+        &["rtl"],
+        &["extLst"],
+    ];
+
+    /// Whether the children stand in `order`, at most one of each kind.
+    fn in_order(properties: &XmlElement, order: &[&[&str]]) -> bool {
+        let elements = properties.children.iter().filter_map(|child| match child {
+            XmlNode::Element(element) => Some(element.local_name()),
+            XmlNode::Text(_) => None,
+        });
+        elements
+            .map(|name| order.iter().position(|names| names.contains(&name)))
+            .is_sorted_by(|one, next| one.is_some() && one < next)
+    }
+
+    #[test]
+    fn an_edited_run_keeps_its_children_in_schema_order() {
+        const FILLS: [&str; 5] = [
+            "",
+            "<a:noFill/>",
+            r#"<a:solidFill><a:srgbClr val="112233"/></a:solidFill>"#,
+            r#"<a:solidFill><a:srgbClr val="112233"><a:alpha val="50000"/></a:srgbClr></a:solidFill>"#,
+            r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst></a:gradFill>"#,
+        ];
+        const AROUND: [&str; 6] = [
+            r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#,
+            "<a:effectLst/>",
+            r#"<a:highlight><a:srgbClr val="FFFF00"/></a:highlight>"#,
+            r#"<a:latin typeface="Georgia"/>"#,
+            r#"<a:cs typeface="Arial"/>"#,
+            "<a:rtl/>",
+        ];
+        type Edit = fn(&mut RunProperties);
+        let edits: [Edit; 7] = [
+            |run| {
+                run.color = Some(ColorValue {
+                    rgb: Some("00FF00".to_owned()),
+                    ..ColorValue::default()
+                });
+            },
+            |run| run.color = None,
+            |run| run.font_size_pt = Some(31.0),
+            |run| run.font_family = Some("Lato".to_owned()),
+            |run| run.font_family = None,
+            |run| run.east_asian_font_family = Some("Yu Gothic".to_owned()),
+            |run| run.bold = Some(true),
+        ];
+        for (fill, present) in FILLS
+            .iter()
+            .flat_map(|fill| (0..1 << AROUND.len()).map(move |present| (fill, present)))
+        {
+            let mut children: Vec<&str> = (0..AROUND.len())
+                .filter(|index| present & (1 << index) != 0)
+                .map(|index| AROUND[index])
+                .collect();
+            children.insert(present & 1, fill);
+            children.retain(|child| !child.is_empty());
+            for between in ["", "\n  "] {
+                let xml = format!(
+                    r#"<a:rPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" lang="en">{between}{}{between}</a:rPr>"#,
+                    children.join(between)
+                );
+                for edit in edits {
+                    let (mut element, prefixes, mut properties) = run_properties(xml.as_bytes());
+                    let outline = element.child("ln").cloned();
+                    edit(&mut properties);
+                    apply_run_properties(&mut element, &properties, None, &prefixes);
+                    let written = String::from_utf8(serialize_xml(&element)).unwrap();
+                    assert!(
+                        in_order(&element, &RUN_PROPERTY_ORDER),
+                        "{xml} was written as {written}"
+                    );
+                    assert_eq!(element.child("ln"), outline.as_ref(), "{written}");
+                    let color = parse_run_properties(Some(&element)).color;
+                    assert!(
+                        properties.color.is_none() || color == properties.color,
+                        "{written}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_slide_is_listed_behind_every_master() {
+        for masters in [
+            "<p:sldMasterIdLst/>",
+            "<p:sldMasterIdLst/><p:notesMasterIdLst/>",
+            "<p:sldMasterIdLst/><p:handoutMasterIdLst/>",
+            "<p:sldMasterIdLst/><p:notesMasterIdLst/><p:handoutMasterIdLst/>",
+            "\n<p:sldMasterIdLst/>\n<p:notesMasterIdLst/>\n",
+        ] {
+            let xml = format!(
+                r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">{masters}<p:sldSz cx="1" cy="1"/></p:presentation>"#
+            );
+            let limits = ParseLimits::default();
+            let mut budget = ParseBudget::new(&limits);
+            let part = "ppt/presentation.xml";
+            let mut root = parse_xml(xml.as_bytes(), part, &mut budget).unwrap();
+            patch_slide_id_list(&mut root, &[], &[], part).unwrap();
+            let written = String::from_utf8(serialize_xml(&root)).unwrap();
+            let list = written.find("<p:sldIdLst").unwrap();
+            assert!(written.rfind("MasterIdLst").unwrap() < list, "{written}");
+            assert!(list < written.find("<p:sldSz").unwrap(), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_new_bullet_keeps_the_paragraph_in_schema_order() {
+        const ORDER: [&[&str]; 10] = [
+            &["lnSpc"],
+            &["spcBef"],
+            &["spcAft"],
+            &["buClrTx", "buClr"],
+            &["buSzTx", "buSzPct", "buSzPts"],
+            &["buFontTx", "buFont"],
+            &["buNone", "buAutoNum", "buChar", "buBlip"],
+            &["tabLst"],
+            &["defRPr"],
+            &["extLst"],
+        ];
+        const AROUND: [&str; 9] = [
+            r#"<a:lnSpc><a:spcPct val="90000"/></a:lnSpc>"#,
+            r#"<a:spcBef><a:spcPts val="600"/></a:spcBef>"#,
+            r#"<a:spcAft><a:spcPts val="600"/></a:spcAft>"#,
+            r#"<a:buClr><a:srgbClr val="FF0000"/></a:buClr>"#,
+            r#"<a:buSzPct val="100000"/>"#,
+            r#"<a:buFont typeface="Arial"/>"#,
+            "<a:tabLst/>",
+            "<a:defRPr/>",
+            "<a:extLst/>",
+        ];
+        const BULLETS: [&str; 5] = [
+            "",
+            "<a:buNone/>",
+            r#"<a:buAutoNum type="arabicPeriod"/>"#,
+            r#"<a:buChar char="-"/>"#,
+            r#"<a:buBlip><a:blip r:embed="rId2"/></a:buBlip>"#,
+        ];
+        let written = [
+            None,
+            Some(Bullet::None),
+            Some(Bullet::Character {
+                value: "+".to_owned(),
+            }),
+            Some(Bullet::AutoNumber {
+                scheme: "arabicPeriod".to_owned(),
+                start_at: 1,
+                restart: false,
+            }),
+        ];
+        for (source, present) in BULLETS
+            .iter()
+            .flat_map(|source| (0..1 << AROUND.len()).map(move |present| (source, present)))
+        {
+            let part = |(index, child): (usize, &&'static str)| {
+                (present & (1 << index) != 0).then_some(*child)
+            };
+            let before = AROUND.iter().enumerate().take(6).filter_map(part);
+            let behind = AROUND.iter().enumerate().skip(6).filter_map(part);
+            let own = Some(*source).filter(|source| !source.is_empty());
+            let children: Vec<&str> = before.chain(own).chain(behind).collect();
+            for (between, bullet) in ["", "\n  "]
+                .into_iter()
+                .flat_map(|between| written.iter().map(move |bullet| (between, bullet)))
+            {
+                let xml = format!(
+                    r#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:pPr>{between}{}{between}</a:pPr></a:p>"#,
+                    children.join(between)
+                );
+                let limits = ParseLimits::default();
+                let mut budget = ParseBudget::new(&limits);
+                let mut root = parse_xml(xml.as_bytes(), "slide1.xml", &mut budget).unwrap();
+                let prefixes = Prefixes::from_root(&mut root);
+                let write = ParagraphWrite {
+                    source_paragraphs: Vec::new(),
+                    source_index: Some(0),
+                    preserved_xml: None,
+                    rebuild: true,
+                    properties_changed: true,
+                    alignment: None,
+                    level: 0,
+                    bullet: bullet.clone(),
+                    runs: Vec::new(),
+                };
+                apply_paragraph_properties(&mut root, &write, &prefixes);
+                let properties = root.child("pPr").unwrap();
+                let after = String::from_utf8(serialize_xml(properties)).unwrap();
+                assert!(in_order(properties, &ORDER), "{xml} was written as {after}");
+                let picture = bullet.is_none() && source.contains("buBlip");
+                assert_eq!(properties.child("buBlip").is_some(), picture, "{after}");
+            }
+        }
     }
 
     #[test]

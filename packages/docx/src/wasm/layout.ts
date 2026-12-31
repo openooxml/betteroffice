@@ -349,16 +349,6 @@ export function buildDisplayListJson(input: string): string {
 }
 
 /**
- * Pagination: `{ measured, options }` JSON in (the golden-fixture envelope),
- * `Layout` JSON out. Throws for inputs the Rust layout kernel rejects — the
- * layout pipeline surfaces the error and keeps the previous committed
- * layout; there is no fallback engine.
- */
-export function layoutDocumentJson(input: string): string {
-  return layoutGlue().layout_document_json(input);
-}
-
-/**
  * Register raw sfnt bytes with the measurement FontStore; returns the font id
  * that `measureParagraphJson` inputs reference in their `fontChains`. Throws
  * on malformed bytes (embedded fonts are attacker-controlled — the engine
