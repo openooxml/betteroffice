@@ -75,7 +75,8 @@ import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from './i18n';
-import { editorExportFaces, useDefaultFonts } from './useDefaultFonts';
+import { useDefaultFonts } from './useDefaultFonts';
+import { inThreadExportFaces, type InThreadFonts } from './useInThreadFonts';
 import {
   createXlsxCommandController,
   XlsxCommandAdmissionError,
@@ -474,6 +475,7 @@ export function XlsxEditorContent({
   collaboration,
   onReady,
   asyncHostRef,
+  openedFonts,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -494,6 +496,8 @@ export function XlsxEditorContent({
 }: Omit<XlsxInThreadEditorProps, 'file'> & {
   file?: Uint8Array;
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
+  /** The fonts read from `fontSource`, `fontLoading` and `fonts`; they replace the deprecated font props. */
+  openedFonts?: InThreadFonts;
 }) {
   const { t, lang } = useTranslation();
   const conventions = useInputConventions(formatLocale, formulaLocale, file);
@@ -933,9 +937,12 @@ export function XlsxEditorContent({
     };
   });
   const [openedHandle, setOpenedHandle] = useState<WorkbookHandle | null>(null);
-  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, defaultFonts,
+  const workbookFonts = openedFonts?.current;
+  const fontsPending = openedFonts?.pending === true;
+  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, openedFonts ? false : defaultFonts,
     () => setRevision((revision) => revision + 1),
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace, workbookFonts);
+  useEffect(() => { if (workbookFonts) setRevision((revision) => revision + 1); }, [workbookFonts]);
   const pluginSelection = useMemo<XlsxPluginSelection>(() => {
     const sheetId = sheetInfo?.sheetIds[activeSheet];
     if (sheetId === undefined) return null;
@@ -1355,7 +1362,7 @@ export function XlsxEditorContent({
       } catch {}
     }
     try {
-      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom))
+      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom)) && !fontsPending
         ? 'settled' : 'pending';
     } catch (paintError) {
       failPaint(paintError);
@@ -1389,7 +1396,7 @@ export function XlsxEditorContent({
     for (const waiter of waiters) if (covers(painted, waiter.mark)) waiter.resolve(true);
     releaseReady(pendingReadyRef, handle);
     return dl;
-  }, [activeSheet, paintWithDefaultFonts, presentGrid, t, zoom, conventions]);
+  }, [activeSheet, paintWithDefaultFonts, fontsPending, presentGrid, t, zoom, conventions]);
 
   // paint loop: repaint on scroll/resize (rAF-coalesced) and whenever the open
   // workbook, active sheet, or a mutation (revision) changes the pixels.
@@ -2252,10 +2259,10 @@ export function XlsxEditorContent({
         height: scroll.clientHeight / zoom,
       },
     };
-    const fonts = await editorExportFaces(handle.renderPngFonts(target), null, defaultFonts, target);
+    const fonts = await inThreadExportFaces(openedFonts, handle.renderPngFonts(target), defaultFonts, target);
     const png = await handle.renderPng(target, { fonts });
     downloadBytes(png, pngName(fileName), 'image/png');
-  }, [activeSheetRef, defaultFonts, fileName, zoom]);
+  }, [activeSheetRef, defaultFonts, fileName, openedFonts, zoom]);
 
   // commit the formula bar draft to the focused cell.
   /** False when the write was refused and the formula bar keeps the draft. */
