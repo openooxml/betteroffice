@@ -168,3 +168,28 @@ test('clicking deep inside an empty body placeholder enters text editing, hides 
     saved.dispose();
   }
 });
+
+test('a press on layout artwork clears the selection', async () => {
+  const zip = await JSZip.loadAsync(await deckWithFooterAndContentLayout({ existingContent: true }));
+  const path = 'ppt/slideLayouts/slideLayout2.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace('</p:spTree>', `<p:sp>
+    <p:nvSpPr><p:cNvPr id="9" name="Brand"/><p:cNvSpPr/><p:nvPr userDrawn="1"/></p:nvSpPr>
+    <p:spPr><a:xfrm><a:off x="200000" y="6200000"/><a:ext cx="2600000" cy="500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    <a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr>
+    <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Brand</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>`));
+  const { canvas, stage, point, list, client } = await open({ file: await zip.generateAsync({ type: 'uint8array' }) });
+  const boxes = list.primitives.filter((primitive) => primitive.kind === 'textBox');
+  const title = boxes.find((box) => box.placeholderType === 'title')!;
+  const brand = boxes.find((box) => box.shapeId?.startsWith('layout:'))!;
+  const line = brand.lines[0]!;
+  const press = (x: number, y: number) => act(() => {
+    fireEvent.pointerDown(canvas, point(x, y));
+    fireEvent.pointerUp(stage, point(x, y));
+  });
+  for (const x of [line.caretStops[1]!.x, brand.x + brand.w - 2]) {
+    press(title.x + 1, title.y + title.h / 2);
+    await waitFor(() => expect(client.state.selection).toMatchObject({ kind: 'object', shapeId: title.shapeId }));
+    press(x, line.y + line.height / 2);
+    await waitFor(() => expect(client.state.selection).toBeNull());
+  }
+});

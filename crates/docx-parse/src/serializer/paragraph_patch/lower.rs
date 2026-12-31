@@ -357,14 +357,19 @@ fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Res
         None => &[props, content],
     };
     child(props, "showingPlcHdr")?;
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
+        .ok_or_else(invalid)?;
+    let checkbox = matches!(unit, UnitV1::Atom { payload, .. } if crate::content_control::is_checkbox(payload));
     if !result.fields.is_empty()
         || xml.nodes[at].children.as_slice() != children
-        || child(props, "text")?.is_none()
+        || (!checkbox && child(props, "text")?.is_none())
         || xml.nodes[props]
             .children
             .iter()
             .any(|&at| xml.nodes[at].local == "dataBinding")
-        || child(props, "lock")?.is_some()
+        || (!checkbox && child(props, "lock")?.is_some())
     {
         return Err(invalid());
     }
@@ -380,10 +385,6 @@ fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Res
             return Err(invalid());
         }
     }
-    let unit = units
-        .get(result.cells.len())
-        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
-        .ok_or_else(invalid)?;
     result.cells.push(Cell {
         from: result.len,
         to: result.len + 1,

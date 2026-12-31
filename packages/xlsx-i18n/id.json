@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Buka kembali buku kerja untuk melanjutkan pengeditan.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "failedToSave": "Buku kerja tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "reloadPage": "Muat ulang halaman",
     "showDetails": "Tampilkan detail",
     "openPrompt": "Buka berkas XLSX",

@@ -791,6 +791,12 @@ fn index_returns_a_whole_axis() {
         arrayed("INDEX(A1:B4,2,0)", &workbook),
         (1, 2, vec![t("apple"), n(1.0)])
     );
+    // a negative index beside it is wrong in kind, one past the end in place
+    let single = |formula: &str| arrayed(formula, &workbook).2;
+    let error = |value| vec![CellValue::Error { value }];
+    assert_eq!(single("INDEX(A1:B4,-1,0)"), error(ErrorValue::Value));
+    assert_eq!(single("INDEX({1,2;3,4},-1,1)"), error(ErrorValue::Value));
+    assert_eq!(single("INDEX(A1:B4,5,0)"), error(ErrorValue::Ref));
 }
 
 /// `INDEX(block, {3;1})` answers once per index, over the rectangle the row

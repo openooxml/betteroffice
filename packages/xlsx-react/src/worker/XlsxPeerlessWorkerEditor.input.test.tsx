@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import { formatConventions } from '../formatLocale';
-import type { Translations } from '@betteroffice/xlsx-i18n';
+import { en, type LocaleStrings, type Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { capturedWorkbookCommand, createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
@@ -84,7 +84,8 @@ async function flushFrames() {
   });
 }
 
-async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string) {
+async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string,
+  container?: HTMLElement) {
   const bytes = await workbook(protectedSheet, formatCells);
   const edits: Extract<WorkbookCommand, { kind: 'editCell' }>[] = [];
   const session = await createTestWorkbookSession(bytes, transport => ({ ...transport,
@@ -98,7 +99,8 @@ async function mount(protectedSheet: boolean, formatCells = false, i18n?: Transl
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
-  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} formatLocale={formatLocale} />);
+  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} formatLocale={formatLocale} />,
+    container && { container });
   await waitFor(async () => {
     await flushFrames();
     expect(ready).toHaveBeenCalledTimes(1);
@@ -112,6 +114,68 @@ async function enter(view: ReturnType<typeof render>, value: string) {
   await waitFor(() => expect(input.value).not.toBe(''));
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: 'Enter' });
+}
+
+for (const where of ['page', 'host', 'host beside a shadow root'] as const) {
+  const taken = where !== 'page';
+  it(`${taken ? `leaves the keyboard to a field of the ${where}` : 'gives the keyboard back to the sheet'} after a save out of an open cell`, async () => {
+    const outer = document.body.appendChild(document.createElement('div'));
+    const field = document.body.appendChild(document.createElement('input'));
+    restorers.push(() => { outer.remove(); field.remove(); });
+    const shadow = where.endsWith('shadow root') ? outer.attachShadow({ mode: 'open' }) : null;
+    const { view, api } = await mount(false, false, undefined, undefined,
+      shadow?.appendChild(document.createElement('div')));
+    const sheet = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(sheet, { key: 'F2' });
+    const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    await waitFor(() => expect(input.value).not.toBe(''));
+    fireEvent.change(input, { target: { value: 'typed' } });
+    input.focus();
+    await act(async () => {
+      const saving = api.commands.execute('save', null);
+      if (taken) field.focus();
+      await saving;
+    });
+    await waitFor(() => expect(view.queryByTestId('xlsx-cell-editor')).toBeNull());
+    expect(document.activeElement).toBe(taken ? field : sheet);
+  });
+}
+
+for (const [call, typing] of [['save', 'before the old value has loaded'], ['save', 'in an open cell'], ['version', 'in an open cell']] as const) {
+  it(`sends the text typed ${typing} once and saves it when the host calls ${call}() as the sheet takes the keyboard`, async () => {
+    const { view, session, api, edits } = await mount(false);
+    const sheet = view.getByTestId('xlsx-scroll');
+    let load = () => {};
+    if (typing !== 'in an open cell') {
+      const read = session.call.cellInputs.bind(session.call);
+      const loaded = new Promise<void>((resolve) => { load = resolve; });
+      const held = spyOn(session.call, 'cellInputs').mockImplementationOnce(async (...args) => { await loaded; return read(...args); });
+      restorers.push(() => held.mockRestore());
+    }
+    fireEvent.keyDown(sheet, { key: 'F2' });
+    const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    input.focus();
+    if (typing === 'in an open cell') {
+      await waitFor(() => expect(input.value).toBe('1'));
+      fireEvent.change(input, { target: { value: '17' } });
+    } else {
+      const typed = new InputEvent('beforeinput', { data: '7', inputType: 'insertText', bubbles: true, cancelable: true });
+      if (fireEvent(input, typed)) fireEvent.change(input, { target: { value: '7' } });
+    }
+    const calls: Promise<unknown>[] = [];
+    sheet.addEventListener('focus', () => { calls.push(api[call]()); }, { once: true });
+    await act(async () => {
+      const saving = api.commands.execute('save', null);
+      load();
+      await saving;
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const result = await calls[0];
+    expect(edits.map(({ payload }) => payload.args[3])).toEqual(['17']);
+    if (call !== 'save') return;
+    const saved = await JSZip.loadAsync(result as Uint8Array);
+    expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('<v>17</v>');
+  });
 }
 
 it('resolves host separators independently of the UI and rejects bad locale tags', () => {
@@ -343,16 +407,186 @@ it('delivers an in-flight autosave to the current onSave when autosave is turned
   expect(replaced).toHaveBeenCalledWith(delivered);
 });
 
+describe('printing', () => {
+  function printer() {
+    const print = mock(() => {});
+    const original = Object.getOwnPropertyDescriptor(window, 'print');
+    Object.defineProperty(window, 'print', { configurable: true, value: print });
+    restorers.push(() => {
+      if (original) Object.defineProperty(window, 'print', original);
+      else Reflect.deleteProperty(window, 'print');
+    });
+    return print;
+  }
+
+  it('goes on after a command the engine refused', async () => {
+    const { view, session, api } = await mount(false);
+    const print = printer();
+    await enter(view, 'kept');
+    const input = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
+    await waitFor(async () => expect(await input()).toBe('kept'));
+    const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+    fireEvent.change(name, { target: { value: 'A1048576' } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+    await waitFor(() => expect(session.selection?.activeCell).toMatchObject({ row: 1_048_575, col: 0 }));
+    await act(async () => {
+      expect(await api.commands.execute('insertRows', { position: 'below' }))
+        .toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+      expect(await api.commands.execute('print', null)).toEqual({ ok: true, status: 'executed' });
+    });
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(api.failure).toBeFalsy();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(await input()).toBe('kept');
+  });
+
+  it('is refused and leaves the workbook open when the sheet cannot be drawn', async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    const print = printer();
+    const onError = mock((_error: Error) => {});
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} />);
+    const drawn = spyOn(session, 'whenPresented').mockRejectedValueOnce(new Error('Presentation was dropped'));
+    restorers.push(() => drawn.mockRestore());
+    const execute = async () => {
+      let result: unknown;
+      await act(async () => { result = await api.commands.execute('print', null); });
+      return result;
+    };
+    expect(await execute()).toMatchObject({ ok: false, failure: { code: 'render-failed' } });
+    expect(print).not.toHaveBeenCalled();
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Presentation was dropped']);
+    expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('The sheet could not be drawn for printing.');
+    expect(api.failure).toBeFalsy();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(await execute()).toMatchObject({ ok: true });
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a save the engine refuses', () => {
+  for (const how of ['key', 'command'] as const) {
+    it(`leaves the workbook open for the ${how}`, async () => {
+      const { view, session, api, bytes, ready } = await mount(false);
+      const save = spyOn(session, 'save').mockRejectedValueOnce(new Error('The file could not be written'));
+      restorers.push(() => save.mockRestore());
+      const onError = mock((_error: Error) => {});
+      const onSave = mock((_bytes: Uint8Array) => {});
+      view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+      const input = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
+      const saveNow = () => act(async () => {
+        if (how === 'key') fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true });
+        else await api.commands.execute('save', null);
+      });
+      await enter(view, 'kept');
+      await waitFor(async () => expect(await input()).toBe('kept'));
+
+      await saveNow();
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0][0].message).toBe('The file could not be written');
+      expect(view.getByTestId('xlsx-input-refusal').textContent)
+        .toBe('The workbook could not be saved. Your changes are still here.');
+      expect(onSave).not.toHaveBeenCalled();
+      expect(api.failure).toBeFalsy();
+      expect(view.queryByTestId('xlsx-error')).toBeNull();
+      expect(await input()).toBe('kept');
+
+      await saveNow();
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+      const saved = await JSZip.loadAsync(onSave.mock.calls[0][0]);
+      expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('kept');
+      expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true });
+      await waitFor(async () => expect(await input()).toBe('1'));
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('does not stop a second save asked for before the first has failed', async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    let refuse!: (error: Error) => void;
+    const save = spyOn(session, 'save').mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+    restorers.push(() => save.mockRestore());
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {});
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+    let results!: Promise<unknown[]>;
+    await act(async () => {
+      results = Promise.all([api.commands.execute('save', null), api.commands.execute('save', null)]);
+    });
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    await act(async () => { refuse(new Error('The file could not be written')); });
+    expect(await results).toMatchObject([{ ok: false, failure: { code: 'command-failed' } }, { ok: true }]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(api.failure).toBeFalsy();
+  });
+
+  it('says so without the text of the host when the save request of the host fails', async () => {
+    const { view, bytes, ready } = await mount(false);
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {});
+    const onSaveRequest = mock(async () => true).mockRejectedValueOnce(new Error('Upload failed: HTTP 503'));
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave}
+      onSaveRequest={onSaveRequest} />);
+    const save = () => act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    await save();
+    await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.'));
+    expect(view.container.textContent).not.toContain('HTTP 503');
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Upload failed: HTTP 503']);
+    await save();
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+  });
+
+  it('says so in English with a complete translation of the host that lacks the text', async () => {
+    const complete: LocaleStrings = { ...en, editor: { ...en.editor, appLabel: 'Own editor' } };
+    Reflect.deleteProperty(complete.editor, 'failedToSave');
+    const { view, bytes, ready } = await mount(false, false, complete);
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={complete}
+      onSave={() => { throw new Error('Upload refused'); }} />);
+    view.getByRole('application', { name: 'Own editor' });
+    await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.'));
+  });
+
+  for (const [kind, thrown] of [
+    ['an error', new Error('Upload refused')],
+    ['a denied file access', new DOMException('Upload refused', 'NotAllowedError')],
+  ] as const) it(`reports ${kind} the host throws in onSave once and stays open`, async () => {
+    const { view, session, api, bytes, ready } = await mount(false);
+    const onError = mock((_error: Error) => {});
+    const onSave = mock((_bytes: Uint8Array) => {}).mockImplementationOnce(() => { throw thrown; });
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} onError={onError} onSave={onSave} />);
+    const save = async () => {
+      let result: unknown;
+      await act(async () => { result = await api.commands.execute('save', null); });
+      return result;
+    };
+    expect(await save()).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Upload refused']);
+    expect(api.failure).toBeFalsy();
+
+    await enter(view, 'after');
+    await waitFor(async () => expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('after'));
+    expect(await save()).toMatchObject({ ok: true });
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('peerless protected cell input', () => {
   for (const formatCells of [false, true]) {
-    it(`reports protection and preserves a locked cell when formatCells=${formatCells}`, async () => {
+    it(`reports protection, drops the text and still saves when formatCells=${formatCells}`, async () => {
       const { view, session, api } = await mount(true, formatCells);
       const before = session.confirmedBasis.version;
       await enter(view, 'changed');
       await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('This cell is on a protected sheet.'));
-      expect(await api.commands.execute('save', null)).toMatchObject({ ok: false,
-        failure: { code: 'sheet-protected', message: 'This cell is on a protected sheet.' } });
-      await expect(api.save()).rejects.toMatchObject({ code: 'sheet-protected', message: 'This cell is on a protected sheet.' });
+      expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
+      expect((await api.save()).byteLength).toBeGreaterThan(0);
       expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('1');
       expect(session.confirmedBasis.version).toBe(before);
       expect(session.failure).toBeUndefined();
@@ -381,11 +615,9 @@ describe('peerless protected cell input', () => {
   });
 
   it('localizes the protection refusal', async () => {
-    const { view, api } = await mount(true, false, { commands: { reasons: { sheetProtected: 'Diese Zelle liegt auf einem geschützten Blatt.' } } });
+    const { view } = await mount(true, false, { commands: { reasons: { sheetProtected: 'Diese Zelle liegt auf einem geschützten Blatt.' } } });
     await enter(view, 'changed');
     await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('Diese Zelle liegt auf einem geschützten Blatt.'));
-    expect(await api.commands.execute('save', null)).toMatchObject({ ok: false,
-      failure: { code: 'sheet-protected', message: 'Diese Zelle liegt auf einem geschützten Blatt.' } });
   });
 });
 

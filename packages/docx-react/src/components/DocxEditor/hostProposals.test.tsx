@@ -216,6 +216,20 @@ function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayB
   );
 }
 
+function loneTable(...rows: string[]): ArrayBuffer {
+  return documentWithBody(
+    '<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent>' +
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${rows.join('')}` +
+    '</w:tbl></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>'
+  );
+}
+
+const tableRow = (content: string, mark?: 'ins' | 'del') =>
+  `<w:tr>${mark ? `<w:trPr>${reviewed(mark, 7)}</w:trPr>` : ''}<w:tc><w:tcPr/><w:p>${content}</w:p></w:tc></w:tr>`;
+const reviewed = (mark: 'ins' | 'del', id: number, content = '') =>
+  `<w:${mark} w:id="${id}" w:author="Reviewer" w:date="2026-09-29T00:00:00Z">${content}</w:${mark}>`;
+const textRun = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+
 function reviewParagraph(index: number, label = `Paragraph ${index + 1}`): string {
   return (
     `<w:p><w:r><w:t>${label}</w:t></w:r>` +
@@ -444,7 +458,7 @@ test('Accept All resolves the body once with the same story work at both documen
         showToolbar={false}
       />
     );
-    const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+    const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
     const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
     await until(() => acceptAll() !== null && cards().length === paragraphCount * 2);
     const editor = ref.current!.getEditorRef()!;
@@ -491,6 +505,57 @@ test('Accept All resolves the body once with the same story work at both documen
   expect(storyReads[1]).toBe(storyReads[0]);
 });
 
+test('Accept All takes the insertion of a table alone in a content control and the text inserted in its cell', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor experimentalWorkerOpen={false} ref={ref} documentBuffer={loneTable(tableRow(textRun('Cell') + reviewed('ins', 8, textRun(' and more')), 'ins'))} commentsSidebarOpen showToolbar={false} />
+  );
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  expect(session.listRevisions().map(({ revisionId, story }) => [revisionId, story]).sort()).toEqual([
+    ['7', 'body:sdt0'], ['8', 'body:sdt0:t0:r0c0'],
+  ]);
+  await act(async () => { expect(editor.scrollToChangeId(7)).toBe(true); });
+  await act(async () => {
+    acceptAll()!.click();
+    await editor.flushPendingInput();
+  });
+  await until(() => acceptAll() === null);
+  expect(session.listRevisions()).toEqual([]);
+  expect(session.paragraphs('body:sdt0:t0:r0c0').map(({ text }) => text)).toEqual(['Cell and more']);
+});
+
+test('Accept at the caret takes the change in the cell, never the one of a row around it', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const rows = [
+    tableRow(reviewed('ins', 8, textRun('New ')) + textRun('one')),
+    tableRow(reviewed('ins', 9, textRun('New ')) + textRun('two'), 'del'),
+  ];
+  render(<DocxEditor experimentalWorkerOpen={false} ref={ref} documentBuffer={loneTable(...rows)} commentsSidebarOpen />);
+  await until(() => (ref.current?.getEditorRef()?.getYrsSession()?.listRevisions().length ?? 0) === 3);
+  const session = ref.current!.getEditorRef()!.getYrsSession()!;
+  const [first, second] = ['body:sdt0:t0:r0c0', 'body:sdt0:t0:r1c0'] as const;
+  const places = () => session.listRevisions().map(({ revisionId, range }) => [revisionId, range.story]).sort();
+  const acceptAt = (story: string, ok: boolean) => act(async () => {
+    session.setSelection({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
+    expect(await ref.current!.commands.execute('reviewAccept', null)).toMatchObject({ ok });
+  });
+  expect(places()).toEqual([['7', second], ['8', first], ['9', second]]);
+  await acceptAt(first, true);
+  expect(places()).toEqual([['7', second], ['9', second]]);
+  await acceptAt(second, true);
+  expect(places()).toEqual([['7', second]]);
+  expect(session.paragraphs(second)[0]!.text).toBe('New two');
+  await acceptAt(second, false);
+  expect(places()).toEqual([['7', second]]);
+  await act(async () => { expect(await ref.current!.commands.execute('reviewNext', null)).toMatchObject({ ok: true }); });
+  await act(async () => { expect(await ref.current!.commands.execute('reviewAccept', null)).toMatchObject({ ok: true }); });
+  expect(places()).toEqual([]);
+  expect((session.tablePayload('body:sdt0', 0) as { rows: unknown[] }).rows).toHaveLength(1);
+});
+
 test('Accept All uses the revision ID when a story also has a hidden proposal', async () => {
   const ref = createRef<DocxEditorRef>();
   const view = render(
@@ -503,7 +568,7 @@ test('Accept All uses the revision ID when a story also has a hidden proposal', 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -557,7 +622,7 @@ test('Accept All resolves the body and header in one range each and undoes both 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
   await until(() => acceptAll() !== null && cards().length === 4);
   const editor = ref.current!.getEditorRef()!;
@@ -606,7 +671,7 @@ test('Accept All uses revision IDs when a revision touches the final paragraph m
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -641,7 +706,7 @@ test.each([
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -676,7 +741,7 @@ test('Accept All matches per-ID accepts when deleting a paragraph mark', async (
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -711,7 +776,7 @@ test.each([
     />
   );
   const view = render(element());
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -740,7 +805,7 @@ test('Accept All does not sync input when every accept fails', async () => {
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;

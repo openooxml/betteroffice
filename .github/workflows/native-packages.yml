@@ -32,15 +32,44 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # As in ci.yml: on main only the newest commit is tested.
+  group: "native-packages-${{ github.event.pull_request.number || github.event_name != 'push' && github.ref || startsWith(github.event.head_commit.message, 'chore: release') && github.run_id || 'main' }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  newest:
+    name: Look for a newer commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      superseded: ${{ steps.newest.outputs.superseded }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push'
+        continue-on-error: true
+        with:
+          sparse-checkout: scripts/ci-superseded.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Look for a newer commit on main
+        id: newest
+        if: "github.event_name == 'push' && github.run_attempt == 1 && !startsWith(github.event.head_commit.message, 'chore: release')"
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-superseded.mjs
+
   dist:
+    needs: newest
+    if: ${{ !cancelled() && needs.newest.outputs.superseded != 'true' }}
     strategy:
       matrix:
         binding: [docx, pptx, xlsx]

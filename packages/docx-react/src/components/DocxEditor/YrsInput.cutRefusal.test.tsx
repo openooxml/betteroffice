@@ -74,7 +74,7 @@ async function mount() {
     fireEvent.keyDown(textarea, { key: 'Delete', shiftKey: true });
     await flush();
   };
-  return { session, written, refusals, textarea, flush, extendThenShiftDelete };
+  return { session, input, written, refusals, textarea, flush, extendThenShiftDelete };
 }
 
 test('a Shift+Delete pressed before a queued selection onto a column break paragraph settles is refused and deletes nothing', async () => {
@@ -100,15 +100,29 @@ test('a Shift+Delete pressed before a queued selection onto plain text settles c
 });
 
 test('a Shift+Delete whose queued selection holds only the hidden column-break unit is refused and changes nothing', async () => {
-  const { session, written, refusals, extendThenShiftDelete } = await mount();
+  const { session, input, written, refusals, textarea, flush } = await mount();
   const charlie = session.paragraphs('body').find(paragraph => paragraph.text === 'CHARLIE')!;
-  session.setSelection({ story: 'body', paraId: charlie.paraId, offset: 0 });
+  const at = { story: 'body', paraId: charlie.paraId, offset: 0 };
+  session.setSelection(at);
   const before = session.storySegments('body');
-  await extendThenShiftDelete();
+  input.current!.queueSelection!(async () => () => session.setSelection(at, { ...at, offset: 1 }), true);
+  fireEvent.keyDown(textarea, { key: 'Delete', shiftKey: true });
+  await flush();
   expect(refusals).toHaveLength(1);
   expect(refusals[0]!.leftOut).toContain('columnBreak');
   expect(written).toEqual([]);
   expect(session.storySegments('body')).toEqual(before);
+});
+
+test('a Shift+Delete after Shift+Right from in front of a hidden column break cuts the first letter', async () => {
+  const { session, written, refusals, extendThenShiftDelete } = await mount();
+  const charlie = session.paragraphs('body').find(paragraph => paragraph.text === 'CHARLIE')!;
+  session.setSelection({ story: 'body', paraId: charlie.paraId, offset: 0 });
+  await extendThenShiftDelete();
+  expect(written).toEqual(['C']);
+  expect(session.paragraphs('body').find(paragraph => paragraph.paraId === charlie.paraId)?.text).toBe('HARLIE');
+  expect(session.storySegments('body').filter(segment => segment.kind === 'embed' && segment.embedKind === 'columnBreak')).toHaveLength(1);
+  expect(refusals).toEqual([]);
 });
 
 test('a Shift+Delete pressed in a table cell while input is pending deletes the next character', async () => {

@@ -1,11 +1,12 @@
-use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use xlsx_model::SheetId;
+use quick_xml::{Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
+use xlsx_model::{FreezePane, SheetId};
 
+use super::active_pane;
 use crate::ParseError;
-use crate::package::{PreservedPackage, XmlTemplate};
-use crate::xml::{attr, xml_err};
+use crate::package::{PreservedPackage, XmlTemplate, attributes};
+use crate::xml::{attr, text_attribute, xml_err};
 
 pub(super) struct ViewPlan {
     pub(super) book_views: Vec<u8>,
@@ -171,6 +172,84 @@ impl ViewPlan {
         };
         Ok((output != source).then_some(output))
     }
+}
+
+const TOP_LEFT: &str = "topLeft";
+
+/// Takes the selections of panes `view` has no longer, once it is frozen at `pane`, out of it:
+/// Excel calls a file with one damaged. The selection of the pane that was active, or the last one
+/// where that pane has none, goes to the pane that is active now.
+pub(super) fn drop_lost_selections(
+    view: &mut XmlTemplate,
+    pane: Option<FreezePane>,
+) -> Result<(), ParseError> {
+    let (rows, cols) = pane.map_or((0, 0), |pane| (pane.rows, pane.cols));
+    let lost = |name: &str| match name {
+        "topRight" => cols == 0,
+        "bottomLeft" => rows == 0,
+        "bottomRight" => rows == 0 || cols == 0,
+        _ => false,
+    };
+    let was_active = match view.child("pane") {
+        Some(pane) => pane_attribute(&pane.bytes, b"activePane")?,
+        None => TOP_LEFT.to_owned(),
+    };
+    let mut panes = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        // not a pivotSelection: Excel names the bottom right pane there in a sheet without panes
+        panes.push(match view.is_root_child_named(child, "selection") {
+            true => Some(pane_attribute(&child.bytes, b"pane")?),
+            false => None,
+        });
+    }
+    let selections = || {
+        let children = panes.iter().enumerate();
+        children.filter_map(|(index, pane)| Some((index, pane.as_deref()?)))
+    };
+    let moved = selections()
+        .find(|(_, pane)| *pane == was_active)
+        .or_else(|| selections().next_back())
+        .filter(|(_, pane)| lost(pane))
+        .map(|(index, _)| index);
+    let active = active_pane(rows, cols);
+    if let Some(moved) = moved {
+        let selection = &mut view.children[moved].bytes;
+        *selection = selection_of(selection, active)?;
+    }
+    let mut index = 0;
+    view.children.retain(|_| {
+        let keeps = match panes[index].as_deref() {
+            Some(pane) if moved != Some(index) => {
+                !lost(pane) && (moved.is_none() || pane != active)
+            }
+            _ => true,
+        };
+        index += 1;
+        keeps
+    });
+    Ok(())
+}
+
+fn pane_attribute(source: &[u8], name: &[u8]) -> Result<String, ParseError> {
+    Ok(attr(&root_element(source)?, name)?.unwrap_or_else(|| TOP_LEFT.to_owned()))
+}
+
+/// `selection` as one of `pane`; the top left one is not named, as in a sheet without panes.
+fn selection_of(selection: &[u8], pane: &str) -> Result<Vec<u8>, ParseError> {
+    let source = root_element(selection)?;
+    let name = source.name();
+    let mut element = BytesStart::new(String::from_utf8_lossy(name.as_ref()));
+    if pane != TOP_LEFT {
+        element.push_attribute(("pane", pane));
+    }
+    for attribute in attributes(&source)? {
+        if attribute.name != "pane" {
+            element.push_attribute(text_attribute(&attribute.name, &attribute.value));
+        }
+    }
+    let mut writer = Writer::new(Vec::new());
+    writer.write_event(Event::Empty(element)).map_err(xml_err)?;
+    Ok(writer.into_inner())
 }
 
 fn index_attribute(element: &BytesStart<'_>, name: &[u8]) -> Result<usize, ParseError> {

@@ -705,6 +705,65 @@ fn field_hyperlink_width(link: &Hyperlink) -> usize {
         .sum()
 }
 
+/// [`crate::seed::linked_page_reference`] of the inlines themselves: the index of the run its
+/// result shows and how many runs it takes.
+fn linked_page_reference(children: &[InlineNode]) -> Option<(usize, usize)> {
+    let mut code = String::new();
+    let mut shown: Option<(usize, &Option<TextFormatting>)> = None;
+    let mut stage = "";
+    for (index, child) in children.iter().enumerate() {
+        let InlineNode::Run(run) = child else {
+            return None;
+        };
+        if run
+            .property_changes
+            .as_ref()
+            .is_some_and(|changes| !changes.is_empty())
+            || !run.direction_scopes.is_empty()
+        {
+            return None;
+        }
+        for content in &run.content {
+            match (stage, content) {
+                (
+                    "",
+                    RunContent::FieldChar {
+                        char_type,
+                        form_data: None,
+                        ..
+                    },
+                ) if char_type == "begin" => {
+                    stage = "begin";
+                }
+                ("begin", RunContent::InstrText { text }) => code.push_str(text),
+                ("begin", RunContent::FieldChar { char_type, .. }) if char_type == "separate" => {
+                    stage = "separate";
+                }
+                ("separate", RunContent::Text { text, .. }) if !text.is_empty() => {
+                    let (_, formatting) = shown.get_or_insert((index, &run.formatting));
+                    if **formatting != run.formatting {
+                        return None;
+                    }
+                }
+                ("separate", RunContent::FieldChar { char_type, .. }) if char_type == "end" => {
+                    stage = "end";
+                }
+                _ => return None,
+            }
+        }
+        match stage {
+            "" => return None,
+            "end" => {
+                let (shown, _) = shown?;
+                return (docx_parse::parse_field_type(&code) == "PAGEREF")
+                    .then_some((shown, index + 1));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
     fn inline_run<'a>(node: &'a InlineNode, runs: &mut Vec<SourceRun<'a>>) {
         let units = match node {
@@ -740,8 +799,26 @@ fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
                 return;
             }
             InlineNode::Hyperlink(link) => {
-                for child in &link.children {
-                    inline_run(child, runs);
+                let children = link.structured_children.as_ref().unwrap_or(&link.children);
+                let mut index = 0;
+                while let Some(child) = children.get(index) {
+                    if let Some((shown, covered)) = linked_page_reference(&children[index..])
+                        && let Some(InlineNode::Run(shown)) = children.get(index + shown)
+                    {
+                        runs.push(("\u{fffc}".to_owned(), shown.formatting.as_ref()));
+                        index += covered;
+                        continue;
+                    }
+                    if matches!(
+                        child,
+                        InlineNode::Run(_)
+                            | InlineNode::BookmarkStart(_)
+                            | InlineNode::BookmarkEnd(_)
+                            | InlineNode::RawXml(_)
+                    ) {
+                        inline_run(child, runs);
+                    }
+                    index += 1;
                 }
                 return;
             }
@@ -1322,6 +1399,66 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(source_runs(&paragraph), [("\u{fffc}".repeat(3), None)]);
+    }
+
+    #[test]
+    fn a_linked_page_reference_is_the_one_the_seed_finds() {
+        let run = |content: Value| json!({"type": "run", "content": content});
+        let mark = |kind: &str| json!({"type": "fieldChar", "charType": kind});
+        let code = |text: &str| json!({"type": "instrText", "text": text});
+        let text = |text: &str| json!({"type": "text", "text": text});
+        let [begin, separate, end] = ["begin", "separate", "end"].map(mark);
+        let plain = [
+            run(json!([begin])),
+            run(json!([code(" PAGE")])),
+            run(json!([code("REF One \\h ")])),
+            run(json!([separate])),
+            run(json!([text("4")])),
+            run(json!([text("2")])),
+            run(json!([end])),
+        ];
+        let with = |at: usize, value: Value| {
+            let mut runs = plain.to_vec();
+            runs[at] = value;
+            runs
+        };
+        let set = |at: usize, key: &str, value: Value| {
+            let mut run = plain[at].clone();
+            run[key] = value;
+            with(at, run)
+        };
+        let whole = json!([begin, code("PAGEREF One"), separate, text("7"), end]);
+        let form = json!([{"type": "fieldChar", "charType": "begin", "formData": {}}]);
+        let mut last_bold = set(5, "formatting", json!({"bold": true}));
+        let both_bold = {
+            let mut runs = last_bold.clone();
+            runs[4]["formatting"] = json!({"bold": true});
+            runs
+        };
+        last_bold.push(run(json!([text("behind")])));
+        for (runs, expected) in [
+            (plain.to_vec(), Some((4, 7))),
+            (vec![run(whole), run(json!([text("behind")]))], Some((0, 1))),
+            (both_bold, Some((4, 7))),
+            (last_bold, None),
+            (with(0, run(form)), None),
+            (with(0, run(json!([]))), None),
+            (with(1, run(json!([code(" SE")]))), None),
+            (with(4, run(json!([{"type": "tab"}]))), None),
+            (with(4, run(json!([text("")]))), None),
+            (with(4, json!({"type": "bookmarkEnd", "id": 1})), None),
+            (
+                set(1, "directionScopes", json!([{"kind": "dir", "id": 1}])),
+                None,
+            ),
+            (plain[..6].to_vec(), None),
+        ] {
+            let nodes: Vec<InlineNode> =
+                serde_json::from_value(Value::Array(runs.clone())).unwrap();
+            let seeded = crate::seed::linked_page_reference(&runs);
+            assert_eq!(seeded.map(|(_, shown, count)| (shown, count)), expected);
+            assert_eq!(linked_page_reference(&nodes), expected, "{runs:?}");
+        }
     }
 
     #[test]

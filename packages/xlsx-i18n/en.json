@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Reopen the workbook to keep editing.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
+    "failedToSave": "The workbook could not be saved. Your changes are still here.",
     "reloadPage": "Reload page",
     "showDetails": "Show details",
     "openPrompt": "Open an XLSX file",

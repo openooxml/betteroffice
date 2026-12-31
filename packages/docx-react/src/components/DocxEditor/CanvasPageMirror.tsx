@@ -26,16 +26,19 @@ import { useTranslation } from '../../i18n';
 import { usePageChrome, type PageChromeHandle, type PageChromeHold } from './usePageChrome';
 import { followMirrorLink, MirrorLinkRouteContext } from './mirrorLinkRoute';
 
-const mirrorLabels = (page: DisplayPage, t: TFunction) => ({
-  labels: {
-    page: t('a11y.pageLabel', { number: page.pageIndex + 1 }),
-    header: t('a11y.headerLabel'),
-    footer: t('a11y.footerLabel'),
-    chartNoData: t('a11y.chartNoData'),
-    picture: t('a11y.pictureName'),
-    bullet: t('a11y.bulletMarker'),
-  },
-});
+const mirrorLabels = (page: DisplayPage, t: TFunction) => {
+  const name = t('a11y.pageLabel', { number: page.pageIndex + 1 });
+  return {
+    labels: {
+      page: name,
+      header: `${t('a11y.headerLabel')}, ${name}`,
+      footer: `${t('a11y.footerLabel')}, ${name}`,
+      chartNoData: t('a11y.chartNoData'),
+      picture: t('a11y.pictureName'),
+      bullet: t('a11y.bulletMarker'),
+    },
+  };
+};
 const makeMirror = (page: DisplayPage, t: TFunction): HTMLElement =>
   buildMirrorPage(page, mirrorLabels(page, t));
 const updateMirror = (mirror: HTMLElement, page: DisplayPage, t: TFunction): boolean =>

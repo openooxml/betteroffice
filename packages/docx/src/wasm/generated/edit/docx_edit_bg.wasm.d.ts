@@ -118,6 +118,7 @@ export const editsession_insert_table: (a: number, b: number, c: number, d: numb
 export const editsession_insert_table_fragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
 export const editsession_insert_text: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
 export const editsession_insert_watermark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+export const editsession_isInContents: (a: number, b: number, c: number, d: number, e: number) => number;
 export const editsession_layout_document_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_layout_document_with_regions_after_edit: (a: number, b: number, c: number) => [number, number];
 export const editsession_layout_document_with_regions_exact_prefix_retained: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -178,6 +179,7 @@ export const editsession_read_stories_json: (a: number, b: number, c: number) =>
 export const editsession_rebuild_media_sources: (a: number) => number;
 export const editsession_record_saved_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_redo: (a: number) => number;
+export const editsession_refreshPageNumbers: (a: number) => [number, number];
 export const editsession_register_measure_font: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_register_substitute_measure_font: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const editsession_reject_change: (a: number, b: number, c: number) => [number, number, number, number];
@@ -304,6 +306,7 @@ export const range_rects_on_pages_by_handle: (a: number, b: number, c: number, d
 export const range_rects_on_pages_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const range_rects_region_by_handle: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const range_rects_region_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+export const read_fields_in_changes: (a: number) => void;
 export const register_measure_font: (a: number, b: number) => [number, number, number];
 export const register_substitute_measure_font: (a: number, b: number, c: number) => [number, number, number];
 export const render_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
