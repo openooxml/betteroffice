@@ -1408,7 +1408,7 @@ fn a_marker_never_costs_a_field() {
 #[test]
 fn a_marker_taken_back_takes_its_font_colour_and_size_along() {
     let deck = deck_of(
-        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:buFont typeface="Arial"/><a:buChar char="§"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>One</a:t></a:r></a:p></p:txBody></p:sp>"#,
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:buFont typeface="Arial"/><a:buChar char="§"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr indent="-342900" marL="342900"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>One</a:t></a:r></a:p></p:txBody></p:sp>"#,
     );
     for (bullet, expected) in [
         (None, ""),
@@ -1425,8 +1425,9 @@ fn a_marker_taken_back_takes_its_font_colour_and_size_along() {
             .set_paragraph_bullet(&context(), &story, 0, 0, bullet.as_ref())
             .unwrap();
         let xml = first_slide_xml(&session);
-        let expected =
-            format!(r#"<a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc>{expected}</a:pPr>"#);
+        let expected = format!(
+            r#"<a:pPr indent="-342900" marL="342900"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc>{expected}</a:pPr>"#
+        );
         assert!(xml.contains(&expected), "{xml}");
     }
 }
