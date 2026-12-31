@@ -11,7 +11,6 @@ mod walk;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
 
 use crate::workbook::batch::{DocumentVersion, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use crate::{Error, Result, Workbook};
@@ -532,15 +531,11 @@ pub type XlsxExportResult<T> = std::result::Result<XlsxExport<T>, XlsxExportRefu
 
 /// The JSON wire form of a live export: the export or the refusal, tagged with `ok`.
 pub fn export_result_json<T: Serialize>(result: &XlsxExportResult<T>) -> Result<String> {
-    let mut value = match result {
-        Ok(export) => serde_json::to_value(export),
-        Err(refusal) => serde_json::to_value(refusal),
+    match result {
+        Ok(export) => crate::sorted_json::tagged_json(export, true),
+        Err(refusal) => crate::sorted_json::tagged_json(refusal, false),
     }
-    .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(result.is_ok()));
-    }
-    serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+    .map_err(|error| Error::InvalidOperation(error.to_string()))
 }
 
 impl Workbook {
