@@ -1078,6 +1078,8 @@ pub struct PySaveReport {
     /// usual `w:` names, are not checked. When `whole_model_write` is true, text effects such as
     /// `w14:textFill`, tracked changes of paragraph and section properties, permission ranges,
     /// alignment tabs, and what the edits themselves removed count too.
+    /// A part that holds fewer foreign elements, XML comments or processing instructions than its
+    /// source is listed too, the last two as `#comment` and `#processing-instruction`.
     #[pyo3(get)]
     structure_dropped: Option<Vec<PyDroppedStructure>>,
     /// The save had no session plan and wrote the document's stories from the model: what the
