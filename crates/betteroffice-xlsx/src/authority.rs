@@ -40,6 +40,7 @@ mod auto_filters;
 #[cfg(test)]
 mod cascade_composition_tests;
 mod conditional_formats;
+mod data_validations;
 #[cfg(test)]
 mod declared_number_format_tests;
 mod defined_names;
@@ -59,6 +60,7 @@ use auto_filters::{
 use conditional_formats::{
     RULE_PREFIX, RuleIds, RuleOverlay, baseline_conditional_formats, sync_conditional_formats,
 };
+use data_validations::{VALIDATION_PREFIX, stored_data_validations, sync_data_validations};
 pub(crate) use defined_names::FILTER_DATABASE_NAME;
 use defined_names::{
     NameOverlay, dormant_names, same_except_filter_names, scoped_name_keys, sync_defined_names,
@@ -703,6 +705,7 @@ pub(crate) struct WorkbookStructure {
     baseline_hyperlinks: BTreeMap<String, Vec<Hyperlink>>,
     conditional_formats: Vec<Vec<ConditionalFormatting>>,
     baseline_conditional_formats: BTreeMap<String, Vec<ConditionalFormatting>>,
+    data_validation_edits: Vec<Vec<xlsx_model::DataValidationEdit>>,
     auto_filters: Vec<Option<xlsx_model::AutoFilter>>,
     /// Whether a sheet, shown or not, stores a filter no operation can have
     /// written over its source. Filters are the one per-sheet value a replica
@@ -782,6 +785,7 @@ impl WorkbookStructure {
             && self.baseline_hyperlinks == other.baseline_hyperlinks
             && self.conditional_formats == other.conditional_formats
             && self.baseline_conditional_formats == other.baseline_conditional_formats
+            && self.data_validation_edits == other.data_validation_edits
             && self.auto_filters == other.auto_filters
             && self.foreign_auto_filter == other.foreign_auto_filter
             && self.charts == other.charts
@@ -3443,6 +3447,11 @@ impl WorkbookAuthority {
                 .map(|sheet| sheet.conditional_formats.clone())
                 .collect(),
             baseline_conditional_formats: baseline_rules,
+            data_validation_edits: model
+                .sheets
+                .iter()
+                .map(|sheet| sheet.data_validation_edits.clone())
+                .collect(),
             auto_filters: model
                 .sheets
                 .iter()
@@ -3517,6 +3526,8 @@ impl WorkbookAuthority {
                                     | Op::DeleteDefinedName { .. }
                                     | Op::AddConditionalFormat { .. }
                                     | Op::RemoveConditionalFormat { .. }
+                                    | Op::AddDataValidation { .. }
+                                    | Op::RemoveDataValidation { .. }
                                     | Op::SetAutoFilter { .. }
                             ))
                         && (!is_collaborative_local_layout_op(op)
@@ -3540,6 +3551,7 @@ impl WorkbookAuthority {
         let mut merges = HashSet::new();
         let mut hyperlinks = HashSet::new();
         let mut conditional_formats = BTreeSet::new();
+        let mut data_validations = BTreeSet::new();
         let mut auto_filters = BTreeSet::new();
         let mut chart_anchors = BTreeSet::new();
         if !full_sync {
@@ -3606,6 +3618,14 @@ impl WorkbookAuthority {
                     ) => {
                         conditional_formats.insert(key);
                     }
+                    (
+                        Op::AddDataValidation { .. }
+                        | Op::RemoveDataValidation { .. }
+                        | Op::SetDataValidations { .. },
+                        Some(key),
+                    ) => {
+                        data_validations.insert(key);
+                    }
                     (Op::SetAutoFilter { .. } | Op::RestoreAutoFilter { .. }, Some(key)) => {
                         auto_filters.insert(key);
                     }
@@ -3658,6 +3678,7 @@ impl WorkbookAuthority {
             && hyperlinks.is_empty()
             && chart_anchors.is_empty()
             && conditional_formats.is_empty()
+            && data_validations.is_empty()
             && auto_filters.is_empty()
             && names_before.is_none()
         {
@@ -3848,6 +3869,11 @@ impl WorkbookAuthority {
                 let (sheet_map, sheet_model) =
                     sheet_parts_by_key(&sheets, &txn, &keys, model, &key)?;
                 sync_hyperlinks(&sheet_map, &mut txn, sheet_model, collaborative)?;
+            }
+            for key in data_validations {
+                let (sheet_map, sheet_model) =
+                    sheet_parts_by_key(&sheets, &txn, &keys, model, &key)?;
+                sync_data_validations(&mut txn, &sheet_map, sheet_model)?;
             }
             if collaborative {
                 for key in conditional_formats {
@@ -4115,6 +4141,9 @@ pub(crate) fn is_structural_op(op: &Op) -> bool {
             | Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetConditionalFormats { .. }
+            | Op::AddDataValidation { .. }
+            | Op::RemoveDataValidation { .. }
+            | Op::SetDataValidations { .. }
             | Op::SetAutoFilter { .. }
             | Op::RestoreAutoFilter { .. }
             | Op::RestoreColStyles { .. }
@@ -5316,6 +5345,9 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::AddConditionalFormat { sheet, .. }
         | Op::RemoveConditionalFormat { sheet, .. }
         | Op::SetConditionalFormats { sheet, .. }
+        | Op::AddDataValidation { sheet, .. }
+        | Op::RemoveDataValidation { sheet, .. }
+        | Op::SetDataValidations { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
         | Op::AddTable { sheet, .. }
@@ -5483,6 +5515,7 @@ fn sync_sheet_frame(
     let hyperlinks = encode_hyperlinks(&sheet.hyperlinks)?;
     sheet_map.try_update(txn, HYPERLINKS, hyperlinks);
     clear_hyperlink_edits(sheet_map, txn);
+    sync_data_validations(txn, sheet_map, sheet)?;
     if !collaborative && (sheet.auto_filter.is_some() || sheet_map.get(txn, AUTO_FILTER).is_some())
     {
         let json = serde_json::to_string(&sheet.auto_filter)
@@ -6168,6 +6201,7 @@ fn materialize_sheet<T: ReadTxn>(
     };
     sheet.hyperlinks = project_hyperlinks(baseline_hyperlinks, sheet_map, txn)?;
     sheet.auto_filter = stored_auto_filter(sheet_map, txn, fallbacks.auto_filter)?;
+    sheet.data_validation_edits = stored_data_validations(sheet_map, txn)?;
     sheet.conditional_formats = RuleOverlay::read(sheet_map, txn)?.apply(
         baseline_conditional_formats(sheet_map, txn, fallbacks.conditional_formats)?,
     )?;
@@ -6433,7 +6467,7 @@ fn require_sheet_keys<T: ReadTxn>(
                 return Err(format!("{label} keys do not match the schema"));
             }
             insert_hyperlink_edit(&mut hyperlinks, key, &value)?;
-        } else if key.starts_with(RULE_PREFIX) {
+        } else if key.starts_with(RULE_PREFIX) || key.starts_with(VALIDATION_PREFIX) {
             if version < CHARTS_SCHEMA_VERSION {
                 return Err(format!("{label} keys do not match the schema"));
             }
@@ -8040,6 +8074,11 @@ impl WorkbookAuthority {
                 .map(|sheet| sheet.conditional_formats.clone())
                 .collect(),
             baseline_conditional_formats: baseline_rules,
+            data_validation_edits: model
+                .sheets
+                .iter()
+                .map(|sheet| sheet.data_validation_edits.clone())
+                .collect(),
             auto_filters: model
                 .sheets
                 .iter()
@@ -8152,6 +8191,7 @@ fn materialize_sheet_oracle<T: ReadTxn>(
         _ => fallbacks.hyperlinks.to_vec(),
     };
     sheet.auto_filter = stored_auto_filter(sheet_map, txn, fallbacks.auto_filter)?;
+    sheet.data_validation_edits = stored_data_validations(sheet_map, txn)?;
     sheet.conditional_formats = RuleOverlay::read(sheet_map, txn)?.apply(
         baseline_conditional_formats(sheet_map, txn, fallbacks.conditional_formats)?,
     )?;

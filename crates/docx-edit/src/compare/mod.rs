@@ -1,4 +1,4 @@
-//! Tracked text and run formatting differences in body paragraphs of unchanged structure.
+//! Tracked body paragraphs, text edits and run formatting changes.
 
 mod align;
 mod compose;
@@ -10,7 +10,7 @@ mod text;
 mod verify;
 mod xml;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -532,6 +532,21 @@ struct Body {
     rest: String,
 }
 
+impl Body {
+    fn same_frame(&self, other: &Self) -> bool {
+        if self.blocks == other.blocks {
+            return self.rest == other.rest;
+        }
+        if self.blocks == 0 || other.blocks == 0 {
+            return self.rest.replace("<#block/>", "") == other.rest.replace("<#block/>", "");
+        }
+        fn runs(frame: &str) -> impl Iterator<Item = &str> {
+            frame.split("<#block/>").filter(|piece| !piece.is_empty())
+        }
+        runs(&self.rest).eq(runs(&other.rest))
+    }
+}
+
 fn read_body(
     package: &Package,
     doc: &EditingDoc,
@@ -602,20 +617,23 @@ fn read_body(
         }
     }
     let blocks = docx_parse::story_block_elements(body);
-    let mut holes = HashSet::with_capacity(blocks.len());
+    let (rest, spaces) = xml::body_skeleton(root, body_index, &blocks);
+    if spaces.len() != blocks.len() {
+        return Err(unavailable(diagnostics, "the body frame is incomplete"));
+    }
     let mut result = Body {
         view,
         others: Vec::new(),
         segments: vec![Vec::new()],
         paragraphs: Vec::new(),
         blocks: blocks.len(),
-        rest: String::new(),
+        rest,
     };
     for (block, (relative, element)) in blocks.iter().enumerate() {
         let path: Vec<u32> = std::iter::once(body_index as u32)
             .chain(relative.iter().copied())
             .collect();
-        holes.insert(path.clone());
+        ns.preserve_space = spaces[block];
         if ns.w_local(element) == Some("p") {
             let Some(&session) = sessions.get(&block) else {
                 return Err(unavailable(
@@ -660,7 +678,6 @@ fn read_body(
     }
     ns.leave(body_mark);
     ns.leave(root_mark);
-    result.rest = xml::canonical_skeleton(root, &mut Namespaces::default(), &holes);
     Ok(result)
 }
 
@@ -670,15 +687,52 @@ struct Inputs<'a> {
     revised: &'a Package,
     original_body: &'a Body,
     revised_body: &'a Body,
+    styles: &'a RunStyles,
     options: &'a ResolvedOptions,
     compose: bool,
+    same_frame: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Whole {
+    Deletion,
+    Insertion,
+}
+
+impl BodyParagraph {
+    fn can_track_whole(&self, kind: Whole) -> bool {
+        let blocker = match kind {
+            Whole::Insertion => self.source.blocker.as_ref(),
+            Whole::Deletion => self.source.edit_blocker(),
+        };
+        !self.source.section
+            && self.formats.is_some()
+            && self.source.text == self.text
+            && blocker.is_none_or(|b| b.code == CompareDiagnosticCode::UnsupportedFormatting)
+    }
 }
 
 struct PairDiff {
     original: usize,
     revised: usize,
+    whole: Option<Whole>,
+    mark: Option<Whole>,
+    appended: bool,
     hunks: Vec<text::Hunk>,
     formatting: Vec<text::Hunk>,
+}
+
+fn same_unpreserved_spaces(original: &[u32], revised: &[u32], equal: &[text::Hunk]) -> bool {
+    let mut spaces = original.iter().zip(revised).peekable();
+    for span in equal {
+        while let Some((&old, &new)) = spaces.next_if(|&(old, _)| *old < span.original.end) {
+            if old < span.original.start || new != span.revised.start + (old - span.original.start)
+            {
+                return false;
+            }
+        }
+    }
+    original.len() == revised.len() && spaces.next().is_none()
 }
 
 /// Everything inspection established: the inputs and the supported text differences.
@@ -693,6 +747,8 @@ pub(crate) struct ComparisonInspection {
 fn inspect_pair(
     inputs: &Inputs<'_>,
     (left, right): (usize, usize),
+    last: bool,
+    mark: Option<Whole>,
     budget: &mut Budget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<PairDiff>, Stop> {
@@ -701,18 +757,45 @@ fn inspect_pair(
     let mut pair = PairDiff {
         original: left,
         revised: right,
+        whole: None,
+        mark,
+        appended: false,
         hunks: Vec::new(),
         formatting: Vec::new(),
     };
     let (original, revised) = (inputs.original, inputs.revised);
     let both = || vec![original.at(&o.path), revised.at(&r.path)];
+    let unsupported = |diagnostics: &mut Diagnostics, message| {
+        diagnostics.block(CompareDiagnosticCode::UnsupportedContent, message, both())?;
+        Ok(None)
+    };
+    if o.source.cdata != r.source.cdata {
+        return unsupported(diagnostics, "a paragraph containing CDATA changed");
+    }
+    let spaces = (&o.source.unpreserved, &r.source.unpreserved);
+    let space_change = "outer whitespace in a text element is preserved differently";
+    let unpaired = |diagnostics: &mut Diagnostics, code, message: String, locations| {
+        let replace =
+            !last && o.can_track_whole(Whole::Deletion) && r.can_track_whole(Whole::Insertion);
+        if !replace || !inputs.compose {
+            diagnostics.needs_composer |= replace && inputs.same_frame;
+            diagnostics.block(code, message, locations)?;
+        }
+        Ok(None)
+    };
+    let same_properties = mark.is_some() || o.source.ppr == r.source.ppr;
     if o.text == r.text {
-        if !o.source.same_content(&r.source) {
+        if spaces.0 != spaces.1 {
+            return unsupported(diagnostics, space_change);
+        }
+        if !same_properties || !o.source.same_runs(&r.source) {
             let (code, message) = o.source.difference(&r.source);
             if code == CompareDiagnosticCode::FormattingChange
-                && o.source.ppr == r.source.ppr
+                && same_properties
                 && [o, r].iter().all(|p| {
-                    p.source.blocker.is_none() && p.source.text == p.text && p.formats.is_some()
+                    p.source.edit_blocker().is_none()
+                        && p.source.text == p.text
+                        && p.formats.is_some()
                 })
                 && o.source.units.len() == r.source.units.len()
                 && o.source
@@ -731,21 +814,21 @@ fn inspect_pair(
                     if inputs.compose {
                         return Ok(Some(pair));
                     }
-                    diagnostics.needs_composer = true;
+                    diagnostics.needs_composer = inputs.same_frame;
                 }
             }
-            diagnostics.block(code, message, both())?;
+            return unpaired(diagnostics, code, message, both());
         }
-        return Ok(None);
+        return Ok(Some(pair));
     }
     for (package, paragraph) in [(original, o), (revised, r)] {
-        if let Some(blocker) = &paragraph.source.blocker {
-            diagnostics.block(
+        if let Some(blocker) = paragraph.source.edit_blocker() {
+            return unpaired(
+                diagnostics,
                 blocker.code,
                 format!("a changed paragraph cannot be edited: {}", blocker.message),
                 vec![package.at(&paragraph.path)],
-            )?;
-            return Ok(None);
+            );
         }
     }
     if o.source.text != o.text
@@ -762,13 +845,13 @@ fn inspect_pair(
         )?;
         return Ok(None);
     }
-    if o.source.ppr != r.source.ppr {
-        diagnostics.block(
+    if !same_properties {
+        return unpaired(
+            diagnostics,
             CompareDiagnosticCode::FormattingChange,
-            "paragraph properties changed on a paragraph whose text changed",
+            "paragraph properties changed on a paragraph whose text changed".into(),
             both(),
-        )?;
-        return Ok(None);
+        );
     }
     let limits = &inputs.options.limits;
     let diff = text::diff_paragraphs(
@@ -778,20 +861,23 @@ fn inspect_pair(
         budget,
     )
     .map_err(|exhausted| diagnostics.budget(exhausted, limits))?;
+    if !same_unpreserved_spaces(spaces.0, spaces.1, &diff.equal) {
+        return unsupported(diagnostics, space_change);
+    }
     let mut retained = diff.equal;
     for hunk in &diff.hunks {
         let original_text = text::slice(&o.text, hunk.original.clone());
         let revised_text = text::slice(&r.text, hunk.revised.clone());
         if original_text.contains('\u{FFFC}') || revised_text.contains('\u{FFFC}') {
-            diagnostics.block(
+            return unpaired(
+                diagnostics,
                 CompareDiagnosticCode::UnsupportedContent,
-                "a line break or other inline object is inserted or deleted",
+                "a line break or other inline object is inserted or deleted".into(),
                 vec![
                     original.span(&o.path, hunk.original.clone()),
                     revised.span(&r.path, hunk.revised.clone()),
                 ],
-            )?;
-            return Ok(None);
+            );
         }
         if !original_text.is_empty() && !revised_text.is_empty() {
             let inner = text::retained_within(original_text, revised_text, budget)
@@ -809,7 +895,7 @@ fn inspect_pair(
     if !inputs.compose
         && let Some(span) = pair.formatting.first()
     {
-        diagnostics.needs_composer = true;
+        diagnostics.needs_composer = inputs.same_frame;
         let (i, j) = (span.original.start, span.revised.start);
         diagnostics.block(
             CompareDiagnosticCode::FormattingChange,
@@ -827,7 +913,7 @@ fn inspect_pair(
 
 fn check_structure(inputs: &Inputs<'_>, diagnostics: &mut Diagnostics) -> Result<bool, Stop> {
     let (a, b) = (inputs.original_body, inputs.revised_body);
-    if a.blocks == b.blocks && a.rest != b.rest {
+    if !inputs.same_frame && (inputs.compose || a.blocks == b.blocks) {
         diagnostics.block(
             CompareDiagnosticCode::StructureChange,
             "the main document part differs around its body blocks, for example in wrappers, body-level markers or final section properties",
@@ -907,6 +993,7 @@ fn report_issues(
             .at(&inputs.revised_body.paragraphs[segment_b[index]].path)
     };
     for issue in issues {
+        diagnostics.needs_composer = inputs.same_frame;
         match issue {
             Issue::Moved { original, revised } => diagnostics.block(
                 CompareDiagnosticCode::ParagraphMove,
@@ -939,6 +1026,116 @@ fn report_issues(
         }
     }
     Ok(())
+}
+
+fn inspect_gap(
+    inputs: &Inputs<'_>,
+    removed: &[usize],
+    added: &[usize],
+    (original, revised): (usize, usize),
+    trailing: bool,
+    pairs: &mut Vec<PairDiff>,
+    diagnostics: &mut Diagnostics,
+) -> Result<(), Stop> {
+    for (whole, gap, package, body) in [
+        (
+            Whole::Deletion,
+            removed,
+            inputs.original,
+            inputs.original_body,
+        ),
+        (Whole::Insertion, added, inputs.revised, inputs.revised_body),
+    ] {
+        let offset = match whole {
+            Whole::Deletion if trailing => {
+                inputs.revised_body.paragraphs[revised].source.units.len()
+            }
+            Whole::Insertion if trailing => {
+                inputs.original_body.paragraphs[original].source.units.len()
+            }
+            _ => 0,
+        } as u32;
+        for &index in gap {
+            let paragraph = &body.paragraphs[index];
+            if !paragraph.can_track_whole(whole) {
+                let (code, message) = match paragraph.source.edit_blocker() {
+                    Some(blocker) => (blocker.code, blocker.message.as_str()),
+                    None if paragraph.source.section => (
+                        CompareDiagnosticCode::FormattingChange,
+                        "the paragraph contains section properties",
+                    ),
+                    None => (
+                        CompareDiagnosticCode::UnsupportedContent,
+                        "the paragraph contains unsupported content",
+                    ),
+                };
+                diagnostics.block(
+                    code,
+                    format!("a changed paragraph cannot be edited: {message}"),
+                    vec![package.at(&paragraph.path)],
+                )?;
+                continue;
+            }
+            let end = paragraph.source.units.len() as u32;
+            let (left, right, old, new) = match whole {
+                Whole::Deletion => (index, revised, 0..end, offset..offset),
+                Whole::Insertion => (original, index, offset..offset, 0..end),
+            };
+            pairs.push(PairDiff {
+                original: left,
+                revised: right,
+                whole: Some(whole),
+                mark: (!trailing || gap.last() != Some(&index)).then_some(whole),
+                appended: trailing && whole == Whole::Insertion,
+                hunks: vec![text::Hunk {
+                    original: old,
+                    revised: new,
+                }],
+                formatting: Vec::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn trailing_mark(
+    inputs: &Inputs<'_>,
+    a: &[usize],
+    b: &[usize],
+    (i, j): (usize, usize),
+) -> Option<Whole> {
+    let kind = match (i + 1 == a.len(), j + 1 == b.len()) {
+        (true, false) => Whole::Insertion,
+        (false, true) => Whole::Deletion,
+        _ => return None,
+    };
+    let old = &inputs.original_body.paragraphs;
+    let new = &inputs.revised_body.paragraphs;
+    let left = &inputs.original_body.view.paragraphs[old[a[i]].session];
+    let right = &inputs.revised_body.view.paragraphs[new[b[j]].session];
+    let joined = if kind == Whole::Insertion {
+        left
+    } else {
+        right
+    };
+    // Removing a mark keeps the run attributes seeded under the preceding paragraph's style.
+    if !joined.text.is_empty()
+        && left.style_id != right.style_id
+        && (old[a[i]].formats != new[b[j]].formats
+            || !old[a[i]].source.same_runs(&new[b[j]].source))
+        && inputs.styles.effective(left.style_id.as_deref(), None)
+            != inputs.styles.effective(right.style_id.as_deref(), None)
+    {
+        return None;
+    }
+    (old[*a.last()?].source.ppr == new[*b.last()?].source.ppr
+        && a[i..]
+            .iter()
+            .all(|&k| old[k].can_track_whole(Whole::Deletion))
+        && b[j..]
+            .iter()
+            .all(|&k| new[k].can_track_whole(Whole::Insertion)))
+    .then_some(kind)
 }
 
 fn inspect_bodies(
@@ -983,18 +1180,71 @@ fn inspect_bodies(
             .iter()
             .map(|j| b.paragraphs[*j].text.as_str())
             .collect();
-        let alignment = align::align(&texts_a, &texts_b, &mut budget)
-            .map_err(|exhausted| diagnostics.budget(exhausted, limits))?;
-        report_issues(
-            inputs,
-            (segment_a, segment_b),
-            alignment.issues,
-            diagnostics,
-        )?;
+        let mut alignment =
+            align::align(&texts_a, &texts_b, &mut budget, inputs.compose).map_err(|exhausted| {
+                diagnostics.needs_composer |= inputs.same_frame && exhausted == Exhausted::Gap;
+                diagnostics.budget(exhausted, limits)
+            })?;
+        let mut trailing = None;
+        if !inputs.compose || segment_a.is_empty() || segment_b.is_empty() {
+            report_issues(
+                inputs,
+                (segment_a, segment_b),
+                alignment.issues,
+                diagnostics,
+            )?;
+        } else {
+            let last = (segment_a.len() - 1, segment_b.len() - 1);
+            if let Some(&end) = alignment.pairs.last() {
+                trailing = trailing_mark(inputs, segment_a, segment_b, end);
+            }
+            if trailing.is_none() {
+                alignment.pairs.retain(|&(i, j)| i < last.0 && j < last.1);
+            }
+            alignment.pairs.push(last);
+        }
+        let (mut next_a, mut next_b) = (0, 0);
         for (i, j) in alignment.pairs {
             let (original, revised) = (segment_a[i], segment_b[j]);
-            if let Some(pair) = inspect_pair(inputs, (original, revised), &mut budget, diagnostics)?
-            {
+            let last = i + 1 == segment_a.len() || j + 1 == segment_b.len();
+            let mark = if last { trailing.take() } else { None };
+            let Some(pair) = inspect_pair(
+                inputs,
+                (original, revised),
+                last && mark.is_none(),
+                mark,
+                &mut budget,
+                diagnostics,
+            )?
+            else {
+                continue;
+            };
+            if inputs.compose {
+                inspect_gap(
+                    inputs,
+                    &segment_a[next_a..i],
+                    &segment_b[next_b..j],
+                    (original, revised),
+                    false,
+                    &mut pairs,
+                    diagnostics,
+                )?;
+                (next_a, next_b) = (i + 1, j + 1);
+            }
+            if mark.is_some() {
+                pairs.push(pair);
+                inspect_gap(
+                    inputs,
+                    &segment_a[next_a..],
+                    &segment_b[next_b..],
+                    (original, revised),
+                    true,
+                    &mut pairs,
+                    diagnostics,
+                )?;
+                break;
+            }
+            if !pair.hunks.is_empty() || !pair.formatting.is_empty() {
                 pairs.push(pair);
             }
         }
@@ -1047,8 +1297,10 @@ fn inspect_comparison(
             revised: &revised,
             original_body: &original_body,
             revised_body: &revised_body,
+            styles: &styles,
             options,
             compose: native_save,
+            same_frame: original_body.same_frame(&revised_body),
         },
         diagnostics,
     )?;
@@ -1087,11 +1339,17 @@ fn plan_comparison(
     for pair in &inspection.pairs {
         let o = &inspection.original_body.paragraphs[pair.original];
         let r = &inspection.revised_body.paragraphs[pair.revised];
-        let revised_attrs = text::unit_attrs(
-            revised_doc,
-            BODY,
-            &inspection.revised_body.view.paragraphs[r.session],
-        );
+        let deletion = pair.whole == Some(Whole::Deletion);
+        let insertion = pair.whole == Some(Whole::Insertion);
+        let revised_attrs = if deletion {
+            Vec::new()
+        } else {
+            text::unit_attrs(
+                revised_doc,
+                BODY,
+                &inspection.revised_body.view.paragraphs[r.session],
+            )
+        };
         let first = plan.changes.len();
         for hunk in &pair.hunks {
             let span =
@@ -1102,26 +1360,35 @@ fn plan_comparison(
                         path: paragraph.path.clone(),
                         start: range.start,
                         end: range.end,
-                        text: text::slice(&paragraph.text, range).to_owned(),
+                        text: if range.is_empty() {
+                            String::new()
+                        } else {
+                            text::slice(&paragraph.text, range).to_owned()
+                        },
                     }
                 };
-            let kind = match (hunk.original.is_empty(), hunk.revised.is_empty()) {
+            let kind = match (
+                hunk.original.is_empty() && !deletion,
+                hunk.revised.is_empty(),
+            ) {
                 (true, _) => ChangeKind::Insertion,
                 (_, true) => ChangeKind::Deletion,
                 _ => ChangeKind::Replacement,
             };
             let original_span = span(original, o, hunk.original.clone());
-            plan.steps.push(RichReplacement {
-                story: BODY.to_owned(),
-                paragraph: o.session,
-                start: hunk.original.start,
-                end: hunk.original.end,
-                expect: EditGuard {
-                    text: original_span.text.clone(),
-                },
-                runs: text::rich_runs(&r.text, hunk.revised.clone(), &revised_attrs),
-                suggest: suggest.clone(),
-            });
+            if pair.whole.is_none() {
+                plan.steps.push(RichReplacement {
+                    story: BODY.to_owned(),
+                    paragraph: o.session,
+                    start: hunk.original.start,
+                    end: hunk.original.end,
+                    expect: EditGuard {
+                        text: original_span.text.clone(),
+                    },
+                    runs: text::rich_runs(&r.text, hunk.revised.clone(), &revised_attrs),
+                    suggest: suggest.clone(),
+                });
+            }
             plan.changes.push(ComparedChange {
                 id: format!("change-{}", plan.changes.len()),
                 kind,
@@ -1133,11 +1400,31 @@ fn plan_comparison(
             session: o.session,
             block: o.block,
             path: o.path.clone(),
-            revised_text: r.text.clone(),
-            revised_atoms: r.atoms.clone(),
+            whole: pair.whole,
+            mark: pair.mark,
+            appended: pair.appended,
+            mark_id: None,
+            revised_text: if deletion {
+                String::new()
+            } else {
+                r.text.clone()
+            },
+            revised_atoms: if deletion {
+                Vec::new()
+            } else {
+                r.atoms.clone()
+            },
             revised_attrs: revised_attrs.iter().map(verify::comparable).collect(),
-            original_formats: o.formats.clone().unwrap_or_default(),
-            revised_formats: r.formats.clone().unwrap_or_default(),
+            original_formats: if insertion {
+                Vec::new()
+            } else {
+                o.formats.clone().unwrap_or_default()
+            },
+            revised_formats: if deletion {
+                Vec::new()
+            } else {
+                r.formats.clone().unwrap_or_default()
+            },
             changes: first..plan.changes.len(),
             hunks: pair.hunks.clone(),
             format_ids: Vec::new(),
@@ -1362,6 +1649,7 @@ fn apply_comparison(
         manifest,
         ComparePostconditions {
             original: original_bytes.to_vec(),
+            revised: None,
             document_part: package.document_part.clone(),
             author: options.author.clone(),
             date: options.date.clone(),
@@ -1427,7 +1715,8 @@ fn compare_into_with_save_seed(
         _ => return Ok(CompareOutcome::Refused(diagnostics)),
     };
     let formatting: usize = inspection.pairs.iter().map(|p| p.formatting.len()).sum();
-    if formatting > 0 {
+    let whole = inspection.pairs.iter().any(|pair| pair.whole.is_some());
+    if formatting > 0 || whole {
         let count = formatting
             + inspection
                 .pairs
@@ -1441,7 +1730,9 @@ fn compare_into_with_save_seed(
             ));
             return Ok(CompareOutcome::Refused(diagnostics));
         }
-        if doc.encode_state_as_update_v1().len() > limits.max_staged_bytes {
+        if doc.encode_state_as_update_v1().len() > limits.max_staged_bytes
+            || (whole && revised_doc.encode_state_as_update_v1().len() > limits.max_staged_bytes)
+        {
             let _ = diagnostics.block(
                 CompareDiagnosticCode::BatchRefused,
                 format!(
@@ -1453,7 +1744,14 @@ fn compare_into_with_save_seed(
             return Ok(CompareOutcome::Refused(diagnostics));
         }
         let plan = plan_comparison(&inspection, &revised_doc, options);
-        return compose::compare(inspection, original_bytes, options, plan, diagnostics);
+        return compose::compare(
+            inspection,
+            original_bytes,
+            whole.then_some(revised_bytes),
+            options,
+            plan,
+            diagnostics,
+        );
     }
     for pair in &inspection.pairs {
         for (doc, body, index, original) in [
@@ -1615,7 +1913,7 @@ pub enum CompareResult {
     /// The original with the differences as tracked changes; with none, the original bytes.
     Compared {
         docx: Vec<u8>,
-        /// Text edits only. May be empty when `formatting-change` diagnostics report run changes.
+        /// Text edits and whole paragraphs. Run formatting appears in diagnostics.
         changes: Vec<ComparedChange>,
         diagnostics: Vec<CompareDiagnostic>,
     },
@@ -1623,7 +1921,7 @@ pub enum CompareResult {
     Refused { diagnostics: Vec<CompareDiagnostic> },
 }
 
-/// Tracks body text and run formatting changes by `options.author` at `options.date`.
+/// Tracks body paragraphs, text and run formatting changes by `options.author` at `options.date`.
 /// Unsupported differences and unusable options return diagnostics. `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],

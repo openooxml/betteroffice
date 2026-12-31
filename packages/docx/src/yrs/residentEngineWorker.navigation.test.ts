@@ -196,10 +196,10 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
       };
     },
     loadRustDisplayListQueryEngine: async () => {}, loadedRustDisplayListQueryEngine: () => queryEngine,
-    residentDisplayListQueries: (owner: object, list: RetainedFrame['displayList']): queryModule.DisplayListQueries =>
-      residentDisplayListQueries(owner, list, options.productionHooks ? undefined : harnessQueries),
-    residentCaretQueries: (owner: object, list: RetainedFrame['displayList']): queryModule.DisplayListQueries =>
-      residentCaretQueries(owner, list, options.productionHooks ? undefined : harnessQueries),
+    residentDisplayListQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentDisplayListQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
+    residentCaretQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentCaretQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
     releaseResidentDisplayListQueries, releaseResidentCaretQueries, StagedEchoPages,
     applyFrameDelta: (_frame: RetainedFrame, next: RetainedFrame) => next,
     decodeFrameDelta: (next: RetainedFrame) => next,
