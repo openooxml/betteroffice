@@ -191,6 +191,7 @@ impl RecoveryPreservedHistory {
     fn restore(self, states: &[PreservedSheetState]) -> Result<PreservedStateHistory> {
         let history = PreservedStateHistory {
             before: self.before.restore(states)?,
+            own_values: None,
             after: self.after.restore(states)?,
             proposals_before: self.proposals_before,
             proposals_after: self.proposals_after,

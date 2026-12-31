@@ -1082,6 +1082,10 @@ fn rank_by(args: &[Expr], ctx: &EvalContext<'_>, average: bool) -> CellValue {
 pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| matches!(v, CellValue::Number { .. })) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),
@@ -1112,6 +1116,10 @@ pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 pub(crate) fn counta(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| !matches!(v, CellValue::Empty)) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),

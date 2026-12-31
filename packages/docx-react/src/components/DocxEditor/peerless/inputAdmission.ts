@@ -985,6 +985,7 @@ function submitAdmission(
   if (!submit) throw new Error('Input admission is unavailable');
   flushPointerExtension(admission);
   if (movesCaret(intent)) countCaretInput(admission);
+  else if (isRevision(intent)) decidedAt.set(admission, caretInputsOf(admission));
   return submit(intent, options, deletionExtension);
 }
 
@@ -993,6 +994,13 @@ const caretInputs = new WeakMap<PeerlessInputAdmission, number>();
 /** @internal How many inputs so far moved the caret or wrote at it. */
 export function caretInputsOf(admission: PeerlessInputAdmission): number {
   return caretInputs.get(admission) ?? 0;
+}
+
+const decidedAt = new WeakMap<PeerlessInputAdmission, number>();
+
+/** @internal Whether the last thing the person did was to decide a tracked change. It may move the caret with the text around it. */
+export function decidedLast(admission: PeerlessInputAdmission): boolean {
+  return decidedAt.get(admission) === caretInputsOf(admission);
 }
 
 function countCaretInput(admission: PeerlessInputAdmission): void {

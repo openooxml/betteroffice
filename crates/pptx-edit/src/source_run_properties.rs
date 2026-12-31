@@ -10,7 +10,7 @@ use yrs::{
     StateVector, StickyIndex, Text, TextRef, Transact, WriteTxn,
 };
 
-use crate::deck::{SourceImport, map_string};
+use crate::deck::{SourceImport, map_string, reread_package};
 use crate::links::{self, Link};
 use crate::story::style_from_attrs;
 use crate::{
@@ -133,8 +133,7 @@ pub(crate) fn import_source(
             _ => return Ok(()),
         }
     };
-    let source_json =
-        serde_json::to_value(import.source).map_err(|error| EditError::Json(error.to_string()))?;
+    let source_json = import.source_json()?;
     if !json_keys.iter().any(|key| has_property(&source_json, key)) {
         return Ok(());
     }
@@ -908,7 +907,7 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
     if patches.is_empty() {
         return Ok(());
     }
-    let json = serde_json::to_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    let json = import.source_json()?;
     merge_package(import, &json, &["hyperlinkTextColor", "underlineNoFill"])?;
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
     for (story, ranges) in patches {
@@ -981,8 +980,7 @@ fn merge_package(import: &mut SourceImport<'_>, source: &Value, keys: &[&str]) -
     for key in keys {
         merge_property(&mut package, source, key);
     }
-    import.package =
-        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    import.package = reread_package(package)?;
     Ok(())
 }
 

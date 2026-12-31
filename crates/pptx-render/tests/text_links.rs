@@ -1461,9 +1461,7 @@ fn table_join(attached: bool, column: bool) {
         session = session.attach_source_if_matching(&bytes).unwrap();
     }
     let saved = DeckSession::open(&session.save().unwrap(), 922).unwrap();
-    let paragraphs = rendered_at(&saved, 0);
-    assert_eq!(paragraph_text(&paragraphs), "FreshSee docs");
-    assert!(paragraphs.iter().all(|p| p.links.is_empty()));
+    check_join(&saved);
 }
 
 #[test]
@@ -1645,17 +1643,13 @@ fn a_mark_on_a_paragraph_sign_never_links_typing_at_either_edge() {
                 .unwrap();
         }
         let saved = DeckSession::open(&deck.save().unwrap(), 954).unwrap();
-        for (view, live) in [(deck, true), (&saved, false)] {
+        for view in [deck, &saved] {
             let paragraphs = rendered_at(view, 0);
             assert_eq!(paragraph_text(&paragraphs), "aaXX😀");
             let jump = TextLinkTarget::Jump {
                 jump: "next".into(),
             };
-            if live {
-                assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
-            } else {
-                assert!(paragraphs[0].links.is_empty());
-            }
+            assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
             assert_eq!(paragraphs[1].links, [link(1, 3, jump)]);
         }
     }
@@ -1681,14 +1675,14 @@ fn concurrent_split_and_recolour_keep_both_halves_green() {
         right.apply_update_v1(&state).unwrap();
         for deck in [&left, &right] {
             let saved = DeckSession::open(&deck.save().unwrap(), 957).unwrap();
-            for (view, live) in [(deck, true), (&saved, false)] {
+            for view in [deck, &saved] {
                 let paragraphs = rendered_at(view, 0);
                 assert_eq!(paragraphs.len(), 2);
                 assert_eq!(paragraph_text(&paragraphs), "docs");
-                for (i, paragraph) in paragraphs.iter().enumerate() {
+                for paragraph in &paragraphs {
                     for run in &paragraph.runs {
                         assert_eq!(run.color, GREEN);
-                        assert_eq!(run.underline, live || i == 1);
+                        assert!(run.underline);
                     }
                 }
             }

@@ -16,8 +16,10 @@ export function useWorkerComments(options: {
   focus(): void;
   onError(error: Error): void;
   notify(result: DocxCommandResult, answer?: string): void;
+  /** Called at a press that resolves, reopens or deletes a thread. */
+  pressed?(): void;
 }) {
-  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError, notify } = options;
+  const { controller, documentKey, readOnly, setOpen, setExpanded, selectionAnchor, focus, onError, notify, pressed } = options;
   const [draft, setDraft] = useState<{ draft: WorkerCommentDraft; y: number } | null>(null);
   /** Presses under way, and the threads they deleted: a second press on either is part of the first. */
   const presses = useRef({ running: new Map<string, Promise<boolean>>(), deleted: new Set<number>() });
@@ -58,6 +60,7 @@ export function useWorkerComments(options: {
       }
     };
     const once = (action: Extract<WorkerCommentAction, { kind: 'resolve' | 'reopen' | 'delete' }>) => {
+      pressed?.();
       const { running } = presses.current;
       const key = `${action.kind} ${action.id}`;
       const press = running.get(key) ?? run(action).finally(() => running.delete(key));
@@ -76,7 +79,7 @@ export function useWorkerComments(options: {
       },
       onCancelAddComment: () => { setDraft(null); focus(); },
     };
-  }, [controller, draft, focus, notify, onError, setExpanded]);
+  }, [controller, draft, focus, notify, onError, setExpanded, pressed]);
   return { callbacks, beginAddComment, adding: draft !== null, composerHidden: draft !== null && readOnly, addCommentY: draft?.y ?? null };
 }
 

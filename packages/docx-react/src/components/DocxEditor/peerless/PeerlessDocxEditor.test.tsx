@@ -956,6 +956,25 @@ for (const reason of ['unknown-revision', 'stale-version'] as const) {
   });
 }
 
+test('the toolbar does not mean the proposal of an agent whose dot was pressed', async () => {
+  const h = proposalHost();
+  await h.submit('propose', { proposals: inputs }, {}).ack;
+  h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] as const }];
+  const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation(h.readAt as never);
+  restorers.push(() => readAt.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} allowHostProposals showHostProposalsInSidebar showToolbar={undefined} trackedChanges={{ display: 'dots' }}
+    toolbar={<ToolbarCommandButton id="reviewAccept" />} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+  await waitFor(() => expect(view.container.querySelector('.docx-review-dot[data-kind="agent"]')).not.toBeNull());
+  fireEvent.click(view.container.querySelector('.docx-review-dot[data-kind="agent"]')!);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  const accept = view.getAllByRole('button', { name: /^accept change/i }).find(button => !button.closest('.docx-review-card'))!;
+  expect(accept.getAttribute('aria-disabled') === 'true' || (accept as HTMLButtonElement).disabled).toBe(true);
+  view.unmount();
+  h.controller.dispose();
+});
+
 test('dots review includes proposals as agent dots and accepts them through proposal decisions', async () => {
   const h = proposalHost();
   await h.submit('propose', { proposals: inputs }, {}).ack;
@@ -1021,6 +1040,104 @@ async function reviewEditor(ids: number[], answer: (revisionId: string) => strin
     close() { view.unmount(); h.controller.dispose(); } };
 }
 
+test('the document has the keyboard from the press on a card, and a key press on its button leaves it there', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined);
+  const [first, second] = editor.view.container.querySelectorAll<HTMLElement>('.docx-review-accept');
+  first!.focus();
+  fireEvent.mouseDown(first!);
+  editor.press(7, 'accept');
+  await waitFor(() => expect(document.activeElement !== first && editor.view.container.contains(document.activeElement)).toBe(true));
+  second!.focus();
+  fireEvent.keyDown(second!, { key: 'Enter' });
+  editor.press(8, 'accept');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(second!);
+  await editor.release();
+  await waitFor(() => expect(editor.decided).toEqual(['accept 7', 'accept 8']));
+  editor.close();
+});
+
+test('a tap on a card does not open the keyboard of a phone for somebody who only reviews', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined);
+  const accept = editor.view.container.querySelector<HTMLElement>('.docx-review-accept')!;
+  const pressed = async (pointerType: string) => {
+    accept.focus();
+    accept.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true, composed: true }), { pointerType }));
+    fireEvent.mouseDown(accept);
+    editor.press(7, 'accept');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    return document.activeElement === accept;
+  };
+  expect([await pressed('touch'), await pressed('pen'), await pressed('mouse')]).toEqual([true, true, false]);
+  await editor.release();
+  editor.close();
+});
+
+test('a press on a card beside its fields and buttons leaves the keyboard with the text', async () => {
+  const { h, view } = await reviewCardRenderFixture();
+  const text = document.createElement('textarea');
+  text.className = 'paged-editor__input';
+  view.getByTestId('docx-worker-paged-editor').append(text);
+  const find = (selector: string) => view.container.querySelector<HTMLElement>(selector)!;
+  const selects = () => h.submit.mock.calls.filter(call => call[0] === 'select').length;
+  /** A press as a browser does it: what can hold the keyboard takes it, anything else takes it from the text. */
+  const press = async (target: HTMLElement, from: HTMLElement | null) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    from?.focus();
+    fireEvent.pointerDown(target);
+    fireEvent.mouseDown(target);
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (target.matches('input, button')) target.focus();
+    else target.closest<HTMLElement>('[tabindex="0"]')?.focus();
+    fireEvent.click(target);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    return document.activeElement;
+  };
+  const before = selects();
+  for (const card of ['[data-revision-id="7"]', '[data-comment-id="3"]']) {
+    expect(await press(find(`${card} .docx-review-card__name`), text)).toBe(text);
+    expect(find(card).getAttribute('data-active')).toBe('true');
+    expect(await press(find(`${card} .docx-review-card__header`), null)).not.toBe(text);
+    expect(await press(find(`${card} .docx-review-card__header`), text)).toBe(text);
+  }
+  expect(await press(find('[data-comment-id="3"] .docx-review-input'), text)).toBe(find('[data-comment-id="3"] .docx-review-input'));
+  const marked = spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection);
+  expect(await press(find('[data-comment-id="4"] .docx-review-card__body'), text)).not.toBe(text);
+  marked.mockRestore();
+  expect(await press(find('[data-comment-id="4"] .docx-review-card__body'), text)).toBe(text);
+
+  const field = document.body.appendChild(document.createElement('input'));
+  expect(await press(field, text)).toBe(field);
+  fireEvent.click(find('[data-comment-id="3"]'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+  expect(document.activeElement).toBe(field);
+  field.remove();
+
+  const other = document.body.appendChild(document.createElement('textarea'));
+  other.className = 'paged-editor__input';
+  for (const target of ['[data-comment-id="3"] .docx-review-card__name', '[data-revision-id="8"] .docx-review-accept']) {
+    expect(await press(find(target), other)).not.toBe(text);
+    expect(document.activeElement).not.toBe(other);
+  }
+  other.remove();
+
+  const opened = document.createElement('input');
+  text.focus();
+  fireEvent.mouseDown(find('[data-comment-id="4"] .docx-review-card__name'));
+  text.blur();
+  fireEvent.click(find('[data-comment-id="4"] .docx-review-card__name'));
+  find('[data-comment-id="4"]').append(opened);
+  opened.focus();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+  expect(document.activeElement).toBe(opened);
+  opened.remove();
+
+  if (find('[data-comment-id="4"]').getAttribute('data-active') !== 'true') await press(find('[data-comment-id="4"] .docx-review-card__name'), text);
+  expect(await press(find('[data-comment-id="4"] .docx-review-resolve'), text)).toBe(text);
+  expect(selects()).toBe(before);
+  view.unmount(); h.controller.dispose();
+});
+
 test('a refused press on a card is told, and a double click counts once', async () => {
   const editor = await reviewEditor([7, 8, 9], id => ({ 7: 'changed-revision', 8: 'unknown-revision' })[id]);
   editor.press(7, 'accept');
@@ -1030,6 +1147,20 @@ test('a refused press on a card is told, and a double click counts once', async 
   await editor.release();
   await waitFor(() => expect(editor.told()).toEqual([changedNotice, goneNotice]));
   expect(editor.decided).toEqual(['accept 7', 'reject 8', 'accept 9']);
+  editor.close();
+});
+
+test('opening a card opens it and nothing else', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined, { showToolbar: undefined, toolbar: <ToolbarCommandButton id="reviewAccept" /> });
+  await editor.release();
+  const card = editor.view.container.querySelector('.docx-tracked-change-card[data-revision-id="8"]')!;
+  const accept = editor.view.getAllByRole('button', { name: /accept/i }).find(button => !button.closest('.docx-tracked-change-card'))!;
+  fireEvent.click(card);
+  await waitFor(() => expect(card.getAttribute('data-active')).toBe('true'));
+  fireEvent.click(accept);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(editor.decided).toEqual([]);
+  expect(card.getAttribute('data-active')).toBe('true');
   editor.close();
 });
 
@@ -4241,6 +4372,13 @@ test('an out-of-memory worker reopens in a fresh worker from its checkpoint and 
 
 });
 
+/** Inserts 'kept....' as that many edits, submitted at once because the editor would render after each of them. */
+async function insertInEdits(count: number) {
+  await act(async () => {
+    const edits = Array.from({ length: count }, (_, index) => binding!.session.submit('insertText', { text: index === 0 ? 'kept' : '.' }).ack);
+    for (const { status } of await Promise.all(edits)) expect(status).toBe('applied');
+  });
+}
 
 test('the real paged editor recovers the full checkpoint document and fails on a second crash', async () => {
   surface.mockRestore();
@@ -4258,13 +4396,7 @@ test('the real paged editor recovers the full checkpoint document and fails on a
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
   const expected = 'kept' + '.'.repeat(127);
-  for (let index = 0; index < 128; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(128);
   await waitFor(() => expect(first.checkpoints.length).toBeGreaterThan(0));
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   first.outOfMemory = true;
@@ -4306,13 +4438,7 @@ async function pasteOptionsSession() {
   const view = render(<DocxEditor {...peerlessProps} onError={onError} showToolbar={false} />);
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
-  for (let index = 0; index < 127; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(127);
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   expect(first.text).toBe(PASTE_PREFIX);
   expect(first.checkpoints).toHaveLength(0);

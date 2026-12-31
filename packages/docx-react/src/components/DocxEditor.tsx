@@ -970,6 +970,7 @@ function yrsStoryOffset(session: YrsSession, loc: YrsLoc): number {
 // `@betteroffice/docx/docx` so React + Vue share the same
 // pre-serialization range-marker injection.
 
+import { documentPageCount } from './DocxEditor/hooks/documentPageCount';
 import { getInitialSectionProperties } from './DocxEditor/internals/documentSetup';
 import {
   EMPTY_ANCHOR_POSITIONS,
@@ -2271,6 +2272,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     historyStateRef,
     pagedEditorRef,
     handleSave,
+    stopAtRevision: commands.stopAtRevision,
     zoom: state.zoom,
     setZoom: (zoom: number) => setState((prev) => ({ ...prev, zoom })),
     scrollPageInfo,
@@ -2298,7 +2300,12 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     hostSearch: hostSearch.api,
   });
 
-  const pageSection = (pageIndex: number) => pagedEditorRef.current?.getLayout()?.pages[pageIndex]?.sectionIndex;
+  const lastSection = Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1);
+  const pageSection = (pageIndex: number) => {
+    const layout = pagedEditorRef.current?.getLayout();
+    // The layout names the section a page starts with; the last section may start further down and always ends on the last page.
+    return pageIndex + 1 === documentPageCount(layout) ? lastSection : layout?.pages[pageIndex]?.sectionIndex;
+  };
   const initialSectionProperties = useMemo(
     () => getInitialSectionProperties(history.state),
     [history.state]
@@ -2652,7 +2659,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (!cursorSidebarItem) {
-      for (const revision of session.listRevisions()) {
+      // The card that opens is the one Accept and Reject in the toolbar mean.
+      const marked = commands.markedRevision();
+      for (const revision of session.listRevisions().sort((first, second) => Number(second.revisionId === marked) - Number(first.revisionId === marked))) {
         if (revision.range.story !== head.story) continue;
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
@@ -2690,6 +2699,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     countsForAutoOpen,
     setShowCommentsSidebar,
     pluginHost.publishSelection,
+    commands.markedRevision,
   ]);
 
   const handleYrsToolbarSelectionChange = useCallback(
@@ -2886,7 +2896,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
           unit: rulerUnit,
           // Margin changes reach only the last section in this editor.
           editable: (pageIndex) => !readOnly && yrsCore.replicaReady &&
-            (pageSection(pageIndex) ?? 0) === Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1),
+            (pageSection(pageIndex) ?? 0) === lastSection,
           onTopMarginChange: handleTopMarginChange,
           onBottomMarginChange: handleBottomMarginChange,
         }}

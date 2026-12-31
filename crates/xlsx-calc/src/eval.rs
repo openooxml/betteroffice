@@ -18,6 +18,7 @@ use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_wor
 use crate::fmath;
 use crate::functions::Func;
 use crate::functions::criteria_index::CriteriaCache;
+use crate::functions::math::fifteen;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
 use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
@@ -1514,9 +1515,12 @@ fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
     }
 }
 
-fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
+pub(crate) fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
     use std::cmp::Ordering::*;
-    let ord = cmp_values(lv, rv);
+    let ord = match (lv, rv) {
+        (CellValue::Number { value: x }, CellValue::Number { value: y }) => cmp_numbers(*x, *y),
+        _ => cmp_values(lv, rv),
+    };
     let result = match op {
         BinaryOp::Eq => ord == Equal,
         BinaryOp::Ne => ord != Equal,
@@ -1527,6 +1531,17 @@ fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
         _ => unreachable!("non-comparison op"),
     };
     CellValue::Bool { value: result }
+}
+
+/// the comparison operators take both numbers at fifteen significant digits,
+/// so 0.1 * 3 = 0.3; lookups and criteria compare every bit. two numbers more
+/// than one unit of that digit apart keep their order without the digits.
+fn cmp_numbers(x: f64, y: f64) -> std::cmp::Ordering {
+    let exact = x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal);
+    if exact.is_ne() && (x - y).abs() <= 1e-14 * x.abs() && fifteen(x) == fifteen(y) {
+        return std::cmp::Ordering::Equal;
+    }
+    exact
 }
 
 /// excel cross-type ordering: number < text < bool; blanks adopt the other
