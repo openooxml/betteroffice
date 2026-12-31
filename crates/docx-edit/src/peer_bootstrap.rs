@@ -166,6 +166,7 @@ impl EditingDoc {
             media_sources,
         } = bootstrap.metadata;
         index.keep_body_tables(self);
+        index.keep_holds_change(self);
         source.watch_comments(self);
         self.install_source(source, entropy);
         self.retain_source(SourcePackage::Ready(Arc::new(index)));
@@ -212,7 +213,7 @@ impl EditingDoc {
                 .unwrap_or_default();
             self.load_state_v1(&state)
                 .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
-            self.rebase_comment_writes(written);
+            self.rebase_loaded_comment_writes(written);
             self.joined_seed_clients.get_or_init(|| seed_clients);
         }
         Ok(())
@@ -255,10 +256,7 @@ impl EditingDoc {
         let seed_clients = self.checked_seed_clients(&seeded)?;
         seeded.capture_comparison_save_seed();
         let mut metadata = seeded
-            .metadata
-            .lock()
-            .unwrap()
-            .take()
+            .take_source_metadata()
             .and_then(Arc::into_inner)
             .ok_or(PeerMetadataError::MissingSource)?;
         let written = metadata.read().comment_writes.snapshot();
@@ -270,6 +268,7 @@ impl EditingDoc {
         self.package_depth.set(seeded.package_depth.get());
         metadata.watch_comments(self);
         self.install_source(metadata, entropy);
+        self.set_own_layout(None);
         self.rebase_comment_writes(written);
         self.mark_seeded();
         self.joined_seed_clients.get_or_init(|| seed_clients);
@@ -590,14 +589,28 @@ pub(crate) mod sorted_map {
         K: Eq + Hash + Deserialize<'de>,
         V: Deserialize<'de>,
     {
-        let entries = Vec::<(K, V)>::deserialize(deserializer)?;
-        let mut map = HashMap::with_capacity(entries.len());
-        for (key, value) in entries {
-            if map.insert(key, value).is_some() {
-                return Err(serde::de::Error::custom("duplicate metadata map key"));
+        struct Entries<K, V>(std::marker::PhantomData<(K, V)>);
+        impl<'de, K: Eq + Hash + Deserialize<'de>, V: Deserialize<'de>> serde::de::Visitor<'de>
+            for Entries<K, V>
+        {
+            type Value = HashMap<K, V>;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a sequence")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut map = HashMap::new();
+                while let Some((key, value)) = entries.next_element::<(K, V)>()? {
+                    if map.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom("duplicate metadata map key"));
+                    }
+                }
+                Ok(map)
             }
         }
-        Ok(map)
+        deserializer.deserialize_seq(Entries(std::marker::PhantomData))
     }
 }
 
@@ -2954,6 +2967,30 @@ mod tests {
             error(&bytes, &Vec::new().into(), &digest),
             PeerMetadataError::SourceMismatch
         );
+    }
+
+    #[test]
+    fn a_sorted_map_reads_back_and_refuses_a_doubled_key() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Held(#[serde(with = "super::sorted_map")] HashMap<String, Vec<u32>>);
+
+        for count in 0..40_u32 {
+            let held = Held((0..count).map(|at| (at.to_string(), vec![at; 2])).collect());
+            let wire = serde_json::to_string(&held).unwrap();
+            assert_eq!(serde_json::from_str::<Held>(&wire).unwrap(), held);
+        }
+        for (wire, message) in [
+            (
+                r#"[["a",[1]],["b",[]],["a",[1]]]"#,
+                "duplicate metadata map key",
+            ),
+            (r#"{"a":[1]}"#, "expected a sequence"),
+            (r#"[["a"]]"#, "expected a tuple of size 2"),
+            ("null", "expected a sequence"),
+        ] {
+            let error = serde_json::from_str::<Held>(wire).unwrap_err().to_string();
+            assert!(error.contains(message), "{wire}: {error}");
+        }
     }
 
     #[test]

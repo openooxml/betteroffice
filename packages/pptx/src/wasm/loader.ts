@@ -70,6 +70,7 @@ import type {
   ParagraphAlignment,
   ParagraphBullet,
   PictureDraft,
+  TableDraft,
   PresetShapeDraft,
   Profiled,
   ProfiledLayout,
@@ -78,6 +79,7 @@ import type {
   PptxTextMatch,
   PptxTextSearchOptions,
   ShapeAdjustReceipt,
+  UngroupReceipt,
   ShapeDraft,
   ShapeFillReceipt,
   ShapeReceipt,
@@ -87,7 +89,9 @@ import type {
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
   SlideDisplayList,
+  SlideHiddenReceipt,
   SlideReceipt,
+  SlideSizeReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -269,14 +273,22 @@ export interface PresentationHandle extends CollaborationReplica {
   duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
   deleteSlide(slideId: string): SlideReceipt;
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
+  /**
+   * Changes the size of every slide, in EMU; shapes keep their position and size.
+   * Each side must be 914400 to 51206400.
+   */
+  setSlideSize(width: number, height: number): SlideSizeReceipt;
   /** Sets a slide's speaker notes; empty text clears them. */
   setSlideNotes(slideId: string, text: string): void;
+  /** Leaves a slide out of the slide show, or puts it back in. */
+  setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
   addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
   addLine(slideId: string, draft: LineDraft): ShapeReceipt;
   addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
+  addTable(slideId: string, draft: TableDraft): ShapeReceipt;
   setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
   setShapeStroke(
     slideId: string,
@@ -288,6 +300,10 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Groups two or more shapes of the slide, on the layer of the topmost one. */
+  groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
+  /** Puts the shapes of a group back on the slide, where the group drew them. */
+  ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
   /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
   setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
@@ -365,8 +381,8 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
-  'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
+  'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -488,7 +504,7 @@ export function replayPresentation(
 
 type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
 type PresentationMetadata = {
-  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null }[];
+  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null; hidden?: boolean }[];
   layouts?: {
     partPath: string;
     name: string | null;
@@ -1174,8 +1190,14 @@ function openPresentationInternal(
       });
       jsonWasmCall(() => doc.setSlideLayoutJson(JSON.stringify({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
     },
+    setSlideSize(width, height): SlideSizeReceipt {
+      return jsonWasmCall(() => doc.setSlideSizeJson(JSON.stringify({ width, height })), true);
+    },
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
+    },
+    setSlideHidden(slideId, hidden): SlideHiddenReceipt {
+      return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
     },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(
@@ -1253,6 +1275,9 @@ function openPresentationInternal(
     addPicture(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
     },
+    addTable(slideId, draft): ShapeReceipt {
+      return jsonWasmCall(() => doc.addTableJson(JSON.stringify({ slideId, draft })), true);
+    },
     setShapeFill(slideId, shapeId, color): ShapeFillReceipt {
       return jsonWasmCall(
         () => doc.setShapeFillJson(JSON.stringify({ slideId, shapeId, color })),
@@ -1270,6 +1295,12 @@ function openPresentationInternal(
         () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
         true
       );
+    },
+    groupShapes(slideId, shapeIds): ShapeReceipt {
+      return jsonWasmCall(() => doc.groupShapesJson(JSON.stringify({ slideId, shapeIds })), true);
+    },
+    ungroupShapes(slideId, shapeId): UngroupReceipt {
+      return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
     },
     setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
       return jsonWasmCall(

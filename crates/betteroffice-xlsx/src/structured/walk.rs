@@ -7,7 +7,6 @@ use std::ops::ControlFlow;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use xlsx_model::numfmt::{format_is_approximate, format_value};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ChartAnchor, DateSystem, Sheet, SheetId,
@@ -140,7 +139,7 @@ impl ExportSource<'_> {
         Some(
             hashes
                 .entry(part.to_owned())
-                .or_insert_with(|| hex(&Sha256::digest(bytes)))
+                .or_insert_with(|| hex(&crate::sha256::digest(bytes)))
                 .clone(),
         )
     }
@@ -386,7 +385,7 @@ fn export_within(
         inspection: budgets.inspection,
         content,
         failures: failure_cells(source.calculation),
-        names: DefinedFunctionNames::new(&source.model.defined_names),
+        names: DefinedFunctionNames::for_locale(&source.model.defined_names, None),
     };
     let mut windows = Vec::new();
     let finished = walk

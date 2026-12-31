@@ -2940,7 +2940,7 @@ describe('font coverage before text paints', () => {
     const canvas = await readFile(new URL('./canvas.ts', import.meta.url), 'utf8');
     const fonts = [...canvas.matchAll(/ctx\.font = ([^;]+);/g)].map((match) => match[1]);
     expect(canvas.includes('?? families(run.fontFamily, run.bold, run.italic);')).toBe(true);
-    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}`', "'12px sans-serif'"]);
+    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}${fontMark()}`', "'12px sans-serif'"]);
     const chunks = await readFile(new URL('./textChunks.ts', import.meta.url), 'utf8');
     expect(chunks.includes('.font =')).toBe(false);
   });

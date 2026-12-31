@@ -8,6 +8,7 @@ import { browserPresentationImageBlob, decodeBrowserImageBlob, needsElementDecod
 import { buildRaster, createSlideRasterImages, paintRasterDirect, slideRasterCache, zero, type RasterEntry } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { paintSlide, sizeCanvasForSlide, type PaintFontCoverage } from '../render/canvas';
 import { createBrowserFrameImages } from '../render/browserFrameImages';
+import { fontsChanged } from '../render/fontMark';
 import { frameAssetIds } from './frame';
 
 export interface WorkerSlideFrame {
@@ -258,6 +259,7 @@ export function createPptxWorkerRenderer(
       }
     }).catch((error: unknown) => { fontError = error; }).then(() => {
       if (disposed) return;
+      if (faces.length) fontsChanged();
       full = true;
       held?.release(); held = undefined;
       const cache = slideRasterCache<OffscreenCanvas>(images);

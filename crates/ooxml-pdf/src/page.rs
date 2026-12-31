@@ -11,7 +11,7 @@ pub struct Document {
     pub images: Vec<ImageData>,
     /// Top-level outline entries.
     pub outline: Vec<OutlineItem>,
-    /// The document's BCP 47 language tag.
+    /// The document's BCP 47 language tag. Anything else is left out of the file.
     pub lang: Option<String>,
     /// Optional document metadata.
     pub metadata: Option<Metadata>,

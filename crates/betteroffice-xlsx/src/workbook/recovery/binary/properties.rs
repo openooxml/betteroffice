@@ -4,8 +4,9 @@ use proptest::prelude::*;
 use xlsx_model::{
     Alignment, AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Border, BorderEdge,
     BorderStyle, ChartRef, ChartRefKind, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, CreatedTable, DefinedName, DifferentialFormat, Fill, Font, HAlign,
-    PatternType, Protection, RunUnderline, Table, TableStyleElement, TableStyleElementType, VAlign,
+    ConditionalFormatting, CreatedTable, DataValidationEdit, DataValidationRule,
+    DataValidationType, DefinedName, DifferentialFormat, Fill, Font, HAlign, PatternType,
+    Protection, RunUnderline, Table, TableStyleElement, TableStyleElementType, VAlign,
 };
 
 use super::*;
@@ -478,6 +479,21 @@ fn differential() -> S<DifferentialFormat> {
     })
 }
 
+fn validation(text: S<String>) -> S<DataValidationRule> {
+    (
+        prop::collection::vec(text.clone(), 1..4),
+        opt(text),
+        any::<bool>(),
+    )
+        .prop_map(|(values, prompt, shown)| DataValidationRule {
+            values,
+            prompt,
+            in_cell_dropdown: shown,
+            ..DataValidationRule::new(DataValidationType::List)
+        })
+        .boxed()
+}
+
 fn conditional() -> S<ConditionalFormatting> {
     record!(ConditionalFormatting {
         sqref: text(),
@@ -774,6 +790,30 @@ fn op(tag: u8) -> S<Op> {
                 opt(record!(CreatedTable { style: opt(text()) }))
             ))
         }),
+        48 => operation!(AddDataValidation {
+            sheet: sheet(),
+            range: range(),
+            rule: validation(text().boxed())
+        }),
+        49 => operation!(RemoveDataValidation {
+            sheet: sheet(),
+            range: range()
+        }),
+        50 => operation!(SetDataValidations {
+            sheet: sheet(),
+            from: any::<u32>(),
+            edits: prop::collection::vec(
+                record!(DataValidationEdit {
+                    range: select(vec![
+                        CellRange::parse_a1("A1").unwrap(),
+                        CellRange::parse_a1("B2:XFD1048576").unwrap(),
+                    ]),
+                    rule: opt(validation(Just("Yes".to_owned()).boxed())),
+                    source: opt(select(vec![0, 7])),
+                }),
+                0..4
+            )
+        }),
         _ => unreachable!(),
     }
 }
@@ -790,7 +830,7 @@ fn all_ops() -> S<Vec<Op>> {
 }
 
 fn any_op() -> S<Op> {
-    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47)].boxed()
+    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47), 1 => op(48), 1 => op(49), 1 => op(50)].boxed()
 }
 
 fn history() -> S<Vec<Vec<Op>>> {
@@ -805,7 +845,7 @@ fn encoded(value: &impl Codec) -> Vec<u8> {
 
 fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
     (0..count)
-        .map(|_| RecoveryPreservedHistory {
+        .map(|index| RecoveryPreservedHistory {
             before: RecoveryPreserved {
                 state: 0,
                 axes: vec![None],
@@ -817,6 +857,8 @@ fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
             proposals_before: None,
             proposals_after: None,
             active_sheet: None,
+            closed: index % 2 == 1,
+            refused_before: index % 3 == 1,
         })
         .collect()
 }

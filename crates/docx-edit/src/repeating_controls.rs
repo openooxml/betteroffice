@@ -318,12 +318,14 @@ impl EditingDoc {
                 }
             }
         }
+        let ends = crate::ops::SuggestionEnds::at(&parent, &txn, raw + 1, None);
         let copied = parent.insert_embed_with_attributes(
             &mut txn,
             raw + 1,
             MapPrelim::default(),
             crate::insertion_attrs(None, None),
         );
+        ends.write(&mut txn, &parent, raw + 2);
         copied.insert(&mut txn, crate::KIND_KEY, "blockSdt");
         for (key, value) in root_payload {
             copied.insert(&mut txn, key, value);

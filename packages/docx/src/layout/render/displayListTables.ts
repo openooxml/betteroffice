@@ -502,6 +502,8 @@ interface CellGridAccum {
   maxX: number;
   maxY: number;
   exactClip?: GeoRect;
+  /** What all its clips show together, never more than the cell. */
+  shown?: { top: number; bottom: number };
   repeatedHeader?: boolean;
 }
 
@@ -514,10 +516,20 @@ interface TableGridAccum {
   cells: Map<string, CellGridAccum>;
   verticalLines: number[];
   horizontalLines: number[];
+  /** The width of the widest horizontal line. */
+  stroke: number;
+  part: string;
+  /** Whether several parts of the table, or a table nested in it, share this grid. */
+  split: boolean;
 }
 
 function cellKey(row: number, col: number): string {
   return `${row}:${col}`;
+}
+
+/** The part of a table `p` belongs to: one that goes on in the next text column has several on a page. */
+function tablePart(p: DisplayPrimitive): string {
+  return `${p.table?.tableId}|${p.table?.rowStart}:${p.table?.rowEnd}`;
 }
 
 function upsertCellGrid(
@@ -528,6 +540,10 @@ function upsertCellGrid(
 ): void {
   const key = cellKey(cell.row, cell.col);
   const existing = a.cells.get(key);
+  const shown =
+    exactClip && exactClip.h > 0
+      ? { top: exactClip.y, bottom: exactClip.y + exactClip.h }
+      : undefined;
   if (existing) {
     existing.minX = Math.min(existing.minX, r.x);
     existing.minY = Math.min(existing.minY, r.y);
@@ -535,7 +551,18 @@ function upsertCellGrid(
     existing.maxY = Math.max(existing.maxY, r.y + r.h);
     existing.rowSpan = Math.max(existing.rowSpan, cell.rowSpan);
     existing.colSpan = Math.max(existing.colSpan, cell.colSpan);
+    // A row that goes on in the next text column shows its cells beside where they began.
+    const before = existing.exactClip;
+    if (exactClip && before && (exactClip.x >= before.x + before.w || before.x >= exactClip.x + exactClip.w)) {
+      a.split = true;
+    }
     if (exactClip) existing.exactClip = exactClip;
+    if (shown) {
+      existing.shown = {
+        top: Math.min(shown.top, existing.shown?.top ?? shown.top),
+        bottom: Math.max(shown.bottom, existing.shown?.bottom ?? shown.bottom),
+      };
+    }
     if (cell.repeatedHeader) existing.repeatedHeader = true;
   } else {
     a.cells.set(key, {
@@ -549,8 +576,14 @@ function upsertCellGrid(
       maxX: r.x + r.w,
       maxY: r.y + r.h,
       exactClip: exactClip ?? undefined,
+      shown,
     });
   }
+}
+
+function addHorizontalLine(a: TableGridAccum, y: number, strokeWidth: number): void {
+  a.horizontalLines.push(y);
+  a.stroke = Math.max(a.stroke, strokeWidth);
 }
 
 function deriveTableGridsForPrimitives(
@@ -579,9 +612,13 @@ function deriveTableGridsForPrimitives(
         cells: new Map(),
         verticalLines: [],
         horizontalLines: [],
+        stroke: 0,
+        part: tablePart(p),
+        split: false,
       };
       accums.set(tableKey, a);
     }
+    if (tablePart(p) !== a.part) a.split = true;
     a.contentMinX = Math.min(a.contentMinX, r.x);
     a.contentMinY = Math.min(a.contentMinY, r.y);
     a.contentMaxX = Math.max(a.contentMaxX, r.x + r.w);
@@ -608,8 +645,9 @@ function deriveTableGridsForPrimitives(
     // only the pre-contract fallback
     const owned = ownedLineAccum(p, identities, accums);
     if (owned) {
+      if (tablePart(p) !== owned.part) owned.split = true;
       if (vertical) owned.verticalLines.push(lineMinX);
-      else owned.horizontalLines.push(lineMinY);
+      else addHorizontalLine(owned, lineMinY, p.strokeWidth);
       continue;
     }
 
@@ -629,7 +667,7 @@ function deriveTableGridsForPrimitives(
         if (!xOverlaps) continue;
         const y = lineMinY;
         const dy = Math.max(0, a.contentMinY - y, y - a.contentMaxY);
-        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) a.horizontalLines.push(y);
+        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) addHorizontalLine(a, y, p.strokeWidth);
       }
     }
   }
@@ -645,14 +683,54 @@ function sortedUnique(values: number[]): number[] {
   return out;
 }
 
+/**
+ * Where each edge between `rows` can be, from above the first to below the last: not above what the
+ * cells that end there show (`from`), and not below what those that start there show (`to`).
+ */
+function rowEdgeLimits(table: TableGridAccum, rows: number[]): { from: number; to: number }[] {
+  const limits = Array.from({ length: rows.length + 1 }, () => ({ from: -Infinity, to: Infinity }));
+  if (table.split) return limits;
+  const index = new Map(rows.map((row, i) => [row, i]));
+  const last = rows[rows.length - 1];
+  for (const { row, rowSpan, shown, repeatedHeader } of table.cells.values()) {
+    if (!shown) continue;
+    const start = limits[index.get(row)!];
+    start.to = Math.min(start.to, shown.top);
+    const next = row + rowSpan;
+    // A merged cell can reach over rows without a cell here: any row below the last, and all those that
+    // a repeated header shows it over in full.
+    if (next > last + 1 || (repeatedHeader && rowSpan > 1)) continue;
+    const end = limits[next > last ? rows.length : (index.get(next) ?? rows.findIndex((other) => other > next))];
+    end.from = Math.max(end.from, shown.bottom);
+  }
+  for (let i = 1; i <= rows.length; i++) {
+    limits[i].from = Math.max(limits[i].from, limits[i - 1].from);
+  }
+  for (let i = rows.length; i > 0; i--) {
+    limits[i - 1].to = Math.min(limits[i - 1].to, limits[i].to);
+  }
+  return limits;
+}
+
+/**
+ * Row edges from the horizontal lines, one for each edge. Borders of several widths on one edge, or
+ * an edge without a border, break that count, so a line the cells rule out moves to where they allow it.
+ */
 function rowBoundaryMap(table: TableGridAccum): Map<number, number> {
   const rows = sortedUnique([...table.cells.values()].map((c) => c.row));
   const ys = sortedUnique(table.horizontalLines);
   const map = new Map<number, number>();
   if (rows.length > 0 && ys.length >= rows.length + 1) {
+    const edges = rowEdgeLimits(table, rows).map(({ from, to }, i) => {
+      // The outer lines lie inside the table, up to their own width from its edge.
+      const slack = i === 0 || i === rows.length ? table.stroke + 0.5 : 0.5;
+      if (from > to + 0.5) return ys[i];
+      if (ys[i] > to + slack) return to;
+      return ys[i] < from - slack ? from : ys[i];
+    });
     for (let i = 0; i < rows.length; i++) {
-      map.set(rows[i], ys[i]);
-      map.set(rows[i] + 1, ys[i + 1]);
+      map.set(rows[i], edges[i]);
+      map.set(rows[i] + 1, edges[i + 1]);
     }
   }
   return map;
@@ -676,9 +754,11 @@ function fallbackCellRect(cell: CellGridAccum | undefined): {
   };
 }
 
+/** The extent of `row` from its cells, down to `limit` where a merged cell reaches into the next rows. */
 function rowBoundsFallback(
   table: TableGridAccum,
-  row: number
+  row: number,
+  limit: number
 ): { top: number; bottom: number } | null {
   let top = Infinity;
   let bottom = -Infinity;
@@ -690,6 +770,7 @@ function rowBoundsFallback(
       cell.exactClip ? cell.exactClip.y + cell.exactClip.h : cell.maxY + ESTIMATED_CELL_INSET_PX
     );
   }
+  if (limit > top) bottom = Math.min(bottom, limit);
   if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return null;
   return { top, bottom };
 }
@@ -845,11 +926,14 @@ export function detectDisplayListTableInsertHover(
     if (!nearLeftEdge && !nearTopEdge) continue;
 
     if (nearLeftEdge && y >= top - edgeProximity && y <= bottom) {
-      for (const row of rows) {
+      const limits = rowEdgeLimits(table, rows);
+      for (const [index, row] of rows.entries()) {
         const exactTop = rowYs.get(row);
         const exactBottom = rowYs.get(row + 1);
         const fallback =
-          exactTop == null || exactBottom == null ? rowBoundsFallback(table, row) : null;
+          exactTop == null || exactBottom == null
+            ? rowBoundsFallback(table, row, limits[index + 1].to)
+            : null;
         const rowTop = exactTop ?? fallback?.top;
         const rowBottom = exactBottom ?? fallback?.bottom;
         if (rowTop == null || rowBottom == null || rowBottom <= rowTop) continue;

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
+import { captureSessionSave, writeSessionSave, yrsToDocument } from '@betteroffice/docx/yrs';
 import { type DocxAgentDocument, openDocx } from '../src';
 import { ALTERNATE_TEXTBOX_RUN, bodyMarkerBody, fieldLabelBody, offsetTableBody, orphanTableMarkersBody, paragraphsOf, plainTableBody, textNodes, tocSdtBody, V, WORD_2007_ROOTS, word2007Body, WPS } from '../../docx/src/yrs/__fixtures__/untouchedBytes';
 
@@ -225,6 +226,69 @@ test('editing beside an inline control, deleting after a table and resizing a se
     const saved = await exportWholeBody(doc);
     expect(saved.text).toContain('Final copy.');
     expect(saved.sections[0]?.pageWidth).toBe(12000);
+  } finally { doc.close(); }
+});
+
+async function replaceCell(doc: DocxAgentDocument) {
+  const { items, version } = doc.list();
+  const paragraph = items.find(item => item.table && item.text === 'Cell')!.ref;
+  await doc.edit({ version, edits: [{ op: 'insert_paragraphs', after: paragraph, paragraphs: [{ text: 'Answer' }] }] });
+  await doc.edit({ version: doc.list().version, edits: [{ op: 'delete_paragraph', paragraph }] });
+}
+
+test('replacing the only paragraph in a cell preserves every other byte of the body', async () => {
+  const { caption, table, notes, end } = tableWithFloatingTextBox();
+  const source = await docx([caption, table, notes, end].join('\n'));
+  const doc = await openDocx(source.bytes);
+  try {
+    await replaceCell(doc);
+    const plan = doc.session.paragraphSavePlanWithLocalProvenance();
+    const part = plan.splicedParts!.find(part => part.part === 'word/document.xml')!;
+    expect(part.replaced?.map(([ordinal]) => ordinal)).toEqual([3]);
+    const xml = await exportedXml(await doc.export());
+    const answer = paragraphsOf(xml).find(p => textNodes(p).join('') === 'Answer')!;
+    expect(answer).toMatch(/^<w:p\b[^>]*w14:paraId=/);
+    expect(xml).toBe(source.xml.replace(paragraphsOf(table)[0]!, answer));
+  } finally { doc.close(); }
+});
+
+test.each([
+  '<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:r><w:t>Value</w:t></w:r></w:sdtContent></w:sdt>',
+  '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>',
+])('replacing a cell and resizing the first section exports both changes before %s', async (inline) => {
+  const { table } = tableWithFloatingTextBox();
+  const closing = '<w:p w14:paraId="40000004"><w:pPr><w:sectPr><w:pgSz w:w="11000" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Cover</w:t></w:r></w:p>';
+  const source = await docx(`${closing}${table}<w:p><w:r><w:t>Footer</w:t></w:r>${inline}</w:p>`);
+  const doc = await openDocx(source.bytes);
+  try {
+    await replaceCell(doc);
+    await doc.edit({ version: doc.list().version, edits: [{ op: 'set_section', section: 1, pageWidth: 12000 }] });
+    const reopened = await openDocx(await doc.export());
+    try {
+      const { items, sections } = reopened.list();
+      expect(items.filter(item => item.table).map(item => item.text)).toEqual(['Answer']);
+      expect(sections.items[0]?.pageWidth).toBe(12000);
+    } finally { reopened.close(); }
+  } finally { doc.close(); }
+});
+
+test('replacing a cell inside a spanning field exports the whole-write XML', async () => {
+  const { table } = tableWithFloatingTextBox();
+  const begin = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE "Form"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>';
+  const end = '<w:p><w:r><w:t>Form</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+  const doc = await openDocx((await docx(`${begin}${table}${end}`)).bytes);
+  try {
+    await replaceCell(doc);
+    const session = doc.session;
+    const plan = session.paragraphSavePlanWithLocalProvenance();
+    const parts = [...(plan.splicedParts ?? []), ...(plan.sectionSplicedParts ?? []), ...plan.patchedParts];
+    expect(parts.map(part => part.part)).not.toContain('word/document.xml');
+    const xml = await exportedXml(await doc.export());
+    const base = session.materializeDocx()!;
+    const whole = await writeSessionSave(session, yrsToDocument(session, base), captureSessionSave(session),
+      base.originalBuffer!, { updateModifiedDate: false }, () => false);
+    expect(xml).toBe(await exportedXml(whole.bytes));
+    expect(xml).toContain('Answer');
   } finally { doc.close(); }
 });
 

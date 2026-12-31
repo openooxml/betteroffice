@@ -82,7 +82,7 @@ describe('host-composed PPTX toolbar', () => {
     const names = within(toolbar)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label'));
-    expect(names).toEqual(['Font family', 'Bold', 'Undo', 'Present', 'Share']);
+    expect(names).toEqual(['Font family: Arial', 'Bold', 'Undo', 'Present', 'Share']);
     expect(screen().queryByTestId('pptx-save')).toBeNull();
 
     fireEvent.click(screen().getByTestId('pptx-bold'));
@@ -104,6 +104,7 @@ describe('host-composed PPTX toolbar', () => {
     mount(
       <EditorToolbar mode="commands">
         <EditorToolbar.Toolbar>
+          <ToolbarCommandSelect id="fontFamily" />
           <ToolbarCommandButton id="bold" />
           <ToolbarCommandButton id="undo" />
         </EditorToolbar.Toolbar>
@@ -122,6 +123,9 @@ describe('host-composed PPTX toolbar', () => {
         },
       }
     );
+    const font = screen().getByRole('button', { name: 'Font family: Mixed' });
+    expect(font.textContent).toBe('Mixed');
+    expect(font.title).toBe('Font family');
     const bold = screen().getByTestId('pptx-bold');
     expect(bold.getAttribute('aria-pressed')).toBe('mixed');
     expect(bold.title).toBe(`Bold (${formatChord('Mod+B')})`);
@@ -163,7 +167,7 @@ describe('host-composed PPTX toolbar', () => {
       </PptxCommandProvider>
     );
     const view = render(ui(false));
-    const trigger = view.getByRole('button', { name: id === 'bold' ? 'Bold' : 'Font family' });
+    const trigger = view.getByRole('button', { name: id === 'bold' ? 'Bold' : /^Font family: / });
     act(() => trigger.focus());
     if (id === 'fontFamily') {
       fireEvent.keyDown(trigger, { key: 'ArrowDown' });

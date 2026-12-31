@@ -10,6 +10,7 @@ use crate::inline::{InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::paragraph_identity::{parse_paragraph_id, tags};
+use crate::vml::Watermark;
 use crate::xml::ParseError;
 
 use super::context::SerializerContext;
@@ -18,7 +19,7 @@ use super::raw::{validate_raw_subtree, validate_replayed_fragment};
 use super::sdt::serialize_block_content;
 use super::section::serialize_section_properties;
 use super::splice::{required_prefixes, root_binds, root_tag, root_with_prefixes};
-use super::watermark::serialize_watermark;
+use super::watermark::with_watermark;
 use super::xml_writer::{escape_xml, js_number};
 
 const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
@@ -46,7 +47,7 @@ pub(crate) const DOCUMENT_NAMESPACES: &str = concat!(
     "xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\""
 );
 
-const HEADER_FOOTER_NAMESPACES: &str = concat!(
+pub(crate) const HEADER_FOOTER_NAMESPACES: &str = concat!(
     "xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" ",
     "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" ",
     "xmlns:o=\"urn:schemas-microsoft-com:office:office\" ",
@@ -194,14 +195,19 @@ pub fn serialize_document_body(
     Ok(output)
 }
 
+/// The root tag of a main part, declaring every prefix its paragraphs may be written with.
+pub(super) fn document_root(body: &DocumentBody) -> String {
+    let custom = custom_bindings_attributes(&body.custom_root_bindings);
+    let ignorable = story_ignorable(&body.custom_root_bindings);
+    format!("<w:document {DOCUMENT_NAMESPACES}{custom}{ignorable}>")
+}
+
 pub fn serialize_document_part(
     body: &DocumentBody,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let body_xml = serialize_document_body(body, context)?;
-    let custom = custom_bindings_attributes(&body.custom_root_bindings);
-    let ignorable = story_ignorable(&body.custom_root_bindings);
-    let root = format!("<w:document {DOCUMENT_NAMESPACES}{custom}{ignorable}>");
+    let root = document_root(body);
     let body_xml = format!("<w:body>{body_xml}</w:body>");
     let canonical = || format!("{XML_DECLARATION}{root}{body_xml}</w:document>");
     let Some(source) = context.document_root() else {
@@ -235,16 +241,30 @@ pub fn serialize_header_footer_part(
     story: &HeaderFooter,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
+    serialize_header_footer_over(story, None, context)
+}
+
+/// As [`serialize_header_footer_part`], for a header that `had` this text watermark.
+pub(super) fn serialize_header_footer_over(
+    story: &HeaderFooter,
+    had: Option<&Watermark>,
+    context: &mut SerializerContext,
+) -> Result<String, ParseError> {
     let mut content = String::new();
-    if let Some(watermark) = story.watermark.as_ref() {
-        content.push_str(&serialize_watermark(watermark));
-    }
     for block in &story.content {
         content.push_str(&serialize_block_content(block, context)?);
+    }
+    if story.watermark.is_some() || had.is_some() {
+        let part = |content: &str| header_footer_part(story, content);
+        content = with_watermark(story.watermark.as_ref(), had, content, part);
     }
     if content.is_empty() {
         content.push_str("<w:p><w:pPr/></w:p>");
     }
+    Ok(header_footer_part(story, &content))
+}
+
+fn header_footer_part(story: &HeaderFooter, content: &str) -> String {
     let root = if story.story_type == "header" {
         "w:hdr"
     } else {
@@ -260,9 +280,9 @@ pub fn serialize_header_footer_part(
     } else {
         String::new()
     };
-    Ok(format!(
+    format!(
         "{XML_DECLARATION}\n<{root} {HEADER_FOOTER_NAMESPACES}{custom}{ignorable}>{content}</{root}>"
-    ))
+    )
 }
 
 pub fn serialize_footnotes_part(

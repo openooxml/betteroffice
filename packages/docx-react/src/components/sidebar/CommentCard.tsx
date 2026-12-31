@@ -11,7 +11,7 @@ import { useTranslation } from '../../i18n';
 export interface CommentCardProps extends SidebarItemRenderProps {
   comment: Comment;
   replies: Comment[];
-  onReply?: (commentId: number, text: string) => void;
+  onReply?: (commentId: number, text: string) => void | Promise<boolean>;
   onResolve?: (commentId: number) => void;
   onUnresolve?: (commentId: number) => void;
   onDelete?: (commentId: number) => void;

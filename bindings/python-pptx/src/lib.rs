@@ -23,11 +23,12 @@ use betteroffice_pptx::{
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
-    TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
-    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
-    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
-    outcome_json, oversized_request, snapshot_outcome_json,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSize, SlideSnapshot, StorySnapshot,
+    TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TextAutofitMode, TextInsets,
+    TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
+    TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -83,6 +84,7 @@ fn map_edit_error(error: EditError, message: String) -> PyErr {
         }
         EditError::InvalidClientId(_)
         | EditError::InvalidGeometry(_)
+        | EditError::InvalidSlideSize { .. }
         | EditError::InvalidFill(_)
         | EditError::InvalidAdjustment(_)
         | EditError::InvalidText(_)
@@ -1893,6 +1895,12 @@ impl PyPresentation {
         Ok(self.presentation.snapshot().map_err(map_error)?.height_emu)
     }
 
+    fn set_slide_size(&self, width: i64, height: i64) -> PyResult<bool> {
+        let size = SlideSize { width, height };
+        let receipt = self.committed(self.presentation.set_slide_size(&self.edit_ctx(), size))?;
+        Ok(receipt.before != receipt.after)
+    }
+
     /// Layout part paths, as `insert_slide` expects them.
     #[getter]
     fn layouts(&self) -> Vec<String> {
@@ -2011,6 +2019,16 @@ impl PyPresentation {
         Ok(PySlideEdit::from_core(receipt))
     }
 
+    fn set_slide_hidden(&self, slide: &Bound<'_, PyAny>, hidden: bool) -> PyResult<bool> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_slide_hidden(
+            &self.edit_ctx(),
+            &slide_id,
+            hidden,
+        ))?;
+        Ok(receipt.before != Some(receipt.after))
+    }
+
     fn set_slide_notes(&self, slide: &Bound<'_, PyAny>, text: &str) -> PyResult<()> {
         let slide_id = self.resolve_slide_id(slide)?;
         self.committed(
@@ -2073,6 +2091,36 @@ impl PyPresentation {
             media_bytes: data.as_bytes().to_vec(),
         };
         let receipt = self.committed(self.presentation.add_picture(
+            &self.edit_ctx(),
+            &slide_id,
+            &draft,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
+    #[pyo3(signature = (slide, rows, columns, *, x, y, width, height, cells = Vec::new(), name = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_table(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        rows: u32,
+        columns: u32,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        cells: Vec<Vec<String>>,
+        name: Option<String>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let draft = TableDraft {
+            name: name.unwrap_or_else(|| "Table".to_owned()),
+            rect: rect(x, y, width, height),
+            rows,
+            columns,
+            cells,
+        };
+        let receipt = self.committed(self.presentation.add_table(
             &self.edit_ctx(),
             &slide_id,
             &draft,
@@ -2334,6 +2382,30 @@ impl PyPresentation {
             &adjustments,
         ))?;
         Ok(PyAdjustEdit::from_core(receipt))
+    }
+
+    fn group_shapes(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        shape_ids: Vec<String>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.group_shapes(
+            &self.edit_ctx(),
+            &slide_id,
+            &shape_ids,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
+    fn ungroup_shapes(&self, slide: &Bound<'_, PyAny>, shape_id: &str) -> PyResult<Vec<String>> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.ungroup_shapes(
+            &self.edit_ctx(),
+            &slide_id,
+            shape_id,
+        ))?;
+        Ok(receipt.shape_ids)
     }
 
     fn set_shape_rotation(

@@ -187,6 +187,8 @@ export interface ShapeSnapshot {
   flipV: boolean;
   /** The geometry the shape draws at, present only while it has none of its own. */
   inherited?: InheritedGeometry | null;
+  /** The rectangle a group made in this session measures its shapes in. */
+  childFrame?: ShapeRect;
   /** Hides this shape and its descendants; omitted when false. */
   hidden?: boolean;
   textBox?: boolean;
@@ -258,7 +260,10 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
   headerFooter?: SlideHeaderFooter | null;
   title?: string | null;
+  /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
   hidden?: boolean | null;
+  /** The visibility an edit gave the slide, where the file has another. */
+  hiddenEdit?: boolean;
   layout?: SlideLayoutSnapshot | null;
   id: string;
   sourcePartPath: string | null;
@@ -305,6 +310,13 @@ export interface CommentReceipt {
   resolved: boolean;
 }
 
+export interface SlideHiddenReceipt {
+  slideId: string;
+  /** `null` when the deck was stored before slide visibility was read. */
+  before: boolean | null;
+  after: boolean;
+}
+
 export interface SlideReceipt {
   slideId: string;
   fromIndex: number | null;
@@ -329,6 +341,17 @@ export interface ShapeRect {
   y: number;
   width: number;
   height: number;
+}
+
+/** The width and height every slide of a deck has, in EMU. */
+export interface SlideSize {
+  width: number;
+  height: number;
+}
+
+export interface SlideSizeReceipt {
+  before: SlideSize;
+  after: SlideSize;
 }
 
 export interface TransformReceipt {
@@ -435,6 +458,23 @@ export interface PresetShapeDraft {
   textAnchor?: TextVerticalAnchor;
 }
 
+/**
+ * A new table with even column widths and row heights, a header row and banded rows, in the
+ * deck's default table style. Its cells start with the story ids
+ * `story:{shapeId}:table:{row}:{column}`, counted from zero.
+ */
+export interface TableDraft {
+  /** Defaults to `Table`. */
+  name?: string;
+  rect: ShapeRect;
+  /** 1 to 75, as in PowerPoint. */
+  rows: number;
+  /** 1 to 75, as in PowerPoint. */
+  columns: number;
+  /** Cell texts row by row; missing rows and cells stay empty. */
+  cells?: string[][];
+}
+
 export interface PictureDraft {
   name: string;
   rect: ShapeRect;
@@ -464,6 +504,14 @@ export interface ShapeStrokeReceipt {
   shapeId: string;
   before: ShapeStroke | null;
   after: ShapeStroke | null;
+}
+
+export interface UngroupReceipt {
+  slideId: string;
+  /** The group that is gone. */
+  shapeId: string;
+  /** Its shapes, now on the slide itself, from back to front. */
+  shapeIds: string[];
 }
 
 export interface ShapeAdjustReceipt {

@@ -9,7 +9,7 @@ import {
   check,
   checkComposition,
   checkStory,
-  createEditSession,
+  createProjectionSession,
   nativeProjection,
   nativeStoryProjection,
   preloadProjectionWasm,
@@ -49,7 +49,7 @@ describe('Native DOCX projection depth', () => {
   beforeAll(preloadProjectionWasm, 30_000);
 
   it('checks assembled body keys when only an auxiliary root was requested', () => {
-    const raw = createEditSession(CLIENT);
+    const raw = createProjectionSession(CLIENT);
     const session = wrapSession(raw, CLIENT);
     try {
       session.seedFromDocx(syntheticDocx('<w:p><w:r><w:t>Body</w:t></w:r></w:p>'));
@@ -71,7 +71,7 @@ describe('Native DOCX projection depth', () => {
   });
 
   it('carries five nested parsed tables through both native JSON exports', () => {
-    const raw = createEditSession(CLIENT);
+    const raw = createProjectionSession(CLIENT);
     const session = wrapSession(raw, CLIENT);
     try {
       session.seedFromDocx(syntheticDocx(nestedTables(TABLE_LEVELS)));
@@ -91,7 +91,7 @@ describe('Native DOCX projection depth', () => {
   }, 30_000);
 
   it('defers a session-created list kept only in the previous formatting of a suggested removal', () => {
-    const raw = createEditSession(CLIENT);
+    const raw = createProjectionSession(CLIENT);
     const session = wrapSession(raw, CLIENT);
     try {
       session.seedFromDocx(syntheticDocx('<w:p><w:r><w:t>List item</w:t></w:r></w:p>'));
@@ -127,7 +127,7 @@ describe('Native DOCX projection depth', () => {
 
   for (const levels of [1, TABLE_LEVELS]) {
     it(`reports all ${levels} session-created tables as deferred`, () => {
-      const raw = createEditSession(CLIENT);
+      const raw = createProjectionSession(CLIENT);
       const session = wrapSession(raw, CLIENT);
       try {
         session.seedFromDocx(syntheticDocx('<w:p/>'));

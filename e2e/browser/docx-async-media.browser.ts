@@ -570,6 +570,30 @@ test('copy and paste duplicates a picture with an independent drawing and valid 
   await expectPainted(page, pictures(page).nth(1));
 });
 
+async function pasteFromMenu(page: Page) {
+  await page.locator('.canvas-page[data-page-index="0"]').click({ button: 'right', position: { x: 300, y: 400 } });
+  await page.getByRole('menu', { name: 'Text editing menu' }).getByRole('menuitem', { name: /^Paste(?! as)/ }).click();
+}
+
+for (const via of ['shortcut', 'menu'] as const) {
+  test(`a picture copied from a web page keeps its alternative text through the ${via}`, async ({ page, context }, info) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await open(page, undefined, 'text');
+    await page.evaluate(data => navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob(['<img src="https://example.invalid/landscape.png" alt="Green landscape">'], { type: 'text/html' }),
+      'image/png': new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/png' }),
+    })]), (await raster(page)).buffer.toString('base64'));
+    await input(page).press('ControlOrMeta+End');
+    if (via === 'menu') await pasteFromMenu(page);
+    else await input(page).press('ControlOrMeta+v');
+    await expect(pictures(page)).toHaveCount(1);
+    const pasted = await save(page, info, 'pasted');
+    expect(pasted.state.paragraphs).toEqual(['BeforeAfter', 'Destination\uFFFC']);
+    expect(pasted.state.drawings).toMatchObject([{ kind: 'inline', alt: 'Green landscape' }]);
+    expect((await reopen(page, info, pasted)).state.drawings).toEqual(pasted.state.drawings);
+  });
+}
+
 test('click-selected picture copies and pastes with independent drawing and valid media', async ({ page, context }, info) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await open(page);
