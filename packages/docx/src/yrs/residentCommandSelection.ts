@@ -235,7 +235,7 @@ function queriesFor(
     reads.frame = frame;
     reads.frameEpoch = frame.frameEpoch;
   }
-  if (root === 'body') return ofBody(engine, frame.displayList);
+  if (root === 'body') return ofBody(engine, frame);
   let queries = reads.queries.get(root);
   if (!queries) {
     if (reads.queries.size >= 4) {

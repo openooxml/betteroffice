@@ -50,6 +50,7 @@ const APPLY_OPS_REFUSALS: readonly RegExp[] = [
   /^chart .+ cannot change its anchor kind$/,
   /^cannot move sheet \d+ tracks: .+$/,
   /^table .+ covers cells this edit would move, and tables cannot be moved yet$/,
+  /^a data validation on sheet .+ cannot be rewritten for this sheet edit$/,
   /^Table .+\. Edit it in another application\.$/,
   /^The workbook was changed outside the undo history since this step, .+\.$/,
   /^In this workbook, insert or delete rows and columns in a step of their own\.$/,

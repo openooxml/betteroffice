@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { createSessionClient } from '../../../../shared/office-session/client';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import * as fontRequests from '../wasm/fontRequests';
 import * as wasm from '../wasm/loader';
 import type { ShapeRect } from '../types';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -721,4 +722,51 @@ test('worker selects, moves, and resizes horizontal and vertical lines created v
     expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
     expect(findByName('Proposed Vertical')).toMatchObject({ x: 7_250_000, y: 1_250_000, width: 0, height: 2_500_000 });
   } finally { await session.dispose(); }
+});
+
+test('undo and redo ask for the fonts of the slides they changed and of the slide in view', async () => {
+  const session = await open(await deck(['alpha', 'beta', 'gamma', 'delta']));
+  const asked = spyOn(fontRequests, 'presentationRequestedFontFaces');
+  try {
+    const { slideId, shapeId } = session.story;
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const send = async (kind: string, payload: object = {}) => {
+      asked.mockClear();
+      ack = await session.command(ack, ++seq, { kind, payload: { ...input, ...payload } });
+      expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+      return [...new Set(asked.mock.calls.map(([, slide]) => slide))];
+    };
+    await send('invoke', { method: 'removeShape', args: [slideId, shapeId] });
+    for (const kind of ['undo', 'redo', 'undo']) expect(await send(kind)).toEqual([slideId]);
+    const inView = session.handle().snapshot().slides[2]!.id;
+    ack = await session.command(ack, ++seq, { kind: 'activateSlide', payload: { slideId: inView } });
+    for (const kind of ['redo', 'undo']) expect(await send(kind)).toEqual([slideId, inView]);
+  } finally { asked.mockRestore(); await session.dispose(); }
+});
+
+test('undo and redo ask for the fonts of the whole deck when slides came, went or moved, or all of them changed', async () => {
+  const session = await open(await deck(['alpha', 'beta', 'gamma']));
+  const asked = spyOn(fontRequests, 'presentationRequestedFontFaces');
+  const handle = session.handle();
+  const step = handle.historyStep;
+  try {
+    const { slideId, shapeId } = session.story;
+    const slides = handle.snapshot().slides.map(({ id }) => id);
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const send = async (kind: string, payload: object = {}) => {
+      asked.mockClear();
+      ack = await session.command(ack, ++seq, { kind, payload: { ...input, ...payload } });
+      expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+      return asked.mock.calls.map(([, slide]) => slide);
+    };
+    for (const [method, args] of [['moveSlide', [slideId, 2]], ['deleteSlide', [slides[1]]]] as const) {
+      await send('invoke', { method, args });
+      for (const kind of ['undo', 'redo', 'undo']) expect(await send(kind)).toContain(undefined);
+    }
+    await send('invoke', { method: 'removeShape', args: [slideId, shapeId] });
+    handle.historyStep = (direction) => ({ ...step.call(handle, direction), changedSlideIds: slides });
+    for (const kind of ['undo', 'redo']) expect(await send(kind)).toEqual([undefined]);
+  } finally { handle.historyStep = step; asked.mockRestore(); await session.dispose(); }
 });
