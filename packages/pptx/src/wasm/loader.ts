@@ -247,7 +247,7 @@ export interface PresentationHandle extends CollaborationReplica {
     end: number,
     alignment: ParagraphAlignment | null
   ): TextReceipt;
-  /** Numbers or bullets every paragraph the range touches; `null` restores the inherited bullet. */
+  /** Numbers or bullets every paragraph the range touches and keeps its text, where `setStoryParagraphs` replaces it; `null` restores the inherited bullet. */
   setParagraphBullet(
     storyId: string,
     start: number,
