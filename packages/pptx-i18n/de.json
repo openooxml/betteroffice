@@ -6,6 +6,8 @@
     "failed": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Präsentation herunter.",
     "disabled": "Diese Funktion ist in diesem Bearbeitungsmodus nicht verfügbar.",
     "recovery": "Wiederhergestellte Präsentation herunterladen",
+    "recoveryFailed": "Die wiederhergestellte Präsentation konnte nicht heruntergeladen werden. Versuchen Sie es noch einmal.",
+    "recoveryIncomplete": "Möglicherweise fehlen Ihre letzten Änderungen.",
     "image": "Bild wird vorbereitet"
   },
   "toolbar": {

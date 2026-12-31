@@ -172,12 +172,24 @@ test('recovery reports typing the worker never acknowledged before it failed ins
   expect(recovered.unrecoveredIntents!.every((intent) => intent.reason === 'unknown-outcome')).toBe(true);
   expect(recovered.unrecoveredIntents!.map((intent) => intent.kind)).toContain('insertText');
   expect(error.mock.calls.some(([reported]) => /left out \d+ edit/.test(reported.message))).toBe(true);
-  const saved = wasm.openPresentation(recovered.bytes);
+  expect(value.view.queryByText('Your last changes may be missing.')).toBeNull();
+  const files: Blob[] = [];
+  const url = spyOn(URL, 'createObjectURL').mockImplementation((file) => { files.push(file as Blob); return 'blob:recovered'; });
+  const link = spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   try {
-    const content = saved.readContent();
-    if (!content.ok) throw new Error(content.failure.message);
-    expect(content.stories[0]!.text).toBe(`Accepted${target.text}`);
-  } finally { saved.dispose(); }
+    await act(async () => { value.view.getByRole('button', { name: 'Download recovered presentation' }).click(); });
+    await waitFor(() => expect(link).toHaveBeenCalledTimes(1));
+  } finally { url.mockRestore(); link.mockRestore(); }
+  await waitFor(() => expect(value.view.getByText('Your last changes may be missing.').closest('[role="alert"]')).not.toBeNull());
+  const downloaded = files.find(({ type }) => type.endsWith('presentationml.presentation'))!;
+  for (const bytes of [recovered.bytes, new Uint8Array(await downloaded.arrayBuffer())]) {
+    const saved = wasm.openPresentation(bytes);
+    try {
+      const content = saved.readContent();
+      if (!content.ok) throw new Error(content.failure.message);
+      expect(content.stories[0]!.text).toBe(`Accepted${target.text}`);
+    } finally { saved.dispose(); }
+  }
 });
 
 test('recovery after a crash on a deck whose state exceeds the update cap', async () => {

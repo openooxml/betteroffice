@@ -6,6 +6,8 @@
     "failed": "Pengeditan tidak tersedia. Unduh presentasi yang dipulihkan.",
     "disabled": "Fitur ini tidak tersedia dalam mode pengeditan ini.",
     "recovery": "Unduh presentasi yang dipulihkan",
+    "recoveryFailed": "Presentasi yang dipulihkan tidak dapat diunduh. Coba lagi.",
+    "recoveryIncomplete": "Perubahan terakhir Anda mungkin tidak ada.",
     "image": "Menyiapkan gambar"
   },
   "toolbar": {

@@ -6,6 +6,8 @@
     "failed": "La modification est indisponible. Téléchargez la présentation récupérée.",
     "disabled": "Cette fonctionnalité est indisponible dans ce mode de modification.",
     "recovery": "Télécharger la présentation récupérée",
+    "recoveryFailed": "Impossible de télécharger la présentation récupérée. Réessayez.",
+    "recoveryIncomplete": "Vos dernières modifications peuvent manquer.",
     "image": "Préparation de l’image"
   },
   "toolbar": {

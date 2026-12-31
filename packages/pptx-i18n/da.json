@@ -6,6 +6,8 @@
     "failed": "Redigering er ikke tilgængelig. Download den gendannede præsentation.",
     "disabled": "Denne funktion er ikke tilgængelig i denne redigeringstilstand.",
     "recovery": "Download gendannet præsentation",
+    "recoveryFailed": "Den gendannede præsentation kunne ikke downloades. Prøv igen.",
+    "recoveryIncomplete": "Dine seneste ændringer mangler muligvis.",
     "image": "Forbereder billede"
   },
   "toolbar": {

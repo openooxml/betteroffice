@@ -1676,14 +1676,14 @@ pub(crate) fn nth_number(
     coerce_number(&evaluate(&args[i], ctx), ctx)
 }
 
-/// an argument as a number, reading text that spells a date as its serial the
-/// way excel does anywhere a number is wanted.
+/// an argument as a number, reading text that spells a date, a time or both as
+/// its serial the way excel does anywhere a number is wanted.
 pub(crate) fn coerce_number(value: &CellValue, ctx: &EvalContext<'_>) -> Result<f64, ErrorValue> {
     match (ctx.number(value), value) {
         (Err(ErrorValue::Value), CellValue::Text { value }) => {
-            datetime::parse_date_text(value, ctx)
-                .map(|serial| serial as f64)
-                .ok_or(ErrorValue::Value)
+            let date = || datetime::parse_date_text(value, ctx).map(|serial| serial as f64);
+            let serial = datetime::moment_text(value, ctx).or_else(date);
+            serial.ok_or(ErrorValue::Value)
         }
         (result, _) => result,
     }
