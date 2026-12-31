@@ -413,17 +413,18 @@ impl DeckUndoManager {
         Ok(())
     }
 
-    /// Ties `changes` to the table `shape_id`, so its history can be dropped on its own.
-    pub(crate) fn track_table(&mut self, shape_id: &str, changes: IdSet) {
+    /// Ties `changes` to the table or the slide's visibility `id`, so its history can be dropped on
+    /// its own.
+    pub(crate) fn track_structure(&mut self, id: &str, changes: IdSet) {
         self.tables
-            .entry(shape_id.to_owned())
+            .entry(id.to_owned())
             .or_default()
             .merge_with(changes);
     }
 
     pub(crate) fn adopt_tables(&mut self, stage: &Self) {
         for (shape_id, changes) in &stage.tables {
-            self.track_table(shape_id, changes.clone());
+            self.track_structure(shape_id, changes.clone());
         }
     }
 
