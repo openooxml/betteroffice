@@ -1423,7 +1423,6 @@ fn an_empty_last_paragraph_gets_room_for_its_marker() {
     assert_eq!(story.paragraphs[1].indent, Some(-room));
 }
 
-
 #[test]
 fn a_shared_deck_refuses_a_list_marker_and_brings_no_earlier_one_back() {
     for taken_back in [false, true] {

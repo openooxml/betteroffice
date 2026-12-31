@@ -17,8 +17,8 @@ use crate::drawing::{
     MAX_SAFE_EMU, numeric_attribute, parse_paragraph_properties, parse_run_properties,
 };
 use crate::model::{
-    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties, TextAutofit,
-    changed_marker_font,
+    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties,
+    TextAutofit, changed_marker_font,
 };
 use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
