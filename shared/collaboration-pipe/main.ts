@@ -1,3 +1,5 @@
+import { connectionRecovery } from '../collaboration-errors';
+import { ROOM_FULL_REASON } from '../collaboration-limits';
 import {
   clockOrigin,
   pipeOpBuffers,
@@ -8,9 +10,10 @@ import {
   type PipeOutput,
   type PipePeer,
   type PipeProviderOptions,
+  type PipeStatusChange,
 } from './protocol';
 
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+type Status = PipeStatusChange['status'];
 type TransportEvent =
   | { type: 'open' }
   | { type: 'message'; data: Uint8Array }
@@ -79,12 +82,13 @@ function isSyncUpdate(data: Uint8Array): boolean {
  */
 export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   private readonly endpoint: CollaborationPipeEndpoint<C>;
-  private readonly statusListeners = new Map<number, (change: { status: Status; synced: boolean }) => void>();
+  private readonly statusListeners = new Map<number, (change: PipeStatusChange) => void>();
   private readonly errorListeners = new Map<number, (error: E) => void>();
   private readonly peerListeners = new Map<number, (peers: readonly P[]) => void>();
   private nextListenerId = 0;
   private connectionStatus: Status = 'disconnected';
   private isSynced = false;
+  private connectionEnded: PipeStatusChange['ended'];
   private peerList: readonly P[] = [];
   private seq = 0;
   /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -127,6 +131,10 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     return this.isSynced;
   }
 
+  get ended(): PipeStatusChange['ended'] {
+    return this.connectionEnded;
+  }
+
   get pendingBytes(): number {
     return this.queuedBytes;
   }
@@ -148,7 +156,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     return () => this.peerListeners.delete(id);
   }
 
-  onStatus(listener: (change: { status: Status; synced: boolean }) => void): () => void {
+  onStatus(listener: (change: PipeStatusChange) => void): () => void {
     if (this.isDestroyed) return () => {};
     const id = this.nextListenerId++;
     this.statusListeners.set(id, listener);
@@ -285,13 +293,16 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   private fail(error: E): void {
     if (this.isDestroyed || !this.wantsConnection) return;
     const code = (error as { code?: unknown }).code;
-    this.floor = ++this.seq;
-    this.enqueue({ op: 'fail', seq: this.floor, error: {
+    const failure: PipeError = {
       code: (typeof code === 'string' && ERROR_CODES.includes(code) ? code : 'transport') as PipeError['code'],
       message: error.message,
-    } });
+    };
+    const ended = connectionRecovery(failure.code, 'cause' in error ? error.cause : undefined);
+    if (failure.code === 'transport' && ended === 'reload') failure.cause = ROOM_FULL_REASON;
+    this.floor = ++this.seq;
+    this.enqueue({ op: 'fail', seq: this.floor, error: failure });
     const errors = this.release(true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, ended);
     this.report(error);
     for (const cleanup of errors) this.report(cleanup);
   }
@@ -423,7 +434,8 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
           if (output.through >= this.sendFloor) this.leaveFrame = output.data ? new Uint8Array(output.data) : null;
           break;
         case 'status':
-          if (output.through >= this.sendFloor) this.setStatus(output.status, output.synced);
+          // A transport close can overtake the worker's final status for this connection.
+          if (output.ended || output.through >= this.sendFloor) this.setStatus(output.status, output.synced, output.ended);
           break;
         case 'peers': {
           if (output.through < this.sendFloor || (output.peers.length === 0 && this.peerList.length === 0)) break;
@@ -435,7 +447,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
         }
         case 'error': {
           const { error } = output;
-          const cause = 'cause' in error && typeof error.cause === 'string' ? new Error(error.cause) : undefined;
+          const cause = typeof error.cause === 'string' ? new Error(error.cause) : undefined;
           this.report(this.options.makeError(error.code, error.message, cause));
           break;
         }
@@ -536,14 +548,15 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     this.emitPeers();
   }
 
-  private setStatus(status: Status, synced: boolean): void {
-    if (this.connectionStatus === status && this.isSynced === synced) return;
+  private setStatus(status: Status, synced: boolean, ended?: PipeStatusChange['ended']): void {
+    if (this.connectionStatus === status && this.isSynced === synced && this.connectionEnded === ended) return;
     this.connectionStatus = status;
     if (synced && !this.isSynced && this.queue.length > 0) this.schedule(false);
     this.isSynced = synced;
+    this.connectionEnded = ended;
     for (const [id, listener] of [...this.statusListeners]) {
       if (this.statusListeners.get(id) !== listener) continue;
-      try { listener({ status, synced }); } catch {}
+      try { listener(ended ? { status, synced, ended } : { status, synced }); } catch {}
     }
   }
 

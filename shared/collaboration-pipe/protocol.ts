@@ -9,6 +9,13 @@ export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport
 export interface PipeError {
   code: PipeErrorCode;
   message: string;
+  cause?: string;
+}
+
+export interface PipeStatusChange {
+  status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+  synced: boolean;
+  ended?: 'retry' | 'reload';
 }
 
 export interface PipeUser {
@@ -70,7 +77,7 @@ export type PipeOutput<P = PipePeer> =
   | { do: 'send'; data: ArrayBuffer; through: number }
   /** The awareness leave main sends when the host disconnects first; null while there is none to send. */
   | { do: 'leave'; data: ArrayBuffer | null; through: number }
-  | { do: 'status'; status: 'disconnected' | 'connecting' | 'connected' | 'destroyed'; synced: boolean; through: number }
+  | ({ do: 'status'; through: number } & PipeStatusChange)
   | { do: 'peers'; peers: P[]; timeOrigin: number; through: number }
   | { do: 'error'; error: PipeError; through: number }
   /** The worker has no provider under this id. */
@@ -118,7 +125,7 @@ const bytes = (value: unknown, max: number) => value instanceof Uint8Array && va
 function validError(value: unknown): boolean {
   const error = value as Record<string, unknown> | null;
   return typeof error === 'object' && error !== null && ERROR_CODES.has(error.code as string) &&
-    typeof error.message === 'string';
+    typeof error.message === 'string' && (error.cause === undefined || typeof error.cause === 'string');
 }
 
 function validEvent(event: unknown, maxFrameBytes: number): boolean {

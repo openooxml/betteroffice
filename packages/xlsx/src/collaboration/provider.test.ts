@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { roomFullError } from '../../../../shared/collaboration-errors';
 import {
   DEFAULT_MAX_AWARENESS_STATES,
   decodeAwarenessUpdate,
@@ -1084,24 +1085,69 @@ describe('CollaborationProvider errors and ownership', () => {
 });
 
 describe('CollaborationProvider lifecycle', () => {
+  for (const [code, ended, event] of [
+    ['transport', 'retry', { type: 'error', error: new Error('offline') }],
+    ['transport', 'reload', { type: 'error', error: roomFullError() }],
+    ['protocol', 'reload', { type: 'message', data: Uint8Array.of(0xff) }],
+    ['replica', 'reload', { type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) }],
+    ['backpressure', 'retry', undefined],
+  ] as const) {
+    it(`reports ${ended} before the ${code} error`, () => {
+      const replica = new FakeReplica();
+      const transport = new FakeTransport();
+      const provider = new CollaborationProvider(replica, transport, { maxPendingBytes: 0 });
+      const events: Array<CollaborationStatusChange | string> = [];
+      provider.onStatus((change) => events.push(change));
+      provider.onError((error) => events.push(error.code));
+      transport.accept = code !== 'backpressure';
+      if (code === 'replica') replica.applyError = new Error('merge refused');
+      provider.connect();
+      transport.emit({ type: 'open' });
+      if (event) transport.emit(event);
+      expect(events).toEqual([
+        { status: 'connecting', synced: false },
+        { status: 'connected', synced: false },
+        { status: 'disconnected', synced: false, ended },
+        code,
+      ]);
+      expect(provider.ended).toBe(ended);
+      provider.destroy();
+      expect(provider.ended).toBeUndefined();
+    });
+  }
+
   it('emits connection and initial-sync status changes', () => {
     const replica = new FakeReplica();
     const transport = new FakeTransport();
     const provider = new CollaborationProvider(replica, transport);
     const changes: CollaborationStatusChange[] = [];
-    provider.onStatus((change) => changes.push({ ...change }));
+    const snapshots: Array<CollaborationStatusChange['ended']> = [];
+    provider.onStatus((change) => {
+      changes.push({ ...change });
+      snapshots.push(provider.ended);
+    });
 
     provider.connect();
     transport.emit({ type: 'open' });
     transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of()) });
     transport.emit({ type: 'close', reason: 'network' });
+    transport.emit({ type: 'close' });
+    transport.emit({ type: 'error', error: new Error('offline') });
+    provider.connect();
+    provider.disconnect();
+    provider.destroy();
 
-    expect(changes).toEqual([
+    expect(changes).toStrictEqual([
       { status: 'connecting', synced: false },
       { status: 'connected', synced: false },
       { status: 'connected', synced: true },
       { status: 'disconnected', synced: false },
+      { status: 'disconnected', synced: false, ended: 'retry' },
+      { status: 'connecting', synced: false },
+      { status: 'disconnected', synced: false },
+      { status: 'destroyed', synced: false },
     ]);
+    expect(snapshots).toEqual(changes.map((change) => change.ended));
   });
 
   it('unsubscribes status and error listeners independently', () => {
@@ -1205,6 +1251,19 @@ describe('CollaborationProvider lifecycle', () => {
     await transport.disconnectResult;
     await Promise.resolve();
     expect(transport.connectCount).toBe(2);
+  });
+
+  it('keeps the original recovery action when transport cleanup also fails', async () => {
+    const { provider, transport } = open();
+    const changes: CollaborationStatusChange[] = [];
+    provider.onStatus((change) => changes.push(change));
+    transport.disconnectResult = Promise.reject(new Error('still connected'));
+    transport.emit({ type: 'error', error: roomFullError() });
+    await transport.disconnectResult.catch(() => {});
+    await Promise.resolve();
+    expect(changes).toEqual([{ status: 'disconnected', synced: false, ended: 'reload' }]);
+    expect(provider.ended).toBe('reload');
+    provider.destroy();
   });
 
   it('does not reconnect after asynchronous teardown fails', async () => {

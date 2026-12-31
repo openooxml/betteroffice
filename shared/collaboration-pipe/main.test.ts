@@ -123,6 +123,7 @@ test('received frames past maxPendingBytes while the worker is busy fail the con
   pipe.emit({ type: 'message', data: new Uint8Array(0) });
   expect(pipe.errors.map((error) => error.code)).toEqual(['backpressure']);
   expect(pipe.piped.status).toBe('disconnected');
+  expect(pipe.piped.ended).toBe('retry');
 });
 
 test('a lone received frame may use the whole maxPendingBytes', () => {
@@ -168,6 +169,32 @@ test('a retired replica sends the cached leave before handing the transport back
   pipe.lose('retired');
   expect(pipe.sent.map((frame) => frame[0])).toEqual([9]);
   expect(pipe.disconnects()).toBe(1);
+});
+
+test('closing the document is no end of the connection', async () => {
+  for (const failed of [false, true]) {
+    const pipe = setup();
+    pipe.emit({ type: 'open' });
+    if (failed) pipe.emit({ type: 'error', error: new Error('offline') });
+    expect(pipe.piped.ended).toBe(failed ? 'retry' : undefined);
+    pipe.lose('retired');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pipe.piped.connect();
+    expect([pipe.piped.status, pipe.piped.ended]).toEqual(['disconnected', undefined]);
+    pipe.piped.destroy();
+  }
+});
+
+test('a new connection ignores the previous worker failure', () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  pipe.emit({ type: 'error', error: new Error('offline') });
+  expect(pipe.piped.ended).toBe('retry');
+  pipe.piped.connect();
+  pipe.receive([{ do: 'status', status: 'disconnected', synced: false, ended: 'reload', through: 3 }]);
+  expect(pipe.piped.status).toBe('connecting');
+  expect(pipe.piped.ended).toBeUndefined();
+  pipe.piped.destroy();
 });
 
 test('a transport close reports disconnected, unsynced and no peers at once, and the worker echo adds nothing', () => {

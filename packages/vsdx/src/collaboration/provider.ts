@@ -1,4 +1,9 @@
-import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '../../../../shared/collaboration-errors';
+import {
+  CHANGE_TOO_LARGE,
+  DOCUMENT_TOO_LARGE,
+  connectionRecovery,
+  createErrorNormalizer,
+} from '../../../../shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -150,6 +155,7 @@ export class CollaborationProvider {
   private hasTransportSubscription = false;
   private connectionStatus: CollaborationStatus = 'disconnected';
   private isSynced = false;
+  private connectionEnded: CollaborationStatusChange['ended'];
   private wantsConnection = false;
   private isOpen = false;
   private isDestroyed = false;
@@ -218,6 +224,10 @@ export class CollaborationProvider {
 
   get synced(): boolean {
     return this.isSynced;
+  }
+
+  get ended(): CollaborationStatusChange['ended'] {
+    return this.connectionEnded;
   }
 
   get pendingBytes(): number {
@@ -461,7 +471,7 @@ export class CollaborationProvider {
     this.clearPending();
     this.clearRemotePresence();
     const cleanupErrors = this.cleanupTransport(unsubscribe, true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, connectionRecovery(error.code, error.cause));
     this.report(error);
     for (const cleanupError of cleanupErrors) this.report(cleanupError);
   }
@@ -998,11 +1008,13 @@ export class CollaborationProvider {
     this.pendingHandshakeFrame = undefined;
   }
 
-  private setStatus(status: CollaborationStatus, synced: boolean): void {
-    if (this.connectionStatus === status && this.isSynced === synced) return;
+  private setStatus(status: CollaborationStatus, synced: boolean, ended?: CollaborationStatusChange['ended']): void {
+    if (this.connectionStatus === status && this.isSynced === synced && this.connectionEnded === ended) return;
     this.connectionStatus = status;
     this.isSynced = synced;
+    this.connectionEnded = ended;
     const change: CollaborationStatusChange = { status, synced };
+    if (ended) change.ended = ended;
     for (const [id, listener] of [...this.statusListeners]) {
       if (this.statusListeners.get(id) !== listener) continue;
       try {
