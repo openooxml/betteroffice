@@ -104,6 +104,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      * section, which the list does not, only `final` does.
      */
     namesSection(section: string): boolean;
+    /** The id the list of sections has for `section`, which may be the paragraph that closes it as well. */
+    sectionName(section: string): string;
     /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
     storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
