@@ -6,9 +6,9 @@ use std::sync::Arc;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_pdf::{
     Affine as PdfAffine, Cluster, Color, Dash, Document, FillRule, Font as PdfFont,
-    FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, ImageSource, LineJoin,
-    LinearGradient, LinkTarget, Op, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point,
-    RadialGradient, Rect as PdfRect, Stroke as PdfStroke, TextMode,
+    FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, LineJoin, LinearGradient, LinkTarget,
+    Op, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point, RadialGradient, Rect as PdfRect,
+    Stroke as PdfStroke, TextMode,
 };
 use ooxml_text::{BaseDirection, FontId, FontStore, bidi_paragraphs};
 
@@ -17,6 +17,13 @@ use crate::display_list::{
     GradientType, Paint, PositionedTextLine, PositionedTextRun, Primitive, SurfaceDisplayList,
     TextLinkTarget, TextParagraph, Transform as SlideTransform,
 };
+
+mod arrows;
+mod pictures;
+#[doc(hidden)]
+pub use ooxml_pdf::ImageSource;
+#[doc(hidden)]
+pub use pictures::SlidePictures;
 
 const PT: f32 = 72.0 / 96.0;
 const BROWSER_FONT_ID: u32 = u32::MAX;
@@ -131,6 +138,7 @@ pub struct PdfBuilder {
     document: Document,
     fonts: HashMap<FontKey, Option<PdfFontId>>,
     images: HashMap<String, Option<ImageId>>,
+    pictures: pictures::Pictures,
     warnings: Vec<PdfWarning>,
     seen_warnings: HashSet<PdfWarning>,
     page_memory: u64,
@@ -150,6 +158,7 @@ impl PdfBuilder {
             },
             fonts: HashMap::new(),
             images: HashMap::new(),
+            pictures: pictures::Pictures::default(),
             warnings: Vec::new(),
             seen_warnings: HashSet::new(),
             page_memory: 0,
@@ -187,6 +196,16 @@ impl PdfBuilder {
 
     /// Appends `slide` as the document's next page.
     pub fn add_slide(&mut self, slide: PdfSlide<'_>) -> Result<(), RenderError> {
+        self.add_slide_with_pictures(slide, None, None)
+    }
+
+    #[doc(hidden)]
+    pub fn add_slide_with_pictures<'a>(
+        &'a mut self,
+        slide: PdfSlide<'a>,
+        mut pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
         let PdfSlide {
             list,
             fonts,
@@ -210,45 +229,44 @@ impl PdfBuilder {
             ));
         };
         let bounds = [0.0, 0.0, list.width, list.height];
-        let ops = {
-            let mut paint = SlidePaint {
-                builder: self,
-                fonts,
-                media,
-                page,
-                destination,
-                ops: Vec::new(),
-                reading_index: 0,
-            };
-            paint.ops.push(Op::Dest {
-                name: format!("slide-{index}"),
-                point: Point { x: 0.0, y: 0.0 },
-            });
-            paint.fill_rect_px(0.0, 0.0, width, height, WHITE);
-            if let Some(background) = &list.background
-                && let Some(kind) = paint.paint_of(background, bounds)
-            {
-                let path = rect_path(bounds);
-                paint.ops.push(Op::FillPath {
-                    path,
-                    rule: FillRule::NonZero,
-                    paint: kind,
-                });
-            }
-            for primitive in &list.primitives {
-                paint.primitive(primitive, None)?;
-            }
-            paint.ops
-        };
-        let total = self.page_memory + size_of::<Page>() as u64 + ops_memory(&ops);
-        if total > self.max_page_memory {
-            return Err(RenderError::ResourceLimit(format!(
-                "PDF pages exceed {} bytes",
-                self.max_page_memory
-            )));
+        if let Some(pictures) = &mut pictures {
+            pictures.begin_slide(list.width, list.height);
         }
-        self.page_memory = total;
-        self.document.pages.push(Page {
+        let mut paint = SlidePaint {
+            builder: self,
+            fonts,
+            media,
+            pictures,
+            assets,
+            page,
+            slide_size: [list.width, list.height],
+            destination,
+            ops: Vec::new(),
+            memory: OpMemory::default(),
+            reading_index: 0,
+        };
+        paint.ops.push(Op::Dest {
+            name: format!("slide-{index}"),
+            point: Point { x: 0.0, y: 0.0 },
+        });
+        paint.fill_rect_px(0.0, 0.0, width, height, WHITE);
+        if let Some(background) = &list.background
+            && let Some(kind) = paint.paint_of(background, bounds)
+        {
+            let path = rect_path(bounds);
+            paint.ops.push(Op::FillPath {
+                path,
+                rule: FillRule::NonZero,
+                paint: kind,
+            });
+        }
+        paint.check_memory()?;
+        for primitive in &list.primitives {
+            paint.primitive(primitive, None)?;
+        }
+        paint.builder.page_memory += paint.page_memory();
+        let SlidePaint { builder, ops, .. } = paint;
+        builder.document.pages.push(Page {
             width,
             height,
             label: None,
@@ -284,8 +302,14 @@ fn stroke_memory(stroke: &PdfStroke) -> u64 {
         .map_or(0, |dash| buffer_memory(&dash.array))
 }
 
-fn ops_memory(ops: &Vec<Op>) -> u64 {
-    let mut bytes = buffer_memory(ops);
+#[derive(Clone, Copy, Default)]
+struct OpMemory {
+    counted: usize,
+    payload: u64,
+}
+
+fn ops_memory(ops: &[Op]) -> u64 {
+    let mut bytes = 0;
     for op in ops {
         bytes += match op {
             Op::Clip { path, .. } => buffer_memory(&path.0),
@@ -308,7 +332,7 @@ fn ops_memory(ops: &Vec<Op>) -> u64 {
                         _ => 0,
                     }
             }
-            Op::Group { ops, .. } => ops_memory(ops),
+            Op::Group { ops, .. } => buffer_memory(ops) + ops_memory(ops),
             Op::Link { rects, target } => {
                 buffer_memory(rects)
                     + match target {
@@ -334,13 +358,33 @@ struct SlidePaint<'a> {
     builder: &'a mut PdfBuilder,
     fonts: &'a FontStore,
     media: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+    pictures: Option<&'a mut dyn SlidePictures>,
+    assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
     page: u32,
+    slide_size: [f32; 2],
     destination: &'a dyn Fn(&TextLinkTarget) -> Option<String>,
     ops: Vec<Op>,
+    memory: OpMemory,
     reading_index: u32,
 }
 
 impl SlidePaint<'_> {
+    fn page_memory(&self) -> u64 {
+        size_of::<Page>() as u64 + buffer_memory(&self.ops) + self.memory.payload
+    }
+
+    fn check_memory(&mut self) -> Result<(), RenderError> {
+        self.memory.payload += ops_memory(&self.ops[self.memory.counted..]);
+        self.memory.counted = self.ops.len();
+        if self.builder.page_memory + self.page_memory() > self.builder.max_page_memory {
+            return Err(RenderError::ResourceLimit(format!(
+                "PDF pages exceed {} bytes",
+                self.builder.max_page_memory
+            )));
+        }
+        Ok(())
+    }
+
     fn warn(&mut self, kind: PdfWarningKind) {
         self.builder.add_warning(warning(Some(self.page), kind));
     }
@@ -483,9 +527,6 @@ impl SlidePaint<'_> {
         if !stroke.width.is_finite() || stroke.width <= 0.0 {
             return None;
         }
-        if stroke.head_end.is_some() || stroke.tail_end.is_some() {
-            self.warn(PdfWarningKind::OpUnsupported);
-        }
         let paint = match &stroke.paint {
             Some(paint) => self.paint_of(paint, bounds)?,
             None => match parse_color(&stroke.color) {
@@ -521,11 +562,21 @@ impl SlidePaint<'_> {
     fn primitive(
         &mut self,
         primitive: &Primitive,
+        clip: Option<LinkBounds>,
+    ) -> Result<(), RenderError> {
+        self.placed_primitive(primitive, clip, pictures::IDENTITY)
+    }
+
+    fn placed_primitive(
+        &mut self,
+        primitive: &Primitive,
         mut clip: Option<LinkBounds>,
+        mut placement: PdfAffine,
     ) -> Result<(), RenderError> {
         let affine = local_affine(primitive);
         self.ops.push(Op::PushState);
         if let Some(affine) = affine {
+            placement = pictures::compose(placement, affine);
             self.ops.push(Op::Transform(affine));
             clip = clip.map(|bounds| bounds.local(affine));
         }
@@ -535,6 +586,7 @@ impl SlidePaint<'_> {
                 y,
                 w,
                 h,
+                geometry,
                 path,
                 fill,
                 stroke,
@@ -543,13 +595,10 @@ impl SlidePaint<'_> {
                 even_odd,
                 ..
             } => {
-                if shadow.is_some() {
-                    self.warn(PdfWarningKind::EffectDropped);
-                }
                 let bounds = [*x, *y, *w, *h];
                 let Some(outline) = shape_path(path, bounds) else {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 };
                 let rule = if *even_odd {
                     FillRule::EvenOdd
@@ -566,6 +615,9 @@ impl SlidePaint<'_> {
                         rule,
                     });
                 }
+                if shadow.is_some() {
+                    self.shadow(primitive, None, placement);
+                }
                 if let Some(fill) = fill
                     && let Some(paint) = self.paint_of(fill, bounds)
                 {
@@ -578,11 +630,16 @@ impl SlidePaint<'_> {
                 if let Some(stroke) = stroke
                     && let Some((style, paint)) = self.stroke_of(stroke, bounds)
                 {
+                    let ends = crate::line_ends::line_ends(path, stroke, bounds);
+                    let ink = (!ends.is_empty()).then(|| paint.clone());
                     self.ops.push(Op::StrokePath {
                         path: outline,
                         stroke: style,
                         paint,
                     });
+                    if let Some(ink) = ink {
+                        self.line_ends(ends, stroke.width, geometry, ink);
+                    }
                 }
                 if clipped.is_some() {
                     self.ops.push(Op::PopState);
@@ -603,14 +660,16 @@ impl SlidePaint<'_> {
                 shadow,
                 ..
             } => {
-                if shadow.is_some() || !effects.is_empty() || tile.is_some() {
+                if self.pictures.is_none()
+                    && (shadow.is_some() || !effects.is_empty() || tile.is_some())
+                {
                     self.warn(PdfWarningKind::EffectDropped);
                 }
                 let frame = [*x, *y, *w, *h];
                 let (kept_x, kept_y) = crop.kept();
                 if kept_x <= 0.0 || kept_y <= 0.0 {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 }
                 let dest = destination.unwrap_or(crate::display_list::ImageDestination {
                     x: *x,
@@ -622,44 +681,51 @@ impl SlidePaint<'_> {
                     Some(commands) => shape_path(commands, frame),
                     None => Some(rect_path(frame)),
                 };
-                if let Some(asset_id) = asset_id {
-                    if let Some(image) = self.pdf_image(asset_id) {
-                        let rect = PdfRect {
+                let picture = asset_id
+                    .as_deref()
+                    .and_then(|id| self.picture(primitive, id, dest));
+                if shadow.is_some() && self.pictures.is_some() {
+                    self.shadow(primitive, picture, placement);
+                }
+                if let Some((image, opacity)) = picture {
+                    let rect = if tile.is_some() && self.pictures.is_some() {
+                        PdfRect {
+                            x: dest.x * PT,
+                            y: dest.y * PT,
+                            width: dest.w * PT,
+                            height: dest.h * PT,
+                        }
+                    } else {
+                        PdfRect {
                             x: (dest.x - crop.left * dest.w / kept_x) * PT,
                             y: (dest.y - crop.top * dest.h / kept_y) * PT,
                             width: dest.w / kept_x * PT,
                             height: dest.h / kept_y * PT,
-                        };
-                        let bounded = !crop.is_whole() || path.is_some();
+                        }
+                    };
+                    let bounded = !crop.is_whole() || path.is_some();
+                    if let Some(outline) = &outline {
                         if bounded {
-                            if let Some(outline) = outline.clone() {
-                                self.ops.push(Op::PushState);
-                                self.ops.push(Op::Clip {
-                                    path: outline,
-                                    rule: FillRule::NonZero,
-                                });
-                                self.ops.push(Op::Image {
-                                    image,
-                                    rect,
-                                    opacity: 1.0,
-                                    alt: None,
-                                });
-                                self.ops.push(Op::PopState);
-                            }
-                        } else {
-                            self.ops.push(Op::Image {
-                                image,
-                                rect,
-                                opacity: 1.0,
-                                alt: None,
+                            self.ops.push(Op::PushState);
+                            self.ops.push(Op::Clip {
+                                path: outline.clone(),
+                                rule: FillRule::NonZero,
                             });
                         }
-                    } else {
-                        self.warn(PdfWarningKind::ImageUndecodable);
+                        self.ops.push(Op::Image {
+                            image,
+                            rect,
+                            opacity,
+                            alt: None,
+                        });
+                        if bounded {
+                            self.ops.push(Op::PopState);
+                        }
                     }
-                } else if outline.is_some()
-                    && LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible()
-                    && LinkBounds::frame(dest.x, dest.y, dest.w, dest.h).visible()
+                } else if asset_id.is_some()
+                    || (outline.is_some()
+                        && LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible()
+                        && LinkBounds::frame(dest.x, dest.y, dest.w, dest.h).visible())
                 {
                     self.warn(PdfWarningKind::ImageUndecodable);
                 }
@@ -690,7 +756,7 @@ impl SlidePaint<'_> {
                 }
                 if lines.is_empty() {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 }
                 if !*overflow {
                     clip = Some(LinkBounds::frame(*x, *y, *w, *h).clipped(clip));
@@ -702,8 +768,9 @@ impl SlidePaint<'_> {
                 }
                 for line in lines {
                     for run in &line.runs {
-                        self.text_run(run, line);
+                        self.text_run(run, line)?;
                     }
+                    self.check_memory()?;
                 }
                 self.links(paragraphs, lines, clip);
                 if !*overflow {
@@ -733,7 +800,7 @@ impl SlidePaint<'_> {
                 });
                 let frame = LinkBounds::frame(*x, *y, *w, *h).clipped(clip);
                 for child in primitives {
-                    self.primitive(child, Some(frame))?;
+                    self.placed_primitive(child, Some(frame), placement)?;
                 }
                 self.ops.push(Op::PopState);
             }
@@ -744,10 +811,14 @@ impl SlidePaint<'_> {
             }
         }
         self.ops.push(Op::PopState);
-        Ok(())
+        self.check_memory()
     }
 
-    fn text_run(&mut self, run: &PositionedTextRun, line: &PositionedTextLine) {
+    fn text_run(
+        &mut self,
+        run: &PositionedTextRun,
+        line: &PositionedTextLine,
+    ) -> Result<(), RenderError> {
         if run.glyphs.is_empty() {
             if run.font_size_px.is_finite()
                 && run.font_size_px > 0.0
@@ -755,35 +826,38 @@ impl SlidePaint<'_> {
             {
                 self.decorations(run, line, color);
             }
-            return;
+            return Ok(());
         }
         if run.font_id == BROWSER_FONT_ID {
             self.warn(PdfWarningKind::FontSubstituted);
-            return;
+            return Ok(());
         }
         let Some(font) = self.pdf_font(FontId::from_u32(run.font_id)) else {
             self.warn(PdfWarningKind::FontSubstituted);
-            return;
+            return Ok(());
         };
         let Some(color) = parse_color(&run.color) else {
             self.warn(PdfWarningKind::Other);
-            return;
+            return Ok(());
         };
         if !run.font_size_px.is_finite() || run.font_size_px <= 0.0 {
             self.warn(PdfWarningKind::Other);
-            return;
+            return Ok(());
         }
         if let Some(fitted) = crate::fitted::fitted_run(self.fonts, run, line.baseline) {
+            self.check_memory()?;
             let first_op = self.ops.len();
             let first_index = self.reading_index;
-            if self.fitted_text(run, font, color, &fitted).is_none() {
+            let memory = self.memory;
+            if !self.fitted_text(run, font, color, &fitted)? {
                 self.ops.truncate(first_op);
                 self.reading_index = first_index;
+                self.memory = memory;
                 self.warn(PdfWarningKind::TextUnmapped);
-                return;
+                return Ok(());
             }
             self.decorations(run, line, color);
-            return;
+            return Ok(());
         }
         let size = run.font_size_px * PT;
         let Some(origin_x) = run
@@ -792,20 +866,20 @@ impl SlidePaint<'_> {
             .map(|glyph| glyph.x + glyph.x_offset)
             .find(|x| x.is_finite())
         else {
-            return;
+            return Ok(());
         };
         let baseline = line.baseline;
         let mut glyphs = Vec::with_capacity(run.glyphs.len());
         for glyph in &run.glyphs {
             let Ok(id) = u16::try_from(glyph.glyph_id) else {
                 self.warn(PdfWarningKind::TextUnmapped);
-                return;
+                return Ok(());
             };
             let x = glyph.x + glyph.x_offset;
             let y = glyph.y_offset;
             if !x.is_finite() || !y.is_finite() || !glyph.advance.is_finite() {
                 self.warn(PdfWarningKind::TextUnmapped);
-                return;
+                return Ok(());
             }
             glyphs.push(Glyph {
                 id,
@@ -835,6 +909,7 @@ impl SlidePaint<'_> {
         }));
         self.reading_index += 1;
         self.decorations(run, line, color);
+        Ok(())
     }
 
     fn fitted_text(
@@ -843,12 +918,16 @@ impl SlidePaint<'_> {
         font: PdfFontId,
         color: Color,
         fitted: &[crate::fitted::FittedGlyph],
-    ) -> Option<()> {
+    ) -> Result<bool, RenderError> {
         let face = FontId::from_u32(run.font_id);
-        let scale = self.fonts.advance_scale(face).ok()?;
+        let Ok(scale) = self.fonts.advance_scale(face) else {
+            return Ok(false);
+        };
         for piece in fitted.chunk_by(|a, b| a.source.piece == b.source.piece) {
             let first = &piece[0];
-            let text = run.text.get(first.source.piece.clone())?;
+            let Some(text) = run.text.get(first.source.piece.clone()) else {
+                return Ok(false);
+            };
             let stretch = scale * first.stretch;
             let origin = Point {
                 x: first.x * PT,
@@ -856,7 +935,7 @@ impl SlidePaint<'_> {
             };
             let shift = origin.x - origin.x * stretch;
             if !shift.is_finite() || !origin.y.is_finite() || stretch <= 0.0 {
-                return None;
+                return Ok(false);
             }
             let mut glyphs = Vec::with_capacity(piece.len());
             for glyph in piece {
@@ -868,14 +947,12 @@ impl SlidePaint<'_> {
                     || !advance.is_finite()
                     || !text.is_char_boundary(glyph.source.cluster)
                 {
-                    return None;
+                    return Ok(false);
                 }
-                glyphs.push(Glyph {
-                    id: u16::try_from(glyph.glyph_id).ok()?,
-                    x,
-                    y,
-                    advance,
-                });
+                let Ok(id) = u16::try_from(glyph.glyph_id) else {
+                    return Ok(false);
+                };
+                glyphs.push(Glyph { id, x, y, advance });
             }
             let clusters = glyph_clusters(piece.iter().map(|g| g.source.cluster), text.len());
             let level = bidi_paragraphs(text, BaseDirection::Auto)
@@ -902,8 +979,9 @@ impl SlidePaint<'_> {
             if stretch != 1.0 {
                 self.ops.push(Op::PopState);
             }
+            self.check_memory()?;
         }
-        Some(())
+        Ok(true)
     }
 
     fn decorations(&mut self, run: &PositionedTextRun, line: &PositionedTextLine, color: Color) {
@@ -1448,9 +1526,13 @@ mod tests {
             builder,
             fonts,
             media: &|_| None,
+            pictures: None,
+            assets: None,
             page: 0,
+            slide_size: [200.0, 100.0],
             destination: &|_| None,
             ops: Vec::new(),
+            memory: OpMemory::default(),
             reading_index: 0,
         }
     }
@@ -1612,6 +1694,30 @@ mod tests {
     }
 
     #[test]
+    fn a_single_fitted_line_stops_at_the_page_limit() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut builder = PdfBuilder::new();
+        builder.max_page_memory = 4096;
+        let mut paint = paint(&mut builder, &fonts);
+        let mut frame = linked_box(true, 0.0);
+        let Primitive::TextBox { lines, .. } = &mut frame else {
+            unreachable!()
+        };
+        lines[0] = line(&"a".repeat(4096), 0, 20.0);
+        for glyph in &mut lines[0].runs[0].glyphs {
+            glyph.advance = 8.0;
+        }
+        let Err(RenderError::ResourceLimit(message)) = paint.primitive(&frame, None) else {
+            panic!("expected the first line to exceed the limit")
+        };
+        assert_eq!(message, "PDF pages exceed 4096 bytes");
+        assert!((1..64).contains(&paint.ops.len()));
+        assert!(paint.reading_index > 0);
+        assert!(paint.builder.warnings().is_empty());
+    }
+
+    #[test]
     fn glyphless_tabs_only_paint_their_decorations() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -1633,7 +1739,7 @@ mod tests {
             tab.underline = underline;
             tab.strike = strike.map(str::to_owned);
             paint.ops.clear();
-            paint.text_run(&tab, &line);
+            paint.text_run(&tab, &line).unwrap();
             assert_eq!(paint.ops.len(), ys.len());
             for (op, &y) in paint.ops.iter().zip(ys) {
                 let Op::FillPath { path, paint, .. } = op else {
@@ -1827,6 +1933,7 @@ mod tests {
         let mut paint = paint(&mut builder, &fonts);
         let mut widths = |primitive| {
             paint.ops.clear();
+            paint.memory = OpMemory::default();
             paint.primitive(&primitive, None).unwrap();
             paint
                 .ops
@@ -1887,6 +1994,47 @@ mod tests {
     }
 
     #[test]
+    fn flipped_curves_have_filled_ends_or_an_undashed_arrow() {
+        let fonts = FontStore::new();
+        for (kind, count) in [
+            ("triangle", 4),
+            ("stealth", 5),
+            ("diamond", 5),
+            ("oval", 6),
+            ("arrow", 3),
+        ] {
+            let end = serde_json::json!({"kind": kind, "width": 6, "length": 8});
+            let shape = serde_json::from_value(serde_json::json!({
+                "kind": "shape", "objectId": 1, "name": kind, "geometry": "curvedConnector2",
+                "x": 0, "y": 0, "w": 80, "h": 40, "transform": {"flipH": true},
+                "path": [{"type":"move","x":0,"y":0},
+                         {"type":"quad","cpx":1,"cpy":0,"x":1,"y":1}],
+                "stroke": {"width": 2, "color":"#000000", "dashed":true,
+                           "headEnd":end,"tailEnd":end}
+            }))
+            .unwrap();
+            let mut builder = PdfBuilder::new();
+            let mut paint = paint(&mut builder, &fonts);
+            paint.primitive(&shape, None).unwrap();
+            assert!(paint.builder.warnings().is_empty());
+            assert!(
+                matches!(&paint.ops[2], Op::StrokePath { stroke, .. } if stroke.dash.is_some())
+            );
+            for op in &paint.ops[3..5] {
+                let path = match op {
+                    Op::StrokePath { path, stroke, .. } if kind == "arrow" => {
+                        assert!(stroke.dash.is_none());
+                        path
+                    }
+                    Op::FillPath { path, .. } if kind != "arrow" => path,
+                    _ => panic!("unexpected {kind} end"),
+                };
+                assert_eq!(path.0.len(), count);
+            }
+        }
+    }
+
+    #[test]
     fn missing_images_and_placeholders_warn_once_for_nonempty_frames() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -1916,9 +2064,90 @@ mod tests {
     fn text_ops(fonts: &FontStore, run: &PositionedTextRun) -> Vec<Op> {
         let mut builder = PdfBuilder::new();
         let mut paint = paint(&mut builder, fonts);
-        paint.text_run(run, &line("", 0, 20.0));
+        paint.text_run(run, &line("", 0, 20.0)).unwrap();
         assert!(paint.builder.warnings().is_empty());
         paint.ops
+    }
+
+    #[test]
+    fn rotated_text_keeps_tabs_and_letter_positions_across_fitted_pieces() {
+        let mut fonts = FontStore::new();
+        let face = fonts.register_slice(FONT).unwrap();
+        let mut builder = PdfBuilder::new();
+        for (index, text) in ["\tab", "a\tb", "ab\t", "a\tbc"].into_iter().enumerate() {
+            let mut frame = linked_box(true, 30.0);
+            let Primitive::TextBox {
+                lines,
+                paragraphs,
+                w,
+                ..
+            } = &mut frame
+            else {
+                unreachable!()
+            };
+            *w = 60.0;
+            paragraphs.clear();
+            lines[0] = line(text, 7, 20.0);
+            let run = &mut lines[0].runs[0];
+            run.glyphs
+                .retain(|g| text.as_bytes()[(g.cluster - 7) as usize] != b'\t');
+            for glyph in &mut run.glyphs {
+                let ch = char::from(text.as_bytes()[(glyph.cluster - 7) as usize]);
+                glyph.glyph_id = u32::from(fonts.glyph_id(face, ch).unwrap().unwrap());
+                glyph.advance = 8.0;
+            }
+            let list = SurfaceDisplayList {
+                contract_version: crate::CONTRACT_VERSION,
+                width: 200.0,
+                height: 100.0,
+                primitives: vec![frame],
+                background: None,
+                alt_text: Default::default(),
+                title_shape: None,
+            };
+            builder
+                .add_slide(PdfSlide {
+                    list: &list,
+                    fonts: &fonts,
+                    media: &|_| None,
+                    index: index as u32,
+                    destination: &|_| None,
+                })
+                .unwrap();
+            let page = &builder.document.pages[index];
+            let mut read = String::new();
+            let mut positions = Vec::new();
+            for op in &page.ops {
+                if let Op::GlyphRun(piece) = op {
+                    if text.starts_with('\t') && read.is_empty() {
+                        assert_eq!(piece.clusters[0].text, 1..2);
+                    }
+                    read.push_str(&piece.text);
+                    positions.extend(piece.glyphs.iter().map(|g| piece.origin.x + g.x));
+                }
+            }
+            assert_eq!(read, text);
+            let expected: Vec<_> = text
+                .bytes()
+                .enumerate()
+                .filter(|&(_, ch)| ch != b'\t')
+                .map(|(i, _)| i as f32 * 10.0 * PT)
+                .collect();
+            assert_eq!(positions, expected);
+        }
+        let expected_memory: u64 = builder
+            .document
+            .pages
+            .iter()
+            .map(|page| size_of::<Page>() as u64 + buffer_memory(&page.ops) + ops_memory(&page.ops))
+            .sum();
+        assert_eq!(builder.page_memory, expected_memory);
+        let (doc, warnings) = builder.finish();
+        assert!(warnings.is_empty());
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert!(pdf.contains("<00610009>"));
+        assert!(pdf.contains("<00620009>"));
     }
 
     #[test]
