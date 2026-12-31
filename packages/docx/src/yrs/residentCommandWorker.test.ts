@@ -6068,6 +6068,28 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
   return response.frame!.payload.geometry!.objects.filter((object) => object.kind === 'cell');
 }
 
+const PICTURE = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', width: 10, height: 10 };
+for (const [name, kind, payload, left] of [
+  ['a picture is put', 'insertImage', { image: PICTURE }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
+  ['text is pasted', 'pasteFragment', { fragment: { paragraphs: [{ text: 'xy' }] } }, { deleteBackward: ['xA', 0], deleteForward: ['xy', 0] }],
+] as const) for (const key of ['deleteBackward', 'deleteForward'] as const) test(`${key} after ${name} into two selected cells acts at the caret`, async () => {
+  const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
+  try {
+    const { story, selection } = cellPoint(engine, 'A');
+    await client.edit(intent(1, 0, 'select', { selection }));
+    const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    engine.setCellSelection({ anchor: at(0), head: at(1) });
+    expect((await client.edit(intent(2, 0, kind, payload as never))).outcomes[0]?.status).toBe('applied');
+    expect((await client.edit(intent(3, 1, key, {}))).outcomes[0]?.status).toBe('applied');
+    const segments = engine.storySegments(story);
+    expect([
+      segments.flatMap(segment => segment.kind === 'text' ? [segment.text] : []).join(''),
+      segments.filter(segment => segment.kind === 'embed').length,
+    ]).toEqual([...left[key]]);
+    for (const text of ['B', 'C', 'D']) expect(cellPoint(engine, text).story).toContain(':t0');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('merging cells across a block control keeps the control through save and reopen', async () => {
   const text = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
   const bodyXml = '<w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
