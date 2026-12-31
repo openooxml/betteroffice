@@ -209,23 +209,41 @@ test('a letter typed over a selection before a simple field does not keep the ru
   expect(await saved(text('a') + text('b', FIT) + field, replace(0, 2, 'xb'))).toBe(paragraph(typed('xb') + field));
 });
 
+const PARA = (id: string, content: string) => `<w:p w14:paraId="${id}">${content}</w:p>`;
+const LAST = '0000002A';
+const inLast = (from: number, to: number) => ({
+  story: 'body', start: { paraId: LAST, offset: from }, end: { paraId: LAST, offset: to },
+});
+const dropParagraph = (id: string): Edit => (session) => expect(session.applyEdits({
+  expectVersion: session.version(),
+  steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: id, lastParaId: id }],
+}).ok).toBe(true);
+const undo: Edit = (session) => expect(session.undo()).toBe(true);
+
 test('a last paragraph brought back by an undo does not tell where the letters of the source stand', async () => {
-  const last = '0000002A';
-  const source = docx(paragraph(text('a')) + `<w:p w14:paraId="${last}">${text('a', FIT)}</w:p>`);
+  const source = docx(paragraph(text('a')) + PARA(LAST, text('a', FIT)));
   const { body } = await save(source, [
-    (session) => void session.deleteRange({ story: 'body', start: { paraId: last, offset: 0 }, end: { paraId: last, offset: 1 } }),
+    (session) => void session.deleteRange(inLast(0, 1)),
     type(1, 'a'),
-    (session) => expect(session.applyEdits({
-      expectVersion: session.version(),
-      steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: last, lastParaId: last }],
-    }).ok).toBe(true),
-    (session) => expect(session.undo()).toBe(true),
+    dropParagraph(LAST),
+    undo,
     (session) => {
       const { revisionId } = session.mergeParagraphs('body', PARAGRAPH, { name: 'A', date: '2026-01-01T00:00:00Z' });
       session.acceptChange({ revisionId: revisionId! });
     },
   ]);
-  expect(body).toBe(`<w:p w14:paraId="${last}">${typed('aa')}</w:p>`);
+  expect(body).toBe(PARA(LAST, typed('aa')));
+});
+
+test('nor does it when it is the only one left', async () => {
+  const source = docx(paragraph(text('x')) + PARA(LAST, text('a', FIT) + text('a', '<w:noProof/>')));
+  const { body } = await save(source, [
+    (session) => void session.replaceRange(inLast(1, 2), 'aa'),
+    dropParagraph(LAST),
+    undo,
+    dropParagraph(PARAGRAPH),
+  ]);
+  expect(body).toBe(PARA(LAST, typed('aaa')));
 });
 
 test('letters repeated behind the only paragraph and a new line leave the first run alone', async () => {

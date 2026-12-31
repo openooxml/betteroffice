@@ -19,7 +19,7 @@
 
 mod unit_matches;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::size_of;
@@ -5069,7 +5069,7 @@ impl EditingDoc {
         let positions = OnceCell::new();
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
-        let fills = OnceCell::new();
+        let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
         let fill = |story: &str| {
             let fills: &Option<HashMap<_, _>> = fills.get_or_init(|| {
                 if by_key.len() != scan.pilcrows.len() {
@@ -5084,10 +5084,8 @@ impl EditingDoc {
                 opened
                     .iter()
                     .map(|(story, state)| {
-                        let ends = state.units.iter().filter(|unit| unit.key.is_some());
-                        let ends: Vec<_> = ends.map(|unit| unit.end).collect();
-                        let (marks, end) = (ends.len(), ends.iter().max().copied());
-                        let end = end.unwrap_or_default();
+                        let marks = state.units.iter().filter(|unit| unit.key.is_some());
+                        let end = marks.map(|unit| unit.end).max().unwrap_or_default();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
@@ -5096,14 +5094,19 @@ impl EditingDoc {
                             &txn,
                             story,
                             (end, lasts.get(story.as_str()).copied()),
-                            made.at_most(story).max(usize::from(marks > 1)),
+                            made.at_most(story),
                             kept,
                         )?;
                         Some((story.as_str(), first))
                     })
                     .collect()
             });
-            fills.as_ref()?.get(story).copied().flatten()
+            let (first, last) = fills.as_ref()?.get(story).copied().flatten()?;
+            let mut written = written.borrow_mut();
+            let written = written
+                .entry(last)
+                .or_insert_with(|| crate::provenance::ends_its_story(&txn, last));
+            written.then_some(first)
         };
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
@@ -5262,7 +5265,7 @@ impl EditingDoc {
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
                         // The story's next paragraph may stand behind a table. One with a comment's
-                        // mark is also written where a break in front moves the mark.
+                        // mark or a tracked change is also written where a break in front moves.
                         let next_changes = || {
                             let last = spliced.paragraphs.last().map_or(0, |(last, _)| *last);
                             !steady
@@ -5274,11 +5277,11 @@ impl EditingDoc {
                                         let key = part.backed.get(&at)?.first()?;
                                         let (next, _) = seeded_units.get(key.as_str())?;
                                         (*next == story).then(|| {
-                                            source_paragraph(at)
-                                                .is_none_or(|xml| xml.contains(":comment"))
-                                                || live_units
-                                                    .get(key.as_str())
-                                                    .is_none_or(|(_, now)| !now.markers.is_empty())
+                                            source_paragraph(at).is_none_or(|xml| {
+                                                xml.contains(":comment") || xml.contains(":author")
+                                            }) || live_units
+                                                .get(key.as_str())
+                                                .is_none_or(|(_, now)| !now.markers.is_empty())
                                         })
                                     })
                                     .unwrap_or_default()

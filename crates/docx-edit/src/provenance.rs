@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
+use yrs::block::HAS_RIGHT_ORIGIN;
 use yrs::branch::{Branch, BranchID};
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
@@ -774,16 +775,16 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 /// with its story and map in the shared document.
 ///
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
-/// does not fit for another reason gives `None`. The last one may itself be an added one, or one
-/// that an undo brought back, and such a one fits only by chance, so the unit is known where more
-/// fit than `made`: the paragraphs made since, and at least one where the source has several.
+/// does not fit for another reason gives `None`. The last one may itself be an added one, and an
+/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
     story_id: &str,
     (end, last): (u32, Option<&MapRef>),
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
-) -> Option<Option<ID>> {
+) -> Option<Option<(ID, ID)>> {
     let id = |branch: &Branch| match branch.id() {
         BranchID::Nested(id) => Some(id),
         BranchID::Root(_) => None,
@@ -810,7 +811,24 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
             return None;
         }
     }
-    Some(fill.map(|(first, _)| first).filter(|_| fitting > made))
+    Some(fill.filter(|_| fitting > made))
+}
+
+/// Whether the unit `id` was written at the end of its story, as a fill writes it. A pilcrow that an
+/// undo brought back was put in front of the deleted one.
+pub(crate) fn ends_its_story<T: ReadTxn>(txn: &T, id: ID) -> bool {
+    let known = txn.state_vector();
+    let known = known.iter().map(|(client, clock)| {
+        let asked = *client == id.client;
+        (*client, if asked { id.clock } else { *clock })
+    });
+    let update = txn.encode_diff_v1(&known.collect());
+    // Four numbers stand before the first unit: how many clients, how many units, which and where.
+    let mut bytes = update.iter();
+    (0..4).all(|_| bytes.any(|byte| *byte < 0x80))
+        && bytes
+            .next()
+            .is_some_and(|flags| flags & HAS_RIGHT_ORIGIN == 0)
 }
 
 /// The edits of a seeded paragraph, read from which of its seeded units are left and where. `mark`
@@ -1865,6 +1883,7 @@ mod tests {
         let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
             story_fill(&txn, "body", (6, Some(end)), made, kept)
+                .map(|fill| fill.map(|(first, _)| first))
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
             unreachable!()
@@ -1877,6 +1896,15 @@ mod tests {
         // The one that fits may be the one that was made, and two later ones fit by chance.
         assert_eq!(fill(&last, &[(6, &last)], 1), Some(None));
         assert_eq!(fill(&latest, &[(2, &later), (6, &latest)], 2), Some(None));
+        // Only the lines of the fill were written at the end.
+        let written = |mark: &MapRef| match AsRef::<Branch>::as_ref(mark).id() {
+            BranchID::Nested(id) => ends_its_story(&txn, id),
+            BranchID::Root(_) => unreachable!(),
+        };
+        assert_eq!(
+            [&first, &last, &later, &latest].map(written),
+            [true, true, false, false]
+        );
         // A paragraph behind the source's last one, or another source.
         assert_eq!(fill(&latest, &[(2, &first), (6, &last)], 1), None);
         assert_eq!(fill(&last, &[(1, &first), (6, &last)], 0), None);

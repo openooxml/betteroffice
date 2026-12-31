@@ -185,6 +185,17 @@ describe('with a page break in the document', () => {
     expect(count(saved).breaks).toBe(1);
   });
 
+  test.each([
+    ['a letter typed again', text('aa') + LINE, 'a', 1],
+    ['a letter behind a field', text('ab') + LINE + FIELD, 'X', 4],
+  ])('%s leaves the page break in front of a tracked format once', async (_name, line, letter, offset) => {
+    for (const parting of ['<w:br/>', '<w:tab/>']) {
+      const next = `<w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>a</w:t>${parting}<w:t>b</w:t></w:r>`;
+      const saved = await save(lines(line + PAGE, next), (session, at) => void session.insertText(at(0, offset), letter));
+      expect(count(saved).breaks).toBe(1);
+    }
+  });
+
   const twice: Edit = (session, at) => void session.insertText(at(0, 3), 'b');
   const undone = (edit: Edit): Edit => (session, at) => {
     session.beginUndoCapture();
