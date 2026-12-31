@@ -1306,6 +1306,43 @@ fn a_shared_deck_refuses_a_slide_size_and_brings_no_earlier_one_back() {
     }
 }
 
+fn stored_version(session: &DeckSession) -> f64 {
+    let txn = session.yrs_doc().transact();
+    let meta = txn.get_map("pptx:meta").unwrap();
+    match meta.get(&txn, "schemaVersion") {
+        Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_a_deck_with_another_slide_size_asks_for_this_release() {
+    for batch in [false, true] {
+        let session = open_fixture();
+        let file = session.slide_size().unwrap();
+        session.set_slide_size(&context(), file).unwrap();
+        assert_eq!(stored_version(&session), 2.5);
+        if batch {
+            let steps = serde_json::json!([{"op": "setSlideSize", "size": STANDARD}]);
+            let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+            let request: EditRequest = serde_json::from_value(request).unwrap();
+            session.apply_edits(&request).unwrap().unwrap();
+        } else {
+            session.set_slide_size(&context(), STANDARD).unwrap();
+        }
+        assert_eq!(stored_version(&session), 2.6);
+        for (step, size) in [
+            (DeckSession::undo as fn(&DeckSession) -> bool, file),
+            (DeckSession::redo, STANDARD),
+        ] {
+            assert!(step(&session));
+            assert_eq!(session.slide_size().unwrap(), size);
+            assert_eq!(stored_version(&session), 2.6);
+        }
+        assert_eq!(stored_version(&reopen(&session)), 2.5);
+    }
+}
+
 #[test]
 fn a_shared_deck_shows_and_saves_the_slide_size_it_receives() {
     let shared = open_fixture();

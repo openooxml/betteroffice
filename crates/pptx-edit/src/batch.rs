@@ -698,10 +698,9 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes
-            | Property::Background
-            | Property::Hidden
-            | Property::SlideSize => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::Hidden | Property::SlideSize => {
+                self.slide_id.as_str()
+            }
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))

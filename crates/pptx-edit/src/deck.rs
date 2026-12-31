@@ -990,6 +990,7 @@ impl DeckSession {
         if before != size {
             let meta = required_map(&self.doc.transact(), META)?;
             self.automatic_undo_barrier();
+            self.raise_version()?;
             let mut txn = self.transact_for(context);
             meta.insert(&mut txn, "widthEmu", size.width as f64);
             meta.insert(&mut txn, "heightEmu", size.height as f64);
