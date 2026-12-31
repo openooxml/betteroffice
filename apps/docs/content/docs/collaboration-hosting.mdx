@@ -192,8 +192,8 @@ same value:
 | `"retry"` | Call `provider.connect()`. Edits made in the meantime are sent. |
 | `"reload"` | Save a copy, then load the page again. |
 
-`connect()` and `disconnect()` clear it. The editors show a line above the document with a button for it when you pass
-the provider as `collaboration.presence` in Word and PowerPoint, or `collaboration.provider` in Excel.
+`connect()` and `disconnect()` clear it, and `connect()` reports `"reload"` again when only a reload helps. The editors show
+a line above the document with a button for it when you pass the provider as `collaboration.presence`.
 
 ## Who writes the file
 

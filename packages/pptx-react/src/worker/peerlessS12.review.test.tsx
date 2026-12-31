@@ -97,7 +97,8 @@ test('proposal preview reports a selection refusal', async () => {
     failure: { code: 'target-changed', message: 'Proposal target changed' } });
   try {
     act(() => { fireEvent.click(value.view.getByRole('button', { name: 'Preview changes' })); });
-    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: 'Proposal target changed' })));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Proposal target changed' }), { recoverable: true }));
     expect(value.view.getByRole('alert').textContent).toBe('Proposal target changed');
     expect(execute).toHaveBeenCalledTimes(1);
   } finally { execute.mockRestore(); }
