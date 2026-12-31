@@ -432,6 +432,11 @@ pub(crate) fn supplied_report(
 }
 
 impl FontRegistry {
+    #[cfg(feature = "pdf")]
+    pub(crate) fn has_application_fonts(&self) -> bool {
+        !self.application.is_empty()
+    }
+
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
     }
