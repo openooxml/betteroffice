@@ -2939,6 +2939,7 @@ fn resolver_and_verifier_reject_broken_whole_paragraphs() {
         xml.replacen("w:id=\"1\"", "w:id=\"7\"", 1),
         xml.replacen(UTC, "2024-01-01T00:00:00Z", 1),
         xml.replace("<w:body>", "<w:body>\n"),
+        xml.replacen("<w:p>", r#"<w:p w14:paraId="00000042">"#, 1),
         xml.replace("w:id=\"2\"", "w:id=\"1\""),
     ] {
         parts.insert(part.into(), damaged.into_bytes());
