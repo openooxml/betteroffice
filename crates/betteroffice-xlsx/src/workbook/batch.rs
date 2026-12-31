@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::LazyLock;
 
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -48,6 +48,7 @@ use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::data_validation::FileRules;
 use crate::fill::{FillError, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
+use crate::sorted_json::tagged_json;
 use crate::{
     CalculationOptions, CellAddress, Error, MutationResult, ProposedCellChange, RecalculatedCell,
     Result,
@@ -186,15 +187,47 @@ impl ReplaceWithin {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-#[non_exhaustive]
-pub enum EditOperation {
+/// One definition for both directions. Reading goes through a second enum with the tag outside:
+/// serde would read one tagged by its own field from a buffer, with another set of readers for
+/// everything in it.
+macro_rules! edit_operation {
+    ($($variants:tt)*) => {
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        #[serde(
+            tag = "op",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[non_exhaustive]
+        pub enum EditOperation { $($variants)* }
+
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationDef { $($variants)* }
+
+        /// The reading serde derives for the wire form, which the other one has to equal.
+        #[cfg(test)]
+        #[derive(Deserialize)]
+        #[serde(
+            tag = "op",
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationTagged { $($variants)* }
+    };
+}
+
+edit_operation! {
     /// What a user would type into each cell, parsed against the cell's current number format.
     SetCellInputs {
         target: RangeTarget,
@@ -404,6 +437,56 @@ pub enum EditOperation {
         target: RangeTarget,
         name: String,
     },
+}
+
+impl<'de> Deserialize<'de> for EditOperation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+
+        impl<'de> Visitor<'de> for Fields {
+            type Value = EditOperation;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("internally tagged enum EditOperation")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(field) = map.next_key::<String>()? {
+                    if fields.contains_key(&field) {
+                        let twice = format!("duplicate field `{field}`");
+                        return Err(A::Error::custom(twice));
+                    }
+                    fields.insert(field, map.next_value()?);
+                }
+                let name = fields.remove("op");
+                read_operation(name, Value::Object(fields), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let name = list.next_element()?;
+                let mut items = Vec::new();
+                while let Some(item) = list.next_element()? {
+                    items.push(item);
+                }
+                read_operation(name, Value::Array(items), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_any(Fields)
+    }
 }
 
 impl EditOperation {
@@ -624,7 +707,7 @@ fn number_format<'de, D: Deserializer<'de>>(
         Value::String(kind) => serde_json::json!({ "type": kind }),
         value => value,
     };
-    serde_json::from_value(value).map_err(D::Error::custom)
+    read_value(value).map_err(D::Error::custom)
 }
 
 #[doc(hidden)]
@@ -654,7 +737,6 @@ impl CopyFrom {
 
 #[derive(Deserialize)]
 #[serde(
-    tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
@@ -703,18 +785,22 @@ impl Serialize for EditStep {
 
 impl<'de> Deserialize<'de> for EditStep {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let mut value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("an edit step must be an object"))?;
-        let expect = object.remove("expect").unwrap_or(Value::Null);
-        let expect = serde_json::from_value(expect).map_err(D::Error::custom)?;
-        let operation = if object.contains_key("copyFrom")
+        let Value::Object(mut fields) = Value::deserialize(deserializer)? else {
+            return Err(D::Error::custom("an edit step must be an object"));
+        };
+        let expect = fields.remove("expect").unwrap_or(Value::Null);
+        let expect = read_value(expect).map_err(D::Error::custom)?;
+        let name = fields.remove("op");
+        let operation = if fields.contains_key("copyFrom")
             && matches!(
-                object.get("op").and_then(Value::as_str),
+                name.as_ref().and_then(Value::as_str),
                 Some("setCellInputs" | "setFormulas")
             ) {
-            match serde_json::from_value(value).map_err(D::Error::custom)? {
+            match read_operation(name, Value::Object(fields), |text| {
+                CopiedEdit::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
+            {
                 CopiedEdit::SetCellInputs {
                     target,
                     inputs,
@@ -735,7 +821,10 @@ impl<'de> Deserialize<'de> for EditStep {
                 },
             }
         } else {
-            serde_json::from_value(value).map_err(D::Error::custom)?
+            read_operation(name, Value::Object(fields), |text| {
+                EditOperationDef::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
         };
         Ok(Self { operation, expect })
     }
@@ -933,14 +1022,124 @@ pub type EditOutcome = std::result::Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &std::result::Result<T, EditRefusal>,
 ) -> serde_json::Result<String> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
+    match outcome {
+        Ok(body) => tagged_json(body, true),
+        Err(refusal) => tagged_json(refusal, false),
     }
-    serde_json::to_string(&value)
+}
+
+/// Reads `value` by way of its text. Read straight from a [`Value`] it would need the readers of
+/// everything in it a second time. A tree takes many times the room of its text, so it goes before
+/// the text is read.
+fn read_value<T: DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
+    let text = value.to_string();
+    drop(value);
+    serde_json::from_str(&text).map_err(|error| read_error(&error, &text))
+}
+
+/// Reads the operation `name` with the `fields` that stand beside its `op`, or after it in a list.
+fn read_operation<T>(
+    name: Option<Value>,
+    mut fields: Value,
+    read: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'_>>,
+    ) -> serde_json::Result<T>,
+) -> std::result::Result<T, String> {
+    let name = match name {
+        Some(name) if name.is_string() => name,
+        Some(name) => return Err(unexpected(&name, "variant identifier")),
+        None => return Err("missing field `op`".to_owned()),
+    };
+    name_kinds(&mut fields);
+    let text = format!("{{{name}:{fields}}}");
+    drop(fields);
+    read(&mut serde_json::Deserializer::from_str(&text)).map_err(|error| read_error(&error, &text))
+}
+
+/// Writes the names of ranges and values whose `kind` is given by its number, as a request may.
+fn name_kinds(fields: &mut Value) {
+    fn name(tagged: Option<&mut Value>, kinds: &[&str]) {
+        let kind = match tagged {
+            Some(Value::Object(fields)) => fields.get_mut("kind"),
+            Some(Value::Array(items)) => items.first_mut(),
+            _ => None,
+        };
+        let Some(kind) = kind else { return };
+        let index = kind.as_u64().and_then(|index| usize::try_from(index).ok());
+        if let Some(name) = index.and_then(|index| kinds.get(index)) {
+            *kind = Value::from(*name);
+        }
+    }
+    fn in_target(target: &mut Value) {
+        let range = match target {
+            Value::Object(target) => target.get_mut("range"),
+            Value::Array(target) => target.get_mut(1),
+            _ => None,
+        };
+        name(range, &["a1", "rowCol"]);
+    }
+    fn in_rows(rows: &mut Value) {
+        let rows = rows.as_array_mut().into_iter().flatten();
+        for cell in rows.filter_map(Value::as_array_mut).flatten() {
+            name(Some(cell), &["empty", "number", "text", "bool", "error"]);
+        }
+    }
+    match fields {
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                match field.as_str() {
+                    "target" | "source" => in_target(value),
+                    "values" => in_rows(value),
+                    _ => {}
+                }
+            }
+        }
+        // in a list a target begins with the id of its sheet, values begin with a row
+        Value::Array(items) => {
+            for item in items {
+                let row = item.get(0).is_some_and(Value::is_array);
+                if row { in_rows(item) } else { in_target(item) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The words of an `error` in `text`, which nobody sees, so without its place there. Where a name
+/// was expected they say what stood there, as they do for a value.
+fn read_error(error: &serde_json::Error, text: &str) -> String {
+    let words = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    let words = words.strip_suffix(&place).unwrap_or(&words);
+    let rest = text.get(error.column().saturating_sub(1)..).unwrap_or("");
+    if words != "expected value" {
+        return words.to_owned();
+    }
+    if rest.starts_with('}') {
+        return "invalid value: map, expected map with a single key".to_owned();
+    }
+    match Value::deserialize(&mut serde_json::Deserializer::from_str(rest)) {
+        Ok(found) => unexpected(&found, "string or map"),
+        Err(_) => words.to_owned(),
+    }
+}
+
+/// serde's words for `found` where `expected` should stand.
+fn unexpected(found: &Value, expected: &str) -> String {
+    use serde::de::Unexpected;
+    let found = match found {
+        Value::Null => Unexpected::Unit,
+        Value::Bool(value) => Unexpected::Bool(*value),
+        Value::Number(value) => match (value.as_u64(), value.as_i64()) {
+            (Some(value), _) => Unexpected::Unsigned(value),
+            (_, Some(value)) => Unexpected::Signed(value),
+            _ => Unexpected::Float(value.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(value) => Unexpected::Str(value),
+        Value::Array(_) => Unexpected::Seq,
+        Value::Object(_) => Unexpected::Map,
+    };
+    serde_json::Error::invalid_type(found, &expected).to_string()
 }
 
 /// The properties a style patch writes, clears included.
@@ -4026,8 +4225,7 @@ impl Workbook {
                 ));
             }
         };
-        let request: EditRequest = serde_json::from_value(value)
-            .map_err(|error| Error::InvalidRequest(error.to_string()))?;
+        let request: EditRequest = read_value(value).map_err(Error::InvalidRequest)?;
         if allow && (request.source != EditSource::Agent || self.is_collaborative()) {
             return Err(Error::InvalidRequest(
                 super::target::PROTECTED_SHEETS_STANDALONE.to_owned(),
@@ -4157,6 +4355,10 @@ fn capped_targets(keys: &[String], cells: &[(SheetId, CellRef)]) -> (Vec<CellTar
         .collect();
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
+
+#[cfg(test)]
+#[path = "batch_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {

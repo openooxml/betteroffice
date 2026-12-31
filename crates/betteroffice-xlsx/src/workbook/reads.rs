@@ -492,9 +492,8 @@ impl Workbook {
         let request = serde_json::from_str(request)
             .map_err(|error| Error::InvalidOperation(error.to_string()))?;
         let result = self.list_defined_names(&request)?;
-        let value = serde_json::to_value(result)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&result)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists conditional-format rules in group and rule order.
@@ -531,9 +530,8 @@ impl Workbook {
     /// Lists conditional-format rules using the engine's JSON response shape.
     pub fn conditional_formats_json(&self, sheet: SheetId) -> Result<String> {
         let items = self.conditional_formats(sheet)?;
-        let value = serde_json::to_value(items)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&items)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists the data validations of a sheet, or those on `range`, as a save

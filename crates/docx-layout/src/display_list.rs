@@ -93,6 +93,7 @@ use ooxml_drawingml::chart::{
     chart_aria_label, chart_data, chart_plots_no_points, fallback_label_width, label_number_format,
     plot_chart_into,
 };
+#[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -2589,6 +2590,10 @@ struct CellBordersIn {
     bottom: Option<BorderEdgeIn>,
     #[serde(default)]
     left: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tl2br: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tr2bl: Option<BorderEdgeIn>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -3649,6 +3654,42 @@ impl TableFragmentIn {
                 || (g.row_index == self.row_start && self.clip_top.unwrap_or(0.0) > 0.0),
             cell_end > self.row_end || (cell_end == self.row_end && self.clip_bottom.is_some()),
         )
+    }
+
+    /// Where this fragment's band of a row broken inside its cells starts and ends, as shares of
+    /// the whole row. The end on one page is the start on the next.
+    fn row_band(&self, g: &GridCell, measure: &TableExtentIn) -> (f64, f64) {
+        let clips = match &self.cell_clips {
+            Some(clips) if self.cell_window(g).is_some() => clips,
+            _ => return (0.0, 1.0),
+        };
+        let share = |painted: f64, edge: fn(&crate::types::CellClip) -> f64| {
+            let left = clips
+                .iter()
+                .filter(|clip| clip.row == g.row_index)
+                .filter_map(|clip| {
+                    let cell = measure.rows.get(clip.row)?.cells.get(clip.cell)?;
+                    Some(cell.height - edge(clip))
+                })
+                .fold(0.0, f64::max);
+            if left > 0.0 {
+                painted / (painted + left)
+            } else {
+                1.0
+            }
+        };
+        let (cut_above, cut_below) = self.cell_row_cuts(g);
+        let start = if cut_above {
+            share(self.clip_top.unwrap_or(0.0), |clip| clip.top)
+        } else {
+            0.0
+        };
+        let end = if cut_below {
+            share(self.clip_bottom.unwrap_or(0.0), |clip| clip.bottom)
+        } else {
+            1.0
+        };
+        (start, end)
     }
 }
 
@@ -9299,9 +9340,7 @@ fn emit_line<'a>(
                     continue;
                 }
                 if let Some(inline_value) = imr.inline_chart.as_ref()
-                    && let Some(chart_block) = serde_json::to_string(inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ChartBlockIn>(&s).ok())
+                    && let Some(chart_block) = inline_chart_block(inline_value)
                 {
                     let stamp_from = prims.len();
                     let fragment = ChartFragmentIn {
@@ -13554,6 +13593,20 @@ fn emit_table_fragment_inner(
             }
         }
 
+        let cell_clip_top = cy.max(clip_top_y);
+        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
+        let cell_clip = ClipRect {
+            x: Some(px(cx)),
+            y: Some(px(cell_clip_top)),
+            w: Some(px(p.g.width)),
+            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
+        };
+        let clip_id = format!(
+            "clip-{table_id}-r{}-c{}",
+            block.source_row(p.g.row_index),
+            p.g.column_index
+        );
+
         // shared-edge collapse: every cell owns bottom and right, resolved against
         // the neighbour's facing edge; top and left draw only on the outer boundary
         let borders = cell.borders.as_ref();
@@ -13572,6 +13625,13 @@ fn emit_table_fragment_inner(
             if y1 == y2 && (y1 < clip_top_y || y1 > clip_bottom_y) {
                 return;
             }
+            // a clipped diagonal keeps its slope
+            let (x1, x2) = if x1 == x2 || y1 == y2 {
+                (x1, x2)
+            } else {
+                let x_at = |y: f64| x1 + (x2 - x1) * (y - y1) / (y2 - y1);
+                (x_at(y1c), x_at(y2c))
+            };
             let (y1, y2) = if y1 == y2 { (y1, y2) } else { (y1c, y2c) };
             let Some(e) = visible else {
                 if let Some(gridlines) = gridlines {
@@ -13588,10 +13648,14 @@ fn emit_table_fragment_inner(
             let width = e.width.unwrap_or(1.0);
             // explicit ownership: the owning grid cell rides on the line so
             // consumers associate borders exactly (no geometric fallback)
-            let line_attrs = DocAttrs {
+            let mut line_attrs = DocAttrs {
                 cell: Some(Box::new(cell_ref.clone())),
                 ..DocAttrs::default()
             };
+            // a thick diagonal ends at the corners, not in the neighbouring cells
+            if x1 != x2 && y1 != y2 {
+                apply_clip_group(&mut line_attrs, clip_id.clone(), cell_clip.clone());
+            }
             prims.push(Primitive::Line(LinePrimitive {
                 x1: px(x1),
                 y1: px(y1),
@@ -13765,6 +13829,21 @@ fn emit_table_fragment_inner(
                 borders.and_then(|b| b.left.as_ref()),
             );
         }
+        let (right, bottom) = (cx + p.g.width, cy + p.cell_h);
+        let diagonals = [
+            (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
+            (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
+        ];
+        // an unset diagonal gets no gridline, a cell without a size no line
+        let sized = p.g.width > 0.0 && p.cell_h > 0.0;
+        for (x1, x2, e) in diagonals {
+            if sized && e.is_some_and(border_visible) {
+                let (from, to) = frag.row_band(p.g, measure);
+                if from < to {
+                    push_edge(x1 + (x2 - x1) * from, cy, x1 + (x2 - x1) * to, bottom, e);
+                }
+            }
+        }
 
         let content_stamp_from = prims.len();
         let cell_window = frag.cell_window(g);
@@ -13792,14 +13871,6 @@ fn emit_table_fragment_inner(
                 .as_ref()
                 .is_some_and(|(frame, _)| frame.content_end > frame.clip_bottom_y + 1e-6);
 
-        let cell_clip_top = cy.max(clip_top_y);
-        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
-        let cell_clip = ClipRect {
-            x: Some(px(cx)),
-            y: Some(px(cell_clip_top)),
-            w: Some(px(p.g.width)),
-            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
-        };
         let line_clip_top = if cell_window.is_some_and(|clip| clip.top > 0.0) {
             content_clip_top.max(cell_clip_top)
         } else {
@@ -13831,11 +13902,6 @@ fn emit_table_fragment_inner(
                 place_cell_shapes,
             );
         }
-        let clip_id = format!(
-            "clip-{table_id}-r{}-c{}",
-            block.source_row(p.g.row_index),
-            p.g.column_index
-        );
         for (index, primitive) in prims.iter_mut().enumerate().skip(cell_stamp_from) {
             if windowed_lines
                 && index >= content_stamp_from
@@ -15281,11 +15347,64 @@ fn visit_table_fragment(
     }
 }
 
-/// The display mirror of a resident layout value.
-pub(crate) fn display_mirror<T: DeserializeOwned>(value: &impl Serialize) -> Option<T> {
-    let mut wire = serde_json::to_value(value).ok()?;
-    normalize_integral_json_numbers(&mut wire);
-    serde_json::from_value(wire).ok()
+/// One value written as a variant of a tagged enum. The display input's enums already read each of
+/// their variants, so a value read through its enum needs no reader of its own.
+#[derive(Serialize)]
+#[serde(tag = "kind")]
+enum Tagged<'a, T: Serialize> {
+    #[serde(rename = "table")]
+    Table(&'a T),
+}
+
+/// The chart of an inline image run, written as a chart block. A `kind` the value brings along
+/// says nothing about the chart.
+struct InlineChart<'a>(&'a serde_json::Map<String, Value>);
+
+impl Serialize for InlineChart<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut block = serializer.serialize_map(None)?;
+        block.serialize_entry("kind", "chart")?;
+        for (key, value) in self.0.iter().filter(|(key, _)| *key != "kind") {
+            block.serialize_entry(key, value)?;
+        }
+        block.end()
+    }
+}
+
+/// The display mirror of a resident table and its extent.
+pub(crate) fn table_mirror(
+    block: &crate::types::TableBlock,
+    measure: &crate::types::TableExtent,
+) -> Option<(TableBlockIn, TableExtentIn)> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    let BlockIn::Table(block) = transcoder.convert(&Tagged::Table(block)).ok()? else {
+        return None;
+    };
+    let MeasureIn::Table(measure) = transcoder.convert(&Tagged::Table(measure)).ok()? else {
+        return None;
+    };
+    Some((*block, measure))
+}
+
+/// The display mirror of a resident table fragment.
+pub(crate) fn table_fragment_mirror(
+    fragment: &crate::types::TableFragment,
+) -> Option<TableFragmentIn> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    match transcoder.convert(&Tagged::Table(fragment)).ok()? {
+        FragmentIn::Table(fragment) => Some(fragment),
+        _ => None,
+    }
+}
+
+/// The chart an inline image run carries.
+fn inline_chart_block(value: &Value) -> Option<Box<ChartBlockIn>> {
+    let mut transcoder = crate::transcode::Transcoder::default();
+    match transcoder.convert(&InlineChart(value.as_object()?)).ok()? {
+        BlockIn::Chart(chart) => Some(chart),
+        _ => None,
+    }
 }
 
 /// narrow view of CellPaint the content pass needs (avoids borrowing GridCell)
@@ -21027,6 +21146,66 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// What a mirror was read through before: the value as a JSON tree.
+    fn through_json<T: DeserializeOwned>(value: &impl Serialize) -> Option<T> {
+        let mut wire = serde_json::to_value(value).ok()?;
+        normalize_integral_json_numbers(&mut wire);
+        serde_json::from_value(wire).ok()
+    }
+
+    #[test]
+    fn an_inline_chart_is_read_as_through_json() {
+        let drawn = |chart: &ChartBlockIn| {
+            let mut prims = Vec::new();
+            let fragment = ChartFragmentIn {
+                block_id: chart.id.clone(),
+                x: 1.5,
+                y: 2.0,
+                width: 192.0,
+                height: 96.0,
+                doc_start: None,
+                doc_end: None,
+                pm_start: Some(1),
+                pm_end: Some(2),
+            };
+            emit_chart_fragment(&mut prims, &fragment, chart);
+            serde_json::to_value(prims).unwrap()
+        };
+        let mut read = 0;
+        for number in [
+            json!(5),
+            json!(5.0),
+            json!(5.5),
+            json!(-0.0),
+            json!(null),
+            json!("5"),
+            json!("chart"),
+            json!("image"),
+        ] {
+            for key in ["id", "width", "pmStart", "wrapType", "unknown", "kind"] {
+                for values in [json!([2.0, 1.25]), json!([null, 3]), json!([])] {
+                    let mut value = json!({
+                        "id": "chart:inline", "width": 192, "height": 96,
+                        "chart": {"chartType": "column", "title": "Sales", "series": [{
+                            "name": "North", "categories": ["Q1", "Q2"], "values": values
+                        }]}
+                    });
+                    value[key] = number.clone();
+                    normalize_integral_json_numbers(&mut value);
+                    let expected = through_json::<ChartBlockIn>(&value);
+                    let actual = inline_chart_block(&value);
+                    assert_eq!(actual.is_some(), expected.is_some(), "{key} {number}");
+                    if let (Some(actual), Some(expected)) = (actual, expected) {
+                        assert_eq!(drawn(&actual), drawn(&expected), "{key} {number}");
+                        read += 1;
+                    }
+                }
+            }
+        }
+        assert!(read > 30, "{read} charts read");
+        assert!(inline_chart_block(&json!([1, 2])).is_none());
     }
 
     #[test]

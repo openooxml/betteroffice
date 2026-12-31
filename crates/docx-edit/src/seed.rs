@@ -979,7 +979,8 @@ impl SourceMetadata {
     }
 
     /// The bottom side that its last row gives a merged cell, null for none: while the cell has the
-    /// borders and its table the cells they were opened with. After that its own borders count.
+    /// borders and its table the cells they were opened with. After that its own borders count. Its
+    /// diagonals are no part of that.
     pub(crate) fn merged_line(
         &self,
         story: &str,
@@ -987,7 +988,9 @@ impl SourceMetadata {
         shape: impl FnOnce() -> u32,
     ) -> Option<&Any> {
         let line = self.structure.merged_lines.get(story)?;
-        let unchanged = same_any(&line.borders, borders.unwrap_or(&Any::Null));
+        let borders = borders.unwrap_or(&Any::Null);
+        let unchanged =
+            has_sides_of(borders, &line.borders) && has_sides_of(&line.borders, borders);
         (unchanged && line.shape == shape()).then_some(&line.last)
     }
 
@@ -6822,6 +6825,20 @@ fn cell_at_column(row: &Value, start: usize) -> Option<&Value> {
     })
 }
 
+/// Whether the borders `a` have every side of the borders `b`, diagonals aside.
+fn has_sides_of(a: &Any, b: &Any) -> bool {
+    let Any::Map(sides) = b else {
+        return true;
+    };
+    sides
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "tl2br" | "tr2bl"))
+        .all(|(key, side)| match a {
+            Any::Map(a) => a.get(key).is_some_and(|a| same_any(a, side)),
+            _ => false,
+        })
+}
+
 pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
     let number = |value: &Any| match value {
         Any::Number(value) => Some(*value),
@@ -10584,6 +10601,15 @@ mod tests {
                 let line = Some(if line == "single" { "solid" } else { line });
                 assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
                 let (editor, cell) = (EditCtx::local("", ""), crate::CellLoc::new("body", 0, 1, 1));
+                let crossed = crate::TableRange::cell(crate::CellLoc::new("body", 0, 0, 0));
+                let diagonal = Any::from_json(r#"{"style":"single","size":8}"#).unwrap();
+                doc.set_cell_borders(
+                    &editor,
+                    &crossed,
+                    &HashMap::from([("tl2br".to_owned(), diagonal)]),
+                )
+                .unwrap();
+                assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
                 doc.insert_row(&editor, &cell, true).unwrap();
                 assert_ne!(bottom().as_deref(), line, "{table} {first} {last}");
             }
