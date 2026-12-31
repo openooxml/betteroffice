@@ -6298,6 +6298,21 @@ describe('autoFitTable', () => {
     } finally { client.destroy(); }
   }, TIMEOUT);
 
+  test('fits a column to the margin of its cell', async () => {
+    const fitted = async (left: number) => {
+      const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+      try {
+        await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+        const set = await client.edit(intent(2, 0, 'setTableProperties', { op: 'format', patch: { cells: { margins: { left } } } }));
+        expect((await client.edit(intent(3, set.version, 'autoFitTable', {}))).outcomes[0]?.status).toBe('applied');
+        return grid((await savedXml(client)).xml)[0]!;
+      } finally { client.destroy(); }
+    };
+    const [narrow, wide] = [await fitted(200), await fitted(700)];
+    expect([narrow, wide]).not.toContain(1440);
+    expect(Math.abs(wide - narrow - 500)).toBeLessThan(20);
+  }, TIMEOUT);
+
   const hanging = '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>';
   const nested = table([text('Alpha beta gamma delta'), text('Beta')], '<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
     .replace('w:w="2880" w:type="dxa"', 'w:w="0" w:type="auto"').replaceAll('w:w="1440" w:type="dxa"', 'w:w="0" w:type="auto"');

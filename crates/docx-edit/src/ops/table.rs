@@ -1451,6 +1451,19 @@ fn own_no_wrap(tc_pr: &HashMap<String, Any>) -> Option<bool> {
     (original.get("noWrap") == Some(&Any::Bool(false))).then_some(false)
 }
 
+/// Whether the source of a cell, or of the one it was added beside, turns no-wrap off. Opening a
+/// file stores a no-wrap in every cell, so a cell without one was cleared since.
+fn source_turns_no_wrap_off(source: Option<&crate::seed::SourceMetadata>, cell: &CellData) -> bool {
+    if !cell.tc_pr.contains_key("noWrap") {
+        return false;
+    }
+    let story = match cell.tc_pr.get("_sourceCellStory") {
+        Some(Any::String(story)) => story.as_ref(),
+        _ => cell.story.as_str(),
+    };
+    source.is_some_and(|source| source.turns_no_wrap_off(story))
+}
+
 /// Turns no-wrap of a cell off. `inherited` is whether the table style turns it on.
 fn turn_off_no_wrap(tc_pr: &mut HashMap<String, Any>, inherited: bool) {
     match own_no_wrap(tc_pr) {
@@ -1467,6 +1480,47 @@ fn turn_off_no_wrap(tc_pr: &mut HashMap<String, Any>, inherited: bool) {
         tc_pr.insert("_originalFormatting".to_owned(), to_any_map(original));
     }
     tc_pr.insert("noWrap".to_owned(), Any::Bool(false));
+}
+
+/// Leaves no-wrap of a cell to its table again, also when an edit turned it off against the style.
+fn clear_no_wrap(tc_pr: &mut HashMap<String, Any>) {
+    tc_pr.remove("noWrap");
+    let Some(Any::Map(original)) = tc_pr.get("_originalFormatting") else {
+        return;
+    };
+    if original.get("noWrap") != Some(&Any::Bool(false)) {
+        return;
+    }
+    let mut original = original.as_ref().clone();
+    original.remove("noWrap");
+    if original.is_empty() {
+        tc_pr.remove("_originalFormatting");
+    } else {
+        tc_pr.insert("_originalFormatting".to_owned(), to_any_map(original));
+    }
+}
+
+/// Whether opening a file wrote the margins of a table into each of its cells that states none,
+/// which it does unless a row has margins of its own.
+fn seeds_table_margins(rows: &[RowData]) -> bool {
+    !rows
+        .iter()
+        .any(|row| match row.tr_pr.get("_originalFormatting") {
+            Some(Any::Map(original)) => {
+                !matches!(original.get("cellMargins"), None | Some(Any::Null))
+            }
+            _ => false,
+        })
+}
+
+/// Whether the stored margins of a cell are only those of its table.
+fn follows_table_margins(cell: &CellData, tbl_pr: &HashMap<String, Any>) -> bool {
+    let own = match cell.tc_pr.get("_originalFormatting") {
+        Some(Any::Map(original)) => original.contains_key("margins"),
+        _ => false,
+    };
+    !own && cell.tc_pr.contains_key("margins")
+        && cell.tc_pr.get("margins") == tbl_pr.get("cellMargins")
 }
 
 fn style_no_wrap(style: &crate::seed::UnseededTableStyle<'_>, anchor: &CellAnchor) -> bool {
@@ -2778,6 +2832,12 @@ impl EditingDoc {
                     tc_pr: build.properties(self, txn, &cell.tc_pr),
                     story: story_id,
                 };
+                // The source that a copied cell names may be a cell of another document.
+                if data.tc_pr.contains_key("_sourceCellStory")
+                    && data.tc_pr.get("noWrap") == Some(&Any::Bool(false))
+                {
+                    data.tc_pr.remove("noWrap");
+                }
                 set_spans(&mut data, rowspan, colspan);
                 if let Some(shading) = cell.shading.as_ref() {
                     data.tc_pr.insert(
@@ -3615,16 +3675,23 @@ impl EditingDoc {
                 .collect(),
             _ => Vec::new(),
         };
+        let seeded_margins = !margins.is_empty() && seeds_table_margins(&data.rows);
         let mut changed = false;
         for anchor in selected {
             let inherited = style
                 .as_ref()
-                .is_some_and(|style| style_no_wrap(style, &anchor));
+                .is_some_and(|style| style_no_wrap(style, &anchor))
+                && !source_turns_no_wrap_off(source.as_deref(), &anchor.cell);
             let cell = &mut data.rows[anchor.row].cells[anchor.cell_index];
             let before = cell.tc_pr.clone();
+            if seeded_margins && follows_table_margins(cell, &data.tbl_pr) {
+                cell.tc_pr.remove("margins");
+            }
             for (key, value) in patch {
                 if key == "noWrap" && no_wrap_off {
                     turn_off_no_wrap(&mut cell.tc_pr, inherited);
+                } else if key == "noWrap" && matches!(value, Any::Null | Any::Undefined) {
+                    clear_no_wrap(&mut cell.tc_pr);
                 } else if matches!(value, Any::Null | Any::Undefined) {
                     cell.tc_pr.remove(key);
                 } else if key == "margins" && matches!(value, Any::Map(_)) {
@@ -3651,13 +3718,30 @@ impl EditingDoc {
         let source = self.source_metadata();
         let txn = self.yrs_doc().transact();
         let (_, table, _) = table_at(&txn, &at.table())?;
+        // Read on every caret move, so a table whose style has no such part is not read whole.
+        let style_id = match table.get(&txn, "tblPr") {
+            Some(Out::Any(Any::Map(tbl_pr))) => match tbl_pr.get("styleId") {
+                Some(Any::String(id)) => Some(id.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if !source.as_deref().is_some_and(|source| {
+            source.table_style_turns_on(style_id.as_deref(), "tcPr", "noWrap")
+        }) {
+            return Ok(false);
+        }
         let data = read_table(&table, &txn)?;
         let Some(style) = style_turning_on(source.as_deref(), &data, "tcPr", "noWrap") else {
             return Ok(false);
         };
         let (anchors, _) = anchors(&data)?;
-        Ok(covering(&anchors, at.row as usize, at.column as usize)
-            .is_some_and(|anchor| style_no_wrap(&style, anchor)))
+        Ok(
+            covering(&anchors, at.row as usize, at.column as usize).is_some_and(|anchor| {
+                style_no_wrap(&style, anchor)
+                    && !source_turns_no_wrap_off(source.as_deref(), &anchor.cell)
+            }),
+        )
     }
 
     /// Merges the supplied border sides into every selected cell's
@@ -6175,6 +6259,127 @@ mod tests {
             .filter(|attribute| attribute["name"] == "w14:paraId")
             .count();
         assert_eq!(para_ids, 1);
+    }
+
+    #[test]
+    fn a_no_wrap_that_is_off_is_not_stored_when_a_file_is_opened() {
+        let by = r#"w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z""#;
+        let open = |off: &str| {
+            let width = r#"<w:tcW w:w="2000" w:type="dxa"/>"#;
+            let change = |before: &str| {
+                format!("{width}<w:tcPrChange {by}><w:tcPr>{off}{before}</w:tcPr></w:tcPrChange>")
+            };
+            let cells = [
+                off.to_owned(),
+                format!(r#"{width}{off}<w:vAlign w:val="center"/>"#),
+                change(""),
+                change(r#"<w:vAlign w:val="bottom"/>"#),
+            ]
+            .map(|properties| format!("<w:tc><w:tcPr>{properties}</w:tcPr><w:p/></w:tc>"));
+            let body = format!(
+                "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr></w:tbl>",
+                r#"<w:gridCol w:w="2000"/>"#.repeat(4),
+                cells.concat()
+            );
+            let doc = EditingDoc::new(78);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            table_value(&doc)
+        };
+        assert_eq!(open(r#"<w:noWrap w:val="0"/>"#), open(""));
+    }
+
+    #[test]
+    fn a_cleared_and_a_pasted_cell_follow_the_no_wrap_of_the_table_style() {
+        let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Look"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:noWrap w:val="0"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
+        let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="table" w:styleId="Look"><w:name w:val="Look"/><w:tcPr><w:noWrap/></w:tcPr></w:style></w:styles>"#;
+        let doc = EditingDoc::new(83);
+        let package = crate::seed::fixture::Package::new(body).styles(styles);
+        crate::seed_from_docx(&doc, &package.bytes()).unwrap();
+        let follows = |table: u32| {
+            doc.style_no_wrap(&CellLoc::new("body", table, 0, 0))
+                .unwrap()
+        };
+        assert!(!follows(0));
+
+        let mut fragment = fragment_table(vec![fragment_cell("A")]);
+        fragment["tblPr"] = serde_json::json!({ "styleId": "Look" });
+        fragment["rows"][0]["cells"][0]["tcPr"] =
+            serde_json::json!({ "noWrap": false, "_sourceCellStory": "body:t0:r0c0" });
+        doc.insert_table_fragment(&direct(), Position::new("body", 1), &fragment)
+            .unwrap();
+        assert_eq!([follows(0), follows(1)], [false, true]);
+
+        let clear = HashMap::from([("noWrap".to_owned(), Any::Null)]);
+        doc.set_cell_text_format(&direct(), &TableRange::cell(cell(0, 0)), &clear)
+            .unwrap();
+        assert!(follows(0));
+
+        let cleared = table_value(&doc);
+        let off = HashMap::from([("noWrap".to_owned(), Any::Bool(false))]);
+        doc.set_cell_text_format(&direct(), &TableRange::cell(cell(0, 0)), &off)
+            .unwrap();
+        assert_ne!(table_value(&doc), cleared);
+        doc.set_cell_text_format(&direct(), &TableRange::cell(cell(0, 0)), &clear)
+            .unwrap();
+        assert_eq!(table_value(&doc), cleared);
+    }
+
+    #[test]
+    fn one_cell_margin_leaves_the_others_to_the_table() {
+        let side = |name: &str, width: u32| format!(r#"<w:{name} w:w="{width}" w:type="dxa"/>"#);
+        let body = format!(
+            "<w:tbl><w:tblPr><w:tblCellMar>{}{}</w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}{}</w:tr></w:tbl>",
+            side("left", 108),
+            side("right", 108),
+            r#"<w:gridCol w:w="2000"/>"#.repeat(2),
+            "<w:tc><w:tcPr/><w:p/></w:tc>",
+            format_args!(
+                "<w:tc><w:tcPr><w:tcMar>{}</w:tcMar></w:tcPr><w:p/></w:tc>",
+                side("left", 240)
+            ),
+        );
+        let doc = EditingDoc::new(79);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let row = TableRange {
+            anchor: cell(0, 0),
+            head: cell(0, 1),
+        };
+        let set = |margins: &str| {
+            let patch = HashMap::from([("margins".to_owned(), Any::from_json(margins).unwrap())]);
+            doc.set_cell_text_format(&direct(), &row, &patch).unwrap();
+            let rows = table_value(&doc).2;
+            [0, 1].map(|column| rows[0]["cells"][column]["tcPr"]["margins"].clone())
+        };
+        let [plain, own] = set(r#"{"top":200}"#);
+        assert_eq!(plain, serde_json::json!({"top": 200}));
+        assert_eq!(own, serde_json::json!({"top": 200, "left": 240}));
+        let [plain, own] = set(r#"{"top":null}"#);
+        assert_eq!(plain, Value::Null);
+        assert_eq!(own, serde_json::json!({"left": 240}));
+    }
+
+    #[test]
+    fn a_cell_margin_equal_to_the_one_of_the_table_stays_beside_a_row_margin() {
+        let left = |width: u32| {
+            format!(r#"<w:tblCellMar><w:left w:w="{width}" w:type="dxa"/></w:tblCellMar>"#)
+        };
+        let body = format!(
+            r#"<w:tbl><w:tblPr>{}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tblPrEx>{}</w:tblPrEx><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>"#,
+            left(108),
+            left(240),
+        );
+        let doc = EditingDoc::new(80);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        for margins in [r#"{"left":108}"#, r#"{"top":80}"#] {
+            let patch = HashMap::from([("margins".to_owned(), Any::from_json(margins).unwrap())]);
+            doc.set_cell_text_format(&direct(), &TableRange::cell(cell(0, 0)), &patch)
+                .unwrap();
+        }
+        assert_eq!(
+            table_value(&doc).2[0]["cells"][0]["tcPr"]["margins"],
+            serde_json::json!({"left": 108, "top": 80})
+        );
     }
 
     #[test]

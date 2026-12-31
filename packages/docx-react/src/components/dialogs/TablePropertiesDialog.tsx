@@ -98,21 +98,31 @@ const dialogStyle: CSSProperties = {
   minWidth: 360,
   maxWidth: 440,
   width: '100%',
+  maxHeight: 'calc(100% - 40px)',
   margin: 20,
+  display: 'flex',
+  flexDirection: 'column',
 };
 
 const headerStyle: CSSProperties = {
+  flexShrink: 0,
   padding: '16px 20px 12px',
   borderBottom: '1px solid var(--doc-border)',
   fontSize: 16,
   fontWeight: 600,
 };
 
-const bodyStyle: CSSProperties = {
-  padding: '16px 20px',
+const fieldsStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 12,
+};
+
+/** Scrolls in a low window, so that the title and the buttons stay in sight. */
+const bodyStyle: CSSProperties = {
+  ...fieldsStyle,
+  padding: '16px 20px',
+  overflowY: 'auto',
 };
 
 const rowStyle: CSSProperties = {
@@ -140,6 +150,7 @@ const selectStyle: CSSProperties = {
 };
 
 const footerStyle: CSSProperties = {
+  flexShrink: 0,
   padding: '12px 20px 16px',
   borderTop: '1px solid var(--doc-border)',
   display: 'flex',
@@ -406,7 +417,7 @@ export function TablePropertiesDialog({
           )}
 
           {shownMargins && (
-            <fieldset style={{ ...bodyStyle, border: 0, margin: 0, padding: 0 }}>
+            <fieldset style={{ ...fieldsStyle, border: 0, margin: 0, padding: 0 }}>
               <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
                 {t('dialogs.tableProperties.cellMargins')}
               </legend>

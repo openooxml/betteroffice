@@ -1101,6 +1101,11 @@ test('the_margins_of_a_cell_come_from_the_cell_its_row_and_its_table', async () 
   expect(tableContext(arm)?.cellMargins).toEqual({ top: 15, left: 25, right: 30 });
   await inCellOn(arm, 'B');
   expect(tableContext(arm)?.cellMargins).toEqual({ top: 10, left: 25, right: 30 });
+  for (const [bidi, sides] of [['', { left: 25, right: 35 }], ['<w:bidiVisual/>', { left: 35, right: 25 }]] as const) {
+    const logical = await inCell('A', '<w:tbl><w:tblPr>' + bidi + '</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' +
+      `<w:tr><w:tblPrEx>${margins('tblCellMar', side('start', 25) + side('end', 35))}</w:tblPrEx>${cell('A')}</w:tr></w:tbl>${paragraph('After')}`);
+    expect([bidi, tableContext(logical)?.cellMargins]).toEqual([bidi, sides]);
+  }
 }, TIMEOUT);
 
 test('cell_format_survives_a_save', async () => {
@@ -1220,6 +1225,22 @@ test('cell_format_of_a_merged_cell_reaches_the_cells_it_covers_and_survives_a_re
     expect((await noWraps(again)).flags.slice(0, 4)).toEqual(['<w:noWrap/>', null, '<w:noWrap/>', null]);
   }
 }, TIMEOUT * 2);
+
+test('a_split_cell_and_a_new_row_keep_the_own_margin_and_no_wrap_of_the_source_cell', async () => {
+  const own = '<w:noWrap w:val="0"/><w:tcMar><w:left w:w="240" w:type="dxa"/></w:tcMar>';
+  for (const turnedOff of [false, true]) {
+    const bodyXml = styled(table([cell('A', turnedOff ? own.replace(/<w:noWrap[^>]*>/, '') : own) + cell('B')])) + paragraph('After');
+    const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+    await inCellOn(arm, 'A');
+    if (turnedOff) expect(formatCells(arm, { noWrap: false }).status).toBe('applied');
+    expect(execute(arm, tableCommand(arm, 'splitTableCell', { rows: 1, columns: 2 })).status).toBe('applied');
+    expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+    const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+    const states = cells.map((entry) => [/<w:noWrap w:val="0"\/>/.test(entry), /<w:tcMar><w:left w:w="240" w:type="dxa"\/><\/w:tcMar>/.test(entry)]);
+    expect(states).toEqual([[true, true], [true, true], [false, false], [true, true], [true, true], [false, false]]);
+  }
+}, TIMEOUT);
 
 test('no_wrap_from_a_part_of_the_table_style_is_read_from_the_place_of_the_cell', async () => {
   const bodyXml = styled(table([cell('A') + cell('B'), cell('C') + cell('D')])) + paragraph('After');
