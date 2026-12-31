@@ -16,6 +16,8 @@ pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";
 pub const CHART_BACKGROUND_COLOR: &str = "#FFFFFF";
+/// The inside of a slice or bubble without a fill.
+pub(super) const HOLLOW_COLOR: &str = "#FFFFFF00";
 /// The size Office gives a marker whose `c:marker` names none, in points.
 const DEFAULT_MARKER_PT: f64 = 7.0;
 pub(super) const EMU_PER_PIXEL: f64 = 9525.0;
@@ -1994,21 +1996,10 @@ impl<'a> SeriesView<'a> {
     }
 
     fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
-        let series = self.series.line.unwrap_or_default();
-        let point = self
-            .point(index)
-            .and_then(|point| point.line)
-            .unwrap_or_default();
-        if point.none || (point.color.is_none() && series.none) {
-            return None;
-        }
-        Some(PlotStroke {
-            color: hex(point
-                .color
-                .or(series.color)
-                .unwrap_or(CHART_BACKGROUND_COLOR)),
-            width: line_width(point.width_emu.or(series.width_emu), 1.0),
-        })
+        shape_stroke(
+            self.series.line,
+            self.point(index).and_then(|point| point.line),
+        )
     }
 
     /// `c:marker/c:size` in pixels. The schema counts points, 2 to 72.
@@ -2648,6 +2639,27 @@ fn hex(color: &str) -> String {
         color.to_owned()
     } else {
         format!("#{color}")
+    }
+}
+
+/// The outline of a slice or bubble.
+fn shape_stroke(series: Option<PlotLine<'_>>, point: Option<PlotLine<'_>>) -> Option<PlotStroke> {
+    let (series, point) = (series.unwrap_or_default(), point.unwrap_or_default());
+    if point.none || (point.color.is_none() && series.none) {
+        return None;
+    }
+    let color = point.color.or(series.color);
+    Some(PlotStroke {
+        color: hex(color.unwrap_or(CHART_BACKGROUND_COLOR)),
+        width: line_width(point.width_emu.or(series.width_emu), 1.0),
+    })
+}
+
+/// A hollow shape's key in the legend has the colour of its outline.
+fn key_color(fill: String, outline: impl FnOnce() -> Option<PlotStroke>) -> String {
+    match fill == HOLLOW_COLOR {
+        true => outline().map_or(fill, |outline| outline.color),
+        false => fill,
     }
 }
 
@@ -5720,7 +5732,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                                 .get(i)
                                 .cloned()
                                 .unwrap_or_else(|| (i + 1).to_string()),
-                            series.point_color(i, i),
+                            key_color(series.point_color(i, i), || series.point_stroke(i)),
                         )
                     })
                     .collect()
@@ -5736,7 +5748,9 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                         .name
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Series {}", i + 1)),
-                    series_color(Some(series), i),
+                    key_color(series_color(Some(series), i), || {
+                        shape_stroke(series.line, None)
+                    }),
                 )
             })
             .collect()
@@ -6620,6 +6634,41 @@ mod tests {
                 ..PlotLine::default()
             };
             assert_eq!(strokes(Some(thin)), strokes(None), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_hollow_shape_has_the_color_of_its_outline_in_the_legend() {
+        let data = source(&[1.0, 2.0]);
+        let red = PlotLine {
+            color: Some("#FF0000"),
+            ..PlotLine::default()
+        };
+        for (kind, line, key) in [
+            ("pie", Some(red), "#FF0000"),
+            ("pie", None, CHART_BACKGROUND_COLOR),
+            ("bubble", Some(red), "#FF0000"),
+        ] {
+            let mut values = series("Share", &data);
+            values.x_values = &[1.0, 2.0];
+            values.bubble_sizes = &[3.0, 1.0];
+            values.color = Some(HOLLOW_COLOR);
+            values.line = line;
+            let mut chart = grouped(kind, group(kind, vec![values]));
+            chart.legend = Some(PlotLegend::default());
+            chart.fill = Some(PlotFill::None);
+            let mut keys = Vec::new();
+            for op in plot_chart(&chart, rect()) {
+                match op {
+                    PlotOp::Path { fill, .. } => assert_eq!(fill, HOLLOW_COLOR),
+                    PlotOp::Rect { fill, w, h, .. } if w == h => keys.push(fill),
+                    _ => {}
+                }
+            }
+            assert!(
+                !keys.is_empty() && keys.iter().all(|fill| fill == key),
+                "{kind} {keys:?}"
+            );
         }
     }
 
