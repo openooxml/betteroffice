@@ -1253,7 +1253,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const alone = collaboration === undefined && fieldsInChanges === true && engineReadsFieldsInChanges();
       const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
       const json = alone ? readingFieldsInChanges(open) : open();
-      if (alone) fieldsInChangesSessions.add(session);
+      if (alone) for (const opened of [session, resident]) fieldsInChangesSessions.add(opened);
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);
@@ -1336,7 +1336,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       geometryStories.clear();
       projectionStories.clear();
       forgetMaterializedSource(session);
-      fieldsInChangesSessions.delete(session);
+      for (const opened of [session, resident]) fieldsInChangesSessions.delete(opened);
       const opened = session.open_docx(bytes, seedStories, generation, digest);
       const host = decodeDocxHostJson(opened, bytes).document;
       if (seedStories) seedDocxCommentMetadata(session, host.package.document.comments);

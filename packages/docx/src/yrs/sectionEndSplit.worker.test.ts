@@ -38,7 +38,7 @@ const PICTURE = { text: '', inlines: [{ image: { src: PIXEL, width: 20, height: 
 const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line(5, words('Cell'))}</w:tc></w:tr></w:tbl>`;
 
 /** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. */
-async function openPage(closing: string, { box = BOX, before = '', after = '' } = {}) {
+async function openPage(closing: string, { box = BOX, before = '', after = '', alone = false } = {}) {
   const section = '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1300"/></w:sectPr></w:pPr>';
   const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([
@@ -47,7 +47,7 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
     ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${line(2, closing, section)}${line(3, words('Last') + after)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
   ])));
   const worker = start(9701), client = new DocxSourceWorkerClient(worker);
-  await client.openSource({ bytes: bytes.slice(), collaboration: { clientId: 9701 } });
+  await client.openSource({ bytes: bytes.slice(), ...(alone ? { fieldsInChanges: true } : { collaboration: { clientId: 9701 } }) });
   const engine = worker.sessions[0]! as unknown as CommandArm['engine'];
   const arm = { engine, state: { readOnly: false, selection: null, storedMarks: null, stickyPositions: new Map() }, version: 0, seq: 0 } as unknown as CommandArm;
   const saved = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
@@ -232,6 +232,27 @@ test('Enter beside a text box in the line that ends a section adds a line and ke
     try {
       expect(page.enter(at, at, suggesting)).toMatchObject({ status: 'applied' });
       expect(await page.saved()).toContain(held);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const [name, inner] of Object.entries({ ...HELD, 'a text box with a content control': box(13, line(6, HELD['a content control'])) })) test(`Enter in front of ${name} that ends a section adds a line where one person has the document open`, async () => {
+  const { sections, held } = await (async () => {
+    const page = await openPage(inner);
+    try {
+      expect(page.enter(0)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+      const xml = await page.saved(), end = xml.indexOf('</w:p>', xml.indexOf('w:left="1300"') + inner.length);
+      return { sections: xml.split('<w:sectPr').length, held: xml.slice(xml.lastIndexOf('<w:p ', xml.indexOf('w:left="1300"')), end) };
+    } finally { page.client.destroy(); }
+  })();
+  expect(held).toContain(inner);
+  for (const suggesting of [undefined, { name: 'Reader', date: '2026-01-01T00:00:00Z' }]) {
+    const page = await openPage(inner, { alone: true });
+    try {
+      expect(page.enter(0, 0, suggesting)).toMatchObject({ status: 'applied' });
+      const xml = await page.saved();
+      expect(xml).toContain(held);
+      expect(xml.split('<w:sectPr')).toHaveLength(sections);
     } finally { page.client.destroy(); }
   }
 }, TIMEOUT);

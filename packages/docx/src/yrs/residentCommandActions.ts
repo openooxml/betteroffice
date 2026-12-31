@@ -29,7 +29,8 @@ import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } 
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
-import { holdsUnlistedParagraphs, splitMovesSectionEnd } from './sectionEndSplit';
+import { fieldsInChangesSessions } from './fieldsInChanges';
+import { holdsUnlistedParagraphs, splitMovesSectionEnd, splitsInFront } from './sectionEndSplit';
 import { validFontEnvironment } from './residentFontEnvironment';
 import { resolveReservations, retainReservationOwners, validReservationsPayload } from './reservations';
 import { isAnchoredImagePayload, resolveResidentObject } from './residentObjectGeometry';
@@ -1077,7 +1078,8 @@ export function preflightDocxCommand(
     const { story, start, end } = resolved.range;
     const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
     const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    if (splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
+    const kept = command.kind === 'paragraphBreak' && start.offset === end.offset && fieldsInChangesSessions.has(engine) && splitsInFront(segments, end.offset);
+    if (!kept && splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
