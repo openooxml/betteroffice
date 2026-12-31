@@ -5,7 +5,7 @@ import { createFontProvider as createCdnFontProvider } from './cdn';
 import { spyOnFontFetch } from './fontFetch.test-support';
 import {
   BASE_LATIN_FONTS, createFontProvider, registerBundledFontFace,
-  BUNDLED_FONTS, drawsNamedFamily, resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
+  BUNDLED_FONTS, resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
   resolveLightVariantFace, resolveMetricCompatFace, resolveScriptFallbackFace,
   type BundledFontFace, type FontDecoder,
 } from './index';
@@ -224,27 +224,21 @@ test('shared face loaders keep conditional fallback and measurement metadata sep
   expect(provider.resolve('Segoe UI', false, false)).toBe(measured);
 });
 
-test('the last resort of a name that leads to a bundled family is marked, for every one of them', () => {
+test('only a family without any face, by its name or its widths, falls back to a general one', () => {
   const provider = fontProvider(async () => new ArrayBuffer(16));
-  const names = [...new Set(BUNDLED_FONTS.filter(face => !face.script).flatMap(face => face.metricCompatWith ?? []))];
-  expect(names.length).toBeGreaterThan(20);
-  let marked = 0;
-  for (const name of names) for (const weight of ['Thin', 'Light', 'Medium', 'Black', 'ExtraBold', 'Heavy']) {
+  const names = [...new Set(BUNDLED_FONTS.filter(face => !face.script).flatMap(face => [face.family, face.metricCompatWith ?? face.family]))];
+  let read = 0;
+  for (const name of names) for (const weight of ['', ' Thin', ' Light', ' Medium', ' Black', ' ExtraBold', '-Heavy']) {
     for (const [bold, italic] of [[false, false], [true, false], [false, true], [true, true]] as const) {
-      const family = `${name} ${weight}`;
-      if (!resolveMetricCompatFace(name, false, italic) || resolveMetricCompatFace(family, bold, italic)) continue;
-      expect(drawsNamedFamily(family, bold, italic), family).toBe(true);
-      const loader = provider.resolveLastResort(family, bold, italic, 'word');
-      expect(loader.ownFamily, family).toBe(true);
-      expect(resolveLastResortFace(family, bold, italic, 'word').family, family)
-        .toBe(resolveMetricCompatFace(name, false, italic)!.family);
-      marked += 1;
+      if (weight && !resolveMetricCompatFace(name, false, italic)) continue;
+      expect(provider.isGeneralFallback!(name + weight, bold, italic), name + weight).toBe(false);
+      read += 1;
     }
   }
-  expect(marked).toBeGreaterThan(300);
-  expect(provider.resolveLastResort('Verdana', false, false, 'word').ownFamily).toBe(true);
-  for (const family of ['Garden', 'Garden Light', 'Garden Black', 'Menlo', 'Wingdings', 'Calibri', 'Arial']) {
-    expect(provider.resolveLastResort(family, false, false, 'word').ownFamily, family).not.toBe(true);
+  expect(read).toBeGreaterThan(400);
+  for (const family of ['Verdana', 'Aptos Narrow', 'Noto Naskh Arabic']) expect(provider.isGeneralFallback!(family, true, false), family).toBe(false);
+  for (const family of ['Garden', 'Garden Light', 'Garden Black', 'Montserrat SemiBold', 'Menlo']) {
+    expect(provider.isGeneralFallback!(family, false, false), family).toBe(true);
   }
-  expect(provider.resolveLastResort('Arial Light', false, false, 'word')).not.toBe(provider.resolveLastResort('Garden', false, false, 'word'));
+  expect(provider.resolveLastResort('Garden', false, false, 'word')).toBe(provider.resolveFamily('Liberation Sans', false, false)!);
 });

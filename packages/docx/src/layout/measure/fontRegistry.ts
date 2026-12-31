@@ -33,8 +33,6 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
   measureAs?: string;
   /** Only stands in for a primary face that failed to load. */
   onlyIfPrimaryFails?: boolean;
-  /** @internal Whether the requested name itself leads to this face, as a lighter or heavier member of a bundled family or by its widths. */
-  ownFamily?: boolean;
   /** Locates a sliced face whose outlines load as they are needed. */
   slices?: SliceLocation;
   /** @internal Precomputed base Latin coverage bits of the face. */
@@ -82,6 +80,8 @@ export type FontScript = 'cjk-sc' | 'cjk-tc' | 'cjk-jp' | 'cjk-kr' | 'arabic' | 
 export interface BundledFontProvider {
   /** @internal */
   resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+  /** @internal Whether nothing but the lack of the family leads to its last-resort face. Without an answer no other family draws it. */
+  isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
   /** Resolve a Word family to bundled metric-compatible face byte loaders, or undefined. */
   resolve(family: string, bold: boolean, italic: boolean): BundledFontLoader | undefined;
   /** Like {@link BundledFontProvider.resolve}, but also accepts bundled family names such as `"Gelasio"`, and leaves missing styles for browser synthesis. */
@@ -188,8 +188,8 @@ interface ChainResolution {
   retryable: boolean;
   /** The head of `ids` when it is the family's own face: an embedded or app face, or the face the provider resolves it to. */
   own?: number;
-  /** Whether `ids` starts with a face the family's name leads the provider to, such as a light member drawn in the regular one. */
-  named?: boolean;
+  /** Whether the family is missing in every style and `ids` holds only general fallbacks for it. */
+  general?: boolean;
 }
 
 interface ScriptResolution {
@@ -396,10 +396,9 @@ export class TextMeasureFontRegistry {
     return this.chainResults.get(chainKey(family, bold, italic))?.own;
   }
 
-  /** @internal Whether the settled chain starts with a face of the family: its own, or the one its name leads the provider to. */
-  drawsFamily(family: string, bold: boolean, italic: boolean): boolean {
-    const resolution = this.chainResults.get(chainKey(family, bold, italic));
-    return resolution?.own !== undefined || resolution?.named === true;
+  /** @internal Whether the settled chain has nothing but a general fallback: no style of the family is there, and its name leads the provider to no other face. */
+  fallsBack(family: string, bold: boolean, italic: boolean): boolean {
+    return this.chainResults.get(chainKey(family, bold, italic))?.general === true;
   }
 
   coverageOf(id: number): FontCoverage | undefined {
@@ -641,10 +640,10 @@ export class TextMeasureFontRegistry {
           `${error instanceof Error ? error.message : String(error)}`
       );
     }
-    let named = false;
+    const general = noOtherFace && !loader && ![this.facesByFamily, this.appFacesByFamily].some(faces => faces.has(familyKey(family))) &&
+      (!lastResort || bundled?.isGeneralFallback?.(family, bold, italic) === true);
     if (lastResort && !(lastResort.onlyIfPrimaryFails && primaryRegistered)) {
       const id = await fromCdn(this.registerLastResort(key, lastResort, family));
-      named = lastResort.ownFamily === true && id !== null && ids.length === 0;
       if (id !== null && !ids.includes(id)) ids.push(id);
       if (id === null) retryable = true;
       else if (standsIn && noOtherFace && standIn?.report(family)) this.warnStandIn(family);
@@ -682,7 +681,7 @@ export class TextMeasureFontRegistry {
       );
     }
 
-    return { ids, retryable, ...(own !== undefined && { own }), ...(named && { named }) };
+    return { ids, retryable, ...(own !== undefined && { own }), ...(general && { general }) };
   }
 
   private warnStandIn(family: string): void {

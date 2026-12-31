@@ -682,7 +682,7 @@ for (const origin of ['embedded', 'app'] as const) {
 }
 
 test('a face the name itself leads to is kept against an alternate', () => silently(async () => {
-  for (const family of ['Montserrat Light', 'Poppins Medium', 'Inter Black', 'DM Sans-ExtraBold', 'Calibri Thin', 'Verdana']) {
+  for (const family of ['Montserrat Light', 'Poppins Medium', 'Inter Black', 'DM Sans-ExtraBold', 'Calibri Thin', 'Verdana', 'Noto Naskh Arabic', 'DM Serif Display']) {
     for (const [bold, italic] of [[false, false], [true, false], [false, true]] as const) {
       const plain = { ...missing(family), key: `${family.toLowerCase()}|${Number(bold)}|${Number(italic)}`, bold, italic };
       const hinted = { ...plain, alternates: ['Times New Roman', 'Arial'] };
@@ -697,6 +697,29 @@ test('a face the name itself leads to is kept against an alternate', () => silen
   for (const family of ['Garden Light', 'Garden Black', 'Garden']) {
     expect((await drawnWith([missing(family, ['Times New Roman'])])).head(`${family.toLowerCase()}|0|0`).bytes).toEqual(times.bytes);
   }
+}));
+
+test('a fonts package that does not tell a general fallback leaves every font as it is', () => silently(async () => {
+  const { isGeneralFallback, ...older } = fontManager.createFontProvider();
+  expect(isGeneralFallback!('Garden', false, false)).toBe(true);
+  for (const [provider, moved] of [[older, false], [{ ...older, isGeneralFallback }, true]] as const) {
+    for (const family of ['Garden', 'Montserrat Light']) {
+      const drawn = async (requirement: ResidentFontRequirement) => {
+        const faces: Uint8Array[] = [];
+        const source = createRustMeasureSource({ bundled: provider, engine: { registerFont: bytes => faces.push(bytes) - 1, clearFonts() {} } });
+        await source.prepareFontRequirements([requirement]);
+        return faces[source.measurementConfigForRequirements([requirement])!.fontChains[requirement.key]![0]!]!;
+      };
+      const [plain, hinted] = [await drawn(missing(family)), await drawn(missing(family, ['Times New Roman']))];
+      expect(Bun.deepEquals(plain, hinted), family).toBe(!(moved && family === 'Garden'));
+    }
+  }
+}));
+
+test('a family that is there in another style takes no alternate', () => silently(async () => {
+  const bold = { ...face('Garden', 71, 72, 73), weight: 'bold' as const };
+  const plain = (await drawnWith([missing('Garden')], [bold])).head('garden|0|0');
+  expect((await drawnWith([missing('Garden', ['Times New Roman'])], [bold])).head('garden|0|0')).toEqual(plain);
 }));
 
 test('an exact alternate takes a supplied face and never a stand-in for it', () => silently(async () => {

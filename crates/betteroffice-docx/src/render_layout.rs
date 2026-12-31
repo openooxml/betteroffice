@@ -528,7 +528,12 @@ mod font_table_tests {
     #[cfg(feature = "fonts-latin")]
     #[test]
     fn a_face_the_name_itself_leads_to_is_kept_against_an_alternate() {
-        for family in ["Montserrat Light", "Poppins Black", "Verdana"] {
+        for family in [
+            "Montserrat Light",
+            "Poppins Black",
+            "Verdana",
+            "DM Serif Display",
+        ] {
             for format in ["", "<w:b/>", "<w:i/>"] {
                 let plain = drawn(&open(family, format, ""));
                 let hinted = open(family, format, &alt_name("Times New Roman, Arial"));

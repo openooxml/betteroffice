@@ -772,14 +772,14 @@ function heavyVariantOf(family: string, italic: boolean): BundledFontFace | unde
 }
 
 /**
- * Whether the name itself leads to the last-resort face of a family without one
- * of its own: a lighter or heavier member of a bundled family, or a stand-in
- * with the widths of the requested one.
+ * Whether the last-resort face of a family is a general one: no style of the
+ * family is bundled, and its name leads neither to a lighter or heavier member
+ * of a bundled family nor to a stand-in with its widths.
  * @internal
  */
-export function drawsNamedFamily(family: string, bold: boolean, italic: boolean): boolean {
-  return !resolveMetricCompatFace(family, bold, italic) &&
-    !!(lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic) ?? resolveWidthMatchedSubstitute(family));
+export function isGeneralFallback(family: string, bold: boolean, italic: boolean): boolean {
+  return !(resolveMetricCompatFace(family, bold, italic) ?? resolveBundledFamilyFace(family, false, false) ??
+    lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic) ?? resolveWidthMatchedSubstitute(family));
 }
 
 const EMULATED_SYMBOL_FAMILIES = new Set(['wingdings', 'wingdings 2', 'wingdings 3', 'webdings']);

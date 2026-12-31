@@ -254,7 +254,7 @@ fn word_draws_aptos_narrow_by_its_stand_in_and_other_families_by_their_glyph_fal
 }
 
 #[test]
-fn the_name_of_a_light_or_heavy_member_leads_to_its_family() {
+fn a_family_with_a_face_by_its_name_or_widths_has_more_than_a_general_fallback() {
     let root = tempfile::tempdir().unwrap();
     deploy_flat(root.path());
     let packs = [vec![(FontPack::Latin, root.path().into())], Vec::new()];
@@ -277,12 +277,14 @@ fn the_name_of_a_light_or_heavy_member_leads_to_its_family() {
         "Inter Black",
         "DM Sans-ExtraBold",
         "Calibri Thin",
+        "Calibri",
+        "DM Serif Display",
         "Verdana",
     ] {
         assert_eq!(draws(&latin, family), [true; 3], "{family}");
         assert_eq!(draws(&none, family), [false; 3], "{family}");
     }
-    for family in ["Garden", "Garden Light", "Garden Black", "Menlo", "Calibri"] {
+    for family in ["Garden", "Garden Light", "Garden Black", "Menlo"] {
         assert_eq!(draws(&latin, family), [false; 3], "{family}");
     }
 }

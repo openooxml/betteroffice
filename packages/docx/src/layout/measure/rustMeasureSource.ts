@@ -168,11 +168,11 @@ export function createRustMeasureSource(options: {
       : undefined },
   );
   let compat: CompatibilityFlags | undefined;
-  /** The families that may put their own face in front of this one's chain: none when it, or the name it is painted under, has a face of its own. */
+  /** The families that may put their own face in front of this one's chain: only where it, and the name it is painted under, would end at a general fallback. */
   const alternatesFor = ({ family, bold, italic, alternates, exactAlternates }: ResidentFontRequirement) =>
     alternates?.length && ![family, paintedFamily(family)].some(name => hosted?.has(name.trim().toLowerCase()) || (exactAlternates
       ? registry.getCachedFamilyFace(name, bold, italic) !== undefined
-      : registry.drawsFamily(name, bold, italic))) ? alternates : [];
+      : !registry.fallsBack(name, bold, italic))) ? alternates : [];
 
   /** Loads the family and its alternates up to the first usable one; whether any was new. */
   const prepareFamily = async (requirement: ResidentFontRequirement) => {

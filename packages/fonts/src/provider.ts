@@ -4,7 +4,7 @@ import {
   resolveMetricCompatFace,
   resolveScriptFallbackFace,
   resolveLastResortChoice,
-  drawsNamedFamily,
+  isGeneralFallback,
   resolveGlyphFallbackFace,
   resolveLightVariantFace,
   type BundledFontFace,
@@ -18,8 +18,6 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
   /** Word measurement family; defaults to the requested family. */
   measureAs?: string;
   onlyIfPrimaryFails?: boolean;
-  /** @internal Whether the requested name itself leads to this face, as a lighter or heavier member of a bundled family or by its widths. */
-  ownFamily?: boolean;
   /**
    * Present for a face shipped in slices: `openSlicedFace` from
    * `@betteroffice/fonts/progressive` opens it as a face whose outlines load as
@@ -36,6 +34,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
 export interface BundledFontSource {
   /** @internal */
   resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+  /** @internal Whether nothing but the lack of the family leads to its last-resort face. */
+  isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
   resolve(
     family: string,
     bold: boolean,
@@ -83,9 +83,9 @@ export function fontProvider(
   const loaders = new Map<string, BundledFontLoader>();
   const load = (
     face: BundledFontFace,
-    options?: Pick<BundledFontLoader, 'measureAs' | 'onlyIfPrimaryFails' | 'ownFamily'>,
+    options?: Pick<BundledFontLoader, 'measureAs' | 'onlyIfPrimaryFails'>,
   ): BundledFontLoader => {
-    const key = `${face.file}|${options?.measureAs ?? ''}|${options?.onlyIfPrimaryFails ?? false}|${options?.ownFamily ?? false}`;
+    const key = `${face.file}|${options?.measureAs ?? ''}|${options?.onlyIfPrimaryFails ?? false}`;
     let loader = loaders.get(key);
     if (loader === undefined) {
       const slices = locateSlices?.(face);
@@ -126,7 +126,8 @@ export function fontProvider(
     },
     resolveLastResort(family, bold, italic, office) {
       const { face, onlyIfPrimaryFails } = resolveLastResortChoice(family, bold, italic, office);
-      return load(face, onlyIfPrimaryFails ? { onlyIfPrimaryFails } : { ownFamily: drawsNamedFamily(family, bold, italic) });
+      return load(face, onlyIfPrimaryFails ? { onlyIfPrimaryFails } : undefined);
     },
+    isGeneralFallback,
   };
 }

@@ -261,3 +261,11 @@ test('the worker draws a missing family with its hinted one and keeps the faces 
     expect(await drawn('Calibri', ['Arial'], 'Arial')).toEqual(calibri);
   } finally { warn.mockRestore(); }
 });
+
+test('alternates a requirement gains or loses while editing are prepared anew', () => {
+  const garden = { key: 'garden|0|0', family: 'Garden', bold: false, italic: false, characters: ['a'] };
+  const hinted = { ...garden, alternates: ['Orchard'] };
+  expect(uncoveredFontRequirements([hinted], [hinted], () => true)).toBeNull();
+  expect(uncoveredFontRequirements([hinted], [garden], () => true)).toEqual([garden]);
+  expect(uncoveredFontRequirements([garden], [hinted], () => true)).toEqual([hinted]);
+});

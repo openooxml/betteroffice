@@ -507,7 +507,8 @@ impl Document {
         }
     }
 
-    /// Whether `family` is drawn with a face of its own, or with the one its name leads to.
+    /// Whether more than a general fallback draws `family`: a face of it in some style, or the
+    /// one its name leads to. Behind an exact alternate only a face of the style itself counts.
     #[cfg(any(feature = "raster", feature = "pdf"))]
     fn draws_family(&self, fonts: &FontRegistry, need: &FontRequirement, family: &str) -> bool {
         let (bold, italic) = (need.bold, need.italic);
@@ -519,7 +520,13 @@ impl Document {
         {
             return true;
         }
+        let supplied = |(bold, italic)| {
+            let key = chain_key(family, bold, italic);
+            fonts.embedded.contains_key(&key) || fonts.application.contains_key(&key)
+        };
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
         fonts.own_face(&chain_key(family, bold, italic)).is_some()
+            || !need.exact_alternates && styles.into_iter().any(supplied)
     }
 
     /// Puts the face of the first available alternate in front of the chain of every family

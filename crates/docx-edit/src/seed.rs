@@ -8984,9 +8984,9 @@ fn has_font_metrics(name: &str) -> bool {
 fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
     let name = font.name.trim();
     let key = name.to_lowercase();
-    let painted = docx_layout::measure_blocks::css_primary_family(&key);
-    if name.is_empty() || name.contains('|') || has_font_metrics(&key) || has_font_metrics(painted)
-    {
+    // A compound name such as `Garden,Bold` is painted under its first family.
+    let compound = docx_layout::measure_blocks::css_primary_family(name) != name;
+    if name.is_empty() || compound || name.contains('|') || has_font_metrics(&key) {
         return None;
     }
     let mut alternates: Vec<String> = Vec::new();
@@ -10689,7 +10689,7 @@ mod tests {
             ("Garden Light", "", "swiss", SWISS, latin, calibri),
             ("Lucida Grande", "Segoe UI", "swiss", REGULAR, latin, none),
             ("Verdana,Bold", "Arial", "swiss", REGULAR, latin, none),
-            ("Garden,Bold", "Arial", "swiss", REGULAR, latin, &["Arial"]),
+            ("Garden,Bold", "Arial", "swiss", REGULAR, latin, none),
             ("Garden", "", "roman", SWISS, latin, cambria),
             ("Garden", "", "swiss", ROMAN, latin, calibri),
             ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),
