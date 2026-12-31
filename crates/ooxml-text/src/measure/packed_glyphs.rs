@@ -13,12 +13,13 @@
 //! per glyph: the distance from the range's starting edge for the first glyph,
 //! from the previous cluster for the rest. Without the flag the steps are 0
 //! then 1. [`OFFSETS`] then adds a bitmap of the glyphs with placement offsets
-//! and, for each of those, `f32` `dx` and `dy`.
+//! and, for each of those, `f32` `dx` and `dy`. [`SMALL_CAPITALS`] adds nothing.
 
 use crate::bidi::level_is_rtl;
 
 const CLUSTERS: u8 = 1;
 const OFFSETS: u8 = 2;
+const SMALL_CAPITALS: u8 = 4;
 const RECORD_LEN: usize = 6;
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -50,6 +51,9 @@ pub struct GlyphRunHead {
     pub bidi_level: u8,
     pub x_offset: f32,
     pub advance: f32,
+    /// Capitals that stand for small letters, drawn at
+    /// [`crate::WORD_SMALL_CAPS_ADVANCE_SCALE`] of the text size.
+    pub small_caps: bool,
 }
 
 /// A decoded glyph run.
@@ -111,7 +115,12 @@ impl GlyphRunWriter {
         write_varint(bytes, head.end_char.checked_sub(head.start_char)?);
         write_varint(bytes, head.font_id);
         bytes.push(head.bidi_level);
-        bytes.push((if implied { 0 } else { CLUSTERS }) | (if offsets { OFFSETS } else { 0 }));
+        let flag = |set: bool, bit: u8| if set { bit } else { 0 };
+        bytes.push(
+            flag(!implied, CLUSTERS)
+                | flag(offsets, OFFSETS)
+                | flag(head.small_caps, SMALL_CAPITALS),
+        );
         bytes.extend_from_slice(&head.x_offset.to_le_bytes());
         bytes.extend_from_slice(&head.advance.to_le_bytes());
         write_varint(bytes, u32::try_from(glyphs.len()).ok()?);
@@ -175,7 +184,7 @@ fn read_run(reader: &mut Reader) -> Option<MeasuredGlyphRun> {
     let end_char = start_char.checked_add(reader.varint()?)?;
     let font_id = reader.varint()?;
     let [bidi_level, flags] = reader.array()?;
-    if flags & !(CLUSTERS | OFFSETS) != 0 {
+    if flags & !(CLUSTERS | OFFSETS | SMALL_CAPITALS) != 0 {
         return None;
     }
     let x_offset = f32::from_le_bytes(reader.array()?);
@@ -233,6 +242,7 @@ fn read_run(reader: &mut Reader) -> Option<MeasuredGlyphRun> {
             bidi_level,
             x_offset,
             advance,
+            small_caps: flags & SMALL_CAPITALS != 0,
         },
         glyphs,
     })
@@ -341,6 +351,7 @@ mod tests {
             bidi_level,
             x_offset: 12.5,
             advance: 25.0,
+            small_caps: false,
         }
     }
 
@@ -446,6 +457,13 @@ mod tests {
         assert_eq!(pack_glyph_runs(&[]), None);
         let wide = run(head(0, 1, 0), vec![glyph(70_000, 0)]);
         assert_eq!(pack_glyph_runs(&[wide]), None);
+    }
+
+    #[test]
+    fn small_capitals_round_trip() {
+        let mut small = run(head(0, 3, 0), vec![glyph(1, 0), glyph(2, 2)]);
+        small.head.small_caps = true;
+        round_trip(vec![small, run(head(3, 4, 0), vec![glyph(3, 3)])]);
     }
 
     #[test]

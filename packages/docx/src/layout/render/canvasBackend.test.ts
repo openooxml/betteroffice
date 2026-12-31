@@ -839,6 +839,21 @@ describe('Canvas substitute widths', () => {
     }
   });
 
+  it('draws glyphs at their share of the text size', async () => {
+    const path = { width: 2048, height: 2048 } as unknown as Path2D;
+    const glyphCache = { get: () => ({ path, upem: 2048 }) } as unknown as GlyphCache;
+    for (const smallCapsScale of [undefined, 80]) {
+      const { ctx } = recordingContext(new Map());
+      const scale = spyOn(ctx, 'scale');
+      const run: GlyphRunPrimitive = {
+        kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'a', smallCapsScale,
+        glyphs: [{ id: 1, x: 10, y: 20, cluster: 0, advance: 16 }],
+      };
+      await drawPrimitive(ctx, run, { glyphCache });
+      expect(scale.mock.calls[0]![0]).toBeCloseTo((smallCapsScale ? 12.8 : 16) / 2048, 10);
+    }
+  });
+
   it('draws no outline around glyphs whose outline has no fill', async () => {
     const path = { width: 2048, height: 2048 } as unknown as Path2D;
     const glyphCache = { get: () => ({ path, upem: 2048 }) } as unknown as GlyphCache;
