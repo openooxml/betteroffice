@@ -53,7 +53,7 @@ pub fn formula_from_locale<'a>(
         let text = english_punctuation(text, locale, bare_decimal)?;
         rename(&text, &function_names(&text, names, Some(locale), false))
     };
-    let (mut only_english, mut only_local) = (text.contains("_xlfn."), false);
+    let (mut only_english, mut only_local) = (false, false);
     for (span, name) in &functions {
         let typed = &text[span.clone()];
         if !typed.eq_ignore_ascii_case(name) {

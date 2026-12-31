@@ -174,6 +174,8 @@ fn english_is_read_where_it_is_unambiguous() {
         ("=NORM.INV(0.5,0,1)", "=NORM.INV(0.5,0,1)"),
         ("=NORM.INV(0,5;0;1)", "=NORMINV(0.5,0,1)"),
         ("=MAX(1,5)", "=MAX(1.5)"),
+        ("=SOM(1,5)&\"_xlfn.\"", "=SUM(1.5)&\"_xlfn.\""),
+        ("=SOM(1,5)*'_xlfn.a'!B1", "=SUM(1.5)*'_xlfn.a'!B1"),
         ("=SUM(A1,1)", "=SUM(A1,1)"),
         ("=LET(x,1,2)", "=LET(x,1,2)"),
         ("=LET(waar,2,3)", "=LET(waar,2,3)"),
