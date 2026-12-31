@@ -1,7 +1,7 @@
 import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
 import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { unzipContainer } from '../docx/wasm';
-import type { HeaderFooterType, SectionProperties } from '../types/document';
+import type { Document, HeaderFooterType, SectionProperties } from '../types/document';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
 import type { ResidentPartMetadata } from './residentParts';
 
@@ -203,6 +203,14 @@ export function removedHeadersFooters(
     }
   }
   return removed;
+}
+
+/** Whether the text of an opened document ends in a section break in its file: its list of sections has no entry for the end of the text then. */
+export function endsInSectionBreak({ originalBuffer, package: { document } }: Document): boolean {
+  const { content, sections, finalSectionProperties } = document;
+  const closing = content.length || !originalBuffer ? content.filter(block => block.type === 'paragraph' && block.sectionProperties).length
+    : namedReferences(originalBuffer).length - (finalSectionProperties ? 1 : 0);
+  return !!sections && closing > 0 && closing >= sections.length;
 }
 
 /**

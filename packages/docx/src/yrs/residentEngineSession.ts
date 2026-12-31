@@ -379,6 +379,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let sectionsTouched = false;
   let endsInBreak = false;
   let otherSections = false;
+  /** Asks the file whether its text ends in a section break, for who joins a text with other sections. */
+  let fileEnd: Promise<void> | undefined;
   const seededSectionMarks = new Map<string, string>();
   /** The headers and footers added since opening that `save` wrote, by relationship id. */
   const savedParts = new Set<string>();
@@ -442,6 +444,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
    * start from what `save` wrote.
    */
   const withHeadersAndFooters = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    if (fileEnd) await fileEnd;
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
@@ -495,16 +498,23 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       headersFooters: request.regions?.headersFooters ? { ...request.regions.headersFooters, watermark } : undefined }, notes: { ...request.notes, contents },
       ...(request.workerOwned ? { workerHeadersFooters: { ...request.workerHeadersFooters, variants } } : {}) });
   };
-  const keySections = (document: Document): Document => {
+  const keySections = (document: Document, joined = false): Document => {
     sectionNames = { host: new Map(), resident: new Map() };
     seededSectionMarks.clear();
     savedParts.clear();
     endsInBreak = otherSections = false;
+    fileEnd = undefined;
     if (!geometryReader.hasStory('body')) return document;
     const body = resident.paragraphs('body');
     const closing = body.filter(paragraph => paragraph.properties.sectPr ?? paragraph.properties._sectionProperties);
     endsInBreak = closing.length > 0 && closing.at(-1) === body.at(-1);
     otherSections = closing.length !== (document.package.document.sections?.length ?? 1) - 1;
+    if (joined && otherSections && !endsInBreak) {
+      const asked: Promise<void> = import('./headerFooterSave').then(({ endsInSectionBreak }) => {
+        if (fileEnd === asked) endsInBreak = endsInSectionBreak(document);
+      });
+      fileEnd = asked;
+    }
     for (const paragraph of closing) {
       seededSectionMarks.set(paragraph.paraId,
         sectionMarkKey(paragraph.properties.sectPr ?? paragraph.properties._sectionProperties));
@@ -1172,7 +1182,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       if (alone) fieldsInChangesSessions.add(session);
       if (state) {
         resident.loadState(state);
-        partBase = keySections(partBase!);
+        partBase = keySections(partBase!, true);
         markProjectionStories(session.story_ids());
       }
       return json;
@@ -1191,7 +1201,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       parsedFacade.mediaDataUrl = token => parsedMedia.get(token) ?? nativeMediaDataUrl(token);
       if (options.initialUpdate) {
         resident.loadState(options.initialUpdate);
-        partBase = keySections(document);
+        partBase = keySections(document, true);
       } else {
         documentToYrs(parsedFacade, options.mediaTokens ? tokenizeResidentDocument(document, parsedMedia) : document, options);
         partBase = keySections(document);

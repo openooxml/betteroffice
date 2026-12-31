@@ -1370,13 +1370,17 @@ for (const target of ['final', 'Section one'] as const) for (const variant of ['
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-for (const variant of ['default', 'first'] as const) for (const writes of [false, true]) test(`a ${variant} header at the end of a text that ended in a section break stays there${writes ? ' once somebody writes behind it' : ''}`, async () => {
+for (const variant of ['default', 'first'] as const) for (const writes of ['nobody writes', 'the same person writes', 'somebody wrote before the other joined']) test(`a ${variant} header at the end of a text that ended in a section break stays there: ${writes} behind it`, async () => {
   const bytes = documentBytes(undefined, ['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
-  const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  const server = await openServer(bytes), end = { story: 'body', paraId: server.paragraphs('body')[1]!.paraId, offset: 11 };
+  if (writes.startsWith('somebody')) server.splitParagraph(end);
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
   try {
-    const { engine } = page, two = engine.paragraphs('body')[1]!.paraId;
-    if (writes) engine.splitParagraph({ story: 'body', paraId: two, offset: 11 });
-    expect((await page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'final', variant, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    const { engine } = page;
+    if (writes.startsWith('the same')) engine.splitParagraph(end);
+    const add = (at = {}) => page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'final', variant, ...at, expectVersion: engine.proposalEngine.version() } as never).ack;
+    expect(await add()).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    expect((await add({ page: 0 })).status).toBe('applied');
     server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
       const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
