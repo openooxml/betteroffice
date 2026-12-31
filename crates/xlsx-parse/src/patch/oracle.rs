@@ -350,6 +350,7 @@ impl SheetPatch<'_> {
             stored,
             None,
             None,
+            None,
             self.names,
         )
         .map_err(xml_err)?;
@@ -476,6 +477,7 @@ impl SheetPatch<'_> {
             stored,
             self.sheet.array_formula(at),
             kept.mark,
+            kept.value_mark,
             self.names,
         )
         .map_err(xml_err)?;

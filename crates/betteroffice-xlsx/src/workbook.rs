@@ -2017,6 +2017,9 @@ impl Workbook {
                         changed: self.edited_since_open,
                         moved_references: self.moved_references_since_open,
                     },
+                    self.invalidated_text_sources
+                        .as_ref()
+                        .filter(|_| !self.is_collaborative()),
                     self.active_sheet,
                     false,
                 )?;
@@ -3057,8 +3060,8 @@ impl Workbook {
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
         let result = self.apply_carried_ops(ops, options)?;
-        if result.applied {
-            self.end_overwritten_pictures(sheet, destination, Some(source));
+        if self.end_overwritten_pictures(sheet, destination, Some(source)) && !result.applied {
+            self.bump_model_epoch();
         }
         Ok(result)
     }
@@ -4204,6 +4207,7 @@ impl Workbook {
             touched,
             ops,
             inverses: per_op,
+            rewritten,
         } = self.stage_proposal(&proposal, &mut preview, options)?;
         if ops.is_empty()
             || self.with_staged_model(|model| models_semantically_equal(&preview, model))
@@ -4227,6 +4231,9 @@ impl Workbook {
         )? {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, false)?;
+            for (sheet, cell) in rewritten {
+                self.end_overwritten_pictures(sheet, cell, None);
+            }
             self.proposals.remove(id);
             self.publish(update);
             return Ok(ProposalAcceptance {
@@ -4239,6 +4246,9 @@ impl Workbook {
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared(prepared)?;
+        for (sheet, cell) in rewritten {
+            self.end_overwritten_pictures(sheet, cell, None);
+        }
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
