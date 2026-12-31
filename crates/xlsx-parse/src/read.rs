@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
@@ -934,8 +935,11 @@ fn parse_worksheet(
     let mut in_sheet_views = false;
     let mut seen_scroll_view = false;
     let mut has_pane = false;
+    let mut cells_from = None;
+    let mut cells = None;
 
     loop {
+        let before = reader.buffer_position() as usize;
         match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if cur.is_some() => {
                 let Some(c) = cur.as_mut() else {
@@ -981,7 +985,12 @@ fn parse_worksheet(
                 }
             }
             Event::Start(e) => match local_name(&e).as_slice() {
-                b"sheetData" => rows.enter_data(depth),
+                b"sheetData" => {
+                    rows.enter_data(depth);
+                    if depth == 2 {
+                        cells_from = Some(reader.buffer_position() as usize);
+                    }
+                }
                 b"row" => {
                     let Some(row) = rows.enter(&e, depth)? else {
                         continue;
@@ -1123,7 +1132,15 @@ fn parse_worksheet(
                         }
                         col_cursor += 1;
                     }
-                    b"row" | b"sheetData" => rows.leave(depth),
+                    b"sheetData" => {
+                        rows.leave(depth);
+                        if depth == 1
+                            && let Some(from) = cells_from.take()
+                        {
+                            cells.get_or_insert(from..before);
+                        }
+                    }
+                    b"row" => rows.leave(depth),
                     b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
@@ -1140,18 +1157,41 @@ fn parse_worksheet(
     }
     shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);
-    sheet.conditional_formats = parse_conditional_formats(data, dxfs)?;
-    sheet.auto_filter = parse_auto_filter(data)?;
+    let names = |name: &[u8]| memchr::memmem::find(data, name).is_some();
+    let (rules, filter) = (names(b"conditionalFormatting"), names(b"autoFilter"));
+    if rules || filter {
+        let rest = without_cells(data, cells);
+        if rules {
+            sheet.conditional_formats = parse_conditional_formats(&rest, dxfs)?;
+        }
+        if filter {
+            sheet.auto_filter = parse_auto_filter(&rest)?;
+        }
+    }
     Ok(sheet)
 }
 
-fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
-    if !data
-        .windows(b"autoFilter".len())
-        .any(|window| window == b"autoFilter")
+/// `data` with an empty `<sheetData>`: `cells` is what stands in it, as a reader counts its
+/// bytes. Conditional formats and the filter are children of the root, so none is in there.
+/// Cells that declare a namespace or an encoding stay, for what a reader makes of either.
+fn without_cells(data: &[u8], cells: Option<Range<usize>>) -> Cow<'_, [u8]> {
+    let bom = crate::xml::utf8_bom_len(data);
+    let Some(cells) = cells.map(|cells| bom + cells.start..bom + cells.end) else {
+        return Cow::Borrowed(data);
+    };
+    let (before, after) = (&data[..cells.start], &data[cells.end..]);
+    let declares = |name: &[u8]| memchr::memmem::find(&data[cells.clone()], name).is_some();
+    if !before.ends_with(b">")
+        || !after.starts_with(b"</")
+        || declares(b"xmlns")
+        || declares(b"<?xml")
     {
-        return Ok(None);
+        return Cow::Borrowed(data);
     }
+    Cow::Owned([before, after].concat())
+}
+
+fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
     let template = crate::package::XmlTemplate::capture(data)?;
     let sources = template.children_named("autoFilter").collect::<Vec<_>>();
     let Some(source) = sources.first() else {

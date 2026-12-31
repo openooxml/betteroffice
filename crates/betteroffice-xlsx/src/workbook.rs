@@ -3455,7 +3455,7 @@ impl Workbook {
 
     fn stage_ops(
         &self,
-        ops: &mut [Op],
+        ops: &mut Vec<Op>,
         entry: FormulaEntry,
         mut preview: WorkbookModel,
         allow_protected: bool,
@@ -3470,8 +3470,9 @@ impl Workbook {
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
+        let mut filled = Vec::new();
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
-        for op in ops.iter_mut() {
+        for (index, op) in ops.iter_mut().enumerate() {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
@@ -3583,8 +3584,20 @@ impl Workbook {
                 _ => {}
             }
             rename_sheet_view(&mut names, op);
+            if entry == FormulaEntry::Introduced {
+                let cells = crate::table_rows::column_formulas(batch.workbook(), op);
+                for cell in &cells {
+                    batch.apply(cell)?;
+                }
+                if !cells.is_empty() {
+                    filled.push((index + 1, cells));
+                }
+            }
         }
         let inverse = batch.finish();
+        for (index, cells) in filled.into_iter().rev() {
+            ops.splice(index..index, cells);
+        }
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
@@ -9512,6 +9525,18 @@ impl Workbook {
     )> {
         let package = self.source_package.as_ref()?.materialize().ok()?;
         Some((package, &self.preserved.origins, &self.preserved.axes))
+    }
+
+    /// For betteroffice-agents, no promise: of each sheet its index in the opened file and where
+    /// the rows and columns of that sheet are now, and a number that changes with the structure.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn opened_places(
+        &self,
+    ) -> Result<(&[Option<usize>], &[Option<xlsx_parse::SheetAxes>], i64)> {
+        let structure = self.authority()?.structure_generation();
+        let structure = structure.map_err(authority_error)?;
+        Ok((&self.preserved.origins, &self.preserved.axes, structure))
     }
 
     /// `space` with the shapes of the chart's `c:userShapes` part.

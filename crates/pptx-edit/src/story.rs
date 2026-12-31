@@ -977,14 +977,14 @@ impl DeckSession {
             let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
-            let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
+            // A shape that no file holds has no path, also when its slide was copied.
+            let path = shape.id.rsplit_once(":shape:").and_then(|(_, path)| {
+                let steps = path.split('.').map(|step| step.parse().ok());
+                steps.collect::<Option<Vec<usize>>>()
+            });
+            let Some(path) = path else {
                 return Ok(Vec::new());
             };
-            let path = path
-                .split('.')
-                .map(str::parse)
-                .collect::<Result<Vec<usize>, _>>()
-                .map_err(|error| EditError::Write(error.to_string()))?;
             let target = match crate::table::source_cell(shape, story_id) {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,

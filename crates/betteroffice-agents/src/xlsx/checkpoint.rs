@@ -3,7 +3,7 @@ use std::sync::PoisonError;
 use betteroffice_xlsx::WorkbookState;
 use serde::{Deserialize, Serialize};
 
-use super::{RecalculatedCell, WrittenCell, XlsxAgentWorkbook, proposals};
+use super::{RecalculatedCell, WrittenCell, XlsxAgentWorkbook, attribution, proposals};
 use crate::checkpoint::refuse_shared;
 use crate::order::moved;
 use crate::{Checkpoint, Restored, Result};
@@ -37,6 +37,7 @@ pub struct Changes {
 pub(super) struct State {
     /// The name and id of each sheet.
     sheets: Vec<(String, String)>,
+    notes: Vec<attribution::Note>,
     proposals: proposals::Store,
     workbook: WorkbookState,
 }
@@ -61,6 +62,7 @@ impl XlsxAgentWorkbook {
         let (version, left) = (self.workbook.version(), self.state()?);
         self.workbook.replace_state(&earlier.workbook)?;
         self.proposals.revert(&earlier.proposals);
+        self.notes.clone_from(&earlier.notes);
         let catalog = self.catalog.get_mut();
         catalog.unwrap_or_else(PoisonError::into_inner).entries = earlier.sheets.clone();
         Ok(Restored {
@@ -95,6 +97,7 @@ impl XlsxAgentWorkbook {
     fn state(&self) -> Result<State> {
         Ok(State {
             sheets: self.catalog().entries.clone(),
+            notes: self.notes.clone(),
             proposals: self.proposals.clone(),
             workbook: self.workbook.state()?,
         })

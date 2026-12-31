@@ -8,6 +8,7 @@ import {
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import type { YrsLoc, YrsSelection, YrsSession } from '@betteroffice/docx/yrs';
+import { caretBar } from './caretBar';
 
 import { projectPageLocalRect } from '../internals/canvasProjection';
 import { viewportColumnBand } from '../internals/viewportBand';
@@ -187,7 +188,7 @@ export function RemotePresenceOverlay({
                 caretRect.pageIndex,
                 caretRect.x,
                 caretRect.y,
-                0,
+                caretRect.width,
                 caretRect.height
               )
             : null;
@@ -224,8 +225,7 @@ export function RemotePresenceOverlay({
             ? {
                 left: caret.left,
                 top: caret.top,
-                width: 2,
-                height: Math.max(1, caret.height),
+                ...caretBar({ width: caret.width, height: Math.max(1, caret.height) }, 2),
               }
             : null,
           selection: selectionRects,
@@ -323,7 +323,7 @@ export function RemotePresenceOverlay({
                 position: 'absolute',
                 left: caret.left - 1,
                 top: caret.top,
-                width: 2,
+                width: caret.width,
                 height: caret.height,
                 borderRadius: 1,
                 backgroundColor: color,

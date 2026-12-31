@@ -1157,6 +1157,21 @@ fn paragraph_patch_s13_report_types_the_structure_its_warnings_say_dropped() {
 }
 
 #[test]
+fn reports_only_paragraphs_written_from_the_patch() {
+    let (source, mut request) = mixed_request("<w:p><w:r><w:t>field</w:t></w:r></w:p>");
+    let part = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
+    part.paragraph_patches[0].seed.unit_sha256 = "0".repeat(64);
+    let original = base_package(&source);
+    let parts = ooxml_opc::unzip_parts(&original).unwrap();
+    let (saved, _, used) =
+        write_docx_s13_parts_with_used_patches(request, &parts, Some(&original)).unwrap();
+    assert_eq!(used["word/document.xml"], BTreeSet::from([3]));
+    let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+    assert_eq!(xml.matches("<w:t>new</w:t>").count(), 2);
+    assert_eq!(xml.matches("<w:noProof/>").count(), 1);
+}
+
+#[test]
 fn paragraph_patch_s13_admission_rejection_replaces_only_changed_paragraphs() {
     let (source, mut request) = mixed_request("<w:p><w:r><w:t>field</w:t></w:r></w:p>");
     let source = source.replace("<w:r><w:rPr>", "<w:r xmlns='urn:metadata'><w:rPr>");

@@ -841,6 +841,8 @@ test('PPTX shape proposals expose refs, story targeting, previews, acceptance, a
       { type: 'setShapeFill', slideId: '@slide', shapeId: '@box', color: '#123456' },
       { type: 'addShape', ref: 'shape', slideId: '@slide', draft: { name: 'Card', rect, geometry: 'rect' } },
       { type: 'addPicture', ref: 'image', slideId: '@slide', draft: { name: 'Pixel', rect, contentType: 'image/png', mediaBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } },
+      { type: 'addTable', ref: 'table', slideId: '@slide', draft: { rect, rows: 2, columns: 2, cells: [['Region', 'Q1']] } },
+      { type: 'insertTableRow', slideId: '@slide', shapeId: '@table', index: 1, position: 'after', cells: ['South'] },
       { type: 'groupShapes', ref: 'group', slideId: '@slide', shapeIds: ['@shape', '@image'] },
       { type: 'removeShape', slideId: slide.id, shapeId: slide.shapes[0]!.id },
     ] });
@@ -850,7 +852,7 @@ test('PPTX shape proposals expose refs, story targeting, previews, acceptance, a
     try { expect(preview.snapshot().slides[0]!.shapes.some(shape => shape.name === 'Box')).toBe(true); }
     finally { preview.dispose(); }
     await deck.accept(proposal.id);
-    expect(handle.snapshot().slides[0]!.shapes.map(shape => shape.kind)).toEqual(['shape', 'group']);
+    expect(handle.snapshot().slides[0]!.shapes.map(shape => shape.kind)).toEqual(['shape', 'group', 'graphicFrame']);
     handle.undo();
     expect(handle.snapshot()).toEqual(before);
     const rejected = deck.propose({ author: 'agent', edits: [{ type: 'addShape', slideId: slide.id, draft: { name: 'Rejected', rect, geometry: 'rect' } }] });

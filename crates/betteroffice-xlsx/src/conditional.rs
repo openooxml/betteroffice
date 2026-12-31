@@ -1109,7 +1109,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                 } else {
                     ranges.clone()
                 };
-                let anchor = ranges.first()?.start;
+                let anchor = CellRange::corner_of(&ranges)?;
                 let formulas: Vec<Formula> = sources
                     .iter()
                     .map(|source| {

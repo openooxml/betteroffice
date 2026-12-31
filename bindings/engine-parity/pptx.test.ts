@@ -440,6 +440,14 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
   },
   {
+    method: 'PptxDocument.addTableJson',
+    mutates: true,
+    call: ({ doc }) => doc.addTableJson(json({
+      slideId: slideId(doc, 1),
+      draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
+    })),
+  },
+  {
     method: 'PptxDocument.groupShapesJson',
     mutates: true,
     call: ({ doc }) => doc.groupShapesJson(json({
@@ -505,6 +513,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setCommentStatusJson(json({ commentId: seededComment(doc), resolved: true })),
   },
   { method: 'PptxDocument.removeCommentJson', mutates: true, call: ({ doc }) => removeSeededComment(doc) },
+  { method: 'PptxDocument.setSlideSizeJson', mutates: true, call: ({ doc }) => doc.setSlideSizeJson(json({ width: 12_192_000, height: 6_858_000 })) },
   defineRow({
     method: 'PptxDocument.setCommentFlavorJson',
     mutates: true,
@@ -684,6 +693,10 @@ const oneEngineOnly: OneEngineOnly[] = [
   {
     name: 'PptxDocument.changeSnapshotJson', side: 'native', reason: 'BY_DESIGN',
     note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
+  },
+  {
+    name: 'PptxRenderer.exportPdf', side: 'native', reason: 'BY_DESIGN',
+    note: 'Only the native renderer includes the PDF painter.',
   },
   {
     name: 'PptxDocument.applyUpdates', side: 'native', reason: 'BY_DESIGN',
