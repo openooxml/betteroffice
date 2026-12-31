@@ -1785,6 +1785,19 @@ fn match_local_names(roots: &mut [XmlElement]) {
     }
 }
 
+/// Whether a markup compatibility attribute holds a list of prefixes or prefixed names.
+pub(crate) fn lists_prefixes(local: &str) -> bool {
+    matches!(
+        local,
+        "Ignorable"
+            | "MustUnderstand"
+            | "Requires"
+            | "ProcessContent"
+            | "PreserveElements"
+            | "PreserveAttributes"
+    )
+}
+
 pub(crate) fn canonical_namespace(prefix: &str) -> Option<&'static str> {
     if !crate::serializer::parts::is_story_root_prefix(prefix) {
         return None;
@@ -1875,15 +1888,7 @@ fn retain_replayed_namespace_aliases(
     while let Some(node) = pending.pop() {
         used_prefixes.insert(node.namespace_prefix().unwrap_or("").to_owned());
         for (name, value) in &node.attributes {
-            if matches!(
-                local_name(name),
-                "Ignorable"
-                    | "MustUnderstand"
-                    | "Requires"
-                    | "ProcessContent"
-                    | "PreserveElements"
-                    | "PreserveAttributes"
-            ) {
+            if lists_prefixes(local_name(name)) {
                 for token in value.split_whitespace() {
                     used_prefixes.insert(
                         token
