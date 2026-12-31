@@ -1343,6 +1343,42 @@ fn what_is_no_part_of_the_regrouping_is_still_undone() {
 }
 
 #[test]
+fn a_grouping_on_other_shapes_is_still_undone() {
+    let alone = |session: &DeckSession| -> Vec<String> {
+        let shapes = shapes(session);
+        let single = shapes.iter().filter(|shape| shape.children.is_empty());
+        single.map(|shape| shape.name.clone()).collect()
+    };
+    // made after the ungrouping that falls, on a shape it had let out
+    let far = PLAIN.replacen("<a:off x=\"0\"", "<a:off x=\"1000000\"", 1);
+    let old = existing_group(&far, "", &format!("{ALPHA}{BETA}"));
+    let session = open(&deck_with(&(old + PICTURE + GAMMA), ""));
+    let slide = slide_id(&session, 0);
+    let old = ids(&shapes(&session), &["Old group"]).remove(0);
+    session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+    group(&session, &["Beta", "Gamma"]);
+    group_untracked(&session, &["Alpha", "Picture"]);
+    assert!(alone(&session).is_empty());
+    assert!(session.undo());
+    assert_eq!(alone(&session), ["Beta", "Gamma"]);
+    assert!(!session.undo());
+
+    // made before a grouping that was undone and falls
+    let session = open(&deck());
+    let first = group(&session, &["Alpha", "Beta"]);
+    let picture = ids(&shapes(&session), &["Picture"]).remove(0);
+    session
+        .group_shapes(&ctx(), &slide_id(&session, 0), &[first, picture])
+        .unwrap();
+    assert!(session.undo());
+    group_untracked(&session, &["Picture", "Gamma"]);
+    assert!(alone(&session).is_empty());
+    assert!(session.undo());
+    assert_eq!(alone(&session), ["Alpha", "Beta"]);
+    assert!(!session.undo());
+}
+
+#[test]
 fn an_undone_ungrouping_is_not_redone_once_its_group_is_in_another() {
     let session = open(&moved_group());
     let slide = slide_id(&session, 0);

@@ -367,7 +367,7 @@ fn a_rule_of_the_file_is_taken_over_as_its_first_cells_read_it() {
     let ranges = [range("C1"), range("A2:C2")];
     let taken = taken_over("Form", 4, &ranges, &custom("B1>0")).unwrap();
     let op = data_validation_op(&wb, sheet, range("A1:C1"), None, taken).unwrap();
-    let held = [("A1".into(), None), ("A2:C2".into(), Some("XFD2>0".into()))];
+    let held = [("A1".into(), None), ("A2:C2".into(), Some("B2>0".into()))];
     assert_eq!(round_trip(&mut wb, &op), held);
     assert!(
         wb.sheets[0]
@@ -380,7 +380,7 @@ fn a_rule_of_the_file_is_taken_over_as_its_first_cells_read_it() {
         round_trip(&mut wb, &Op::DeleteRows { sheet, at, count }),
         [("A1".into(), None)]
     );
-    let straddles = taken_over("Form", 0, &ranges, &custom("SUM(A1:D1)>0"));
+    let straddles = taken_over("Form", 0, &ranges, &custom("SUM(XFB1:XFD1)>0"));
     assert!(straddles.unwrap_err().to_string().contains("'Form'"));
 }
 

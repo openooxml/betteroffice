@@ -39,6 +39,7 @@ use docx_parse::s9::{
     S9WireEnvelope,
 };
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
+use docx_parse::serializer::s13::write_docx_s13_parts_with_used_patches;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
     S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
@@ -112,6 +113,7 @@ pub struct Document {
 struct EmptyInsertion {
     xml: Arc<str>,
     paragraph: Arc<Paragraph>,
+    kept_markup: Option<Unsupported>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -834,11 +836,24 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
+                let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
                     request,
                     &self.original_parts,
                     Some(&self.source),
                 )?;
+                let patched = self
+                    .session_plan
+                    .iter()
+                    .flat_map(|plan| &plan.spliced_parts)
+                    .find(|part| !part.changed.is_empty())
+                    .and_then(|part| used.get(&part.part));
+                for (ordinal, entry) in &self.empty_insertions {
+                    if let Some(refusal) = &entry.kept_markup
+                        && !patched.is_some_and(|set| set.contains(ordinal))
+                    {
+                        return Err(Error::SessionSave(refusal.clone().into()));
+                    }
+                }
                 return Ok(save_report(bytes, report, false));
             }
             if self.dirty == Dirty::Clean

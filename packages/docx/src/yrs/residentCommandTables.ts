@@ -1,5 +1,6 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
+import { cellsInRange, tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
@@ -55,10 +56,7 @@ export function resolveTableTarget(
   const selected = readCellSelection(engine);
   const range = selected && [selected.anchor, selected.head].every((end) =>
     end.story === focused.story && end.tableIndex === focused.tableIndex) &&
-    Math.min(selected.anchor.row, selected.head.row) <= focused.row &&
-    focused.row <= Math.max(selected.anchor.row, selected.head.row) &&
-    Math.min(selected.anchor.column, selected.head.column) <= focused.column &&
-    focused.column <= Math.max(selected.anchor.column, selected.head.column)
+    cellSelectionContainsCaret(engine, selected, selection.focus.story)
     ? selected : { anchor: focused, head: focused };
   return { focused, range, table };
 }
@@ -280,11 +278,7 @@ function expandedRangeAnchorCount(
   range: YrsTableRange
 ): number {
   const anchors = liveAnchors(engine, at);
-  if (!anchors) return 0;
-  const { anchor: first, head: last } = wholeCellRange(anchors, range);
-  return anchors.filter((anchor) =>
-    first.row <= anchor.row && anchor.row <= last.row &&
-    first.column <= anchor.column && anchor.column <= last.column).length;
+  return anchors ? cellsInRange(anchors, range).length : 0;
 }
 
 function liveAnchor(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
