@@ -5,6 +5,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { findBodyMatches } from './findMatches';
 import { createYrsSession, type YrsLoc, type YrsSession } from './index';
+import { readOutlineHeadings } from './sidebarReads';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
 beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
@@ -102,6 +103,33 @@ test('a match across a field includes the field in its range', () =>
   withBody(p(run('ta') + field + run('il')), (session) => {
     const [{ paraId }] = session.paragraphs('body');
     expect(findBodyMatches(session, display, 'tail', options)).toEqual([hit(paraId, 0, 4, 0, 5)]);
+  }));
+
+const contents = (number: string) => `<w:hyperlink w:anchor="_Toc1">${run('Intro')}<w:r><w:tab/></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \\h </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>${run(number)}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>`;
+
+for (const [query, text, ranges] of [
+  ['12', 'Intro\t12', [[6, 8, 6, 7]]],
+  ['Intro\t12', 'Intro\t12', [[0, 8, 0, 7]]],
+  ['1', 'Intro\t12', []],
+  ['2', 'Intro\t12', []],
+  ['12tail', 'Intro\t12tail', [[6, 12, 6, 11]]],
+  ['tail', 'Intro\t12tail12', [[8, 12, 7, 11]]],
+  ['12', 'Intro\t12tail12', [[6, 8, 6, 7], [12, 14, 11, 13]]],
+] as const) {
+  test(`a page number in a contents line is found whole: ${query} in ${text}`, () =>
+    withBody(p(contents('12') + run(text.slice(8))), (session) => {
+      const [{ paraId }] = session.paragraphs('body');
+      expect(session.paragraphs('body').map((entry) => entry.text)).toEqual([text]);
+      expect(findBodyMatches(session, display, query, options)).toEqual(ranges.map(([start, end, from, to]) =>
+        ({ ...hit(paraId, start, end, from, to), text: query })));
+    }));
+}
+
+test('the outline shows the page number a heading holds in a link', () =>
+  withBody(p(`<w:pPr><w:outlineLvl w:val="0"/></w:pPr>${contents('12')}`), (session) => {
+    expect(readOutlineHeadings(session, session.version())!.map(({ text }) => text)).toEqual(['Intro\t12']);
   }));
 
 function trackedReader(session: YrsSession) {

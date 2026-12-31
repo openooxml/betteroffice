@@ -44,6 +44,15 @@ class XlsxEditorBoundary extends Component<BoundaryProps, { error: Error | null 
 
 function chunkFailed(cause: unknown): never { throw new XlsxWorkerEditorChunkLoadError(cause); }
 
+export function BlobXlsxEditorLoader(props: Omit<BoundaryProps, 'children'> & {
+  file: Blob; children: (file: Uint8Array) => ReactNode;
+}) {
+  const [Reader] = useState(() => lazy(() => import('../../../shared/BlobFile').catch(chunkFailed)));
+  return <XlsxEditorBoundary {...props}>
+    <Reader {...props} fallback={props.loadingIndicator} Failure={WorkbookFailure} />
+  </XlsxEditorBoundary>;
+}
+
 export function LegacyXlsxEditorLoader(props: Parameters<typeof LegacyXlsxEditor>[0]) {
   const [Editor] = useState(() => lazy(() => Promise.resolve().then(xlsxEditorLoaders.legacy).catch(chunkFailed)));
   return <XlsxEditorBoundary {...props}><Editor {...props} /></XlsxEditorBoundary>;

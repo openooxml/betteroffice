@@ -53,7 +53,7 @@ fn max_serial(system: DateSystem) -> i64 {
 
 /// a date argument as the 1900 serial of its day.
 fn day_arg(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result<i64, ErrorValue> {
-    serial_arg(args, ctx, index).map(|n| to_1900(n.floor() as i64, ctx.date_system))
+    nth_number(args, ctx, index).map(|n| to_1900(n.floor() as i64, ctx.date_system))
 }
 
 /// a computed 1900 serial as the cell's number, `#NUM!` when the workbook's
@@ -382,7 +382,8 @@ pub(crate) fn second(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     time_part(args, ctx, |secs| secs % 60)
 }
 
-/// TIME(hour, minute, second): a fraction of a day in [0, 1); overflow wraps.
+/// TIME(hour, minute, second): a fraction of a day in [0, 1), whole days left
+/// out. each part goes down to a whole number of at most 32767.
 pub(crate) fn time(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() != 3 {
         return err(ErrorValue::Value);
@@ -395,8 +396,12 @@ pub(crate) fn time(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         (Ok(h), Ok(m), Ok(s)) => (h, m, s),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return err(e),
     };
-    let frac = (h * 3600.0 + m * 60.0 + s) / 86_400.0;
-    num(frac.rem_euclid(1.0))
+    let [h, m, s] = [h, m, s].map(f64::floor);
+    let seconds = h * 3600.0 + m * 60.0 + s;
+    if seconds < 0.0 || [h, m, s].into_iter().any(|part| part > 32_767.0) {
+        return err(ErrorValue::Num);
+    }
+    num((seconds / 86_400.0).fract())
 }
 
 /// DATEDIF(start, end, unit): complete intervals between two dates; units are
@@ -426,6 +431,14 @@ pub(crate) fn datedif(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     };
     let (y1, m1, d1) = a;
     let (y2, m2, d2) = b;
+    let months = complete_months(y1, m1, d1, y2, m2, d2);
+    let days = || {
+        if d2 >= d1 {
+            return d2 - d1;
+        }
+        let (py, pm) = if m2 == 1 { (y2 - 1, 12) } else { (y2, m2 - 1) };
+        days_in_month(py, pm) - d1 + d2
+    };
     let value = match unit.as_str() {
         "D" => (s2 - s1) as f64,
         "Y" => {
@@ -435,24 +448,17 @@ pub(crate) fn datedif(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
             }
             years as f64
         }
-        "M" => complete_months(y1, m1, d1, y2, m2, d2) as f64,
-        "YM" => (complete_months(y1, m1, d1, y2, m2, d2) % 12) as f64,
-        "MD" => {
-            if d2 >= d1 {
-                (d2 - d1) as f64
-            } else {
-                let (py, pm) = if m2 == 1 { (y2 - 1, 12) } else { (y2, m2 - 1) };
-                (days_in_month(py, pm) - d1 + d2) as f64
-            }
-        }
+        "M" => months as f64,
+        "YM" => (months % 12) as f64,
+        "MD" => days() as f64,
+        // the whole months count from the start, then the days "MD" gives
         "YD" => {
-            let anchor_year = if (m1, d1) <= (m2, d2) { y2 } else { y2 - 1 };
-            let Some(anchor) = date_to_serial(anchor_year, m1, d1) else {
+            let Some(after) = date_to_serial(y1, m1 + months % 12, d1) else {
                 return err(ErrorValue::Num);
             };
-            (s2 - anchor) as f64
+            (after - s1 + days()) as f64
         }
-        _ => return err(ErrorValue::Value),
+        _ => return err(ErrorValue::Num),
     };
     num(value)
 }
@@ -463,21 +469,6 @@ fn complete_months(y1: i64, m1: i64, d1: i64, y2: i64, m2: i64, d2: i64) -> i64 
         months -= 1;
     }
     months
-}
-
-/// a date argument as a serial: excel reads text where a date is wanted, which
-/// is what the `MONTH(monthname&1)` trick relies on.
-fn serial_arg(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result<f64, ErrorValue> {
-    match nth_number(args, ctx, index) {
-        Ok(value) => Ok(value),
-        Err(error) => match args.get(index).map(|arg| evaluate(arg, ctx)) {
-            Some(CellValue::Text { value }) => match parse_date_text(&value, ctx) {
-                Some(serial) => Ok(serial as f64),
-                None => Err(error),
-            },
-            _ => Err(error),
-        },
-    }
 }
 
 fn ymd_part(args: &[Expr], ctx: &EvalContext<'_>, pick: fn((i64, i64, i64)) -> i64) -> CellValue {
@@ -530,18 +521,28 @@ fn time_part(args: &[Expr], ctx: &EvalContext<'_>, pick: fn(i64) -> i64) -> Cell
     if args.len() != 1 {
         return err(ErrorValue::Value);
     }
-    let serial = match serial_arg(args, ctx, 0) {
+    let value = evaluate(&args[0], ctx);
+    let serial = match (ctx.number(&value), &value) {
+        // a time that cannot be read is no midnight
+        (Err(_), CellValue::Text { value }) => moment_text(value, ctx).ok_or(ErrorValue::Value),
+        (serial, _) => serial,
+    };
+    let serial = match serial {
         Ok(n) => n,
         Err(e) => return err(e),
     };
+    if !(0.0..max_serial(ctx.date_system) as f64 + 1.0).contains(&serial) {
+        return err(ErrorValue::Num);
+    }
     let frac = serial - serial.floor();
     // round to the nearest second to absorb float noise in the day fraction
     let secs = (frac * 86_400.0).round() as i64 % 86_400;
     num(pick(secs) as f64)
 }
 
-/// DATEVALUE(text): the serial of a date written as text. a trailing time is
-/// dropped; a two-digit year below 30 is 2000s, otherwise 1900s.
+/// DATEVALUE(text): the serial of a date written as text, 0 for a time alone. a
+/// time from 24:00 on counts its whole days; a two-digit year below 30 is 2000s,
+/// otherwise 1900s.
 pub(crate) fn datevalue(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() != 1 {
         return err(ErrorValue::Value);
@@ -551,10 +552,12 @@ pub(crate) fn datevalue(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         CellValue::Text { value } => value,
         _ => return err(ErrorValue::Value),
     };
-    match parse_date_text(&raw, ctx) {
-        Some(serial) => num(serial as f64),
-        None => err(ErrorValue::Value),
-    }
+    let days = moment(&raw, |date| parse_date_text(date, ctx))
+        .map(|(date, clock)| date.saturating_add(clock.floor() as i64))
+        .filter(|serial| *serial <= max_serial(ctx.date_system))
+        // what follows the date is no time
+        .or_else(|| parse_date_text(&raw, ctx));
+    days.map_or(err(ErrorValue::Value), |serial| num(serial as f64))
 }
 
 /// DAYS(end, start): whole days from one date to the other, negative when
@@ -591,16 +594,63 @@ fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result
 /// when it is not a date this locale (US order) recognises or the workbook's
 /// date system cannot hold it.
 pub(crate) fn parse_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
-    let fields = date_fields(raw)?;
-    let (y, m, d) = match fields.as_slice() {
-        [a, b, c] => three_fields(a, b, c)?,
-        [a, b] => two_fields(a, b)?,
-        _ => return None,
-    };
+    let (y, m, d) = date_parts(raw)?;
     let y = match y {
         Some(y) => y,
         None => current_year(ctx)?,
     };
+    date_serial(y, m, d, ctx)
+}
+
+/// [`parse_date_text`] for a date that names its year and no time. one with
+/// dots, as `1.3.2026`, stays a text to excel in US order.
+pub(crate) fn parse_full_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
+    let (y, m, d) = date_parts(raw).filter(|_| parts_stand_apart(raw))?;
+    date_serial(y?, m, d, ctx)
+}
+
+/// [`parse_full_date_text`] in numbers with the day first, as every language
+/// with a table of its own writes them.
+pub(crate) fn parse_day_first_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
+    let fields = raw.split(['/', '-']).collect::<Vec<_>>();
+    let [day, month, year] = fields[..] else {
+        return None;
+    };
+    if fields
+        .iter()
+        .any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    date_serial(
+        year_field(year)?,
+        month.parse().ok()?,
+        day.parse().ok()?,
+        ctx,
+    )
+}
+
+/// whether `raw` is words and numbers with one of `/`, `-`, `,` and a space
+/// between each two, or a comma and a space.
+fn parts_stand_apart(raw: &str) -> bool {
+    raw.replace(", ", ",")
+        .split(['/', '-', ',', ' '])
+        .all(|part| {
+            !part.is_empty()
+                && (part.bytes().all(|byte| byte.is_ascii_digit())
+                    || part.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        })
+}
+
+fn date_parts(raw: &str) -> Option<(Option<i64>, i64, i64)> {
+    match date_fields(raw)?.as_slice() {
+        [a, b, c] => three_fields(a, b, c),
+        [a, b] => two_fields(a, b),
+        _ => None,
+    }
+}
+
+fn date_serial(y: i64, m: i64, d: i64, ctx: &EvalContext<'_>) -> Option<i64> {
     if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) {
         return None;
     }
@@ -949,8 +999,9 @@ fn current_year(ctx: &EvalContext<'_>) -> Option<i64> {
     serial_to_ymd(serial).map(|(y, _, _)| y)
 }
 
-/// TIMEVALUE(text): the fraction of a day a written time stands for. a date
-/// in front of the time is ignored, as excel ignores it.
+/// TIMEVALUE(text): the fraction of a day a written time stands for. a date in
+/// front of it only costs last digits: excel takes the part after the point of
+/// the whole date and time.
 pub(crate) fn timevalue(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() != 1 {
         return err(ErrorValue::Value);
@@ -960,23 +1011,91 @@ pub(crate) fn timevalue(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         CellValue::Text { value } => value,
         _ => return err(ErrorValue::Value),
     };
-    match clock_of(&raw) {
-        Some(fraction) => num(fraction),
+    // a date without a year need not ask for today's
+    let date_of = |date: &str| match (date_parts(date)?, ctx.now_serial) {
+        ((None, m, d), None) => date_serial(2000, m, d, ctx).map(|_| 0),
+        _ => parse_date_text(date, ctx),
+    };
+    // `1.25` is no date without a time
+    let text = raw.trim();
+    let written = clock_start(text).is_some() || parts_stand_apart(text);
+    match moment(text, date_of).filter(|_| written) {
+        Some((date, clock)) => num((date as f64 + clock).fract()),
         None => err(ErrorValue::Value),
     }
 }
 
-/// the time part of a timestamp: everything from the word holding the first
-/// colon onwards, as a fraction of a day with whole days dropped.
-fn clock_of(raw: &str) -> Option<f64> {
+/// text that names a date, a time of day or both, as a serial. excel takes only
+/// spaces between them.
+pub(crate) fn moment_text(raw: &str, ctx: &EvalContext<'_>) -> Option<f64> {
+    if raw.contains(|ch: char| ch.is_whitespace() && ch != ' ') {
+        return None;
+    }
+    let (date, clock) = moment(raw, |date| parse_date_text(date, ctx))?;
+    Some(date as f64 + clock).filter(|serial| *serial < max_serial(ctx.date_system) as f64 + 1.0)
+}
+
+/// the serial of the date `raw` names, 0 without one, and the days of its time.
+fn moment(raw: &str, date_of: impl FnOnce(&str) -> Option<i64>) -> Option<(i64, f64)> {
     let text = raw.trim();
-    let colon = text.find(':')?;
-    let start = text[..colon]
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_whitespace())
-        .map_or(0, |(index, ch)| index + ch.len_utf8());
-    crate::eval::parse_clock(&text[start..]).map(|day| day - day.floor())
+    if text.len() > 255 {
+        return None;
+    }
+    let start = clock_start(text);
+    let (date, clock) = text.split_at(start.unwrap_or(text.len()));
+    let date = match date.trim_end() {
+        "" if start.is_some() => 0,
+        date => date_of(date)?,
+    };
+    if start.is_none() {
+        return Some((date, 0.0));
+    }
+    if clock.contains(':') {
+        return Some((date, written_clock(clock)?));
+    }
+    // an hour alone, as `4 PM`
+    let (hour, half) = clock.rsplit_once(char::is_whitespace)?;
+    Some((date, written_clock(&format!("{hour}:00 {half}"))?))
+}
+
+/// a time as excel takes it from a text: digits around the colons and a blank
+/// before a meridiem.
+fn written_clock(clock: &str) -> Option<f64> {
+    let digits = match clock.rsplit_once(char::is_whitespace) {
+        Some((digits, half)) if meridiem(half) => digits,
+        _ => clock,
+    };
+    let plain = digits.split(':').enumerate().all(|(place, part)| {
+        let part = part.trim();
+        let (whole, rest) = match part.split_once('.') {
+            Some(parts) if place == 2 => parts,
+            _ => (part, ""),
+        };
+        let mut bytes = whole.bytes().chain(rest.bytes());
+        !whole.is_empty() && bytes.all(|byte| byte.is_ascii_digit())
+    });
+    plain.then(|| crate::eval::parse_clock(clock))?
+}
+
+fn meridiem(word: &str) -> bool {
+    word.eq_ignore_ascii_case("AM") || word.eq_ignore_ascii_case("PM")
+}
+
+/// where the time of a timestamp begins: at the number before the first colon,
+/// or at the hour before a meridiem that stands alone.
+fn clock_start(text: &str) -> Option<usize> {
+    let before_hour = match text.find(':') {
+        Some(colon) => &text[..colon],
+        None => {
+            let (rest, last) = text.rsplit_once(char::is_whitespace)?;
+            meridiem(last).then_some(rest)?
+        }
+    }
+    .trim_end();
+    let word = before_hour.rfind(char::is_whitespace);
+    Some(word.map_or(0, |at| {
+        at + before_hour[at..].chars().next().map_or(0, char::len_utf8)
+    }))
 }
 
 /// YEARFRAC(start, end, [basis]): the fraction of a year between two dates
@@ -1141,11 +1260,12 @@ fn holidays_arg(
         match value {
             CellValue::Number { value } => out.push(to_1900(value.floor() as i64, ctx.date_system)),
             CellValue::Error { value } => return Err(*value),
-            CellValue::Text { value } => match ctx.parse_number(value) {
-                Some(number) => out.push(to_1900(number.floor() as i64, ctx.date_system)),
-                None => return Err(ErrorValue::Value),
-            },
-            _ => {}
+            text @ CellValue::Text { .. } => {
+                let serial = super::coerce_number(text, ctx)?.floor() as i64;
+                out.push(to_1900(serial, ctx.date_system));
+            }
+            CellValue::Bool { .. } => return Err(ErrorValue::Value),
+            CellValue::Empty => {}
         }
     }
     Ok(out)
@@ -1266,7 +1386,8 @@ fn workday_core(
     holidays_index: usize,
 ) -> CellValue {
     let (start, days) = match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.trunc() as i64),
+        // excel goes down here as well, so -1.9 days are two
+        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.floor() as i64),
         (Err(e), _) | (_, Err(e)) => return err(e),
     };
     let holidays = match holidays_arg(args, ctx, holidays_index) {
@@ -1283,9 +1404,10 @@ fn workday_core(
     let step = if days < 0 { -1 } else { 1 };
     let mut remaining = days.abs();
     let mut current = start;
-    // whole weeks land on the same weekday, so only the remainder needs walking
+    // whole weeks land on the same weekday, which may be a weekend day the last
+    // step has to leave, so at least one day is walked
     let per_week = 7 - weekend.days() as i64;
-    let weeks = remaining / per_week;
+    let weeks = (remaining - 1).max(0) / per_week;
     if weeks > 0 && holidays.is_empty() {
         current += step * weeks * 7;
         remaining -= weeks * per_week;

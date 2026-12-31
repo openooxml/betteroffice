@@ -20,6 +20,7 @@ import {
   PresentationPeerError,
   presentationPeerHydration,
   registerPresentationPeerFonts,
+  presentationMetadata,
 } from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -131,6 +132,42 @@ test('worker handles without retained source still edit and save but cannot fork
     try { expect(forked.snapshot()).toEqual(retained.snapshot()); } finally { forked.dispose(); }
     expect(retained.layouts().length).toBeGreaterThan(0);
   } finally { retained.dispose(); }
+});
+
+test('a hidden slide survives saving, and undo, redo and proposals change it back', () => {
+  const source = openPresentation(fixture, { clientId: 9304 });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+    const hidden = (handle: typeof source) => {
+      const read = handle.readContent();
+      if (!read.ok) throw new Error(read.failure.message);
+      return read.slides[0]!.hidden;
+    };
+    expect(hidden(source)).toBe(false);
+    expect(source.setSlideHidden(slideId, true)).toEqual({ slideId, before: false, after: true });
+    const reopened = openPresentation(source.save(), { clientId: 9305 });
+    try {
+      expect(hidden(reopened)).toBe(true);
+      expect(reopened.snapshot().slides.map((slide) => slide.hidden === true).indexOf(true)).toBe(0);
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBe(true);
+      reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, false);
+      expect(hidden(reopened)).toBe(false);
+      expect(reopened.snapshot().slides[0]!.hidden).toBeNull();
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBeUndefined();
+      reopened.setCollaborative();
+      expect(() => reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, true)).toThrow('collaborative mode');
+    } finally { reopened.dispose(); }
+    source.undo();
+    expect(source.snapshot()).toEqual(before);
+    source.redo();
+    expect(hidden(source)).toBe(true);
+    const proposal = source.propose('agent', null, [{ type: 'setSlideHidden', slideId, hidden: false }]);
+    expect(hidden(source)).toBe(true);
+    source.acceptProposal(proposal.id);
+    expect(hidden(source)).toBe(false);
+    expect(() => source.setSlideHidden('missing', true)).toThrow('missing');
+  } finally { source.dispose(); }
 });
 
 test('ordinary text deletion refuses paragraph joins without changing state or history', () => {
@@ -569,6 +606,12 @@ describe('PPTX wasm boundary', () => {
     expect(shapeSnapshot(receipt.shapeId).adjustValues.adj).toBe(0.32);
     expect(handle.undo().applied).toBe(true);
     expect(shapeSnapshot(receipt.shapeId).adjustValues.adj).toBeCloseTo(0.16667);
+    expect(handle.redo().applied).toBe(true);
+
+    expect(handle.setShapeRotation(slide.id, receipt.shapeId, -45)).toMatchObject({ before: 0, after: 315 });
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(315);
+    expect(handle.undo().applied).toBe(true);
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(0);
     expect(handle.redo().applied).toBe(true);
 
     const primitive = handle.layoutSlide(0).primitives.find(

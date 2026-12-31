@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pptx_edit::{
-    DeckSession, DocumentVersion, EditCtx, EditFailure, EditFailureCode, EditHistory, EditOutcome,
-    EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit, ProposalError,
-    ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect, ShapeSnapshot, StoryText,
-    TextField, TextRange, TextStyle, UndoCaptureMode,
+    DeckSession, DocumentVersion, EditCtx, EditError, EditFailure, EditFailureCode, EditHistory,
+    EditOutcome, EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit,
+    ProposalError, ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect,
+    ShapeSnapshot, StoryText, TextField, TextRange, TextStyle, UndoCaptureMode,
 };
 use serde_json::{Value, json};
 
@@ -891,6 +891,74 @@ fn shape_steps_follow_the_existing_shape_policy() {
 }
 
 #[test]
+fn hidden_batches_apply_once_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let slide = before.slides[0].id.clone();
+    let step = |hidden: bool| json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": hidden});
+    assert_eq!(before.slides[0].hidden, Some(false));
+    assert!(!edit(&session, json!([step(false)])).unwrap().applied);
+    assert!(edit(&session, json!([step(true)])).unwrap().applied);
+    assert_eq!(read(&session).slides[0].hidden, Some(true));
+    assert!(!edit(&session, json!([step(true)])).unwrap().applied);
+    let notes = json!({"op": "setSlideNotes", "target": {"slideId": slide}, "text": "New notes"});
+    let outcome = edit(&session, json!([step(true), notes])).unwrap();
+    assert_eq!(
+        outcome
+            .receipts
+            .iter()
+            .map(|receipt| receipt.changed)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(read(&session).slides[0].hidden, Some(false));
+    assert_eq!(
+        refused(edit(&session, json!([step(true), step(false)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+}
+
+#[test]
+fn a_shared_session_refuses_to_hide_a_slide() {
+    let session = open();
+    session.set_collaborative().unwrap();
+    let before = session.snapshot().unwrap();
+    let slide = before.slides[0].id.clone();
+    let shared = EditError::CollaborativeStructureOperation.to_string();
+    let hidden = session.set_slide_hidden(&EditCtx::local("test"), &slide, true);
+    assert_eq!(hidden.unwrap_err().to_string(), shared);
+    let step = json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": true});
+    let failure = refused(edit(&session, json!([step])));
+    assert_eq!(failure.code, EditFailureCode::Unsupported);
+    assert_eq!(failure.message, shared);
+    assert_eq!(session.snapshot().unwrap(), before);
+}
+
+#[test]
+fn sharing_drops_the_steps_that_hid_a_slide() {
+    let context = EditCtx::local("test");
+    for undone in [false, true] {
+        let session = open();
+        let slide = session.snapshot().unwrap().slides[0].id.clone();
+        let hidden = || session.snapshot().unwrap().slides[0].hidden == Some(true);
+        session.set_slide_notes(&context, &slide, "kept").unwrap();
+        session.set_slide_hidden(&context, &slide, true).unwrap();
+        if undone {
+            assert!(session.undo() && session.redo() && session.undo());
+        }
+        session.set_collaborative().unwrap();
+        assert!(!session.redo());
+        assert_eq!(hidden(), !undone);
+        assert!(session.undo());
+        assert_eq!(hidden(), !undone);
+        assert_ne!(session.snapshot().unwrap().slides[0].notes, "kept");
+        assert!(!session.undo());
+    }
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);
@@ -952,6 +1020,42 @@ fn adjustment_batches_keep_arc_angles() {
     let after = read(&session);
     let adjusted = &shape(&after, "Slice").adjust_values;
     assert_eq!((adjusted["adj1"], adjusted["adj2"]), (171.0, 215.999_99));
+}
+
+#[test]
+fn rotation_batches_apply_normalize_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let target = shape_target(&before, "Card");
+    let turned = json!([
+        {"op": "setShapeRotation", "target": target, "degrees": -90},
+        {"op": "setShapeRect", "target": target,
+         "rect": {"x": 0, "y": 0, "width": 914_400, "height": 457_200}},
+    ]);
+    assert!(edit(&session, turned.clone()).unwrap().applied);
+    let after = read(&session);
+    let card = shape(&after, "Card");
+    assert_eq!(
+        (card.rotation_deg, card.width, card.height),
+        (270.0, 914_400, 457_200)
+    );
+    assert!(!edit(&session, turned.clone()).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(shape(&read(&session), "Card"), shape(&before, "Card"));
+    assert_eq!(
+        refused(edit(&session, json!([turned[0], turned[0]]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    for name in ["Table", "Nested"] {
+        let step = json!([{
+            "op": "setShapeRotation", "target": shape_target(&before, name), "degrees": 90
+        }]);
+        assert_eq!(
+            refused(edit(&session, step)).code,
+            EditFailureCode::Unsupported,
+            "{name}"
+        );
+    }
 }
 
 #[test]

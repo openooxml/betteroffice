@@ -187,6 +187,10 @@ export declare class EditSession {
   paragraph_unit(story: string, paraId: string): number
   paragraphs(story: string): string
   part_metadata_json(): string
+  /** @internal */
+  refreshPageNumbers(): string
+  /** @internal */
+  isInContents(story: string, paragraphId: string): boolean
   persist_paragraph_ids(): string
   proposal_revision_ranges_json(idsJson: string): string
   read_paragraphs_json(request: string): string
@@ -246,6 +250,7 @@ export declare class EditSession {
   set_section_margins(section: string, json: string): boolean
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
+  set_table_header_rows(tableJson: string, count: number): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void

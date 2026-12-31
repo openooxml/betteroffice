@@ -421,6 +421,61 @@ fn resizing_and_outlining_an_equation_keeps_its_picture_in_sync() {
 }
 
 #[test]
+fn turning_an_equation_turns_its_picture() {
+    let deck = equation_deck();
+    let session = DeckSession::open(&deck, 351).unwrap();
+    let context = EditCtx::local("test");
+    let slide = &session.snapshot().unwrap().slides[0];
+    session
+        .set_shape_rotation(&context, &slide.id, &slide.shapes[2].id, -45.0)
+        .unwrap();
+    check_equation(
+        &slide_xml(&session.save().unwrap()),
+        r#"<a:xfrm rot="18900000">"#,
+    );
+    assert!(session.undo());
+    assert_eq!(session.save().unwrap(), deck);
+}
+
+#[test]
+fn copies_of_an_equation_at_different_angles_turn_by_the_same_amount() {
+    let mut parts = ooxml_opc::unzip_parts(&equation_deck()).unwrap();
+    let (_, bytes) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(bytes).unwrap();
+    let choice = xml.find("<mc:Choice").unwrap();
+    let (before, equation) = xml.split_at(choice);
+    *bytes = format!(
+        "{before}{}",
+        equation.replacen("<a:xfrm>", r#"<a:xfrm rot="18000000">"#, 1)
+    )
+    .into_bytes();
+    let mut deck = ooxml_opc::rezip_parts(&parts).unwrap();
+    for (degrees, choice_angle, fallback_angle) in [
+        (
+            90.0,
+            r#"<a:xfrm rot="1800000">"#,
+            r#"<a:xfrm rot="5400000">"#,
+        ),
+        (0.0, r#"<a:xfrm rot="18000000">"#, "<a:xfrm>"),
+    ] {
+        let session = DeckSession::open(&deck, 352).unwrap();
+        let slide = &session.snapshot().unwrap().slides[0];
+        let id = &slide.shapes[2].id;
+        session
+            .set_shape_rotation(&EditCtx::local("test"), &slide.id, id, degrees)
+            .unwrap();
+        deck = session.save().unwrap();
+        let xml = slide_xml(&deck);
+        let (choice, fallback) = wrapper(&xml).split_once("<mc:Fallback>").unwrap();
+        assert!(choice.contains(choice_angle), "{choice}");
+        assert!(fallback.contains(fallback_angle), "{fallback}");
+    }
+}
+
+#[test]
 fn moving_an_equation_on_a_copied_slide_leaves_the_original_alone() {
     let deck = equation_deck();
     let session = DeckSession::open(&deck, 349).unwrap();

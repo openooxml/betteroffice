@@ -245,7 +245,10 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
   headerFooter?: SlideHeaderFooter | null;
   title?: string | null;
+  /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
   hidden?: boolean | null;
+  /** The visibility an edit gave the slide, where the file has another. */
+  hiddenEdit?: boolean;
   layout?: SlideLayoutSnapshot | null;
   id: string;
   sourcePartPath: string | null;
@@ -290,6 +293,13 @@ export interface CommentReceipt {
   slideId: string;
   parentId: string | null;
   resolved: boolean;
+}
+
+export interface SlideHiddenReceipt {
+  slideId: string;
+  /** `null` when the deck was stored before slide visibility was read. */
+  before: boolean | null;
+  after: boolean;
 }
 
 export interface SlideReceipt {
@@ -458,6 +468,14 @@ export interface ShapeAdjustReceipt {
   shapeId: string;
   before: Record<string, number>;
   after: Record<string, number>;
+}
+
+export interface ShapeRotationReceipt {
+  slideId: string;
+  shapeId: string;
+  /** Clockwise degrees. */
+  before: number;
+  after: number;
 }
 
 export interface HistoryResult {

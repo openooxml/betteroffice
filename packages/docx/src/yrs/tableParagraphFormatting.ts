@@ -56,6 +56,15 @@ export function cellOuterEdges(
   return [rowIndex === 0, rowIndex === rows - 1, startColumn === 0, endColumn === totalColumns];
 }
 
+/** The sides with `start` and `end` read as `left` and `right` where the file names only those. A `bidi` table keeps them. */
+export function leftRightBorders<T extends TableBorders | undefined>(borders: T, bidi: boolean): T {
+  if (!borders || bidi) return borders;
+  const { start, end, ...sides } = borders;
+  const left = start && !borders.left, right = end && !borders.right;
+  if (!left && !right) return borders;
+  return { ...sides, ...(left ? { left: start } : { start }), ...(right ? { right: end } : { end }) } as T;
+}
+
 /** The shading and edge borders a cell takes from its table style's `tcPr` and active conditional parts. */
 export function tableCellStyleProperties(
   table: Table,
@@ -87,7 +96,7 @@ export function tableCellStyleProperties(
   const borders: TableBorders = {};
   for (const [properties, [top, bottom, left, right], band] of layers) {
     if (properties?.shading) shading = properties.shading;
-    const sides = properties?.borders;
+    const sides = leftRightBorders(properties?.borders, !ltr);
     if (!sides) continue;
     for (const [edge, side, onOuter] of [
       ['top', top ? 'top' : 'insideH', outerTop],

@@ -7,7 +7,8 @@ import type { PptxBundledFont } from './bundledFonts';
 /** @deprecated Use FontDefinition entries. */
 export type LegacyFont = PptxFontFace | PptxBundledFont;
 export type FontRouteProps = Pick<PptxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' |
-  'file' | 'clientId' | 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'> & {
+  'clientId' | 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'> & {
+  file?: Uint8Array;
   collaboration?: Pick<PptxAsyncCollaborationOptions, 'roomId' | 'clientId' | 'initialUpdate'>;
 };
 export type FontOptionsOpen = { props: FontRouteProps; defaults: FontEnvironment };

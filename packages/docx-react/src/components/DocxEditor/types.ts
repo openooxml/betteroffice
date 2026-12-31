@@ -56,6 +56,8 @@ export interface TableContextInfo {
   columnCount?: number;
   hasMultiCellSelection?: boolean;
   canSplitCell?: boolean;
+  headerRows?: number;
+  selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
   cellBorderColor?: ColorValue;
@@ -63,4 +65,5 @@ export interface TableContextInfo {
   cellMargins?: DocxTableValue['cellMargins'];
   cellNoWrap?: boolean;
   cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
+  cellDiagonals?: { down: boolean; up: boolean };
 }

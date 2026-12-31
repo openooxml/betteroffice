@@ -104,9 +104,11 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['setShapeFill', ['slideId', 'shapeId', 'color']],
       ['setShapeStroke', ['slideId', 'shapeId', 'stroke']],
       ['setShapeAdjust', ['slideId', 'shapeId', 'adjustments']],
+      ['setShapeRotation', ['slideId', 'shapeId', 'degrees']],
       ['setSlideLayout', ['slideId', 'layoutPartPath', 'mapping']],
       ['setSlideBackground', ['slideId', 'background']],
       ['setSlideNotes', ['slideId', 'text']],
+      ['setSlideHidden', ['slideId', 'hidden']],
     ]);
     const onlyKeys = (value: unknown, keys: readonly string[]) => Boolean(value && typeof value === 'object' &&
       !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key)));
@@ -150,7 +152,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
       validLineEndProp((value as Record<string, unknown>).headEnd) &&
       validLineEndProp((value as Record<string, unknown>).tailEnd);
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'setSlideHidden', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -178,9 +180,9 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         } else if (edit.type === 'setParagraphAlignment') steps.push({ op: 'setParagraphAlignment', target, alignment: edit.alignment as 'l' | 'ctr' | 'r' | 'just' | null });
         else return null;
       } else {
-        if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setSlideNotes'].includes(edit.type)) return null;
+        if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
         if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
-        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
+        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;
         const { type, ...fields } = edit;
@@ -244,6 +246,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   const slide = snapshot.slides.find((slide) => slide.id === args[0]);
   if (!slide) return null;
   if (method === 'setSlideNotes') return text(args[1]) ? () => handle.setSlideNotes(slide.id, args[1]) : null;
+  if (method === 'setSlideHidden') return typeof args[1] === 'boolean' ? () => handle.setSlideHidden(slide.id, args[1]) : null;
   if (method === 'addComment') {
     const draft = args[1];
     return commentDraft(draft) && (draft.xEmu === undefined || Number.isSafeInteger(draft.xEmu)) &&
@@ -294,6 +297,11 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         Object.keys(adjustments).length <= 64 && Object.entries(adjustments).every(([key, value]) =>
           /^[a-zA-Z][a-zA-Z0-9]*$/.test(key) && Number.isFinite(value) && Math.abs(value) <= 1e6)
         ? () => handle.setShapeAdjust(slide.id, shape.id, adjustments) : null;
+    }
+    case 'setShapeRotation': {
+      const degrees = args[2];
+      return shape.kind !== 'graphicFrame' && typeof degrees === 'number' && Number.isFinite(degrees)
+        ? () => handle.setShapeRotation(slide.id, shape.id, degrees) : null;
     }
     case 'removeShape': return () => handle.removeShape(slide.id, shape.id);
     case 'bringShapeToFront': return () => handle.bringShapeToFront(slide.id, shape.id);

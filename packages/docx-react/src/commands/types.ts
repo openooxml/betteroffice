@@ -40,6 +40,10 @@ export type DocxTableAction =
   | 'borderBottom'
   | 'borderLeft'
   | 'borderRight'
+  /** Draws or removes the line from the top left to the bottom right corner. */
+  | 'borderDiagonalDown'
+  /** Draws or removes the line from the bottom left to the top right corner. */
+  | 'borderDiagonalUp'
   | { type: 'cellFillColor'; color: string | null }
   | { type: 'borderColor'; color: string }
   | { type: 'borderWidth'; size: number }
@@ -106,6 +110,8 @@ export type DocxTableValue = {
   cellNoWrap?: boolean;
   /** Set only when the cell at the selection has its own vertical alignment. */
   cellVerticalAlign?: 'top' | 'center' | 'bottom';
+  /** The diagonals the cell holding the caret draws, when the editor can change them. */
+  cellDiagonals?: { down: boolean; up: boolean };
 };
 
 /**
@@ -145,6 +151,10 @@ export interface DocxCommandArgs {
   insertImage: null;
   insertTable: { rows: number; columns: number };
   insertPageBreak: null;
+  /** Adds an empty footnote after the selection and puts the caret in it. */
+  insertFootnote: null;
+  /** Removes the footnote the caret is in, or whose number the caret touches. */
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;
@@ -230,6 +240,8 @@ export interface DocxCommandValues {
   insertImage: null;
   insertTable: null;
   insertPageBreak: null;
+  insertFootnote: null;
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;

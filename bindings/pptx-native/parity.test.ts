@@ -65,6 +65,7 @@ describe('pptx native/wasm package parity', () => {
       presentation.resizeShape(slideId, added.shapeId, 2500000, 1800000);
       presentation.setShapeRect(slideId, added.shapeId, { x: 900000, y: 1000000, width: 2600000, height: 1900000 });
       presentation.setShapeAdjust(slideId, added.shapeId, { adj: 25000 });
+      presentation.setShapeRotation(slideId, added.shapeId, 30);
       const story = presentation.story(storyId);
       return {
         length: story.length,

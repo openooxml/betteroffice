@@ -4,6 +4,7 @@
 mod add_table;
 mod apply;
 mod conditional_formats;
+mod data_validations;
 mod formatting;
 mod input;
 mod op;
@@ -24,6 +25,12 @@ pub use apply::{
 pub use conditional_formats::{
     ensure_conditional_formats_allow_edit, ensure_conditional_formats_allow_move,
 };
+pub use data_validations::MAX_DATA_VALIDATION_EDITS;
+#[doc(hidden)]
+pub use data_validations::{
+    authored_data_validation, check_data_validation, data_validation_op, data_validation_range,
+    taken_over,
+};
 pub use formatting::{
     BorderLineStyle, BorderPatch, BorderPreset, CapturedFormat, HorizontalAlignment, KeptFacets,
     NumberFormatMutation, PreservedCellFormat, StylePatch, StyleProperty, TextWrapping,
@@ -39,6 +46,8 @@ pub use input::{
 pub use op::OracleOp;
 pub use op::{CellState, Op, Provenance, Transaction};
 pub use proposals::{Proposal, ProposalGhost, ProposalSet, ProposedEdit};
+#[doc(hidden)]
+pub use remap::refused_row_edits;
 pub use remap::{ProposalSheets, insertion_keeps_chart_anchor_on_grid, remap_proposal_formula};
 #[doc(hidden)]
 pub use table_header::{

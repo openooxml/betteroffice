@@ -1,7 +1,7 @@
 import { engineProgress } from '../utils/engineProgress';
-import type { BlockContent, Document, HeaderFooter, Hyperlink, Image, Run } from '../types/document';
+import type { BlockContent, Document, Hyperlink, Image, Run } from '../types/document';
 import { visitTrackedControlContent } from '../utils/trackedControlContent';
-import { isWrittenByCanonical } from './headerFooterAliasProjection';
+import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import {
   PARAGRAPH_PATCH_WRITER_VERSION,
   paragraphPatchWriterVersionWire,
@@ -12,14 +12,6 @@ import type { RustParagraphIds, RustSaveDeterminism, RustSaveOptions, RustSaveRe
 import { withSessionRevisionIds } from './sessionRevisionIds';
 import { collectParts, headerFooterFilename, partText } from './rezip/parts';
 import { preloadOpcWasm, unzipContainer } from './wasm';
-
-function headerFooterSaveEntries(
-  entries: Map<string, HeaderFooter> | undefined
-): Array<[string, HeaderFooter]> {
-  return entries
-    ? [...entries].filter(([, part]) => !isWrittenByCanonical(part, entries))
-    : [];
-}
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
@@ -33,9 +25,10 @@ export async function writeDocumentWithRustOrdinals(
   selective?: RustSelectiveSave,
   determinism?: RustSaveDeterminism,
   paragraphIds?: RustParagraphIds,
-  skipMutations = false,
+  skipMutations: boolean | 'check' = false,
   yieldSave?: () => Promise<void>,
-  bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> }
+  bodySourceOrdinals?: { part: string; packageSha256: string; ordinals: Array<number | null> },
+  fieldsInChanges = false
 ): Promise<RustSaveResult> {
   await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
   if (yieldSave) await yieldSave();
@@ -88,7 +81,9 @@ export async function writeDocumentWithRustOrdinals(
   assertSafeSaveTree(request, 'save');
   engineProgress();
   const wire = withSessionRevisionIds(request, () =>
-    JSON.stringify(bodySourceOrdinals ? [request, bodySourceOrdinals] : request)
+    JSON.stringify(
+      fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
+    )
   );
   engineProgress();
   if (yieldSave) await yieldSave();
@@ -96,15 +91,16 @@ export async function writeDocumentWithRustOrdinals(
   engineProgress();
   const buffer = exactArrayBuffer(bytes);
   if (yieldSave) await yieldSave();
-  if (!selective && !skipMutations) applyRustSaveMutations(document, originalBuffer, buffer);
+  if (!selective && skipMutations !== true) applyRustSaveMutations(document, originalBuffer, buffer, skipMutations === 'check');
   return { buffer, determinism: fixed, warnings: [...(document.warnings ?? []), ...warnings] };
 }
 
-/** Applies saved relationship IDs to bound model nodes. */
+/** Refuses a save that did not register every new picture. Applies saved relationship IDs to bound model nodes unless `checkOnly`. */
 function applyRustSaveMutations(
   document: Document,
   originalBuffer: ArrayBuffer,
-  savedBuffer: ArrayBuffer
+  savedBuffer: ArrayBuffer,
+  checkOnly = false
 ): void {
   const originalParts = unzipContainer(new Uint8Array(originalBuffer));
   const savedParts = unzipContainer(new Uint8Array(savedBuffer));
@@ -126,8 +122,10 @@ function applyRustSaveMutations(
           `${images.length} model images, ${newImageIds.length} relationships`
       );
     }
+    if (checkOnly) continue;
     images.forEach((image, index) => {
       image.rId = newImageIds[index];
+      numberedPictures.add(image);
     });
 
     const savedHyperlinks = relationshipTags(savedRelationships).filter(
@@ -148,6 +146,7 @@ function applyRustSaveMutations(
     }
   }
 
+  if (checkOnly) return;
   const headers = document.package.headers;
   const relationships = document.package.relationships;
   if (!headers || !relationships) return;
@@ -171,14 +170,28 @@ function applyRustSaveMutations(
   }
 }
 
-function collectNewImages(blocks: BlockContent[]): Image[] {
+/** Pictures a save gave their id. Only the file it wrote has that id. */
+const numberedPictures = new WeakSet<Image>();
+
+/** The new pictures of `document` with the ids saves gave them: `withdraw` takes the ids back, `restore` sets them as they are now. */
+export function newPictureIds(document: Document): { withdraw(): void; restore(): void } {
+  const pictures = collectParts(document)
+    .flatMap(({ blocks }) => collectNewImages(blocks, (image) => !image.rId || numberedPictures.has(image)))
+    .map((image) => ({ image, rId: image.rId }));
+  return {
+    withdraw: () => { for (const { image } of pictures) image.rId = ''; },
+    restore: () => { for (const { image, rId } of pictures) image.rId = rId; },
+  };
+}
+
+function collectNewImages(blocks: BlockContent[], wanted = (image: Image) => !image.rId): Image[] {
   const images: Image[] = [];
   const visitRun = (run: Run): void => {
     for (const content of run.content) {
       if (
         content.type === 'drawing' &&
         content.image.src?.startsWith('data:') &&
-        !content.image.rId
+        wanted(content.image)
       ) {
         images.push(content.image);
       }
@@ -208,7 +221,7 @@ function collectNewImages(blocks: BlockContent[]): Image[] {
       }
     } else if (block.type === 'table') {
       for (const row of block.rows) {
-        for (const cell of row.cells) images.push(...collectNewImages(cell.content));
+        for (const cell of row.cells) images.push(...collectNewImages(cell.content, wanted));
       }
     }
   }

@@ -3043,7 +3043,34 @@ mod tests {
     }
 
     #[test]
-    fn pptx_save_refuses_a_paragraph_split_that_would_drop_run_language() {
+    fn pptx_save_gives_a_split_line_the_end_mark_of_its_paragraph() {
+        let bytes = test_fixtures::language_neutral_pptx();
+        let source = test_fixtures::write_pptx("pptx-end-mark", &bytes);
+        let mut document = load_document(&source, 0, 8_192).unwrap();
+        let probe = pptx_probe(&document, 0);
+        assert!(document.pptx_select_hit(probe.hit));
+        assert!(document.pptx_move_caret(MoveDirection::Right));
+        assert!(document.pptx_enter().unwrap());
+        let output = test_fixtures::write_pptx("pptx-end-mark-split", b"sentinel");
+        document.save_pptx_to(&output).unwrap();
+
+        let end_marks = |bytes: &[u8]| {
+            let slide = test_fixtures::part(bytes, "ppt/slides/slide1.xml");
+            String::from_utf8(slide)
+                .unwrap()
+                .matches("<a:endParaRPr")
+                .count()
+        };
+        assert_eq!(
+            end_marks(&fs::read(&output).unwrap()),
+            end_marks(&bytes) + 1
+        );
+        fs::remove_file(source).unwrap();
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn pptx_save_keeps_the_run_language_of_a_split_paragraph() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo/public/betteroffice-demo.pptx");
         let mut document = load_document(&path, 0, 8_192).unwrap();
@@ -3051,12 +3078,39 @@ mod tests {
         assert!(document.pptx_select_hit(probe.hit));
         assert!(document.pptx_move_caret(MoveDirection::Right));
         assert!(document.pptx_enter().unwrap());
-        let output = test_fixtures::write_pptx("pptx-language-refused", b"sentinel");
+        let output = test_fixtures::write_pptx("pptx-language-kept", b"sentinel");
+        document.save_pptx_to(&output).unwrap();
+
+        // The runs of the slide, and those among them that name no language.
+        let runs = |bytes: &[u8]| {
+            let slide = test_fixtures::part(bytes, "ppt/slides/slide1.xml");
+            let slide = String::from_utf8(slide).unwrap();
+            let runs = slide.split("<a:rPr").skip(1);
+            let named = runs.map(|run| run.split('>').next().unwrap().contains(" lang="));
+            let named: Vec<_> = named.collect();
+            (named.len(), named.iter().filter(|named| !**named).count())
+        };
+        let (before, _) = runs(&fs::read(&path).unwrap());
+        assert_eq!(runs(&fs::read(&output).unwrap()), (before + 1, 0));
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn pptx_save_refuses_a_paragraph_split_that_would_drop_a_gradient() {
+        let source =
+            test_fixtures::write_pptx("pptx-gradient", &test_fixtures::gradient_text_pptx());
+        let mut document = load_document(&source, 0, 8_192).unwrap();
+        let probe = pptx_probe(&document, 0);
+        assert!(document.pptx_select_hit(probe.hit));
+        assert!(document.pptx_move_caret(MoveDirection::Right));
+        assert!(document.pptx_enter().unwrap());
+        let output = test_fixtures::write_pptx("pptx-gradient-refused", b"sentinel");
 
         let error = document.save_pptx_to(&output).unwrap_err().to_string();
-        assert!(error.contains("run language"), "{error}");
+        assert!(error.contains("would lose"), "{error}");
         assert!(error.contains("unchanged text"), "{error}");
         assert_eq!(fs::read(&output).unwrap(), b"sentinel");
+        fs::remove_file(source).unwrap();
         fs::remove_file(output).unwrap();
     }
 

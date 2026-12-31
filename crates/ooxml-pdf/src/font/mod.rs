@@ -113,16 +113,16 @@ impl<'a> FontSet<'a> {
                 });
             }
             let full = embedding == Embedding::Full;
-            if full {
+            let written = (pdf.as_bytes().len() - start) as u64;
+            let (font_ref, whole) = write_font(pdf, next_ref, &face, &cids, full, |length| {
+                check_memory(written.saturating_add(length))
+            })?;
+            if whole {
                 warnings.push(Warning {
                     page: None,
                     kind: WarningKind::FontEmbeddedWhole { font: id },
                 });
             }
-            let written = (pdf.as_bytes().len() - start) as u64;
-            let font_ref = write_font(pdf, next_ref, &face, &cids, full, |length| {
-                check_memory(written.saturating_add(length))
-            })?;
             refs.insert(id, font_ref);
         }
         Ok((refs, warnings))
@@ -135,30 +135,32 @@ fn write_font(
     next_ref: &mut i32,
     face: &Face<'_>,
     cids: &Cids,
-    full: bool,
+    mut full: bool,
     check_program: impl Fn(u64) -> Result<(), PdfError>,
-) -> Result<Ref, PdfError> {
+) -> Result<(Ref, bool), PdfError> {
     let malformed = || PdfError::MalformedFont { font: face.id };
     let cff = face.cff.as_ref();
+    let mut base = face
+        .name()
+        .unwrap_or_else(|| format!("BOFont{}", face.id.0));
     let (bytes, cff_subtype) = match cff {
         Some(cff) if cff.charset.is_some() => {
-            let bytes = face.table(b"CFF ").ok_or_else(malformed)?;
-            (Cow::Borrowed(bytes), Some(Name(b"CIDFontType0C")))
+            let program = if !full && let Some((bytes, name)) = cff.subset(cids.gids(), &base) {
+                base = name;
+                Cow::Owned(bytes)
+            } else {
+                full = true;
+                Cow::Borrowed(face.table(b"CFF ").ok_or_else(malformed)?)
+            };
+            (program, Some(Name(b"CIDFontType0C")))
         }
         Some(_) => (subset::whole(face, check_program)?, Some(Name(b"OpenType"))),
         None if full => (subset::whole(face, check_program)?, None),
-        None => (
-            Cow::Owned(subset::truetype(face, cids.gids()).ok_or_else(malformed)?),
-            None,
-        ),
-    };
-    let base = face
-        .name()
-        .unwrap_or_else(|| format!("BOFont{}", face.id.0));
-    let base = if full {
-        base
-    } else {
-        format!("{}+{base}", subset_tag(&bytes))
+        None => {
+            let bytes = subset::truetype(face, cids.gids()).ok_or_else(malformed)?;
+            base = format!("{}+{base}", subset_tag(&bytes));
+            (Cow::Owned(bytes), None)
+        }
     };
     let mappings = cids.mappings();
     let mut widths = BTreeMap::new();
@@ -273,7 +275,7 @@ fn write_font(
         pdf.stream(map_ref, &map).filter(Filter::FlateDecode);
     }
     pdf.cmap(unicode, &to_unicode);
-    Ok(type0)
+    Ok((type0, full))
 }
 
 fn system_info<'a>(cff: Option<&Cff<'a>>) -> SystemInfo<'a> {

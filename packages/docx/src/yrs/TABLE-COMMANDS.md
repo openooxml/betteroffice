@@ -30,6 +30,7 @@ are refused until then.
 | applyRemoteUpdateChunks | none | engine.applyUpdateChunks residentCollaboration.ts:113; same repair | n/a | as applyRemoteUpdate | none |
 | collabPipe | none | transport into the same merge path (residentCollaboration.ts:105) | n/a | as applyRemoteUpdate | none |
 | applyEdits | none | proposalEngine.applyEdits via residentCommandBatches.ts:12; batch steps are text/paragraph/section only (batch.rs) | n/a | DeleteText/DeleteParagraphs remove a table embed whole; no payload read | explicit: story, paragraph, range and paragraphs targets per step; search and content-control targets resolve in Rust |
+| refreshPageNumbers | none | engine.refreshPageNumbers Actions:1230 | n/a | none | none |
 | setRenderEnvironment | none | none | n/a | none | none |
 | setFontEnvironment | none | none | n/a | none | none |
 | setContentControlValue | none | engine.setControlValue Actions:974 | n/a | a control inside an unavailable table does not resolve (stale-control) | explicit: the resolved control's story |
@@ -62,8 +63,11 @@ are refused until then.
 | setTableCellShading | table-op | setCellShading Tables.ts:262 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableBorders | table-op | setCellBorders Tables.ts:265 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableProperties | table-op | setTableProperties and, for op `cells`, setCellTextFormat | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
+| setTableHeaderRows | table-op | setTableHeaderRows Tables.ts | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | pasteFragment | none | applyClipboardFragment (clipboardFragment.ts:839): deleteRange :857, insertTableFragment :869 (new table), insertText/insertImage | n/a | the pasted fragment needs tblPr, grid and rows; copying an incomplete table throws the coded refusal (fragmentFromPayload) | selection: resolveCommandSelection, readCommandSelection |
 | replacePasteFragment | none | engine.undo (refused unless the last paste is the latest change), then applyClipboardFragment over the last paste's range, as pasteFragment | n/a | as pasteFragment | selection: the last paste's range, taken from the pasteFragment selection and checked by commandSelectionRange |
+| insertFootnote | none | insertFootnote residentNotes.ts: part metadata, then a noteRef embed | n/a | none; a cell's text takes the reference | selection: resolveCommandSelection, readCommandSelection |
+| deleteFootnote | none | engine.deleteRange over the reference (residentNotes.ts footnoteAt) | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | insertPageBreak | none | engine.insertPageBreak Actions:1345 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | insertSectionBreak | none | engine.splitSection Actions:1350 | n/a | none | selection: resolveCommandSelection, readCommandSelection |
 | resizeObject | table-op | setColumnWidth Actions:1056; setRowHeight :1068; setColumnWidth :1084, :1085 and setTableProperties :1088 | no | the cell handle resolves through the projection (residentObjectGeometry.ts:141-163), so stale-object. If reached: missing rows leave stored undefined and setRowHeight throws (refused table-unavailable); missing grid refuses unsupported-object (:1077), not the coded reason; isUnavailableTablePayload is not used | explicit: the resolved object's story and its table's story |

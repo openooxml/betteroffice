@@ -544,6 +544,10 @@ export declare const pptxProposalSlideEditSchema: z.ZodDiscriminatedUnion<[z.Zod
             }, z.core.$strict>>;
         }, z.core.$strict>>;
     }, z.core.$strict>>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideHidden">;
+    slideId: z.ZodString;
+    hidden: z.ZodBoolean;
 }, z.core.$strict>], "type">;
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
 export declare const pptxProposalShapeEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
@@ -794,6 +798,10 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
         }, z.core.$strict>>;
     }, z.core.$strict>>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideHidden">;
+    slideId: z.ZodString;
+    hidden: z.ZodBoolean;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"addTextBox">;
     ref: z.ZodOptional<z.ZodString>;
     slideId: z.ZodString;
@@ -1013,6 +1021,11 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     slideId: z.ZodString;
     shapeId: z.ZodString;
     adjustments: z.ZodRecord<z.ZodString, z.ZodNumber>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setShapeRotation">;
+    slideId: z.ZodString;
+    shapeId: z.ZodString;
+    degrees: z.ZodNumber;
 }, z.core.$strict>], "type">;
 export type PptxProposalShapeEdit = z.infer<typeof pptxProposalShapeEditSchema>;
 export type PptxProposalEdit = z.infer<typeof pptxProposalEditSchema>;

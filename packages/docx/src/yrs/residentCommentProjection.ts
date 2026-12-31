@@ -113,20 +113,24 @@ export function readCommentInsertionRange(engine: ResidentEngineSession, paraId:
   const { story, paragraph } = matches[0]!;
   const at = { story, paraId, offset: 0 };
   if (search === undefined) return { story, start: at, end: { ...at, offset: paragraph.length } };
-  const text = engine.selectionText({ story, start: at, end: at }).after;
+  const read = (offset: number) => engine.selectionText({ story, start: at, end: { ...at, offset } }).selectedText;
+  const text = read(paragraph.length);
   const start = text.indexOf(search);
   if (start < 0) return refuse('missing-target');
   if (text.indexOf(search, start + 1) >= 0) return refuse('ambiguous-target');
-  const nativeOffset = (offset: number) => {
+  const nativeOffset = (length: number) => {
     let low = 0;
     let high = paragraph.length;
     while (low < high) {
       const middle = Math.floor((low + high) / 2);
-      const point = { ...at, offset: middle };
-      if (engine.selectionText({ story, start: point, end: point }).before.length < offset) low = middle + 1;
+      if (read(middle).length < length) low = middle + 1;
       else high = middle;
     }
     return low;
   };
-  return { story, start: { ...at, offset: nativeOffset(start + 1) - 1 }, end: { ...at, offset: nativeOffset(start + search.length) } };
+  const from = nativeOffset(start + 1) - 1;
+  const to = nativeOffset(start + search.length);
+  // A linked page number is one unit, so a match may not begin or end inside it.
+  if (read(from).length !== start || read(to).length !== start + search.length) return refuse('missing-target');
+  return { story, start: { ...at, offset: from }, end: { ...at, offset: to } };
 }
