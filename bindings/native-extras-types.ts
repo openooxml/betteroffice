@@ -88,6 +88,14 @@ export interface DocxPdfOptions {
 export interface DocxNativeExtras {
   functions: {
     layout_document_json(input: string): string;
+    parse_docx_relationships(data: Uint8Array): string;
+    parse_docx_s2(data: Uint8Array): string;
+    parse_docx_s3(data: Uint8Array): string;
+    parse_docx_s4(data: Uint8Array): string;
+    parse_docx_s5(data: Uint8Array): string;
+    parse_docx_s6(data: Uint8Array): string;
+    parse_docx_s7(data: Uint8Array): string;
+    parse_docx_s8(data: Uint8Array): string;
   };
   members: {
     EditSession: {

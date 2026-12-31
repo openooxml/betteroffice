@@ -43,6 +43,14 @@ export const pptxExtras = {
 export const docxExtras = {
   functions: {
     layout_document_json: { reason: 'lays out a measured document without a session; the editor lays out in its session', backs: 'the native package API' },
+    parse_docx_relationships: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s2: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s3: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s4: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s5: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s6: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s7: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s8: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
   },
   members: {
     EditSession: {
