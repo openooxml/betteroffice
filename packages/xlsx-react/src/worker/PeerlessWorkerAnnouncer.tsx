@@ -2,6 +2,7 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, u
 import type { CSSProperties, RefObject } from 'react';
 import type { WorkbookSheetSummary } from '@betteroffice/xlsx';
 import { useTranslation } from '../i18n';
+import { KEYBOARD_FIELD } from '../commands/useCommandShortcuts';
 import { WorkerPresentationStore, useWorkerPresentation } from './WorkerPresentationStore';
 import {
   cellAddress, isSingleCell, paintedCellText, selectionAnnouncement, selectionKey, type AnnouncementStrings,
@@ -80,7 +81,7 @@ export const PeerlessWorkerAnnouncer = memo(function PeerlessWorkerAnnouncer({ s
       spoken.current = { key, content };
       lastSheet.current = active;
       // A value changing under the open cell editor is the user's own typing, which the editor already voices.
-      if (!focused || (sameCell && activeElement !== target)) return;
+      if (!focused || (sameCell && activeElement !== target && !activeElement?.hasAttribute(KEYBOARD_FIELD))) return;
       const message = selectionAnnouncement(selection, { text, formula }, strings,
         switched && sheet ? { name: sheet.name, index: position, count: sheets.length } : undefined, merged);
       tick.current = !tick.current;

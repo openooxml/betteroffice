@@ -1,35 +1,47 @@
 use std::sync::{Arc, Mutex};
 
 use betteroffice_xlsx::{
-    CalculationOptions, Cell, CellInput, CellRef, CellValue, DateSystem, EditRequest,
-    ProposalEditInput, ProposalRequest, Sheet, SheetId, Workbook, WorkbookModel,
+    CalculationOptions, Cell, CellInput, CellRange, CellRef, CellValue, DateSystem, EditRequest,
+    FormatConventions, ProposalEditInput, ProposalRequest, Sheet, SheetId, Workbook, WorkbookModel,
 };
 use serde_json::json;
-use xlsx_model::{ColStyle, NumberFormat, Xf};
+use xlsx_model::{ColStyle, FormatCode, NumberFormat, Xf};
 
 fn at() -> CellRef {
     CellRef::new(0, 0)
 }
 
-fn fixture(format: u16, date_system: DateSystem) -> Vec<u8> {
+fn numeric_model(format: FormatCode<'_>, value: f64, date_system: DateSystem) -> WorkbookModel {
     let mut model = WorkbookModel {
         date_system,
         ..Default::default()
     };
+    let id = match format {
+        FormatCode::Builtin(id) => id,
+        FormatCode::Custom(code) => {
+            model.styles.num_fmts.push((164, code.into()));
+            164
+        }
+    };
     model.styles.cell_xfs.push(Xf {
-        num_fmt_id: Some(format),
+        num_fmt_id: Some(id),
         ..Default::default()
     });
     let mut sheet = Sheet::new("Sheet1");
     sheet.set_cell(
         at(),
         Cell {
-            value: CellValue::Number { value: 45292.0 },
+            value: CellValue::Number { value },
             style: Some(0),
             ..Default::default()
         },
     );
     model.sheets.push(sheet);
+    model
+}
+
+fn fixture(format: u16, date_system: DateSystem) -> Vec<u8> {
+    let model = numeric_model(FormatCode::Builtin(format), 45292.0, date_system);
     let parts = xlsx_parse::serialize_workbook(&model).unwrap();
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
@@ -74,6 +86,63 @@ fn assert_saved(workbook: &Workbook, value: f64, format: u16) {
         reopened.model().styles.cell_xfs[style as usize].num_fmt_id,
         Some(format)
     );
+}
+
+#[test]
+fn editable_dates_round_trip_without_changing_the_cell_or_neutral_reads() {
+    use DateSystem::{V1900, V1904};
+    use FormatCode::{Builtin, Custom};
+
+    let sheet = SheetId(0);
+    let range = CellRange::new(at(), at());
+    for (format, value, system, expected) in [
+        (Builtin(14), 46387.0, V1900, "12/31/2026"),
+        (Builtin(14), 9862.0, V1900, "12/31/1926"),
+        (
+            Custom("m/d/yyyy h:mm"),
+            46387.604166666664,
+            V1900,
+            "12/31/2026 2:30:00 PM",
+        ),
+        (Builtin(20), 0.6041666666666666, V1900, "2:30:00 PM"),
+        (Custom("[h]:mm"), 1.0625, V1900, "1/1/1900 1:30:00 AM"),
+        (Custom("yyyy-mm-dd"), 46387.0, V1900, "12/31/2026"),
+        (Custom("dd/mm/yyyy"), 46054.0, V1900, "1/2/2026"),
+        (Custom("dd.mm.yyyy"), 46387.0, V1900, "31/12/2026"),
+        (Custom("dddd, d mmmm yyyy"), 46054.0, V1900, "1/2/2026"),
+        (
+            Custom("[$-F800]dddd, mmmm dd, yyyy"),
+            46054.0,
+            V1900,
+            "2/1/2026",
+        ),
+        (Custom("h:mm dd/mm/yyyy"), 46054.0, V1900, "2/1/2026"),
+        (Builtin(14), 46387.123456789, V1900, "46387.123456789"),
+        (Builtin(14), 60.0, V1900, "2/29/1900"),
+        (Builtin(14), -5.0, V1900, "-5"),
+        (Builtin(14), 3000000.0, V1900, "3000000"),
+        (Builtin(0), 46387.0, V1900, "46387"),
+        (Builtin(14), 44925.0, V1904, "12/31/2026"),
+        (Builtin(14), 0.5, V1904, "12:00:00 PM"),
+    ] {
+        let model = numeric_model(format.clone(), value, system);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        let before = workbook.model().sheets[0].cell(at()).unwrap().clone();
+        assert_eq!(workbook.cell(sheet, at()).unwrap().input, value.to_string());
+        let neutral = workbook.range_cells(sheet, range).unwrap();
+        assert_eq!(neutral[0][0].input, value.to_string());
+        let json = workbook
+            .range_cells_json_with_separators(sheet, range, Some(&FormatConventions::default()))
+            .unwrap();
+        let cells: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let input = cells[0][0]["input"].as_str().unwrap();
+        assert_eq!(input, expected);
+        workbook
+            .edit_cell(sheet, at(), input, CalculationOptions::default())
+            .unwrap();
+        assert_eq!(workbook.model().sheets[0].cell(at()), Some(&before));
+        assert_eq!(workbook.model().styles.format_code_for(0), format);
+    }
 }
 
 #[test]

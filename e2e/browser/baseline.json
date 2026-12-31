@@ -1,0 +1,61 @@
+{
+  "description": "The browser core-loop gate. Each id must map to a passing Playwright test in the same run; everything else under e2e/browser is the regression tier.",
+  "tests": [
+    {
+      "id": "docx-core-loop",
+      "format": "docx",
+      "file": "e2e/browser/editors.browser.ts",
+      "title": "docx: edit, undo, redo, save, reopen, and reject a broken file",
+      "covers": ["open", "edit", "undo", "redo", "save", "reload"]
+    },
+    {
+      "id": "docx-legacy-sync-core-loop",
+      "format": "docx",
+      "file": "e2e/browser/editors.browser.ts",
+      "title": "docx legacySyncApi: edit, undo, redo, save, and reopen",
+      "covers": ["open", "edit", "save", "reload"]
+    },
+    {
+      "id": "xlsx-core-loop",
+      "format": "xlsx",
+      "file": "e2e/browser/editors.browser.ts",
+      "title": "xlsx: edit, undo, redo, save, reopen, and reject a broken file",
+      "covers": ["open", "edit", "undo", "redo", "save", "reload"]
+    },
+    {
+      "id": "pptx-core-loop",
+      "format": "pptx",
+      "file": "e2e/browser/editors.browser.ts",
+      "title": "pptx: edit, undo, redo, save, reopen, and reject a broken file",
+      "covers": ["open", "edit", "undo", "redo", "save", "reload"]
+    },
+    {
+      "id": "docx-png-export",
+      "format": "docx",
+      "file": "e2e/browser/docx-png-export.browser.ts",
+      "title": "a page exports through the canvas with the session edits, and leaves the session as it was",
+      "covers": ["export"]
+    },
+    {
+      "id": "xlsx-png-export",
+      "format": "xlsx",
+      "file": "e2e/browser/xlsx-png-export.browser.ts",
+      "title": "an xlsx range exports through the canvas, in the page and in a worker session",
+      "covers": ["export"]
+    },
+    {
+      "id": "pptx-png-export",
+      "format": "pptx",
+      "file": "e2e/browser/pptx-png-export.browser.ts",
+      "title": "a slide exports through the canvas with the registered faces, in the page and in a worker session",
+      "covers": ["export"]
+    },
+    {
+      "id": "vsdx-png-export",
+      "format": "vsdx",
+      "file": "e2e/browser/vsdx-png-text.browser.ts",
+      "title": "an exported run paints with the registered face layout measured it with, spaces its glyphs and draws its underline",
+      "covers": ["export"]
+    }
+  ]
+}

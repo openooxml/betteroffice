@@ -8,6 +8,7 @@ import type { TextFormatting } from '../formatting';
 import type { InlineSdt } from './sdt';
 import type { MathEquation } from './math';
 import type { BlockContent } from './section';
+import type { TrackedRunChange } from './trackedChange';
 
 /** Stable document position used by bookmark and field range contracts. */
 export interface ContentPosition {
@@ -180,14 +181,19 @@ export interface StructuredFieldContent {
   blockCount?: number;
 }
 
-/** Field-capable inline grammar used by nested field code/results. */
+/**
+ * Field-capable inline grammar used by nested field code/results. A `TrackedRunChange` belongs in
+ * the `structuredResult` of a complex field; the code of a field and a simple field are written
+ * without it.
+ */
 export type FieldInlineContent =
   | Run
   | Hyperlink
   | InlineSdt
   | MathEquation
   | SimpleField
-  | ComplexField;
+  | ComplexField
+  | TrackedRunChange;
 
 /** Versioned structured field node; missing version means legacy v0 fields. */
 export interface StructuredFieldTree {

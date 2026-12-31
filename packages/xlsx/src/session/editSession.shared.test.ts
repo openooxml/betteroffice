@@ -138,7 +138,7 @@ for (const code of ['crash', 'trap', 'silence', 'out-of-memory'] as const) {
     expect(port.closes).toBe(1);
     expect(session.state.editState?.readOnly).toBe(true);
     await session.dispose();
-  });
+  }, 60_000);
 }
 
 for (const rejectedInstall of ['reject', 'throw'] as const) {

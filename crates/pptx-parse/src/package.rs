@@ -17,7 +17,7 @@ use crate::model::*;
 use crate::relationships::{Relationship, parse_relationships, relationship_types};
 use crate::table_style::parse_table_styles;
 use crate::theme::{parse_background_pictures, parse_format_scheme, parse_theme};
-use crate::xml::{PRESENTATIONML_NS, ParseBudget, XmlElement, parse_xml};
+use crate::xml::{PRESENTATIONML_NS, ParseBudget, STRICT_PRESENTATIONML_NS, XmlElement, parse_xml};
 use crate::{ParseLimits, PptxError};
 
 fn column_master<'a>(
@@ -505,8 +505,6 @@ fn relationship_source(path: &str) -> Option<String> {
     let source_filename = filename.strip_suffix(".rels")?;
     Some(format!("{directory}/{source_filename}"))
 }
-
-const STRICT_PRESENTATIONML_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
 
 fn check_presentation_root(root: &XmlElement, path: &str) -> Result<(), PptxError> {
     if root.local_name() != "presentation" {
@@ -2323,6 +2321,93 @@ mod tests {
         for count in [24, 25, 64] {
             assert_crowded_diagram_box_widths("hierarchy", count);
         }
+    }
+
+    #[test]
+    fn smartart_labels_take_their_own_box_and_rotation() {
+        let mut parts = ooxml_opc::unzip_parts(&smartart_deck(1, 1)).unwrap();
+        let shape = |label: &str| {
+            format!(
+                r#"<dsp:sp modelId="{{1}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm rot="5400000"><a:off x="100" y="200"/><a:ext cx="400" cy="600"/></a:xfrm><a:prstGeom prst="round2SameRect"><a:avLst/></a:prstGeom></dsp:spPr><dsp:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dsp:style><dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Label</a:t></a:r></a:p></dsp:txBody>{label}</dsp:sp>"#
+            )
+        };
+        let shapes = [
+            shape(
+                r#"<dsp:txXfrm rot="-5400000"><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#,
+            ),
+            shape(""),
+            shape(r#"<dsp:txXfrm><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#)
+                .replace(r#"rot="5400000""#, r#"rot="10800000" flipV="1""#),
+            shape(r#"<dsp:txXfrm><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#)
+                .replace("Label", " "),
+        ]
+        .concat();
+        for (path, bytes) in &mut parts {
+            if path == "ppt/diagrams/drawing0.xml" {
+                *bytes = String::from_utf8(bytes.clone())
+                    .unwrap()
+                    .replace("</dsp:spTree>", &format!("{shapes}</dsp:spTree>"))
+                    .into_bytes();
+            } else if path == "ppt/slides/slide1.xml" {
+                *bytes = String::from_utf8(bytes.clone())
+                    .unwrap()
+                    .replace("</p:spTree>", &format!("{shapes}</p:spTree>"))
+                    .into_bytes();
+            }
+        }
+
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let package = parse_pptx(&bytes).unwrap();
+
+        // A shape of a slide stays one shape, so its place in the file is known.
+        for shape in package.slides[0].shapes.iter().rev().take(4) {
+            let ShapeNode::Shape(shape) = shape else {
+                panic!("the slide ends with the four shapes");
+            };
+            assert!(shape.text.is_some());
+            assert_eq!(shape.base.transform.height, 600);
+        }
+        let [
+            _,
+            ShapeNode::Shape(body),
+            ShapeNode::Shape(label),
+            ShapeNode::Shape(whole),
+            _,
+            ShapeNode::Shape(flipped),
+            ShapeNode::Shape(blank),
+        ] = package.diagram_drawings[0].shapes.as_slice()
+        else {
+            panic!("the shapes with a box for their text split in two");
+        };
+        assert_eq!(body.base.transform.rotation_deg, 90.0);
+        assert!(body.text.is_none());
+        let place = &label.base.transform;
+        assert_eq!(
+            (place.x, place.y, place.width, place.height),
+            (10, 20, 300, 50)
+        );
+        assert_eq!(place.rotation_deg, 0.0);
+        assert!(label.text.is_some());
+        let style = label.style.as_ref().unwrap();
+        assert!(style.font_color.is_some());
+        assert!(style.fill.is_none() && style.line.is_none());
+        assert_eq!(label.fill.as_ref().unwrap().fill_type, "none");
+        assert!(whole.text.is_some());
+        assert_eq!(flipped.base.transform.rotation_deg, 0.0);
+        assert_eq!(blank.base.transform.rotation_deg, 90.0);
+        assert!(blank.text.is_some());
+
+        // A label is part of its shape, so the drawing costs five shapes.
+        let slides = package.slides.iter().map(|slide| &slide.shapes);
+        let layouts = package.layouts.iter().map(|layout| &layout.shapes);
+        let masters = package.masters.iter().map(|master| &master.shapes);
+        let around = slides.chain(layouts).chain(masters);
+        let limits = ParseLimits {
+            max_shapes: around.map(|shapes| count_shapes(shapes)).sum::<usize>() + 5,
+            ..ParseLimits::default()
+        };
+        let package = parse_pptx_with_limits(&bytes, &limits).unwrap();
+        assert_eq!(package.diagram_drawings.len(), 1);
     }
 
     #[test]

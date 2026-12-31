@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use super::sfnt::{i16_at, read, u16_at};
+use super::sfnt::{read, u16_at};
+
+#[path = "cff_subset.rs"]
+mod subset;
 
 const STANDARD_STRINGS: &str = "
 .notdef space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft
@@ -50,6 +53,13 @@ pub(super) struct Cff<'a> {
     pub(super) ordering: &'a [u8],
     pub(super) supplement: i32,
     pub(super) charset: Option<Vec<u16>>,
+    data: &'a [u8],
+    top: &'a [u8],
+    strings: Index<'a>,
+    globals: Index<'a>,
+    charstrings: Index<'a>,
+    index_end: usize,
+    charset_len: usize,
 }
 
 impl<'a> Cff<'a> {
@@ -62,11 +72,12 @@ impl<'a> Cff<'a> {
         let (names, rest) = Index::parse(data.get(usize::from(header)..)?)?;
         let (top, rest) = Index::parse(rest)?;
         let (strings, rest) = Index::parse(rest)?;
-        let (_, after_indexes) = Index::parse(rest)?;
+        let (globals, after_indexes) = Index::parse(rest)?;
         if names.len() != 1 || top.len() != 1 {
             return None;
         }
-        let dict = TopDict::parse(top.get(0)?)?;
+        let top = top.get(0)?;
+        let dict = TopDict::parse(top)?;
         let index_end = data.len() - after_indexes.len();
         let charstrings_offset = dict.charstrings?;
         if charstrings_offset < index_end {
@@ -76,12 +87,12 @@ impl<'a> Cff<'a> {
         if charstrings.len() != usize::from(glyph_count) {
             return None;
         }
-        let charset = match dict.charset.unwrap_or_default() {
+        let (charset, charset_len) = match dict.charset.unwrap_or_default() {
             offset @ 0..=2 if dict.ros.is_none() => {
                 if glyph_count > [229, 166, 87][offset] {
                     return None;
                 }
-                None
+                (None, 0)
             }
             offset if offset >= index_end => {
                 let end = if offset < charstrings_offset {
@@ -91,9 +102,23 @@ impl<'a> Cff<'a> {
                 } else {
                     return None;
                 };
-                Some(read_charset(data.get(offset..end)?, glyph_count)?)
+                let (cids, len) = read_charset(data.get(offset..end)?, glyph_count)?;
+                (Some(cids), len)
             }
             _ => return None,
+        };
+        let mut font = Self {
+            registry: b"Adobe",
+            ordering: b"Identity",
+            supplement: 0,
+            charset: None,
+            data,
+            top,
+            strings,
+            globals,
+            charstrings,
+            index_end,
+            charset_len,
         };
         if let Some([registry, ordering, supplement]) = dict.ros {
             let registry = strings.string(registry)?;
@@ -106,20 +131,12 @@ impl<'a> Cff<'a> {
             if charset.iter().any(|&cid| !used.insert(cid)) {
                 return None;
             }
-            Some(Self {
-                registry,
-                ordering,
-                supplement,
-                charset: Some(charset),
-            })
-        } else {
-            Some(Self {
-                registry: b"Adobe",
-                ordering: b"Identity",
-                supplement: 0,
-                charset: None,
-            })
+            font.registry = registry;
+            font.ordering = ordering;
+            font.supplement = supplement;
+            font.charset = Some(charset);
         }
+        Some(font)
     }
 
     /// Returns the native CID, or the glyph ID for a name-keyed font.
@@ -130,6 +147,7 @@ impl<'a> Cff<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Index<'a> {
     offsets: &'a [u8],
     size: usize,
@@ -222,81 +240,80 @@ struct TopDict {
 impl TopDict {
     fn parse(data: &[u8]) -> Option<Self> {
         let mut dict = Self::default();
-        let mut args = Vec::new();
-        let mut pos = 0;
-        while let Some(&byte) = data.get(pos) {
-            pos += 1;
-            let operand = match byte {
-                28 => {
-                    let value = i16_at(data, pos)?;
-                    pos += 2;
-                    Some(i32::from(value))
-                }
-                29 => {
-                    let value = read(data, pos).map(i32::from_be_bytes)?;
-                    pos += 4;
-                    Some(value)
-                }
-                30 => {
-                    loop {
-                        let byte = *data.get(pos)?;
-                        pos += 1;
-                        if byte >> 4 == 15 || byte & 15 == 15 {
-                            break;
-                        }
-                    }
-                    None
-                }
-                32..=246 => Some(i32::from(byte) - 139),
-                247..=254 => {
-                    let next = i32::from(*data.get(pos)?);
-                    pos += 1;
-                    Some(if byte <= 250 {
-                        (i32::from(byte) - 247) * 256 + next + 108
-                    } else {
-                        -((i32::from(byte) - 251) * 256 + next + 108)
-                    })
-                }
-                0..=21 => {
-                    match byte {
-                        12 => {
-                            let op = *data.get(pos)?;
-                            pos += 1;
-                            if op == 30 {
-                                let [Some(a), Some(b), Some(c)] = args.as_slice() else {
-                                    return None;
-                                };
-                                dict.ros = Some([*a, *b, *c]);
-                            }
-                        }
-                        15 | 17 => {
-                            let [Some(offset)] = args.as_slice() else {
-                                return None;
-                            };
-                            let offset = Some(usize::try_from(*offset).ok()?);
-                            if byte == 15 {
-                                dict.charset = offset;
-                            } else {
-                                dict.charstrings = offset;
-                            }
-                        }
-                        _ => {}
-                    }
-                    args.clear();
-                    continue;
-                }
-                _ => return None,
-            };
-            if args.len() == 48 {
-                return None;
+        entries(data, |op, args, _| {
+            match (op, args) {
+                (0x0c1e, [Some(a), Some(b), Some(c)]) => dict.ros = Some([*a, *b, *c]),
+                (15, [Some(n)]) => dict.charset = Some(usize::try_from(*n).ok()?),
+                (17, [Some(n)]) => dict.charstrings = Some(usize::try_from(*n).ok()?),
+                (0x0c1e | 15 | 17, _) => return None,
+                _ => {}
             }
-            args.push(operand);
-        }
-        args.is_empty().then_some(dict)
+            Some(())
+        })?;
+        Some(dict)
     }
 }
 
-fn read_charset(data: &[u8], count: u16) -> Option<Vec<u16>> {
+fn take<const N: usize>(data: &mut &[u8]) -> Option<[u8; N]> {
+    let (bytes, rest) = data.split_first_chunk()?;
+    *data = rest;
+    Some(*bytes)
+}
+
+fn integer(byte: u8, data: &mut &[u8]) -> Option<i32> {
+    match byte {
+        28 => Some(i32::from(i16::from_be_bytes(take(data)?))),
+        32..=246 => Some(i32::from(byte) - 139),
+        247..=254 => {
+            let [next] = take::<1>(data)?;
+            let n = i32::from((byte - 247) % 4) * 256 + i32::from(next) + 108;
+            Some(if byte <= 250 { n } else { -n })
+        }
+        _ => None,
+    }
+}
+
+fn entries(
+    mut data: &[u8],
+    mut visit: impl FnMut(u16, &[Option<i32>], &[u8]) -> Option<()>,
+) -> Option<()> {
+    let mut entry = data;
+    let mut args = Vec::new();
+    while !data.is_empty() {
+        let [byte] = take::<1>(&mut data)?;
+        let operand = match byte {
+            0..=21 => {
+                let op = if byte == 12 {
+                    0x0c00 | u16::from(take::<1>(&mut data)?[0])
+                } else {
+                    u16::from(byte)
+                };
+                visit(op, &args, &entry[..entry.len() - data.len()])?;
+                entry = data;
+                args.clear();
+                continue;
+            }
+            29 => Some(i32::from_be_bytes(take(&mut data)?)),
+            30 => {
+                loop {
+                    let [pair] = take::<1>(&mut data)?;
+                    if pair >> 4 == 15 || pair & 15 == 15 {
+                        break;
+                    }
+                }
+                None
+            }
+            _ => Some(integer(byte, &mut data)?),
+        };
+        if args.len() == 48 {
+            return None;
+        }
+        args.push(operand);
+    }
+    args.is_empty().then_some(())
+}
+
+fn read_charset(data: &[u8], count: u16) -> Option<(Vec<u16>, usize)> {
     let (&format, mut records) = data.split_first()?;
     let size = match format {
         0 => 2,
@@ -321,5 +338,5 @@ fn read_charset(data: &[u8], count: u16) -> Option<Vec<u16>> {
         cids.extend(first..=first.checked_add(left)?);
         records = &records[size..];
     }
-    Some(cids)
+    Some((cids, data.len() - records.len()))
 }

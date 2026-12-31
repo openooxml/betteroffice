@@ -51,6 +51,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+#[cfg(feature = "parity")]
+mod parity;
+#[cfg(feature = "parity")]
 mod section_plan;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -1050,24 +1053,6 @@ impl EditSession {
             .map_err(js_err)
     }
 
-    /// @internal
-    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_document_json(input_json)
-            .map_err(js_err)
-    }
-
-    /// @internal
-    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_story_json(story_id, input_json)
-            .map_err(js_err)
-    }
-
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSession::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
@@ -1530,14 +1515,6 @@ impl EditSession {
         self.core.list_sections_json().map_err(JsValue::from)
     }
 
-    #[doc(hidden)]
-    #[wasm_bindgen(skip_typescript)]
-    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
-        section_plan::plan_json(input_json)
-            .map_err(EngineError::message)
-            .map_err(JsValue::from)
-    }
-
     pub fn section_margins_json(&self) -> String {
         self.core.section_margins_json()
     }
@@ -1768,6 +1745,28 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the widths, in twips, of the first grid columns of the table `table_json`
+    /// ([`TableLocator`]) names; `widths_json` is a JSON array of them.
+    /// Always a plain local edit.
+    pub fn set_column_widths(
+        &self,
+        table_json: &str,
+        widths_json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_column_widths(table_json, widths_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+    /// laid out at, as a JSON array. `undefined` while the layout is not of the current
+    /// document, `null` for a table it does not hold.
+    pub fn shown_column_widths(&self, table_json: &str) -> Result<Option<String>, JsValue> {
+        self.core
+            .shown_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the height, in twips, and the `w:hRule` of the row holding the cell
     /// `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
     /// `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.
@@ -1779,6 +1778,53 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .set_row_height(at_json, height_twips, rule)
+            .map_err(JsValue::from)
+    }
+
+    /// The heights that paint rows `first_row` to `last_row` of the table `table_json`
+    /// ([`TableLocator`]) names as high as the tallest of them: a JSON array of
+    /// `[row, height, exact]` with a [`RowHeight`](crate::RowHeight) and the exact height that
+    /// does the same, in twips. `undefined` while the layout is not of the current document,
+    /// `null` for a table it does not hold.
+    pub fn equal_row_heights(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Option<String>, JsValue> {
+        self.core
+            .equal_row_heights(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
+    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps each of the
+    /// rows `first_row..=last_row` on one page, as a JSON array. A row's own setting comes first.
+    pub fn style_cant_split(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .style_cant_split(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
+    /// Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
+    /// JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
+    /// Always a plain local edit.
+    pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> Result<String, JsValue> {
+        self.core
+            .set_row_formats(table_json, formats_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+    /// names on every page and stops every other row repeating. Always a plain
+    /// local edit. Errors when the table has fewer rows.
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> Result<String, JsValue> {
+        self.core
+            .set_table_header_rows(table_json, count)
             .map_err(JsValue::from)
     }
 
@@ -2584,9 +2630,15 @@ impl EditSession {
 
     /// [`EditSession::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
-    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
+    /// `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
+    pub fn export_markdown_json(
+        &self,
+        options: &str,
+        markdown_options: Option<String>,
+    ) -> Result<String, JsValue> {
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.core
-            .export_markdown_json(options)
+            .export_markdown_json_with_options(options, markdown_options)
             .map_err(JsValue::from)
     }
 
@@ -2685,6 +2737,8 @@ impl EditSession {
     /// then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
     /// failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
@@ -3062,6 +3116,16 @@ impl EditSession {
 
 #[wasm_bindgen]
 impl EditSession {
+    #[wasm_bindgen(js_name = refreshPageNumbers)]
+    pub fn refresh_page_numbers(&self) -> String {
+        self.core.refresh_page_numbers()
+    }
+
+    #[wasm_bindgen(js_name = isInContents)]
+    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+        self.core.is_in_contents(story, paragraph_id)
+    }
+
     /// Gives every paragraph that saves without a Word paragraph ID a fresh
     /// one and repairs duplicates; see [`EditingDoc::persist_paragraph_ids`].
     /// Receipt: `{"status":"applied","assignments":[{"paragraph",
@@ -3170,6 +3234,14 @@ impl EditSession {
     }
 }
 
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
+}
+
 /// Structured export of DOCX bytes as a snapshot; `options` as for
 /// [`EditSession::export_structured_json`]. No session is created.
 #[wasm_bindgen]
@@ -3177,10 +3249,17 @@ pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String
     crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
-/// [`export_docx_structured_json`] rendered as Markdown.
+/// [`export_docx_structured_json`] rendered as Markdown; `markdown_options` is
+/// `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
-pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
+pub fn export_docx_markdown_json(
+    bytes: &[u8],
+    options: &str,
+    markdown_options: Option<String>,
+) -> Result<String, JsValue> {
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    crate::session::free::export_docx_markdown_json_with_options(bytes, options, markdown_options)
+        .map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
@@ -3202,14 +3281,14 @@ pub fn find_docx_content_controls_json(
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
-/// `options` is `{"maxBytes"?}`.
+/// `options` is `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
     crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
-/// export and `options` is `{"maxBytes"?,"pageMarkers"?}`.
+/// export and `options` is `{"maxBytes"?,"pageMarkers"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_with_pages_json(
     content: &str,
@@ -4306,7 +4385,10 @@ mod tests {
         );
         let markdown = envelope(
             &session
-                .export_markdown_json(r#"{"revisionView":"markup","includeFormatting":false}"#)
+                .export_markdown_json(
+                    r#"{"revisionView":"markup","includeFormatting":false}"#,
+                    None,
+                )
                 .unwrap(),
         );
         assert_eq!(markdown["ok"], true);
@@ -4659,7 +4741,7 @@ mod tests {
         assert_eq!(exported["content"]["anchorScope"], "snapshot");
         let rendered =
             envelope(&render_docx_markdown_json(&exported["content"].to_string(), "{}").unwrap());
-        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options).unwrap());
+        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options, None).unwrap());
         assert_eq!(rendered, markdown);
         let refused = envelope(
             &render_docx_markdown_json(&exported["content"].to_string(), r#"{"maxBytes":1}"#)

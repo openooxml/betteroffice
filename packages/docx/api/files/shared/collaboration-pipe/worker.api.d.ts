@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration shared/collaboration-pipe/worker.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import { type PipeCommandPayload, type PipeCursor, type PipeError, type PipeOutput, type PipeOutputBatch, type PipePeer, type PipeProviderOptions } from './protocol';
+import { type PipeCommandPayload, type PipeCursor, type PipeError, type PipeOutputBatch, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
 type UpdateOrigin = 'local' | 'remote';
 type TransportEvent = {
     type: 'open';
@@ -35,12 +35,7 @@ export interface PipeProvider<C = PipeCursor, P = PipePeer> {
     disconnect(): void;
     destroy(): void;
     setCursor(cursor: C | null, broadcast?: boolean): void;
-    onStatus(listener: (change: {
-        status: Extract<PipeOutput, {
-            do: 'status';
-        }>['status'];
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: {
         code: string;
         message: string;

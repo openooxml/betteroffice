@@ -1,6 +1,8 @@
 import json
 import math
 import struct
+import sys
+import warnings
 import zlib
 from collections import UserDict
 from pathlib import Path
@@ -16,10 +18,62 @@ from betteroffice_docx import (
     Document,
     RenderError,
 )
+from conftest import PARTS, R, W, _package
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 LAYOUT_TESTS = Path(__file__).resolve().parents[3] / "crates" / "docx-layout" / "tests"
 FONT_FIXTURES = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+
+
+def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) -> None:
+    cases = json.loads(
+        (LAYOUT_TESTS.parents[1] / "docx-edit/tests/fixtures/paragraph-defaults/cases.json")
+        .read_text(encoding="utf-8")
+    )
+
+    def open_document(defaults: str) -> Document:
+        parts = PARTS.copy()
+        paragraph = (
+            '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr>'
+            '<w:t>Body</w:t></w:r></w:p>'
+        )
+        parts["word/document.xml"] = (
+            f'<w:document xmlns:w="{W}"><w:body>{paragraph * 35}</w:body></w:document>'
+        )
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-'
+            'officedocument.wordprocessingml.styles+xml"/></Types>',
+        )
+        parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
+            "</Relationships>",
+            f'<Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>',
+        )
+        parts["word/styles.xml"] = (
+            f'<w:styles xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+            f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{defaults}</w:styles>'
+        )
+        document = Document.open(_package(parts))
+        document.register_font("Calibri", font_bytes)
+        return document
+
+    for case in cases:
+        document = open_document(case["xml"])
+        first = document.render_png({"page": 0}).bytes
+        assert first.startswith(PNG_MAGIC)
+        if case["after"] in (None, 0):
+            with pytest.raises(RenderError):
+                document.render_png({"page": 1})
+            continue
+        assert document.render_png({"page": 1}).bytes.startswith(PNG_MAGIC)
+        runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
+            "rPrDefault" in case["xml"]
+        ) else ""
+        reference = (
+            f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="160" '
+            'w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        )
+        assert first == open_document(reference).render_png({"page": 0}).bytes
 
 
 def _page(width: int, height: int) -> DisplayList:
@@ -161,6 +215,142 @@ def test_render_png_needs_the_family_registered(minimal_bytes: bytes) -> None:
     document = Document.open(minimal_bytes)
     with pytest.raises(RenderError, match="missing font chain"):
         document.render_png({"page": 0})
+
+
+def test_read_pages_follows_rendered_sections_and_edits(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    first = document.read_pages(limit=1)
+    assert (first.page_count, len(first)) == (2, 1)
+    (heading,) = first
+    assert (heading.index, heading.text, heading.header) == (0, "Hello DOCX", "Native header")
+    (paragraph,) = heading.paragraphs
+    assert (paragraph.id, paragraph.text, paragraph.outline_level) == ("11111111", "Hello DOCX", 0)
+
+    (second,) = document.read_pages(1).pages
+    assert second.index == 1
+    assert second.text.split("\n") == ["Cell text\tRight", "Plain and italic", "Second section"]
+    assert [paragraph.in_table for paragraph in second.paragraphs] == [True, True, False, False]
+    (table,) = second.tables
+    assert [[cell.text for cell in row.cells] for row in table.rows] == [["Cell text", "Right"]]
+    assert document.render_png({"page": second.index}).bytes.startswith(PNG_MAGIC)
+
+    document.replace_text("11111111", "Updated")
+    edited = [page.text for page in document.read_pages()]
+    assert edited[0] == "Updated"
+    assert edited == [page.text for page in Document.open(document.save()).read_pages()]
+
+
+def test_read_pages_honours_its_window(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    whole = document.read_pages()
+    assert [page.index for page in whole] == [0, 1]
+    assert whole[-1].text == whole.pages[1].text
+    assert [page.index for page in whole[1:]] == [1]
+    assert [page.index for page in whole.pages] == [0, 1]
+    assert repr(whole[0]) == 'Page(index=0, text="Hello DOCX")'
+    for index in (2, -3, 1 << 128):
+        with pytest.raises(IndexError):
+            whole[index]
+    for start, limit in ((2, None), (2, 1), (0, 0), (sys.maxsize, sys.maxsize)):
+        past = document.read_pages(start, limit)
+        assert (past.page_count, past.pages) == (2, [])
+    for start, limit in (
+        (-1, None),
+        (True, None),
+        (1.5, None),
+        ("0", None),
+        (0, -1),
+        (0, True),
+        (0, 1.5),
+    ):
+        with pytest.raises(ValueError):
+            document.read_pages(start, limit)  # type: ignore[arg-type]
+
+
+def test_read_pages_warns_once_about_missing_fonts(font_bytes: bytes) -> None:
+    parts = PARTS.copy()
+    runs = "".join(
+        f'<w:r><w:rPr>{style}<w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr>'
+        "<w:t>Text</w:t></w:r>"
+        for family in (
+            "Calibri",
+            "Imaginary One",
+            "Symbolic Serif",
+            "Webdings",
+            "OpenSymbol",
+            "Segoe UI Symbol",
+            "Cambria Math",
+        )
+        for style in ("", "<w:b/>")
+    )
+    parts["word/document.xml"] = parts["word/document.xml"].replace(
+        "<w:t>Second section</w:t></w:r>", f"<w:t>Second section</w:t></w:r>{runs}"
+    )
+    document = Document.open(_package(parts))
+    with pytest.warns(RuntimeWarning) as caught:
+        document.read_pages()
+    (warning,) = caught
+    assert warning.filename == __file__
+    assert str(warning.message).startswith("missing fonts: Imaginary One, Symbolic Serif; ")
+
+    for family in ("Imaginary One", "Symbolic Serif"):
+        document.register_font(family, font_bytes)
+        document.register_font(family, font_bytes, bold=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        document.read_pages()
+
+
+def test_read_pages_reads_chart_values_as_numbers(minimal_bytes: bytes) -> None:
+    def cache(tag: str, points: "list[str | None]", code: str = "") -> str:
+        kind = "num" if code else "str"
+        body = "".join(
+            f'<c:pt idx="{index}"><c:v>{point}</c:v></c:pt>'
+            for index, point in enumerate(points)
+            if point is not None
+        )
+        return (
+            f"<c:{tag}><c:{kind}Ref><c:{kind}Cache>{code}"
+            f'<c:ptCount val="{len(points)}"/>{body}</c:{kind}Cache></c:{kind}Ref></c:{tag}>'
+        )
+
+    parts = PARTS.copy()
+    chart = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    parts["word/charts/chart1.xml"] = (
+        f'<c:chartSpace xmlns:c="{chart}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>'
+        '<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Share</c:v></c:tx>'
+        + cache("cat", ["Q1", "Q2", "Q3"])
+        + cache("val", ["0.5", None, "0.25"], "<c:formatCode>0%</c:formatCode>")
+        + '</c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>'
+    )
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+        "</Types>",
+        '<Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.'
+        'openxmlformats-officedocument.drawingml.chart+xml"/></Types>',
+    )
+    parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
+        "</Relationships>",
+        f'<Relationship Id="rIdChart" Type="{R}/chart" Target="charts/chart1.xml"/></Relationships>',
+    )
+    drawing = (
+        '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/'
+        'wordprocessingDrawing"><wp:extent cx="2743200" cy="1828800"/>'
+        '<wp:docPr id="1" name="Chart 1" descr="Share by quarter"/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        f'<a:graphicData uri="{chart}"><c:chart xmlns:c="{chart}" r:id="rIdChart"/></a:graphicData>'
+        "</a:graphic></wp:inline></w:drawing></w:r>"
+    )
+    parts["word/document.xml"] = parts["word/document.xml"].replace(
+        "<w:t>Second section</w:t></w:r>", f"<w:t>Second section</w:t></w:r>{drawing}"
+    )
+    page = Document.open(_package(parts)).read_pages(1)[0]
+    assert page.images == []
+    (found,) = page.charts
+    assert (found.chart_type, found.alt_text) == ("column", "Share by quarter")
+    assert found.categories == ["Q1", "Q2", "Q3"]
+    (series,) = found.series
+    assert (series.name, series.values, series.number_format) == ("Share", [0.5, None, 0.25], "0%")
+    assert (found.omitted_series, found.omitted_points) == (0, 0)
 
 
 def test_a_rendered_page_can_be_written(

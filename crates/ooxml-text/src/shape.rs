@@ -8,7 +8,8 @@
 
 use crate::family_metrics::{FamilyMetrics, family_cluster_advance};
 use crate::font_store::{
-    FontError, FontId, FontStore, MAX_CACHED_SHAPE_TEXT_BYTES, ShapeCacheKey, covered_character,
+    FontError, FontId, FontStore, MAX_CACHED_SHAPE_TEXT_BYTES, ShapeCacheKey, ShapeCacheKeyRef,
+    covered_character,
 };
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -219,14 +220,11 @@ pub fn shape_in_context(
     language: Option<&str>,
     context: ShapeContext<'_>,
 ) -> Result<Vec<ShapedGlyph>, FontError> {
-    let cache_key = (text.len() <= MAX_CACHED_SHAPE_TEXT_BYTES).then(|| ShapeCacheKey {
+    let cache_view = (text.len() <= MAX_CACHED_SHAPE_TEXT_BYTES).then(|| ShapeCacheKeyRef {
         font,
-        text: text.to_owned(),
+        text,
         size_bits: size.to_bits(),
-        features: features
-            .iter()
-            .map(|feature| (feature.tag, feature.value))
-            .collect(),
+        features,
         direction: match direction {
             ShapeDirection::Auto => 0,
             ShapeDirection::Ltr => 1,
@@ -234,13 +232,11 @@ pub fn shape_in_context(
         },
         // Over-long tags are ignored by shaping below, so they are keyed as
         // absent rather than retained verbatim in cache keys.
-        language: language
-            .filter(|tag| tag.len() <= 128)
-            .map(ToOwned::to_owned),
-        before: context.before.to_owned(),
-        after: context.after.to_owned(),
+        language: language.filter(|tag| tag.len() <= 128),
+        before: context.before,
+        after: context.after,
     });
-    if let Some(glyphs) = cache_key.as_ref().and_then(|key| store.cached_shape(key)) {
+    if let Some(glyphs) = cache_view.as_ref().and_then(|key| store.cached_shape(key)) {
         return Ok(glyphs);
     }
     let face = store
@@ -319,7 +315,17 @@ pub fn shape_in_context(
     if let Some(widths) = store.family_widths(font)? {
         apply_family_widths(&mut glyphs, text, size, widths, no_break_hyphen);
     }
-    if let Some(cache_key) = cache_key {
+    if let Some(view) = cache_view.as_ref() {
+        let cache_key = ShapeCacheKey {
+            font: view.font,
+            text: view.text.to_owned(),
+            size_bits: view.size_bits,
+            features: view.features.to_vec(),
+            direction: view.direction,
+            language: view.language.map(ToOwned::to_owned),
+            before: view.before.to_owned(),
+            after: view.after.to_owned(),
+        };
         store.cache_shape(cache_key, &glyphs);
     }
     Ok(glyphs)

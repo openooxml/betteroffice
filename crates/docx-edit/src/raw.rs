@@ -15,6 +15,7 @@ use docx_parse::paragraph_identity::parse_paragraph_id;
 use crate::control_values::{guard_embed_insert, guard_embed_write};
 use crate::identity::{OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC};
 use crate::op::{OpError, OpResult};
+use crate::ops::{SUGGESTIONS, SuggestionEnds, utf16_len};
 use crate::seed::SeedAttrs;
 use crate::sticky_positions::sticky_index;
 use crate::{
@@ -218,8 +219,11 @@ impl EditingDoc {
 struct InsertRun {
     deltas: Vec<Delta<In>>,
     deterministic: bool,
+    /// Whether the text may land in a suggestion.
+    suggestions: bool,
     embeds: Vec<InsertedEmbed>,
     formats: BTreeMap<Arc<str>, Vec<FormatSpan>>,
+    trailing_attr_count: usize,
     cursor: Option<u32>,
     seed_candidate: bool,
     seed_range: Option<SeedRange>,
@@ -238,12 +242,14 @@ struct FormatSpan {
 }
 
 impl InsertRun {
-    fn new(deterministic: bool) -> Self {
+    fn new(deterministic: bool, suggestions: bool) -> Self {
         Self {
             deltas: Vec::new(),
             deterministic,
+            suggestions,
             embeds: Vec::new(),
             formats: BTreeMap::new(),
+            trailing_attr_count: 0,
             cursor: None,
             seed_candidate: deterministic,
             seed_range: None,
@@ -302,7 +308,16 @@ impl InsertRun {
             } else {
                 None
             };
+            let ends = match (self.deltas.first(), self.cursor) {
+                (Some(Delta::Retain(start, None)), Some(end)) if self.suggestions => {
+                    Some((SuggestionEnds::at(story, txn, *start, None), end))
+                }
+                _ => None,
+            };
             story.apply_delta(txn, std::mem::take(&mut self.deltas));
+            if let Some((ends, end)) = ends {
+                ends.write(txn, story, end);
+            }
             self.seed_range = range.filter(|range| {
                 ReadTxn::store(txn)
                     .get_local_state()
@@ -352,8 +367,11 @@ impl InsertRun {
             ));
             return;
         }
-        self.record_formats(index, len, attrs);
-        if let Some(Delta::Inserted(In::Any(Any::String(trailing)), None)) = self.deltas.last_mut()
+        let same_attrs = self.record_formats(index, len, attrs);
+        // After a retain, yrs can clear and restore active formats around each insert.
+        if (same_attrs || matches!(self.deltas.first(), Some(Delta::Retain(..))))
+            && let Some(Delta::Inserted(In::Any(Any::String(trailing)), None)) =
+                self.deltas.last_mut()
         {
             let mut combined = String::with_capacity(trailing.len() + text.len());
             combined.push_str(trailing);
@@ -392,7 +410,9 @@ impl InsertRun {
             .push(Delta::Inserted(In::Map(MapPrelim::default()), None));
     }
 
-    fn record_formats(&mut self, index: u32, len: u32, attrs: Attrs) {
+    fn record_formats(&mut self, index: u32, len: u32, attrs: Attrs) -> bool {
+        let mut same_attrs = self.trailing_attr_count == attrs.len();
+        self.trailing_attr_count = attrs.len();
         for (key, value) in attrs {
             let spans = self.formats.entry(key).or_default();
             if let Some(previous) = spans.last_mut()
@@ -401,9 +421,11 @@ impl InsertRun {
             {
                 previous.len += len;
             } else {
+                same_attrs = false;
                 spans.push(FormatSpan { index, len, value });
             }
         }
+        same_attrs
     }
 
     fn hydrate_embeds(
@@ -527,7 +549,9 @@ fn apply_raw_ops_to_story(
     shared: &mut SeedAttrs,
 ) -> OpResult<Option<SeedRange>> {
     let story = story_ref(txn, story_id).map_err(OpError::from)?;
-    let mut run = InsertRun::new(deterministic);
+    // A document that is being seeded has nobody else in it yet.
+    let suggestions = !deterministic && holds_suggestion(&story, txn, &ops);
+    let mut run = InsertRun::new(deterministic, suggestions);
     for mut op in ops {
         ooxml_opc::progress::tick();
         if let RawOp::InsertEmbed { kind, payload, .. } = &mut op
@@ -579,6 +603,18 @@ fn apply_raw_ops_to_story(
                     }
                     _ => run.seed_range = None,
                 }
+                let inserted = match &op {
+                    RawOp::Insert { index, text, attrs } => Some((*index, utf16_len(text), attrs)),
+                    RawOp::InsertEmbed { index, attrs, .. } => Some((*index, 1, attrs)),
+                    _ => None,
+                };
+                let ends = inserted.filter(|_| suggestions).map(|(index, len, attrs)| {
+                    let ins = attrs.get(crate::INS);
+                    (
+                        SuggestionEnds::at(&story, txn, index, ins),
+                        index.saturating_add(len),
+                    )
+                });
                 apply_raw_op_absolute(
                     txn,
                     &story,
@@ -588,11 +624,32 @@ fn apply_raw_ops_to_story(
                     run.seed_range.as_ref(),
                     rekeyed,
                 )?;
+                if let Some((ends, end)) = ends {
+                    ends.write(txn, &story, end);
+                }
             }
         }
     }
     run.flush(&story, txn, shared)?;
     Ok(run.seed_range)
+}
+
+/// Whether the story holds a suggestion or gets one from the ops.
+fn holds_suggestion<T: ReadTxn>(story: &TextRef, txn: &T, ops: &[RawOp]) -> bool {
+    let suggests = |attrs: &Attrs| {
+        SUGGESTIONS
+            .iter()
+            .any(|key| attrs.get(*key).is_some_and(|value| *value != Any::Null))
+    };
+    ops.iter().any(|op| match op {
+        RawOp::Insert { attrs, .. }
+        | RawOp::InsertEmbed { attrs, .. }
+        | RawOp::Format { attrs, .. } => suggests(attrs),
+        _ => false,
+    }) || story
+        .diff(txn, YChange::identity)
+        .iter()
+        .any(|diff| diff.attributes.as_deref().is_some_and(suggests))
 }
 
 fn is_utf16_boundary<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
@@ -1163,6 +1220,97 @@ mod tests {
             },
         ];
         vec![("body".into(), body), ("header:1".into(), header)]
+    }
+
+    #[test]
+    fn seeded_text_splits_at_format_changes_and_preserves_update_bytes() {
+        let bold = attrs(&[("bold", Any::Bool(true))]);
+        let italic = attrs(&[("italic", Any::Bool(true))]);
+        let both = attrs(&[("bold", Any::Bool(true)), ("italic", Any::Bool(true))]);
+        let cleared = attrs(&[("bold", Any::Null), ("italic", Any::Bool(true))]);
+        let runs = [
+            (0, "A", &bold),
+            (1, "", &italic),
+            (1, "𝔘", &bold),
+            (3, "B", &both),
+            (4, "C", &italic),
+            (5, "D", &cleared),
+            (6, "E", &both),
+        ];
+        let mut run = InsertRun::new(true, false);
+        for (index, text, attrs) in runs {
+            run.insert(index, text.into(), attrs.clone());
+        }
+        assert_eq!(run.deltas, ["A𝔘", "B", "C", "D", "E"].map(Delta::insert));
+
+        let ctx = EditCtx::local("", "");
+        let seeded = EditingDoc::new(7);
+        let reference = EditingDoc::new(7);
+        for doc in [&seeded, &reference] {
+            doc.create_empty_stories(&["body".into()]).unwrap();
+        }
+        let insert = |index, text: &str, attrs: &Attrs| RawOp::Insert {
+            index,
+            text: text.into(),
+            attrs: attrs.clone(),
+        };
+        let paragraphs = [0, 8, 16];
+        let mut ops = vec![RawOp::Delete { index: 0, len: 1 }];
+        for start in paragraphs {
+            for (offset, text, attrs) in runs {
+                ops.push(insert(start + offset, text, attrs));
+            }
+            ops.push(RawOp::InsertEmbed {
+                index: start + 7,
+                kind: PILCROW_KIND.into(),
+                payload: pilcrow_payload(&format!("7:p{start}")),
+                attrs: Attrs::new(),
+            });
+        }
+        let middle = vec![insert(1, "X", &Attrs::new()), insert(2, "Y", &bold)];
+        let ranges = seeded
+            .apply_raw_seed_batches(vec![("body".into(), ops), ("body".into(), middle)], &ctx)
+            .unwrap();
+        assert!(ranges.is_empty());
+
+        {
+            let mut txn = reference.transact_for(&ctx);
+            let story = story_ref(&txn, "body").unwrap();
+            story.remove_range(&mut txn, 0, 1);
+            let whole = paragraphs
+                .into_iter()
+                .flat_map(|_| [Delta::insert("A𝔘BCDE"), Delta::insert(MapPrelim::default())]);
+            story.apply_delta(&mut txn, whole);
+            for start in paragraphs {
+                let map = embed_at(&story, &txn, start + 7).unwrap();
+                map.insert(&mut txn, KIND_KEY, PILCROW_KIND);
+                for (key, value) in pilcrow_payload(&format!("7:p{start}")) {
+                    map.insert(&mut txn, key, value);
+                }
+            }
+            let format = |len, attrs: Attrs| Delta::<In>::Retain(len, Some(Box::new(attrs)));
+            let mut bold_pass = Vec::new();
+            let mut italic_pass = Vec::new();
+            for start in paragraphs {
+                if start > 0 {
+                    bold_pass.push(Delta::retain(1));
+                }
+                bold_pass.push(format(4, bold.clone()));
+                bold_pass.push(Delta::retain(1));
+                bold_pass.push(format(1, attrs(&[("bold", Any::Null)])));
+                bold_pass.push(format(1, bold.clone()));
+                italic_pass.push(Delta::retain(if start == 0 { 3 } else { 4 }));
+                italic_pass.push(format(4, italic.clone()));
+            }
+            story.apply_delta(&mut txn, bold_pass);
+            story.apply_delta(&mut txn, italic_pass);
+            story.apply_delta(&mut txn, [Delta::retain(1), Delta::insert("XY")]);
+            story.apply_delta(&mut txn, [Delta::retain(2), format(1, bold)]);
+        }
+        assert_eq!(
+            seeded.encode_state_as_update_v1(),
+            reference.encode_state_as_update_v1()
+        );
     }
 
     #[test]

@@ -3,6 +3,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{EditSessionCore, EngineErrorKind, Host};
+use crate::seed::fixture::{NS, Package};
+use crate::structured::{ExportRead, MarkdownContent};
 use crate::{EditTextView, ReadParagraphsRequest, StoryRange, TriState};
 
 const BODY: &str = r#"[{"storyId":"body","paragraphs":[{"text":"First"},{"text":"Second"}]}]"#;
@@ -89,6 +91,60 @@ fn paragraph_texts(session: &EditSessionCore) -> Vec<String> {
         .into_iter()
         .map(|paragraph| paragraph.text)
         .collect()
+}
+
+#[test]
+fn markdown_omits_hidden_text_only_until_the_first_edit() {
+    let body = r#"<w:p w14:paraId="10000001">
+        <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+        <w:r><w:t>Secret</w:t></w:r>
+    </w:p>
+    <w:p w14:paraId="10000002"><w:r><w:t>Other</w:t></w:r></w:p>"#;
+    let styles = format!(
+        r#"<w:styles {NS}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="paragraph" w:styleId="SecretPara">
+                <w:rPr><w:vanish/></w:rPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let bytes = Package::new(body).styles(&styles).bytes();
+    let export = |session: &EditSessionCore| {
+        let json = session
+            .export_markdown_json(r#"{"revisionView":"accepted"}"#)
+            .unwrap();
+        serde_json::from_str::<ExportRead<MarkdownContent>>(&json)
+            .unwrap()
+            .content
+    };
+    let session = core(1);
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let opened = export(&session);
+    assert!(opened.markdown.contains("Other"));
+    assert!(!opened.markdown.contains("Secret"));
+    let replica = core(3);
+    replica.load(&session.encode_state()).unwrap();
+    assert!(export(&replica).markdown.contains("Secret"));
+
+    session
+        .insert_text("body", "10000002", 5, "!", None, None)
+        .unwrap();
+    let edited = export(&session);
+    assert!(edited.markdown.contains("Secret"));
+    assert!(
+        edited
+            .diagnostics
+            .iter()
+            .any(|note| note.message == "Hidden text is rendered as visible text.")
+    );
+
+    let session = core(2);
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let id = "10000001";
+    session
+        .apply_paragraph_style("body", id, 0, id, 6, "Normal", None, None)
+        .unwrap();
+    assert!(export(&session).markdown.contains("Secret"));
 }
 
 #[test]

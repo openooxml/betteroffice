@@ -1,6 +1,10 @@
-import { ProposalPictureMediaTooLargeError } from '@betteroffice/pptx';
+import { PptxWorkerEditorDisposedError, ProposalPictureMediaTooLargeError, type Proposal } from '@betteroffice/pptx';
 import type { PresentationCommandAck, PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
+import { commandReason } from '../commands/evaluate';
+import type { PptxCommandArgs } from '../commands/types';
+import type { PptxAsyncEditorAccess, PptxProposalRequest, PptxProposalResult } from './createPeerlessEditorApi';
+import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 export function copyExportFaceBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.byteLength > 64 * 1024 * 1024) throw new PptxCommandAdmissionError('invalid-arguments');
@@ -18,8 +22,24 @@ export function checkProposalPictureMedia(mutation: PresentationCommandMutation)
   }
   if (totalBytes > 8 * 1024 * 1024) throw new ProposalPictureMediaTooLargeError(totalBytes);
 }
-import type { PptxCommandArgs } from '../commands/types';
-import type { PeerlessPresentation } from './usePeerlessPresentation';
+
+export async function proposeChanges(access: PptxAsyncEditorAccess, request: PptxProposalRequest): Promise<PptxProposalResult> {
+  try {
+    const { agentId, note, edits } = structuredClone(request);
+    return { ok: true, proposal: await access.propose(agentId, note ?? null, edits) };
+  } catch (error) {
+    const code = error instanceof PptxCommandAdmissionError ? error.code
+      : error instanceof ProposalPictureMediaTooLargeError ? 'invalid-arguments'
+      : error instanceof PptxWorkerEditorDisposedError ? 'document-replaced' : 'command-failed';
+    return { ok: false, failure: commandReason(code, null) };
+  }
+}
+
+export function proposalSnapshot(version: string, proposals: Proposal[] = []) {
+  return { ok: true as const, version, proposals: structuredClone(proposals).map((proposal) => ({
+    ...proposal, stale: proposal.staleTargets.length > 0,
+  })) };
+}
 
 export function invokePeerless(run: PeerlessPresentation, mutation: PresentationCommandMutation,
   options?: { reportRefusal?: boolean }): Promise<PresentationCommandAck> {

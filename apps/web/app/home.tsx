@@ -7,7 +7,8 @@ import { CoEdit } from "./components/CoEdit";
 import { CopyButton } from "./components/CopyButton";
 import { FormatGlyph } from "./components/FormatGlyph";
 import { HeroBackdrop } from "./components/HeroBackdrop";
-import { Logo } from "./components/Logo";
+import { Logo } from "../../../shared/site/Logo";
+import { btnPrimary, btnGhost } from "../../../shared/site/classes";
 import { UsedBy } from "./components/UsedBy";
 import {
   AGENT_EVALS,
@@ -32,6 +33,7 @@ import {
   SITE,
   SUITE,
 } from "./content";
+import { FORMAT_SITES } from "../../../shared/sites";
 import { BLOG_PATH, FEED_URL, formatDate, latestPosts, postPath, publishedPosts } from "../lib/blog";
 import { softwareJsonLd } from "../lib/home-jsonld";
 import type { DownloadCounts } from "../lib/home-jsonld";
@@ -44,10 +46,6 @@ const small = "text-sm leading-[1.65] text-ink";
 const itemName = "text-[1.0625rem] leading-snug font-[560] tracking-[-0.015em]";
 const bodyLink =
   "text-fg underline decoration-faint underline-offset-[3px] transition-colors hover:decoration-fg";
-const btn =
-  "inline-flex h-11 items-center gap-2.5 border px-5 font-mono text-xs no-underline transition-colors";
-const btnPrimary = `${btn} border-fg bg-fg text-bg hover:bg-transparent hover:text-fg`;
-const btnGhost = `${btn} border-line text-fg hover:border-fg`;
 const miniLink =
   "inline-flex items-center gap-1 font-mono text-[0.6875rem] text-dim no-underline transition-colors hover:text-fg";
 const cells = "grid gap-px border border-line-soft bg-line-soft";
@@ -189,11 +187,18 @@ export function Home({ downloads = {} }: { downloads?: DownloadCounts }) {
                   <p className={small}>{editor.desc}</p>
                   <div className="mt-auto flex items-center justify-between gap-4 pt-4">
                     <span className="font-mono text-[0.6875rem] text-dim">.{editor.format}</span>
-                    {editor.demo && (
-                      <a href={`${DEMO}/${editor.format}`} className={miniLink}>
-                        demo <ArrowUpRight size={11} strokeWidth={2} />
-                      </a>
-                    )}
+                    <span className="flex flex-wrap justify-end gap-x-4 gap-y-1">
+                      {editor.demo && (
+                        <a href={`${DEMO}/${editor.format}`} className={miniLink}>
+                          demo <ArrowUpRight size={11} strokeWidth={2} />
+                        </a>
+                      )}
+                      {FORMAT_SITES[editor.format] && (
+                        <a href={FORMAT_SITES[editor.format]} className={miniLink}>
+                          {new URL(FORMAT_SITES[editor.format]).host} <ArrowUpRight size={11} strokeWidth={2} />
+                        </a>
+                      )}
+                    </span>
                   </div>
                 </div>
               </article>

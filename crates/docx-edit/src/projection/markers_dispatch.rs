@@ -1,10 +1,11 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use docx_parse::paragraph::{Paragraph, TrackedChangeInfo};
 use yrs::Any;
 
 use super::{
-    Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, StoryPosition,
+    Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks,
+    ProjectionRevisionIds, StoryPosition,
 };
 use crate::save::revision_ids::{SaveRevisionIds, js_space};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
@@ -82,14 +83,16 @@ impl ProjectionHooks for Hooks {
         };
         let source_mark =
             source.is_some_and(|source| source.p_pr_ins.is_some() || source.p_pr_del.is_some());
-        for (kind, marker, retained) in [
+        for (kind, insertion, marker, retained) in [
             (
                 "pPrIns",
+                true,
                 &mut paragraph.p_pr_ins,
                 source.and_then(|source| source.p_pr_ins.as_ref()),
             ),
             (
                 "pPrDel",
+                false,
                 &mut paragraph.p_pr_del,
                 source.and_then(|source| source.p_pr_del.as_ref()),
             ),
@@ -100,7 +103,7 @@ impl ProjectionHooks for Hooks {
             {
                 tracked_info(
                     value,
-                    None,
+                    mapped_revision_id(&context.input.revision_ids, value, insertion),
                     &mut story.result.session_revision_placeholders,
                     context.save_revision_ids.as_deref_mut(),
                 )
@@ -170,6 +173,26 @@ pub(super) fn is_session_revision(value: Option<&Any>) -> bool {
     })
 }
 
+pub(super) fn mapped_revision_id(
+    revision_ids: &BTreeMap<String, ProjectionRevisionIds>,
+    value: Option<&Any>,
+    insertion: bool,
+) -> Option<f64> {
+    let Some(Any::Map(value)) = value else {
+        return None;
+    };
+    match revision_id(value) {
+        Some(Any::String(id)) => revision_ids.get(id.as_ref()).and_then(|ids| {
+            if insertion {
+                ids.insertion
+            } else {
+                ids.deletion
+            }
+        }),
+        _ => None,
+    }
+}
+
 /// The change info a revision mark carries; a session revision gets a placeholder id unless `mapped`.
 pub(super) fn tracked_info(
     value: Option<&Any>,
@@ -190,6 +213,12 @@ pub(super) fn tracked_info(
         _ => None,
     };
     let id = match (mapped, revision_id(value)) {
+        (Some(id), Some(Any::String(revision))) => {
+            if let Some(save_ids) = save_ids {
+                save_ids.explicit.insert(id as u32, revision.to_string());
+            }
+            id
+        }
         (Some(id), _) => id,
         (None, Some(Any::Number(id))) if id.is_finite() => *id,
         (None, Some(Any::BigInt(id))) => *id as f64,

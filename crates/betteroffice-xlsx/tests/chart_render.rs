@@ -271,6 +271,12 @@ fn three_d_charts_draw_as_their_flat_families() {
         ),
     ];
     for (part, plot, flat_edit, deep_edit) in cases {
+        // An unturned pie seen from straight above is flat.
+        let (tilt, turn) = if plot == "pieChart" {
+            (90, 0)
+        } else {
+            (15, 20)
+        };
         let flat_xml = flat_edit(&String::from_utf8(part_of(&parts, part)).unwrap());
         let deep = deep_edit(&flat_xml)
             .replace(
@@ -279,7 +285,9 @@ fn three_d_charts_draw_as_their_flat_families() {
             )
             .replacen(
                 "<c:plotArea>",
-                r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#,
+                &format!(
+                    r#"<c:view3D><c:rotX val="{tilt}"/><c:rotY val="{turn}"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#
+                ),
                 1,
             );
         assert!(
@@ -300,6 +308,41 @@ fn three_d_charts_draw_as_their_flat_families() {
         );
         assert_eq!(display_list.commands, flat.commands, "{deep}");
     }
+}
+
+#[test]
+fn a_three_d_pie_is_drawn_tilted_with_its_side() {
+    let part = "xl/charts/chart3.xml";
+    let parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let flat = String::from_utf8(part_of(&parts, part)).unwrap();
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 800.0,
+        height: 800.0,
+    };
+    let outlined_and_plain = |xml: &str| {
+        let list = Workbook::open_for_read(&fixture_with(part, xml.as_bytes()))
+            .unwrap()
+            .display_list_for(SheetId(0), &viewport)
+            .unwrap();
+        let strokes: Vec<bool> = list
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Path { stroke, .. } => Some(stroke.is_some()),
+                _ => None,
+            })
+            .collect();
+        let outlined = strokes.iter().filter(|stroke| **stroke).count();
+        (outlined, strokes.len() - outlined)
+    };
+    // The sheet's other charts have paths of their own.
+    let (wedges, others) = outlined_and_plain(&flat);
+    let (tilted, with_sides) = outlined_and_plain(&flat.replace("c:pieChart>", "c:pie3DChart>"));
+    assert!(wedges > 0);
+    assert_eq!(tilted, wedges);
+    assert!(with_sides > others);
 }
 
 #[cfg(feature = "raster")]
@@ -1332,4 +1375,50 @@ fn oversized_user_shape_insets_keep_the_chart_and_text_origin_inside_its_box() {
     let rect = chart.rect;
     assert!((rect.x + rect.w * 0.05..=rect.x + rect.w * 0.95 + 0.001).contains(&x));
     assert!((rect.y + rect.h * 0.85..=rect.y + rect.h * 0.98 + 0.001).contains(&y));
+}
+
+#[test]
+fn formula_only_series_draw_like_cached_series_without_changing_the_file() {
+    const BAR_PART: &str = "xl/charts/chart1.xml";
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    rewrite_part(&mut parts, BAR_PART, |mut xml| {
+        for tag in ["strCache", "numCache"] {
+            let close = format!("</c:{tag}>");
+            while let Some(start) = xml.find(&format!("<c:{tag}>")) {
+                let end = xml.find(&close).unwrap() + close.len();
+                xml.replace_range(start..end, "");
+            }
+        }
+        xml.replace("<c:cat><c:strRef>", "<c:cat><c:numRef>")
+            .replace("</c:strRef></c:cat>", "</c:numRef></c:cat>")
+    });
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut book = Workbook::open(&bytes).unwrap();
+    let mut cached = Workbook::open(FIXTURE).unwrap();
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 1600.0,
+        height: 1200.0,
+    };
+    let commands = |book: &Workbook| book.display_list(&viewport).unwrap().commands;
+    assert_eq!(commands(&book), commands(&cached));
+    for workbook in [&mut book, &mut cached] {
+        workbook
+            .edit_cell(
+                SheetId(0),
+                CellRef::parse_a1("B2").unwrap(),
+                "96",
+                CalculationOptions::default(),
+            )
+            .unwrap();
+    }
+    let saved = book.save().unwrap();
+    let reopened = Workbook::open(&saved).unwrap();
+    assert_eq!(commands(&book), commands(&cached));
+    assert_eq!(commands(&reopened), commands(&cached));
+    assert_eq!(
+        part_of(&ooxml_opc::unzip_parts(&saved).unwrap(), BAR_PART),
+        part_of(&parts, BAR_PART)
+    );
 }

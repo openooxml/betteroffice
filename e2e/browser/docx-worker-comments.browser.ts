@@ -38,7 +38,7 @@ test('worker comments are added from the context menu and the floating button, r
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles(sample);
   await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
-  await page.locator('.paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
   await expect(page.locator('.paged-editor__input')).toBeEditable();
   const toggle = page.getByRole('button', { name: 'Toggle comments sidebar' });
   await expect(toggle).toBeEnabled();

@@ -126,7 +126,6 @@ fn parse_style_pools(
         LEGACY_STYLE_READS.set(LEGACY_STYLE_READS.get() + 1);
     }
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut physical_depth = 0;
     let mut scopes: Vec<Scope> = Vec::new();
 
@@ -158,7 +157,7 @@ fn parse_style_pools(
     let mut plain_xfs = Vec::new();
 
     loop {
-        let event = next_event(&mut reader, &mut buf, &mut physical_depth)?;
+        let event = next_event(&mut reader, &mut physical_depth)?;
         let depth = if unfiltered {
             physical_depth
         } else {
@@ -849,7 +848,6 @@ fn normalize_rgb(v: &str) -> Option<String> {
 /// order (dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink).
 fn parse_theme(data: &[u8]) -> Result<Theme, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
 
     let mut theme = Theme::default();
@@ -857,7 +855,7 @@ fn parse_theme(data: &[u8]) -> Result<Theme, ParseError> {
     let mut in_scheme = false;
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) => match local_name(&e).as_slice() {
                 b"clrScheme" => in_scheme = true,
                 name if in_scheme && slot.is_none() => {

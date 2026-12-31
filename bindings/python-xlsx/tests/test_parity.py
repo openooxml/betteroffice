@@ -142,6 +142,7 @@ def run():
         "cell": lambda args: workbook.cell(args["sheet"], args["row"], args["col"]),
         "listDefinedNames": lambda args: workbook.list_defined_names(args),
         "conditionalFormats": lambda args: workbook.conditional_formats(args["sheet"]),
+        "dataValidations": lambda args: workbook.data_validations(args["sheet"], args.get("range")),
         "rangeCells": lambda args: workbook.range_cells(args["sheet"], args["range"]),
         "searchText": lambda args: workbook.search_text(
             args["query"],

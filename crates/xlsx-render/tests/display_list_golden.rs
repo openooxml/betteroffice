@@ -197,6 +197,48 @@ fn merged_cells_match_golden() {
 }
 
 #[test]
+fn unscrolled_merges_keep_the_original_frame_and_format_ranges() {
+    let extra = format!("{MERGES}{CONDITIONAL}");
+    let wb = workbook(10, 7, border_or_fill, &extra, &[]);
+    let geometry = xlsx_render::GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let lists: Vec<xlsx_render::DisplayList> =
+        serde_json::from_str(include_str!("golden/merged_cells.json")).unwrap();
+    let original = &lists[0];
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: original.width,
+        height: original.height,
+    };
+    let mut requested = false;
+    let frame = xlsx_render::build_display_list_with_geometry_and_formats(
+        &wb,
+        SheetId(0),
+        &viewport,
+        &[],
+        &geometry,
+        None,
+        &[],
+        None,
+        |_| -> Result<ooxml_drawingml::chart::ChartSpace, _> { unreachable!() },
+        |rows, cols| {
+            requested = true;
+            let visible_rows = 0..original.grid.row_sizes.len() as u32;
+            let visible_cols = 0..original.grid.col_sizes.len() as u32;
+            assert_eq!(rows, std::slice::from_ref(&visible_rows));
+            assert_eq!(cols, std::slice::from_ref(&visible_cols));
+            xlsx_render::CellFormats::new()
+        },
+    )
+    .unwrap();
+    assert!(requested);
+    assert_eq!(
+        serde_json::to_vec(&frame).unwrap(),
+        serde_json::to_vec(original).unwrap()
+    );
+}
+
+#[test]
 fn merged_cells_with_table_match_golden() {
     let extra = format!("{MERGES}{CONDITIONAL}");
     let custom = info("Wide");

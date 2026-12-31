@@ -50,6 +50,7 @@ fn arabic_fallback_respects_requested_family() {
                 .shape_fallback("سلام", &font, true, false, 0.0, 0.0)
                 .unwrap();
             assert_eq!(runs.len(), 1, "{font}");
+            assert_eq!(runs[0].2, italic, "{font}: synthetic italic flag");
             let id = FontId::from_u32(runs[0].0);
             let actual = registry.store.font_bytes(id).unwrap();
             assert!(

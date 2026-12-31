@@ -4,6 +4,7 @@ import type { SlideDisplayList, TextBoxPrimitive, TextLanguage, TextLinkTarget }
 import { de } from '@betteroffice/pptx-i18n';
 import { LocaleProvider } from '../i18n';
 import { PeerlessSlideMirror } from './PeerlessSlideMirror';
+import { followSlideLink } from './slideLinks';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 import { open } from './peerlessTestHarness';
 
@@ -130,6 +131,20 @@ function linkMirror(targets: { text: string; target?: TextLinkTarget }[], active
   const view = render(<LocaleProvider><PeerlessSlideMirror run={run} list={list} label="Slide links" scale={1} /></LocaleProvider>);
   return { ...view, dispatch, run, list };
 }
+
+test('a throwing slide callback still prevents anchor navigation', () => {
+  const target = { kind: 'slide', index: 1 } as const;
+  const { run, dispatch, getByRole } = linkMirror([{ text: 'Second', target }]);
+  const anchor = getByRole('link', { name: 'Second' });
+  expect(anchor.getAttribute('href')).toBe('#');
+  const click = new MouseEvent('click', { cancelable: true });
+  const event = { nativeEvent: click, isDefaultPrevented: () => click.defaultPrevented,
+    preventDefault: () => click.preventDefault() } as React.MouseEvent<HTMLElement>;
+  const error = new Error('callback failed');
+  expect(() => followSlideLink(run, target, event, () => { throw error; })).toThrow(error);
+  expect(click.defaultPrevented).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 test('only safe absolute hrefs become anchors and retain their exact authored href', () => {
   const safe = ['https://example.test/path', 'HTTP://example.test', 'mailto:reader@example.test', 'tel:+123', ' \tHTTPS://example.test/\r'];

@@ -1,10 +1,34 @@
 #![cfg(feature = "base-latin")]
 
-use docx_layout::display_list::Primitive;
+use docx_layout::display_list::{DecoKind, Primitive};
 use ooxml_text::{FontId, FontStore};
 
 #[path = "fixtures/base_latin.rs"]
 mod fixture;
+
+#[test]
+fn only_the_wrap_space_reaches_past_the_justified_margin() {
+    let scene = fixture::justified_wrap(&mut FontStore::new());
+    let (mut marks, mut runs) = (Vec::new(), Vec::new());
+    for primitive in &scene.pages[0].primitives {
+        match primitive {
+            Primitive::GlyphRun(run) => runs.push(run),
+            Primitive::Decoration(d) if d.attrs.line_index == Some(0) => {
+                assert!(d.x.as_f64().unwrap() < 46.0);
+                marks.push(d.deco);
+            }
+            Primitive::Decoration(_) => {}
+            _ => panic!("unexpected primitive"),
+        }
+    }
+    assert!(marks.contains(&DecoKind::Underline) && marks.contains(&DecoKind::Highlight));
+    let end = &runs[2].glyphs[0];
+    assert!((end.x + end.advance - 46.0).abs() < 0.01);
+    let space = &runs[3].glyphs[0];
+    assert_eq!(runs[3].text, " ");
+    assert_eq!((space.x, space.advance), (46.0, 0.003));
+    assert_eq!(runs.iter().filter(|r| r.glyphs[0].x >= space.x).count(), 1);
+}
 
 #[test]
 fn fontless_paragraph_emits_backstop_glyphs() {
