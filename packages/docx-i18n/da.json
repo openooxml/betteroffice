@@ -731,6 +731,12 @@
     "resolvedComment": "Kommentar markeret som løst",
     "comment": "Kommentar"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "toggleCommentsSidebar": "Slå kommentarpanel til eller fra",
     "showDocumentOutline": "Vis dokumentoversigt",

@@ -112,6 +112,12 @@
     "objectSelected": "{name} dipilih",
     "editingText": "Mengedit {name}"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "appLabel": "Editor slide presentasi",
     "opening": "Membuka presentasi…",

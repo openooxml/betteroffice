@@ -731,6 +731,12 @@
     "resolvedComment": "सुलझाई गई टिप्पणी",
     "comment": "टिप्पणी"
   },
+  "connection": {
+    "ended": "कनेक्शन टूट गया है।",
+    "notShared": "अब आप जो भी टाइप करेंगे, वह दूसरों को नहीं दिखेगा।",
+    "saveCopy": "पहले एक कॉपी सहेजें।",
+    "connectAgain": "फिर से कनेक्ट करें"
+  },
   "editor": {
     "toggleCommentsSidebar": "टिप्पणी साइडबार टॉगल करें",
     "showDocumentOutline": "दस्तावेज़ की रूपरेखा दिखाएं",

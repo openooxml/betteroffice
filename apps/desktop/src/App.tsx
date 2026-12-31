@@ -329,12 +329,12 @@ export function App() {
     };
     promotions.current = promotions.current.then(promote, promote);
   }, [discardPending, mayLeave, refreshConfig, report, synchronizeDirty]);
-  const editorError = useCallback((current: Session, cause: Error) => {
+  const editorError = useCallback((current: Session, cause: Error, ended?: string) => {
     const loading = pendingRef.current;
     if (loading?.session === current) {
       discardPending(loading);
       report(cause);
-    } else if (sessionRef.current === current) report(cause);
+    } else if (sessionRef.current === current && !ended) report(cause);
   }, [discardPending, report]);
 
   const openBrowserFile = useCallback(
@@ -599,7 +599,7 @@ export function App() {
                   room={current === session ? room : null}
                   onSave={(bytes) => { if (sessionRef.current === current) void save(false, bytes, current); }}
                   onChange={() => { if (sessionRef.current === current) changed(); }}
-                  onError={(cause) => editorError(current, cause)}
+                  onError={(cause, ended) => editorError(current, cause, ended)}
                   onReady={(value) => editorReady(current, value)}
                   onOpen={openBrowserFile}
                   onStatus={(value) => { if (sessionRef.current === current) setStatus(value); }}

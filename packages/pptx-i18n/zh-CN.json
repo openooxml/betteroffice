@@ -112,6 +112,12 @@
     "objectSelected": "已选择 {name}",
     "editingText": "正在编辑 {name}"
   },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
+  },
   "editor": {
     "appLabel": "演示文稿幻灯片编辑器",
     "opening": "正在打开演示文稿…",

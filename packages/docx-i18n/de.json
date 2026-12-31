@@ -731,6 +731,12 @@
     "resolvedComment": "Aufgelöster Kommentar",
     "comment": "Kommentar"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "toggleCommentsSidebar": "Kommentarleiste umschalten",
     "showDocumentOutline": "Dokumentgliederung anzeigen",

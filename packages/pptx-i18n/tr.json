@@ -112,6 +112,12 @@
     "objectSelected": "{name} seçildi",
     "editingText": "{name} düzenleniyor"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "appLabel": "Sunu slayt düzenleyicisi",
     "opening": "Sunu açılıyor…",

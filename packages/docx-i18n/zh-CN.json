@@ -731,6 +731,12 @@
     "resolvedComment": "已解决的批注",
     "comment": "批注"
   },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
+  },
   "editor": {
     "toggleCommentsSidebar": "切换批注侧边栏",
     "showDocumentOutline": "显示文档大纲",

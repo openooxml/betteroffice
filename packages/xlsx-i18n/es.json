@@ -220,6 +220,12 @@
     "moveSheetLeft": "Mover a la izquierda",
     "moveSheetRight": "Mover a la derecha"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "appLabel": "Editor de hojas de cálculo",
     "demoCellText": "OpenOOXML xlsx",

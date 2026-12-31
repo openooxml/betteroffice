@@ -60,7 +60,7 @@ export declare class PresencePeers {
 
 // ---- collaboration/provider.d.ts ----
 import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
-import { type CollaborationErrorListener, type CollaborationProviderOptions, type AsyncCollaborationReplica, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusListener, type CollaborationTransport, type PptxPresenceCursor, type PptxPresenceListener, type PptxPresencePeer } from './types';
+import { type CollaborationErrorListener, type CollaborationProviderOptions, type AsyncCollaborationReplica, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusChange, type CollaborationStatusListener, type CollaborationTransport, type PptxPresenceCursor, type PptxPresenceListener, type PptxPresencePeer } from './types';
 /** @internal */
 export declare function providerArrival(provider: CollaborationProvider): PipeArrival;
 /** @internal */
@@ -88,6 +88,8 @@ export declare class CollaborationProvider {
     private hasTransportSubscription;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
     private wantsConnection;
     private isOpen;
     private isDestroyed;
@@ -113,6 +115,7 @@ export declare class CollaborationProvider {
     constructor(replica: AsyncCollaborationReplica, transport: CollaborationTransport, options?: CollaborationProviderOptions);
     get status(): CollaborationStatus;
     get synced(): boolean;
+    get ended(): CollaborationStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly PptxPresencePeer[];
     setCursor(cursor: PptxPresenceCursor | null): void;
@@ -205,6 +208,8 @@ export type CollaborationStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface CollaborationStatusChange {
     status: CollaborationStatus;
     synced: boolean;
+    /** When sharing ends, call `connect()` for `retry` or reload the page for `reload`. */
+    ended?: 'retry' | 'reload';
 }
 export type CollaborationErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
 export declare class CollaborationError extends Error {
@@ -251,8 +256,8 @@ export interface PptxPresence {
 }
 
 // ---- shared/collaboration-pipe/main.d.ts ----
-import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions } from './protocol';
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
+type Status = PipeStatusChange['status'];
 type TransportEvent = {
     type: 'open';
 } | {
@@ -309,6 +314,10 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     private nextListenerId;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
+    /** What helps once the worker gave this provider up while the document stays open. */
+    private lost;
     private peerList;
     private seq;
     /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -336,17 +345,15 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     constructor(channel: CollaborationPipeChannel<C, P>, transport: PipeHostTransport, options: PipedCollaborationOptions<E, P>);
     get status(): Status;
     get synced(): boolean;
+    get ended(): PipeStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly P[];
     setCursor(cursor: C | null, broadcast: boolean): void;
     onPeers(listener: (peers: readonly P[]) => void): () => void;
-    onStatus(listener: (change: {
-        status: Status;
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: E) => void): () => void;
     connect(): void;
-    disconnect(): void;
+    disconnect(ended?: 'retry'): void;
     destroy(): void;
     private transportError;
     /** Leaves the connection main holds: drops the subscription, disconnects, clears queued bytes and peers. */
@@ -383,9 +390,17 @@ export {};
  * answers with frames to send, state and the transport calls its own failures need.
  */
 export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
+/** Why the editor gives a replica up when it closes the document; every other loss ends the connection. */
+export declare const REPLICA_RETIRED = "Collaboration replica is retired";
 export interface PipeError {
     code: PipeErrorCode;
     message: string;
+    cause?: string;
+}
+export interface PipeStatusChange {
+    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+    synced: boolean;
+    ended?: 'retry' | 'reload';
 }
 export interface PipeUser {
     name: string;
@@ -482,12 +497,10 @@ export type PipeOutput<P = PipePeer> = {
     do: 'leave';
     data: ArrayBuffer | null;
     through: number;
-} | {
+} | ({
     do: 'status';
-    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
-    synced: boolean;
     through: number;
-} | {
+} & PipeStatusChange) | {
     do: 'peers';
     peers: P[];
     timeOrigin: number;
@@ -527,7 +540,7 @@ export declare function validPipePayload<C = PipeCursor>(payload: unknown, maxFr
 export declare function clockOrigin(): number;
 
 // ---- shared/collaboration-pipe/worker.d.ts ----
-import { type PipeCommandPayload, type PipeCursor, type PipeError, type PipeOutput, type PipeOutputBatch, type PipePeer, type PipeProviderOptions } from './protocol';
+import { type PipeCommandPayload, type PipeCursor, type PipeError, type PipeOutputBatch, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
 type UpdateOrigin = 'local' | 'remote';
 type TransportEvent = {
     type: 'open';
@@ -562,12 +575,7 @@ export interface PipeProvider<C = PipeCursor, P = PipePeer> {
     disconnect(): void;
     destroy(): void;
     setCursor(cursor: C | null, broadcast?: boolean): void;
-    onStatus(listener: (change: {
-        status: Extract<PipeOutput, {
-            do: 'status';
-        }>['status'];
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: {
         code: string;
         message: string;

@@ -1018,8 +1018,9 @@ function DocxSyncApiRefusal(props: Pick<DocxEditorProps, 'onError' | 'className'
   return <div dir="ltr" role="alert" className={props.className} style={props.style}>{error.message}</div>;
 }
 
-const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function LegacyDocxEditor(
+const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function LegacyDocxEditor(
   {
+    [LEGACY_SYNC_API_PROP]: legacySyncApi,
     documentBuffer,
     experimentalPrewarm = false,
     document: initialDocument,
@@ -2866,6 +2867,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         editorContainerStyle={editorContainerStyle}
         showRuler={showRuler}
         readOnlyProp={readOnlyProp}
+        connection={!legacySyncApi && collaboration?.presence ? { provider: collaboration.presence, readOnly: modeReadOnly } : undefined}
         showOutline={showOutline}
         showOutlineButton={showOutlineButton}
         sidebarOpen={sidebarOpen}
