@@ -505,7 +505,7 @@ export interface DocxCommandPayloads {
         count: number;
     };
     /**
-     * `patch` changes the table. `format` changes the table, the selected rows and the selected columns
+     * `patch` changes the table. `format` changes the table and the selected rows, columns and cells
      * as one undo step. `equalRows` and the column width `equal` even out the selected rows or columns,
      * or all of them when only one is selected. `equalRows` and `columns` need the layout of the
      * current document and are refused as `layout-pending` without it.
