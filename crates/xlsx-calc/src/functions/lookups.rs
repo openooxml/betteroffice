@@ -13,7 +13,7 @@ use crate::parser::{Expr, parse_released_definition};
 use crate::reference::{offset_rect, r1c1_rect};
 
 use super::criteria::{has_wildcard, wildcard_match};
-use super::{nth_int, nth_int_lifted, nth_number};
+use super::{nth_int, nth_int_lifted, nth_number, strip_ascii_prefix};
 
 /// VLOOKUP(value, table, col_index, [range_lookup]). range_lookup defaults to
 /// TRUE (approximate match on a first column sorted ascending).
@@ -1107,6 +1107,46 @@ pub(crate) fn hyperlink(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// `formula` without the prefixes a file writes before the names of newer
+/// functions and before what `LET` and `LAMBDA` bind. texts, quoted sheet names
+/// and what stands in brackets keep theirs.
+fn without_storage_prefixes(formula: &str) -> String {
+    let mut shown = String::with_capacity(formula.len());
+    let (mut quote, mut brackets, mut inside_name) = (None, 0usize, false);
+    let mut rest = formula;
+    while let Some(ch) = rest.chars().next() {
+        if quote.is_none() && brackets == 0 && !inside_name {
+            let bare = strip_ascii_prefix(rest, "_xlpm.")
+                .unwrap_or_else(|| crate::array::strip_eta_prefixes(rest));
+            let named = bare.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '\\'));
+            if bare.len() < rest.len() && named {
+                rest = bare;
+                inside_name = true;
+                continue;
+            }
+        }
+        shown.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        inside_name = ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\');
+        match (quote, ch) {
+            (Some(open), _) if open == ch => quote = None,
+            (Some(_), _) => {}
+            // a `'` in brackets takes the next character as it is
+            (None, '\'') if brackets > 0 => {
+                let escaped = rest.chars().next();
+                shown.extend(escaped);
+                rest = &rest[escaped.map_or(0, char::len_utf8)..];
+            }
+            (None, '"') if brackets > 0 => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '[') => brackets += 1,
+            (None, ']') => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    shown
+}
+
 /// FORMULATEXT(reference): the formula the top-left cell of `reference` holds,
 /// as excel shows it — braced when the cell is an array formula. A cell with
 /// no formula is `#N/A`.
@@ -1121,6 +1161,7 @@ pub(crate) fn formulatext(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let Some(formula) = ctx.provider.formula(area.sheet, at).map(formula_source) else {
         return err(ErrorValue::NA);
     };
+    let formula = without_storage_prefixes(formula);
     let text = match ctx.provider.spill_range(area.sheet, at) {
         Some(_) => format!("{{={formula}}}"),
         None => format!("={formula}"),

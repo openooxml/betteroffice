@@ -2,7 +2,9 @@
 //! package's seeded baseline snapshot and only differences are written.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashMap};
+#[cfg(any(feature = "engine", test))]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine as _;
 use ooxml_drawingml::{ColorValue, ShapeFill};
@@ -16,7 +18,7 @@ use pptx_parse::{
 use yrs::Transact;
 
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
-use crate::deck::{baseline_snapshot, is_connector_geometry};
+use crate::deck::{is_connector_geometry, snapshots_to_save};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::links::{self, ParagraphLinks, SlideLinks};
 use crate::paragraph::find_placeholder;
@@ -35,12 +37,30 @@ impl DeckSession {
 
     #[doc(hidden)]
     pub fn save_with_autofit(&self, autofit: &HashMap<String, TextAutofit>) -> EditResult<Vec<u8>> {
-        self.save_with_autofit_resolver(|_, _| Ok(autofit.clone()))
+        self.save_with_autofit_of_changes(|_, _| Ok(autofit.clone()))
     }
 
     #[doc(hidden)]
     pub fn save_with_autofit_resolver(
         &self,
+        resolve: impl FnOnce(&DeckSnapshot, &DeckSnapshot) -> EditResult<HashMap<String, TextAutofit>>,
+    ) -> EditResult<Vec<u8>> {
+        self.save_reading(false, resolve)
+    }
+
+    /// As `save_with_autofit_resolver`, but `resolve` gets the slides that are as the last save
+    /// left them without their shapes.
+    #[doc(hidden)]
+    pub fn save_with_autofit_of_changes(
+        &self,
+        resolve: impl FnOnce(&DeckSnapshot, &DeckSnapshot) -> EditResult<HashMap<String, TextAutofit>>,
+    ) -> EditResult<Vec<u8>> {
+        self.save_reading(true, resolve)
+    }
+
+    fn save_reading(
+        &self,
+        only_changed: bool,
         resolve: impl FnOnce(&DeckSnapshot, &DeckSnapshot) -> EditResult<HashMap<String, TextAutofit>>,
     ) -> EditResult<Vec<u8>> {
         if !self.package.has_parts() {
@@ -50,7 +70,19 @@ impl DeckSession {
                     .to_owned(),
             ));
         }
-        let current = self.snapshot()?;
+        let (save, decks) = self.begin_save(only_changed)?;
+        let (saved, kept) = self.write_out(decks, resolve)?;
+        self.keep_slides(save, kept);
+        Ok(saved)
+    }
+
+    /// The file for the deck as it is and as its source has it, and the slides that are in it as in
+    /// the source, each with its part.
+    fn write_out(
+        &self,
+        (current, baseline): (DeckSnapshot, DeckSnapshot),
+        resolve: impl FnOnce(&DeckSnapshot, &DeckSnapshot) -> EditResult<HashMap<String, TextAutofit>>,
+    ) -> EditResult<(Vec<u8>, HashMap<String, String>)> {
         if let Some(attribute) =
             crate::source_run_properties::unrecovered_attribute(&self.doc, &current)
         {
@@ -59,14 +91,13 @@ impl DeckSession {
                  restored text, and saving now would drop it"
             )));
         }
-        let baseline = baseline_snapshot(&self.package)?;
         let (fonts, marks) = collect_run_data(self, &current)?;
         let colors = link_text_colors(self.package(), (&current, &baseline), &marks)?;
         if current == baseline && fonts.is_empty() && colors.is_empty() {
             let bytes = pptx_parse::write_pptx(&self.package)
                 .map_err(|error| EditError::Write(error.to_string()))?;
             self.added_parts.replace(Vec::new());
-            return Ok(bytes);
+            return Ok((bytes, parts_of(&current, |_| true)));
         }
         let moved = moved_lines(self, &current);
         let autofit = resolve(&current, &baseline)?;
@@ -86,8 +117,84 @@ impl DeckSession {
         let mut added = self.added_parts.take();
         let saved = pptx_parse::write_pptx_with_edits_reusing(&self.package, &deck, &mut added);
         self.added_parts.replace(added);
-        saved.map_err(|error| EditError::Write(error.to_string()))
+        let saved = saved.map_err(|error| EditError::Write(error.to_string()))?;
+        let kept = parts_of(&current, |at| {
+            matches!(deck.slides[at], SlideWrite::Keep { .. })
+        });
+        Ok((saved, kept))
     }
+
+    /// The number of the save that begins here, and the deck as it is and as its source has it. One
+    /// transaction holds all of it: what another thread changes is in this file or in the next one.
+    #[cfg(any(feature = "engine", test))]
+    fn begin_save(
+        &self,
+        only_changed: bool,
+    ) -> EditResult<(Option<u64>, (DeckSnapshot, DeckSnapshot))> {
+        // Without the history, or after a save that fails, the next one reads every slide.
+        let _ = self.enable_history_receipts();
+        let txn = self.doc.transact();
+        let (last, kept) = self.kept_slides.take();
+        let (save, touched) = self.mark_saved(last).unzip();
+        let unread = match touched.flatten() {
+            Some(touched) if only_changed => {
+                unread_slides(&txn, &kept, &touched).unwrap_or_default()
+            }
+            _ => HashSet::new(),
+        };
+        Ok((save, snapshots_to_save(&txn, &self.package, &unread)?))
+    }
+
+    #[cfg(not(any(feature = "engine", test)))]
+    fn begin_save(&self, _: bool) -> EditResult<(Option<u64>, (DeckSnapshot, DeckSnapshot))> {
+        let decks = snapshots_to_save(&self.doc.transact(), &self.package, &HashSet::new())?;
+        Ok((None, decks))
+    }
+
+    /// Remembers for the next save which slides this one left as in the source.
+    #[cfg(any(feature = "engine", test))]
+    fn keep_slides(&self, save: Option<u64>, kept: HashMap<String, String>) {
+        if let Some(save) = save {
+            self.kept_slides.replace((save, kept));
+        }
+    }
+
+    #[cfg(not(any(feature = "engine", test)))]
+    fn keep_slides(&self, _: Option<u64>, _: HashMap<String, String>) {}
+}
+
+/// The slides a save need not read: the one before found them as in the source, and nothing has
+/// touched them since. A slide that a copy is compared with is read.
+#[cfg(any(feature = "engine", test))]
+fn unread_slides<T: yrs::ReadTxn>(
+    txn: &T,
+    kept: &HashMap<String, String>,
+    touched: &BTreeSet<String>,
+) -> EditResult<HashSet<String>> {
+    if kept.is_empty() || crate::source_run_properties::waits_for_source(txn) {
+        return Ok(HashSet::new());
+    }
+    let mut compared = HashSet::new();
+    for id in crate::deck::live_slide_ids(txn)? {
+        if !kept.contains_key(&id) {
+            let slide = crate::deck::slide_ref(txn, &id)?;
+            compared.extend(crate::deck::map_string(&slide, txn, "sourcePartPath"));
+        }
+    }
+    Ok(kept
+        .iter()
+        .filter(|(id, part)| !touched.contains(*id) && !compared.contains(*part))
+        .map(|(id, _)| id.clone())
+        .collect())
+}
+
+/// The parts of the slides at the places `kept` names, by slide.
+fn parts_of(deck: &DeckSnapshot, kept: impl Fn(usize) -> bool) -> HashMap<String, String> {
+    let slides = deck.slides.iter().enumerate();
+    slides
+        .filter(|(at, _)| kept(*at))
+        .filter_map(|(_, slide)| Some((slide.id.clone(), slide.source_part_path.clone()?)))
+        .collect()
 }
 
 pub(crate) type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
@@ -1520,6 +1627,7 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deck::baseline_snapshot;
     use crate::{
         EditCtx, ProposalEdit, ProposalRequest, TextParagraphDraft, TextRunDraft, TextStyle,
         TextStylePatch,
@@ -1818,6 +1926,526 @@ mod tests {
             assert_eq!(actual.next(), Some((ch, &expected)), "{range:?} at {i}");
         }
         assert!(actual.next().is_none());
+    }
+
+    /// The file a save writes that reads every slide, as the first one of a session does.
+    fn whole_save(session: &DeckSession) -> Vec<u8> {
+        let txn = session.doc.transact();
+        let decks = snapshots_to_save(&txn, &session.package, &HashSet::new()).unwrap();
+        drop(txn);
+        let written = session.write_out(decks, |_, _| Ok(HashMap::new()));
+        written.unwrap().0
+    }
+
+    /// The slides the next save will not read.
+    fn unread(session: &DeckSession) -> HashSet<String> {
+        let kept = session.kept_slides.borrow();
+        let (last, kept) = &*kept;
+        let touched = session.unsaved_slides(*last);
+        touched.map_or_else(HashSet::new, |touched| {
+            unread_slides(&session.doc.transact(), kept, &touched).unwrap()
+        })
+    }
+
+    fn stories(session: &DeckSession) -> Vec<(String, usize)> {
+        fn visit(shapes: &[ShapeSnapshot], stories: &mut Vec<(String, usize)>) {
+            for shape in shapes {
+                stories.extend(shape.text_stories.iter().map(|story| {
+                    let runs = story
+                        .paragraphs
+                        .iter()
+                        .flat_map(|paragraph| &paragraph.runs);
+                    (story.id.clone(), runs.map(|run| run.text.len()).sum())
+                }));
+                visit(&shape.children, stories);
+            }
+        }
+        let mut stories = Vec::new();
+        for slide in session.snapshot().unwrap().slides {
+            visit(&slide.shapes, &mut stories);
+        }
+        stories
+    }
+
+    /// An edit of another person, who has what `session` has, and what comes of it here.
+    fn by_peer(session: &DeckSession, peer: &DeckSession, edit: impl FnOnce(&DeckSession)) {
+        peer.apply_update_v1(&session.encode_state_as_update_v1())
+            .unwrap();
+        edit(peer);
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+        assert!(session.snapshot().unwrap() == peer.snapshot().unwrap());
+    }
+
+    /// One of the changes to comments; those a deck refuses change nothing.
+    fn comment_edit(session: &DeckSession, slide: &str, choice: u32) {
+        const NOW: &str = "2026-12-31T12:00:00Z";
+        let context = EditCtx::local("test");
+        let comments = session.comments().unwrap();
+        let at = choice as usize / 8 % comments.len().max(1);
+        let place = i64::from(choice % 1000);
+        match (choice % 8, comments.get(at).map(|comment| &comment.id)) {
+            (0 | 1, Some(id)) => {
+                drop(session.reply_to_comment(&context, id, "Ann", "A", "Reply", NOW))
+            }
+            (2 | 3, Some(id)) => {
+                drop(session.set_comment_status(&context, id, !comments[at].resolved))
+            }
+            (4, Some(id)) => drop(session.set_comment_position(&context, id, place, 7)),
+            (5, Some(id)) => drop(session.remove_comment(&context, id)),
+            _ => drop(session.add_comment(&context, slide, "Ann", "A", "Look", NOW, place, 0)),
+        }
+    }
+
+    fn shapes_on(session: &DeckSession, slide: &str) -> Vec<ShapeSnapshot> {
+        let slides = session.snapshot().unwrap().slides;
+        let slide = slides.into_iter().find(|one| one.id == slide);
+        slide.unwrap().shapes
+    }
+
+    fn new_table() -> crate::TableDraft {
+        crate::TableDraft {
+            name: "Sales".to_owned(),
+            rect: crate::ShapeRect {
+                x: 100_000,
+                y: 200_000,
+                width: 4_000_000,
+                height: 1_000_000,
+            },
+            rows: 1,
+            columns: 2,
+            cells: vec![vec!["Q1".to_owned()]],
+        }
+    }
+
+    /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
+    fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
+        let context = EditCtx::local("test");
+        session.add_undo_barrier();
+        let slides = session.slide_ids().unwrap();
+        let slide = &slides[choice as usize / 16 % slides.len()];
+        let at = choice / 256 % (slides.len() as u32 + 1);
+        let stories = stories(session);
+        let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
+        let typed = TextStyle::default();
+        match choice % 26 {
+            0..=3 => {
+                drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
+            }
+            4 => drop(story.map(|(id, _)| session.insert_paragraph_break(&context, id, 0))),
+            5 => drop(
+                story
+                    .filter(|(_, length)| *length > 2)
+                    .map(|(id, _)| session.delete_text(&context, id, 0, 1)),
+            ),
+            6 | 7 => drop(session.undo()),
+            8 | 15 => drop(session.redo()),
+            9 => drop(session.duplicate_slide(&context, slide, at)),
+            10 => drop(session.move_slide(&context, slide, at.min(slides.len() as u32 - 1))),
+            11 if slides.len() > 1 => drop(session.delete_slide(&context, slide)),
+            12 => drop(session.set_slide_notes(&context, slide, &format!("Notes {choice}"))),
+            13 => drop(session.insert_slide(&context, at, None)),
+            14 => by_peer(session, peer, |peer| {
+                let theirs = self::stories(peer);
+                let story = theirs.get(choice as usize / 16 % theirs.len().max(1));
+                let before = peer.encode_state_vector_v1();
+                if story.is_some_and(|(id, _)| {
+                    let written = peer.insert_text(&context, id, 0, "They wrote ", &typed);
+                    written.is_ok()
+                }) {
+                    assert_ne!(peer.encode_state_vector_v1(), before);
+                }
+            }),
+            16 | 17 => comment_edit(session, slide, choice / 21),
+            18 | 19 => by_peer(session, peer, |peer| comment_edit(peer, slide, choice / 21)),
+            20 => drop(session.set_slide_hidden(&context, slide, (choice / 21).is_multiple_of(2))),
+            21 | 22 => {
+                let shapes = shapes_on(session, slide).into_iter();
+                let ids: Vec<_> = shapes.map(|one| one.id).collect();
+                let first = choice as usize / 25 % ids.len().max(2);
+                let pair = [first, (first + 1) % ids.len().max(2)];
+                if ids.len() > 1 {
+                    let pair = pair.map(|at| ids[at].clone());
+                    drop(session.group_shapes(&context, slide, &pair));
+                }
+            }
+            23 | 24 => {
+                let shapes = shapes_on(session, slide);
+                let group = shapes.iter().find(|one| one.kind == ShapeKind::Group);
+                drop(group.map(|group| session.ungroup_shapes(&context, slide, &group.id)));
+            }
+            25 => drop(session.add_table(&context, slide, &new_table())),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_save_that_reads_only_what_changed_writes_the_same_file() {
+        let mut not_read = 0;
+        let mut groups = BTreeSet::new();
+        for (seed, bytes) in [
+            &include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx")[..],
+            include_bytes!("../tests/fixtures/modern-comments.pptx"),
+            include_bytes!("../tests/fixtures/hidden-shapes.pptx"),
+            include_bytes!("../../pptx-render/tests/fixtures/chart-legend.pptx"),
+            include_bytes!("../../pptx-parse/tests/fixtures/slide-number-fields.pptx"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for round in 0..2 {
+                let session = DeckSession::open(bytes, 501).unwrap();
+                let peer = DeckSession::open(bytes, 502).unwrap();
+                session.save().unwrap();
+                let mut random = 9973 * (7 + seed as u32 + 10 * round);
+                for step in 0..12 {
+                    random = random.wrapping_mul(48271) % 2_147_483_647;
+                    any_edit(&session, &peer, random >> 3);
+                    not_read += unread(&session).len();
+                    for slide in session.snapshot().unwrap().slides {
+                        let made = slide.shapes.iter();
+                        let made = made.filter(|one| one.kind == ShapeKind::Group);
+                        groups.extend(
+                            made.filter(|one| one.source_id == 0)
+                                .map(|one| one.id.clone()),
+                        );
+                    }
+                    let whole = whole_save(&session);
+                    let saved = session.save().unwrap();
+                    assert!(saved == whole, "deck {seed}, round {round}, step {step}");
+                }
+            }
+        }
+        assert!(not_read > 100, "only {not_read} slides were not read");
+        assert!(groups.len() > 2, "only {} groups were made", groups.len());
+    }
+
+    #[test]
+    fn a_comment_on_a_slide_that_is_not_read_is_in_the_next_file() {
+        const NOW: &str = "2026-12-31T12:00:00Z";
+        let deck = include_bytes!("../tests/fixtures/modern-comments.pptx");
+        let context = EditCtx::local("test");
+        for by_another in [false, true] {
+            let session = DeckSession::open(deck, 501).unwrap();
+            let peer = DeckSession::open(deck, 502).unwrap();
+            let writer = if by_another { &peer } else { &session };
+            let slide = session.slide_ids().unwrap()[0].clone();
+            let said = |session: &DeckSession| {
+                let slides = session.slide_ids().unwrap();
+                let comments = session.comments().unwrap().into_iter().map(|comment| {
+                    let on = slides.iter().position(|slide| *slide == comment.slide_id);
+                    let place =
+                        (comment.parent_id.is_none()).then_some((comment.x_emu, comment.y_emu));
+                    (on, comment.text, comment.resolved, place)
+                });
+                let mut said: Vec<_> = comments.collect();
+                said.sort();
+                said
+            };
+            let mut last = session.save().unwrap();
+            let mut saved = |what: &str, is_read: bool| {
+                if by_another {
+                    session
+                        .apply_update_v1(&peer.encode_state_as_update_v1())
+                        .unwrap();
+                }
+                assert_eq!(session.comments().unwrap(), writer.comments().unwrap());
+                assert_eq!(unread(&session).contains(&slide), !is_read, "{what}");
+                let whole = whole_save(&session);
+                let file = session.save().unwrap();
+                assert!(file == whole, "{what}, by another: {by_another}");
+                let opened = DeckSession::open(&file, 503).unwrap();
+                assert_eq!(said(&opened), said(&session), "{what}");
+                assert!(file != last, "{what} is not in the file");
+                last = file;
+            };
+            let added = writer.add_comment(&context, &slide, "Ann", "A", "Look", NOW, 1, 2);
+            let comment = added.unwrap().comment_id;
+            saved("a new comment", false);
+            let answered = writer.reply_to_comment(&context, &comment, "Bob", "B", "Done", NOW);
+            let reply = answered.unwrap().comment_id;
+            saved("an answer", false);
+            writer.set_comment_status(&context, &comment, true).unwrap();
+            saved("a comment that is done", false);
+            writer
+                .set_comment_status(&context, &comment, false)
+                .unwrap();
+            saved("a comment that is open again", false);
+            writer
+                .set_comment_position(&context, &comment, 3, 4)
+                .unwrap();
+            saved("a comment at another place", false);
+            let copy = writer.duplicate_slide(&context, &slide, 1).unwrap();
+            let comments = writer.comments().unwrap();
+            let on = |slide: &str| comments.iter().filter(|one| one.slide_id == slide).count();
+            assert!(on(&slide) > 1);
+            assert_eq!(on(&copy.slide_id), on(&slide));
+            saved("a copy of the slide with its comments", true);
+            writer.remove_comment(&context, &reply).unwrap();
+            saved("an answer that was deleted", true);
+            writer.delete_slide(&context, &copy.slide_id).unwrap();
+            saved("the slide without its copy", false);
+            writer.remove_comment(&context, &comment).unwrap();
+            saved("a comment that was deleted", false);
+        }
+    }
+
+    #[test]
+    fn a_slide_hidden_or_shown_between_two_saves_is_so_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let hide = |at: usize, hidden| {
+            session
+                .set_slide_hidden(&context, &slides[at], hidden)
+                .unwrap()
+        };
+        let saved = |is_read: [bool; 3], hidden: [bool; 3]| {
+            let unread = unread(&session);
+            let read = slides.iter().map(|slide| !unread.contains(slide));
+            assert_eq!(read.collect::<Vec<_>>(), is_read);
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap();
+            let flags = opened.slide_hidden_flags().unwrap();
+            let flags = flags.into_iter().map(|hidden| hidden == Some(true));
+            assert_eq!(flags.collect::<Vec<_>>(), hidden);
+        };
+        hide(1, true);
+        saved([false, true, false], [false, true, false]);
+        hide(2, true);
+        hide(1, false);
+        saved([false, true, true], [false, false, true]);
+        assert!(session.undo());
+        saved([false, true, true], [false, true, true]);
+        hide(1, false);
+        hide(2, false);
+        saved([false, true, true], [false; 3]);
+        saved([false; 3], [false; 3]);
+    }
+
+    #[test]
+    fn shapes_grouped_between_two_saves_are_so_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        for by_another in [false, true] {
+            let session = DeckSession::open(deck, 501).unwrap();
+            let peer = DeckSession::open(deck, 502).unwrap();
+            let writer = if by_another { &peer } else { &session };
+            let slides = session.slide_ids().unwrap();
+            let slide = &slides[1];
+            let from_file = shapes_on(&session, slide);
+            session.save().unwrap();
+            let saved = |what: &str| {
+                if by_another {
+                    session
+                        .apply_update_v1(&peer.encode_state_as_update_v1())
+                        .unwrap();
+                }
+                let unread = unread(&session);
+                assert!(!unread.contains(slide), "{what}");
+                let others = [&slides[0], &slides[2]].map(|one| unread.contains(one));
+                assert_eq!(others, [true; 2], "{what}");
+                let whole = whole_save(&session);
+                let file = session.save().unwrap();
+                assert!(file == whole, "{what}, by another: {by_another}");
+                let opened = DeckSession::open(&file, 503).unwrap();
+                let opened = opened.snapshot().unwrap().slides[1].shapes.clone();
+                let names = |shapes: &[ShapeSnapshot]| -> Vec<(String, Vec<String>)> {
+                    let children = |one: &ShapeSnapshot| {
+                        one.children.iter().map(|one| one.name.clone()).collect()
+                    };
+                    let names = shapes.iter().map(|one| (one.name.clone(), children(one)));
+                    names.collect()
+                };
+                assert_eq!(names(&opened), names(&shapes_on(&session, slide)), "{what}");
+            };
+            let pair: Vec<_> = from_file.iter().take(2).map(|one| one.id.clone()).collect();
+            let made = writer.group_shapes(&context, slide, &pair).unwrap();
+            saved("two shapes grouped");
+            writer
+                .move_shape(&context, slide, &made.shape_id, 7, 7)
+                .unwrap();
+            saved("their group moved");
+            let grouped = shapes_on(writer, slide);
+            let inside = grouped.iter().flat_map(|one| &one.children);
+            let story = inside.flat_map(|one| &one.text_stories).next().unwrap();
+            let style = TextStyle::default();
+            writer
+                .insert_text(&context, &story.id, 0, "Inside ", &style)
+                .unwrap();
+            saved("a letter in the group");
+            writer
+                .ungroup_shapes(&context, slide, &made.shape_id)
+                .unwrap();
+            saved("the group taken apart");
+            assert!(writer.undo());
+            saved("the group again by undo");
+        }
+    }
+
+    #[test]
+    fn a_table_added_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slide = session.slide_ids().unwrap()[1].clone();
+        session.save().unwrap();
+        let saved = |cells: &[&str]| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap().snapshot().unwrap();
+            let mut shapes = opened.slides[1].shapes.iter();
+            let table = shapes.find(|shape| shape.name == "Sales");
+            let cell = |story: &crate::StorySnapshot| -> String {
+                let runs = story.paragraphs.iter().flat_map(|line| &line.runs);
+                runs.map(|run| run.text.as_str()).collect()
+            };
+            let stories = table.map_or(&[][..], |table| &table.text_stories);
+            assert_eq!(stories.iter().map(cell).collect::<Vec<_>>(), cells);
+        };
+        let table = session.add_table(&context, &slide, &new_table()).unwrap();
+        saved(&["Q1", ""]);
+        session.add_undo_barrier();
+        let empty = format!("story:{}:table:0:1", table.shape_id);
+        session
+            .insert_text(&context, &empty, 0, "Q2", &TextStyle::default())
+            .unwrap();
+        saved(&["Q1", "Q2"]);
+        assert!(session.undo());
+        saved(&["Q1", ""]);
+        assert!(session.undo());
+        saved(&[]);
+        assert!(session.redo());
+        saved(&["Q1", ""]);
+    }
+
+    #[test]
+    fn a_change_made_while_a_save_runs_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        for (nested, slide) in [(false, &slides[1]), (true, &slides[2])] {
+            let notes = format!("Before {nested}");
+            session
+                .set_slide_notes(&context, &slides[0], &notes)
+                .unwrap();
+            let resolve = |_: &DeckSnapshot, _: &DeckSnapshot| {
+                session.set_slide_notes(&context, slide, "Meanwhile")?;
+                if nested {
+                    session.save()?;
+                }
+                Ok(HashMap::new())
+            };
+            session.save_with_autofit_of_changes(resolve).unwrap();
+            let notes = |id| {
+                let slides = session.snapshot().unwrap().slides;
+                slides
+                    .into_iter()
+                    .find(|slide| slide.id == id)
+                    .unwrap()
+                    .notes
+            };
+            assert_eq!(notes(slide.clone()), "Meanwhile");
+            assert_eq!(session.save().unwrap(), whole_save(&session));
+        }
+    }
+
+    #[test]
+    fn a_change_made_as_soon_as_a_save_has_begun_counts_for_the_next_one() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let change = |slide| session.set_slide_notes(&context, slide, "Notes").unwrap();
+        change(&slides[0]);
+        crate::undo::OPEN_AS_A_SAVE_BEGAN.take();
+        let (save, decks) = session.begin_save(true).unwrap();
+        assert_eq!(crate::undo::OPEN_AS_A_SAVE_BEGAN.take(), Some(false));
+        let read = decks.0.slides.iter().map(|slide| !slide.shapes.is_empty());
+        assert_eq!(read.collect::<Vec<_>>(), [true, false, false]);
+
+        change(&slides[1]);
+        let (_, kept) = session.write_out(decks, |_, _| Ok(HashMap::new())).unwrap();
+        assert!(kept.contains_key(&slides[1]));
+        session.keep_slides(save, kept);
+        assert_eq!(unread(&session), [slides[2].clone()].into());
+        let file = session.save().unwrap();
+        assert!(file == whole_save(&session));
+        let saved = DeckSession::open(&file, 502).unwrap().snapshot().unwrap();
+        let notes = saved.slides.iter().map(|slide| slide.notes == "Notes");
+        assert_eq!(notes.collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
+    fn after_a_save_that_failed_every_slide_is_read() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        session
+            .set_slide_notes(&EditCtx::local("test"), &slides[0], "Notes")
+            .unwrap();
+        let failed = session
+            .save_with_autofit_of_changes(|_, _| Err(EditError::Write("refused".to_owned())));
+        assert!(failed.is_err());
+        assert!(unread(&session).is_empty());
+        assert_eq!(session.save().unwrap(), whole_save(&session));
+    }
+
+    #[test]
+    fn a_resolver_from_outside_gets_every_slide_whole() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        session
+            .set_slide_notes(&EditCtx::local("test"), &slides[0], "Notes")
+            .unwrap();
+        let mut asked = 0;
+        let resolve = |now: &DeckSnapshot, before: &DeckSnapshot| {
+            asked += 1;
+            assert_eq!(*now, session.snapshot()?);
+            assert_eq!(*before, baseline_snapshot(session.package())?);
+            Ok(HashMap::new())
+        };
+        session.save_with_autofit_resolver(resolve).unwrap();
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_save_reads_a_slide_again_once_anything_may_have_changed_it() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        let unread = || {
+            let mut unread: Vec<_> = unread(&session).into_iter().collect();
+            unread.sort_by_key(|id| slides.iter().position(|slide| slide == id));
+            unread
+        };
+        assert!(unread().is_empty());
+        session.save().unwrap();
+        assert_eq!(unread(), slides);
+        session
+            .set_slide_notes(&context, &slides[1], "Notes")
+            .unwrap();
+        assert_eq!(unread(), [slides[0].clone(), slides[2].clone()]);
+        session.save().unwrap();
+        assert_eq!(unread(), [slides[0].clone(), slides[2].clone()]);
+        session.duplicate_slide(&context, &slides[0], 1).unwrap();
+        assert_eq!(unread(), [slides[2].clone()]);
+        let mut transaction = session.transact_for(&context);
+        let meta = transaction.get_map(crate::META).unwrap();
+        meta.insert(&mut transaction, "widthEmu", 9_144_000.0);
+        drop(transaction);
+        assert!(unread().is_empty());
     }
 
     #[test]

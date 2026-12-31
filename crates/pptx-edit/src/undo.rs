@@ -155,6 +155,13 @@ pub struct HistoryReceipt {
     pub slide_order_changed: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether anybody could have written at the moment the last save began.
+    pub(crate) static OPEN_AS_A_SAVE_BEGAN: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[cfg(any(feature = "engine", test))]
 #[derive(Default)]
 struct HistoryState {
@@ -165,6 +172,9 @@ struct HistoryState {
     shared_ids: bool,
     receipt: Option<HistoryReceipt>,
     unpublished: Option<Unpublished>,
+    unsaved: Option<Unpublished>,
+    /// How many saves have begun.
+    saves: u64,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -176,9 +186,30 @@ impl HistoryState {
         self.shared_ids |= previous.is_some() && !same;
         same
     }
+
+    fn unsaved_since(&self, last: u64) -> Option<BTreeSet<String>> {
+        let unsaved = self.unsaved.as_ref().filter(|_| self.saves == last);
+        self.slides_in(unsaved)
+    }
+
+    /// The slides in `changes`, or `None` when any slide may be.
+    fn slides_in(&self, changes: Option<&Unpublished>) -> Option<BTreeSet<String>> {
+        let changes = changes?;
+        if changes.every_slide || self.shared_ids {
+            return None;
+        }
+        let owners = changes.unowned.iter().map(|key| self.owners.get(key));
+        changes
+            .slides
+            .iter()
+            .map(Some)
+            .chain(owners)
+            .map(Option::<&String>::cloned)
+            .collect()
+    }
 }
 
-/// What changed since the deck was last published; the slide order, size and comments go out whole.
+/// What changed since the deck was last published, or last saved; the slide order, size and comments go out whole.
 #[cfg(any(feature = "engine", test))]
 #[derive(Default)]
 struct Unpublished {
@@ -288,7 +319,12 @@ impl DeckSession {
                             .or_else(|| previous_owner.clone()),
                         _ => previous_owner.clone(),
                     };
-                    if let Some(changes) = &mut state.unpublished {
+                    let HistoryState {
+                        unpublished,
+                        unsaved,
+                        ..
+                    } = &mut *state;
+                    for changes in [unpublished, unsaved].into_iter().flatten() {
                         match (&owner, root) {
                             (_, COMMENTS) => {}
                             (_, META) => changes.every_slide |= key != "schemaVersion",
@@ -360,20 +396,28 @@ impl DeckSession {
         self.enable_history_receipts()?;
         let undo = self.undo.borrow();
         let state = undo.history.as_ref().unwrap().state.lock().unwrap();
-        let Some(changes) = &state.unpublished else {
-            return Ok(None);
-        };
-        if changes.every_slide || state.shared_ids {
-            return Ok(None);
-        }
-        let owners = changes.unowned.iter().map(|key| state.owners.get(key));
-        Ok(changes
-            .slides
-            .iter()
-            .map(Some)
-            .chain(owners)
-            .map(Option::<&String>::cloned)
-            .collect())
+        Ok(state.slides_in(state.unpublished.as_ref()))
+    }
+
+    /// The number of the save that begins here, and the slides that changed since the save `last`
+    /// began: none when any slide may have, or when another save has begun since. What changes from
+    /// now on is for the next one.
+    pub(crate) fn mark_saved(&self, last: u64) -> Option<(u64, Option<BTreeSet<String>>)> {
+        #[cfg(test)]
+        OPEN_AS_A_SAVE_BEGAN.set(Some(self.doc.try_transact_mut().is_ok()));
+        let undo = self.undo.borrow();
+        let mut state = undo.history.as_ref()?.state.lock().unwrap();
+        let changed = state.unsaved_since(last);
+        state.unsaved = Some(Unpublished::default());
+        state.saves += 1;
+        Some((state.saves, changed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unsaved_slides(&self, last: u64) -> Option<BTreeSet<String>> {
+        let undo = self.undo.borrow();
+        let state = undo.history.as_ref()?.state.lock().unwrap();
+        state.unsaved_since(last)
     }
 
     pub(crate) fn mark_published(&self) {
