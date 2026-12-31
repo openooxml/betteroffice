@@ -267,7 +267,7 @@ impl DeckSession {
                     if let Some(changes) = &mut state.unpublished {
                         match (&owner, root) {
                             (_, COMMENTS) => {}
-                            (_, META) => changes.every_slide = true,
+                            (_, META) => changes.every_slide |= key != "schemaVersion",
                             (Some(id), _) => {
                                 changes.slides.insert(id.clone());
                             }
@@ -442,13 +442,18 @@ impl DeckUndoManager {
 
     /// Drops every undo and redo item that changed the structure of table `shape_id`.
     pub(crate) fn drop_table(&mut self, doc: &Doc, shape_id: &str) -> EditResult<()> {
-        let Some(changes) = self.tables.remove(shape_id) else {
-            return Ok(());
-        };
+        match self.tables.remove(shape_id) {
+            Some(changes) => self.drop_touching(doc, &changes),
+            None => Ok(()),
+        }
+    }
+
+    /// Drops every undo and redo item that inserted or deleted any of `changes`.
+    pub(crate) fn drop_touching(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
         let keep = |stack: &[StackItem<()>]| -> Vec<_> {
             stack
                 .iter()
-                .filter(|item| !touches(item, &changes))
+                .filter(|item| !touches(item, changes))
                 .cloned()
                 .collect()
         };
@@ -458,6 +463,22 @@ impl DeckUndoManager {
             && redo.len() == self.inner.redo_stack().len()
         {
             return Ok(());
+        }
+        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        Ok(())
+    }
+
+    /// Takes `changes` out of the last step, so that its undo leaves them as they are.
+    pub(crate) fn leave_out(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
+        let mut undo = self.inner.undo_stack().to_vec();
+        let redo = self.inner.redo_stack().to_vec();
+        if let Some(last) = undo.last_mut() {
+            let (deletions, insertions) = (last.deletions(), last.insertions());
+            *last = StackItem::new(
+                doc.guid(),
+                deletions.diff(changes),
+                insertions.diff(changes),
+            );
         }
         self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
         Ok(())
