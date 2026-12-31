@@ -1619,13 +1619,16 @@ impl DeckSession {
         let (slide_id, shape_id) =
             crate::proposal_diff::story_owner(&self.doc.transact(), story_id)?
                 .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))?;
-        let paragraphs = self.story(story_id)?.paragraphs;
+        let lines = self.story(story_id)?;
         let margins = self.with_story_cascade(&slide_id, &shape_id, story_id, |cascade, _| {
-            paragraphs
+            let mut owns = crate::paragraph::OwnParagraphs::default();
+            lines
+                .paragraphs
                 .iter()
                 .enumerate()
                 .map(|(index, paragraph)| {
-                    let inherited = cascade.properties(index, paragraph.level, None);
+                    let own = owns.of(&lines.id, paragraph);
+                    let inherited = cascade.story_properties(index, paragraph.level, None, &own);
                     let left = inherited.margin_left.unwrap_or_default();
                     let indent = inherited.indent.unwrap_or_default();
                     match (&bullet, indent < 0) {

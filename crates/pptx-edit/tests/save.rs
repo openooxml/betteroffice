@@ -1311,6 +1311,37 @@ fn removing_a_list_restores_the_paragraph() {
 }
 
 #[test]
+fn a_numbered_line_keeps_the_indent_it_has_in_the_file() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="2000"/><a:t>One</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:rPr sz="2000"/><a:t>Two</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    const ROOM: Option<i64> = Some(381_000);
+    for added_above in [false, true] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        if added_above {
+            session
+                .insert_paragraph_break(&context(), &story, 0)
+                .unwrap();
+        }
+        let first = u32::from(added_above);
+        session
+            .set_paragraph_bullet(&context(), &story, first, first + 7, Some(&numbers(1)))
+            .unwrap();
+        let lines = session.story(&story).unwrap().paragraphs;
+        let margins: Vec<_> = lines[first as usize..]
+            .iter()
+            .map(|line| (line.margin_left, line.indent))
+            .collect();
+        assert_eq!(
+            margins,
+            [(ROOM, ROOM.map(|room| -room)), (None, None)],
+            "added above: {added_above}"
+        );
+    }
+}
+
+#[test]
 fn an_invalid_bullet_is_rejected() {
     let session = open_fixture();
     let (_, _, story_id) = first_story(&session.snapshot().unwrap());
