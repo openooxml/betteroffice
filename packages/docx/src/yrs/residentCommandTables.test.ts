@@ -1061,12 +1061,6 @@ test('cell_format_survives_a_save', async () => {
   expect((await save())[0]).not.toContain('noWrap');
 }, TIMEOUT);
 
-const stylesXml = (properties: string) => '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-  '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
-  `<w:style w:type="table" w:styleId="Base"><w:name w:val="Base"/>${properties}</w:style>` +
-  '<w:style w:type="table" w:styleId="Look"><w:name w:val="Look"/><w:basedOn w:val="Base"/></w:style></w:styles>';
-const styled = (xml: string) => xml.replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Look"/><w:tblLook w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>');
-
 const noWraps = async (arm: Arm) => {
   const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
   const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
