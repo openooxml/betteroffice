@@ -67,6 +67,18 @@ bundled fonts, which the package installs as the `betteroffice-fonts-latin`,
 Opening, recalculating, rendering, and saving release the GIL, so they run in
 parallel across threads instead of serializing your workers.
 
+## Export worksheets to PDF
+
+`wb.export_pdf(title="Sales").write("sales.pdf")` prints visible worksheets with
+content in workbook order. Select sheets by name or zero-based index with
+`sheets=["Sales", 2]`. Hidden sheets count toward indexes and print only with
+`include_hidden=True`. Use `author` for metadata and `file_name`, `date` and
+`time` for header and footer fields. Set `max_bytes` and `max_pages` to cap output.
+
+`PdfExport` exposes `bytes`, `warnings` and `page_sources`. Each source is a zero-based
+`(sheet_index, page_within_sheet)` pair. A `PdfWarning` has a `kind`, an optional
+destination `name` and an optional `page` index into `page_sources`.
+
 ## Collaboration
 
 Every workbook opened with `open_collaborative` is a Yrs replica. The binding
@@ -338,6 +350,7 @@ editing.
 | `wb.client_id` / `wb.is_collaborative` | which kind of workbook you are holding |
 | `wb.active_sheet` / `set_active_sheet(...)` | read or persist the active tab |
 | `wb.render_png(target, *, scale=1.0, max_width=None, max_height=None)` | render a range or viewport to PNG |
+| `wb.export_pdf()` | print worksheets to PDF |
 | `wb.render_sheet(sheet, *, scale=1.0, range=None, max_width=None, max_height=None)` | render a sheet to PNG, framing its used range by default |
 | `wb.save()` / `wb.save_path(path)` | serialize to XLSX |
 
