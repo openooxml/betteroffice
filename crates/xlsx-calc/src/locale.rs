@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 static LOCALES: &[&FormulaLocale] = &[&nl::LOCALE];
 
 /// The characters one language writes between the parts of a formula.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormulaSeparators {
     pub decimal: char,
@@ -18,6 +19,7 @@ pub struct FormulaSeparators {
 }
 
 /// How one language writes formulas.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct FormulaLocale {
     language: &'static str,

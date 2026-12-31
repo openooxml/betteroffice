@@ -236,6 +236,7 @@ fn is_formula_parameter(name: &str) -> bool {
 
 /// Tokenize formula text written in `locale`. English booleans and error
 /// values are read too.
+#[doc(hidden)]
 pub fn lex_localized(input: &str, locale: &FormulaLocale) -> Result<Vec<Token>, ParseError> {
     Lexer {
         input,

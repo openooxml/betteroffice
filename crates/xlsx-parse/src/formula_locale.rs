@@ -12,6 +12,7 @@ use crate::future_functions::{FormulaNames, function_names};
 /// English `formula`, as [`display_formula`](crate::display_formula) shows it,
 /// written in `locale`. A formula that would not read back as the same one
 /// stays English.
+#[doc(hidden)]
 pub fn formula_to_locale<'a>(
     formula: &'a str,
     locale: &FormulaLocale,
@@ -25,6 +26,7 @@ pub fn formula_to_locale<'a>(
 /// A formula typed in `locale` in English. English names are read too, and so
 /// are English separators where the text means nothing in `locale`. Text that
 /// is no formula either way comes back as typed.
+#[doc(hidden)]
 pub fn formula_from_locale<'a>(
     text: &'a str,
     locale: &FormulaLocale,
