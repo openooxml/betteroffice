@@ -134,6 +134,7 @@ export function rawAllowances(format: Format): Allowances {
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};
   if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
+  if (format === 'pptx') sharedInternals['PptxDocument.prototype.applyUpdates'] = { reason: 'applies the updates of a recovered presentation in one step' };
   return {
     nativeOnly: flatten(extras),
     wasmOnly,

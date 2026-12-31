@@ -8,6 +8,7 @@
     "recovery": "Download recovered presentation",
     "recoveryFailed": "The recovered presentation couldn't be downloaded. Try again.",
     "recoveryIncomplete": "Your last changes may be missing.",
+    "recoveryOlder": "The latest changes could not be recovered. You can download the presentation as it was at {time}.",
     "image": "Preparing image"
   },
   "toolbar": {

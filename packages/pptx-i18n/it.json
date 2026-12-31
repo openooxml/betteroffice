@@ -8,6 +8,7 @@
     "recovery": "Scarica la presentazione recuperata",
     "recoveryFailed": "Impossibile scaricare la presentazione recuperata. Riprova.",
     "recoveryIncomplete": "Le ultime modifiche potrebbero mancare.",
+    "recoveryOlder": "Non è stato possibile recuperare le ultime modifiche. Puoi scaricare la presentazione com'era alle {time}.",
     "image": "Preparazione dell'immagine"
   },
   "toolbar": {
