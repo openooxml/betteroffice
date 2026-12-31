@@ -2,6 +2,7 @@
 '@betteroffice/docx': minor
 '@betteroffice/docx-react': minor
 '@betteroffice/docx-i18n': minor
+'@betteroffice/docx-native': minor
 '@betteroffice/rust-crates': minor
 ---
 
