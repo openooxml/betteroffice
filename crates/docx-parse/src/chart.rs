@@ -450,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slice_with_an_outline_in_a_theme_color_keeps_the_thin_line() {
+    fn a_slice_with_an_outline_in_an_unknown_color_keeps_the_thin_line() {
         let outline = |color: &str| {
             let chart = parse(&format!(
                 r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:ln w="28575"><a:solidFill>{color}</a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#
@@ -461,8 +461,13 @@ mod tests {
         };
         let named = outline(r#"<a:srgbClr val="90C226"/>"#);
         assert_eq!(named, ("#90C226".to_owned(), Some(28575.0)));
-        let of_theme = outline(r#"<a:schemeClr val="accent1"/>"#);
-        assert_eq!(of_theme, ("#FFFFFF".to_owned(), Some(9525.0)));
+        for unknown in [
+            r#"<a:schemeClr val="accent1"/>"#,
+            r#"<a:prstClr val="orange"/>"#,
+        ] {
+            let thin = ("#FFFFFF".to_owned(), Some(9525.0));
+            assert_eq!(outline(unknown), thin, "{unknown}");
+        }
     }
 
     #[test]

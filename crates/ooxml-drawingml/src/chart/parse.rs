@@ -165,7 +165,7 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
             continue;
         }
         for (element, series) in children(*chart, "ser").zip(&mut group.series) {
-            if explicit_fill(*chart, element).is_none() {
+            if explicit_fill(*chart, element, is_unfilled(element)).is_none() {
                 vary_point_colors(*chart, series, budget);
             }
         }
@@ -626,8 +626,8 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
     text_from_rich_text(child(series, "tx"))
 }
 
-fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
-    if draws_shapes(chart) && !is_unfilled(element) {
+fn explicit_fill<E: ChartXml>(chart: &E, element: &E, unfilled: bool) -> Option<String> {
+    if draws_shapes(chart) && !unfilled {
         child(child(element, "spPr")?, "solidFill")?.solid_fill_hex()
     } else {
         first_solid_color(element)
@@ -645,7 +645,18 @@ fn draws_shapes<E: ChartXml>(chart: &E) -> bool {
 /// A shape without a fill keeps an outline's colour, its own or its series': white, as Office
 /// writes it, it stays unseen on the page, where an automatic colour would show.
 fn is_unfilled<E: ChartXml>(element: &E) -> bool {
-    child(element, "spPr").is_some_and(|properties| child(properties, "noFill").is_some())
+    names_a_fill(element, &["noFill"])
+}
+
+/// A point that names no fill has its series'.
+fn is_unfilled_point<E: ChartXml>(series: &E, point: &E) -> bool {
+    let fills = ["solidFill", "gradFill", "pattFill", "blipFill"];
+    is_unfilled(point) || is_unfilled(series) && !names_a_fill(point, &fills)
+}
+
+fn names_a_fill<E: ChartXml>(element: &E, fills: &[&str]) -> bool {
+    child(element, "spPr")
+        .is_some_and(|properties| fills.iter().any(|fill| child(properties, fill).is_some()))
 }
 
 fn first_solid_color<E: ChartXml>(element: &E) -> Option<String> {
@@ -788,7 +799,7 @@ fn parse_series<E: ChartXml>(
                 .and_then(E::solid_fill_hex);
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
-            let series_fill = explicit_fill(chart, series);
+            let series_fill = explicit_fill(chart, series, is_unfilled(series));
             let varied = varies && series_fill.is_none();
             let outline_color = draws_shapes(chart)
                 .then(|| first_solid_color(series))
@@ -798,13 +809,14 @@ fn parse_series<E: ChartXml>(
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
                     None => None,
                 };
+                let unfilled = is_unfilled_point(series, point);
                 Some(ChartPoint {
                     index: point_index,
                     explosion: parse_number(val_attr(child(point, "explosion"))),
                     line: parse_shape_line(chart, point),
-                    color: explicit_fill(chart, point)
+                    color: explicit_fill(chart, point, unfilled)
                         .or_else(|| series_fill.clone())
-                        .or_else(|| outline_color.clone().filter(|_| is_unfilled(point)))
+                        .or_else(|| outline_color.clone().filter(|_| unfilled))
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {
                                 accent_color(point, point_index as usize)
@@ -1179,13 +1191,15 @@ fn parse_shape_line<E: ChartXml>(chart: &E, element: &E) -> Option<ChartLine> {
 }
 
 /// Whether one colour stands for an outline's paint, or it leaves its paint to the series. None
-/// does for a gradient, a pattern, or a theme colour where the host does not know the theme: such
-/// a shape has the thin line between slices, as one without an outline.
+/// does for a gradient, a pattern, a colour the host cannot read, or a theme colour where it does
+/// not know the theme: such a shape has the thin line between slices, as one without an outline.
 fn names_a_color<E: ChartXml>(outline: &E) -> bool {
-    let of_theme = child(outline, "solidFill").and_then(|fill| child(fill, "schemeClr"));
     child(outline, "gradFill").is_none()
         && child(outline, "pattFill").is_none()
-        && (of_theme.is_none() || outline.knows_theme())
+        && child(outline, "solidFill").is_none_or(|fill| {
+            fill.solid_fill_hex().is_some()
+                && (outline.knows_theme() || child(fill, "schemeClr").is_none())
+        })
 }
 
 fn fill_alpha<E: ChartXml>(fill: &E) -> f64 {
@@ -1727,7 +1741,7 @@ mod tests {
             color: Some(CHART_BACKGROUND_COLOR.to_owned()),
             width_emu: Some(EMU_PER_PIXEL),
         });
-        for paint in ["a:gradFill", "a:pattFill"] {
+        for paint in ["a:gradFill", "a:pattFill", "a:solidFill"] {
             let shape = || {
                 let paint = Node::el(paint, Vec::new());
                 let outline = Node::el("a:ln", vec![paint]).attr("w", "38100");
@@ -1757,6 +1771,29 @@ mod tests {
         let points = space.plot_groups[0].series[0].points.clone().unwrap();
         let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
         assert_eq!(colors, [DEFAULT_SERIES_COLORS[0], "#FFFFFF"]);
+    }
+
+    #[test]
+    fn a_slice_takes_no_fill_from_its_series() {
+        let outline = |color: &str| {
+            let color = Node::val("a:srgbClr", color);
+            Node::el("a:ln", vec![Node::el("a:solidFill", vec![color])])
+        };
+        let slice = |index: &str, properties: Vec<Node>| {
+            let properties = Node::el("c:spPr", properties);
+            Node::el("c:dPt", vec![Node::val("c:idx", index), properties])
+        };
+        let empty = Node::el("c:spPr", vec![Node::el("a:noFill", Vec::new())]);
+        let gradient = Node::el("a:gradFill", Vec::new());
+        let space = pie_with(vec![
+            empty,
+            slice("0", vec![outline("FFFFFF")]),
+            slice("1", vec![gradient, outline("FFFFFF")]),
+        ]);
+        let space = parse_chart_space(&space).unwrap();
+        let points = space.plot_groups[0].series[0].points.clone().unwrap();
+        let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
+        assert_eq!(colors, ["#FFFFFF", DEFAULT_SERIES_COLORS[0]]);
     }
 
     #[test]
