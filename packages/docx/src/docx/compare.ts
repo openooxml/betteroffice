@@ -1,5 +1,5 @@
 /**
- * Tracks text and supported run formatting changes in body paragraphs of unchanged structure.
+ * Tracks whole body paragraphs, text edits and supported run formatting changes.
  * Unsupported differences return diagnostics without a partial redline.
  */
 
@@ -17,7 +17,7 @@ export interface DocxCompareLimits {
   maxAlignmentCells: number;
   /** Text-diff table cells, cumulative, similarity checks included. Default 4,000,000. */
   maxDiffCells: number;
-  /** Text edits and formatting stretches combined. Default 128. */
+  /** Text edits, whole paragraphs and formatting stretches combined. Default 128. */
   maxChanges: number;
   /** Diagnostics; one more ends inspection with `diagnostics-truncated`. Default 256. */
   maxDiagnostics: number;
@@ -59,8 +59,10 @@ export interface DocxCompareTextSpan {
 }
 
 /**
- * One tracked replacement, ordered by original then revised position. An insertion has an empty
- * `original` span and a deletion an empty `revised` span. `id` (`change-0`, …) is local to this
+ * One edit in document order. An insertion has an empty `original` span and a deletion an empty
+ * `revised` span. For a whole paragraph the empty span points to the next retained paragraph's
+ * start, or the last retained paragraph's end when the group ends there.
+ * `id` (`change-0`, …) is local to this
  * result: neither an OOXML revision id nor a durable anchor.
  */
 export interface DocxComparedChange {
@@ -121,7 +123,7 @@ export type DocxCompareResult =
   | {
       ok: true;
       docx: Uint8Array;
-      /** Text edits only. Can be empty when `formatting-change` diagnostics report run changes. */
+      /** Text and paragraph edits. Run formatting changes appear in diagnostics. */
       changes: DocxComparedChange[];
       diagnostics: DocxCompareDiagnostic[];
     }
@@ -131,7 +133,7 @@ export type DocxCompareResult =
     };
 
 /**
- * Returns the original DOCX with body text and run formatting differences tracked under
+ * Returns the original DOCX with body paragraph, text and run formatting changes tracked under
  * `options.author` at `options.date`.
  */
 export async function compareDocx(

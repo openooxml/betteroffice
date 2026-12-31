@@ -4,6 +4,7 @@
 //! that reserialization carries just the subset `read` models.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::iter::Peekable;
@@ -16,8 +17,8 @@ use xlsx_model::addr::{ColId, MAX_COLS, RowId};
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{Alignment, Border, BorderEdge, Color, Fill, Font, Stylesheet, Xf};
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DateSystem, DifferentialFormat,
-    RunUnderline, Sheet, SheetChart, SheetId, Workbook,
+    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DataValidationEdit, DateSystem,
+    DifferentialFormat, RunUnderline, Sheet, SheetChart, SheetId, Workbook,
 };
 
 use crate::ParseError;
@@ -42,12 +43,14 @@ use crate::xml::{
 mod annotations;
 mod app_titles;
 mod created_tables;
+mod data_validations;
 mod fragment_rename;
 mod source_coordinates;
 mod style_derivation;
 mod tables;
 mod views;
 
+pub use data_validations::SheetDataValidation;
 #[doc(hidden)]
 pub use tables::table_names_cells;
 
@@ -308,6 +311,7 @@ fn cf_only_delta(wb: &Workbook, original: &Workbook) -> bool {
         let mut book = book.clone();
         for sheet in &mut book.sheets {
             sheet.conditional_formats = Vec::new();
+            sheet.data_validation_edits = Vec::new();
         }
         book
     };
@@ -740,11 +744,19 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
+    let defined_functions = LazyCell::new(|| DefinedFunctionNames::new(&wb.defined_names));
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
         let patched_template = match source.filter(|source| source.is_worksheet()) {
-            Some(source) => followed_template(source, &edits, axes, &axes_by_name)?,
+            Some(source) if sheet.data_validation_edits.is_empty() => {
+                followed_template(source, &edits, axes, &axes_by_name)?
+            }
+            Some(source) => {
+                let names = defined_functions.visible_from(Some(SheetId(index as u32)));
+                let own = &sheet.data_validation_edits;
+                followed_with_validations(source, own, names, &edits, axes, &axes_by_name)?
+            }
             None => None,
         };
         let original = plan
@@ -1590,9 +1602,19 @@ fn followed_template(
     axes: Option<&SheetAxes>,
     axes_by_name: &annotations::SheetAxesByName<'_>,
 ) -> Result<Option<XmlTemplate>, ParseError> {
-    let renamed = renamed_template_of(source, edits);
-    let template = renamed.as_ref().unwrap_or(&source.template);
-    Ok(annotations::followed_validations(template, &source.path, axes, axes_by_name)?.or(renamed))
+    followed(&source.template, &source.path, edits, axes, axes_by_name)
+}
+
+fn followed(
+    template: &XmlTemplate,
+    path: &str,
+    edits: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let renamed = renamed_template(template, edits);
+    let template = renamed.as_ref().unwrap_or(template);
+    Ok(annotations::followed_validations(template, path, axes, axes_by_name)?.or(renamed))
 }
 
 /// Whether the comments and data validations of `wb`'s source sheets move with the row and
@@ -1619,23 +1641,123 @@ pub(crate) fn annotations_follow(
             continue;
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
-        let template = renamed_template_of(source, &edits);
-        moves |= annotations::followed_validations(
-            template.as_ref().unwrap_or(&source.template),
-            &source.path,
-            axes,
-            &axes_by_name,
-        )?
-        .is_some();
+        let own = &wb.sheets[index].data_validation_edits;
+        let numbered = match own.is_empty() {
+            true => None,
+            false => Some(data_validations::numbered(&source.template, own, false)?),
+        };
+        let follow = |template: &XmlTemplate| {
+            let renamed = renamed_template(template, &edits);
+            annotations::followed_validations(
+                renamed.as_ref().unwrap_or(template),
+                &source.path,
+                axes,
+                &axes_by_name,
+            )
+        };
+        moves |= follow(numbered.as_ref().unwrap_or(&source.template))?.is_some();
+        // undone, a rule the session holds is the file's again, so the edit has to be undone too
+        moves = moves || numbered.is_some() && !matches!(follow(&source.template), Ok(None));
     }
     Ok(moves)
 }
 
-fn renamed_template_of(
+/// The data validations a save of `wb` writes on the sheet at `index`.
+pub(crate) fn sheet_data_validations(
+    wb: &Workbook,
+    index: usize,
+    package: Option<&PreservedPackage>,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<Vec<SheetDataValidation>, ParseError> {
+    let Some(sheet) = wb.sheets.get(index) else {
+        return Ok(Vec::new());
+    };
+    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let names = defined.visible_from(Some(SheetId(index as u32)));
+    let edits = &sheet.data_validation_edits;
+    let claimed = package
+        .map(|package| claimed_origins(package, origins))
+        .unwrap_or_default();
+    let source = package.zip(claimed.get(index).copied().flatten());
+    let Some((package, origin)) = source else {
+        return data_validations::new_sheet_validations(edits, names);
+    };
+    let source = &package.sheets[origin];
+    if !source.is_worksheet() {
+        return Ok(Vec::new());
+    }
+    let followed = followed_with_validations(
+        source,
+        edits,
+        names,
+        &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
+        sheet_axes.get(index).and_then(Option::as_ref),
+        &annotations::sheet_axes_by_name(wb, sheet_axes),
+    )?;
+    data_validations::validations(followed.as_ref().unwrap_or(&source.template))
+}
+
+/// The data validations of a workbook no file holds yet.
+#[doc(hidden)]
+pub fn new_workbook_data_validations(
+    wb: &Workbook,
+    index: usize,
+) -> Result<Vec<SheetDataValidation>, ParseError> {
+    sheet_data_validations(wb, index, None, &[], &[])
+}
+
+/// [`followed_template`] with the data validation `edits` of the sheet in it.
+fn followed_with_validations(
     source: &PreservedSheet,
+    edits: &[DataValidationEdit],
+    names: FormulaNames<'_>,
+    renames: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let opened = &source.template;
+    let numbered = data_validations::numbered(opened, edits, false)?;
+    let moved = followed(&numbered, &source.path, renames, axes, axes_by_name)?;
+    let template = moved.as_ref().unwrap_or(&numbered);
+    Ok(data_validations::edited_template(template, opened, edits, names)?.or(moved))
+}
+
+/// The data validations the file still holds on the sheet at `index`, each with its number there:
+/// those no edit of the session has touched, where its rows and columns are now.
+pub(crate) fn file_data_validations(
+    wb: &Workbook,
+    index: usize,
+    package: &PreservedPackage,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<Vec<(u32, SheetDataValidation)>, ParseError> {
+    let claimed = claimed_origins(package, origins);
+    let source = claimed.get(index).copied().flatten();
+    let source = source.map(|origin| &package.sheets[origin]);
+    let (Some(sheet), Some(source)) = (
+        wb.sheets.get(index),
+        source.filter(|source| source.is_worksheet()),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let edits = &sheet.data_validation_edits;
+    let numbered = data_validations::numbered(&source.template, edits, true)?;
+    let moved = followed(
+        &numbered,
+        &source.path,
+        &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
+        sheet_axes.get(index).and_then(Option::as_ref),
+        &annotations::sheet_axes_by_name(wb, sheet_axes),
+    )?;
+    data_validations::untaken(moved.as_ref().unwrap_or(&numbered))
+}
+
+fn renamed_template(
+    template: &XmlTemplate,
     edits: &fragment_rename::SheetEdits,
 ) -> Option<XmlTemplate> {
-    fragment_rename::rename_preserved_fragments(&source.template, edits)
+    fragment_rename::rename_preserved_fragments(template, edits)
         .ok()
         .flatten()
 }
@@ -3349,6 +3471,11 @@ fn worksheet_xml_with_namespace(
         {
             writer.get_mut().extend_from_slice(&bytes);
         }
+        if let Some(bytes) = data_validations::new_validations(&sheet.data_validation_edits, names)
+            .map_err(|error| io::Error::other(error.to_string()))?
+        {
+            writer.get_mut().extend_from_slice(&bytes);
+        }
         write_hyperlinks(writer, sheet, &links.ids, REL_ID_ATTRIBUTE, &[])?;
         writer.write_event(Event::End(BytesEnd::new("worksheet")))?;
         Ok(())
@@ -3646,6 +3773,9 @@ fn filter_only_change(
     let mut retained = original.clone();
     retained.name.clone_from(&sheet.name);
     retained.auto_filter.clone_from(&sheet.auto_filter);
+    retained
+        .data_validation_edits
+        .clone_from(&sheet.data_validation_edits);
     retained == *sheet
 }
 

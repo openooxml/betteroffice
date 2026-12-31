@@ -149,8 +149,62 @@ class AddTable(_AddTable, total=False):
     style: Optional[str]
 
 
+class _DataValidationRule(TypedDict):
+    type: Literal[
+        "any", "whole", "decimal", "list", "date", "time", "textLength", "custom"
+    ]
+
+
+class DataValidationRule(_DataValidationRule, total=False):
+    """What a cell accepts. A list takes ``values`` or a range in ``formula1``; the other types
+    but ``any`` and ``custom`` take an ``operator`` and one or two formulas. The booleans default
+    to true and ``errorStyle`` to ``"stop"``.
+    """
+
+    operator: Literal[
+        "between",
+        "notBetween",
+        "equal",
+        "notEqual",
+        "greaterThan",
+        "lessThan",
+        "greaterThanOrEqual",
+        "lessThanOrEqual",
+    ]
+    values: List[str]
+    formula1: str
+    formula2: str
+    allowBlank: bool
+    inCellDropdown: bool
+    showInputMessage: bool
+    showErrorMessage: bool
+    errorStyle: Literal["stop", "warning", "information"]
+    errorTitle: str
+    error: str
+    promptTitle: str
+    prompt: str
+
+
+class AddDataValidation(_Step):
+    """Puts ``rule`` on ``target``; a rule already there keeps its other cells."""
+
+    op: Literal["addDataValidation"]
+    rule: DataValidationRule
+
+
+class RemoveDataValidation(_Step):
+    op: Literal["removeDataValidation"]
+
+
 EditStep = Union[
-    SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText, AddTable
+    SetCellInputs,
+    SetFormulas,
+    SetNumberFormat,
+    PatchStyle,
+    ReplaceText,
+    AddTable,
+    AddDataValidation,
+    RemoveDataValidation,
 ]
 
 
