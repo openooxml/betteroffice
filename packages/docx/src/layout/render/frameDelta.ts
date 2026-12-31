@@ -236,6 +236,11 @@ export function decodeFrameDelta(input: Uint8Array | ArrayBuffer): DecodedFrameD
   return step.value;
 }
 
+/** @internal The epoch of an encoded frame, read without decoding its pages. */
+export function frameDeltaEpoch(frame: Uint8Array): number {
+  return new BinaryReader(frame).safeU64(32, 'frame number');
+}
+
 /** @internal Decode in resumable slices without publishing partial state. */
 export function* decodeFrameDeltaSteps(
   input: Uint8Array | ArrayBuffer

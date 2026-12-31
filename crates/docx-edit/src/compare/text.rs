@@ -272,6 +272,9 @@ pub(crate) fn unit_attrs(
 }
 
 fn unit_attrs_in(chunks: &[crate::ops::Chunk], paragraph: &ParagraphView) -> Vec<UnitAttrs> {
+    let first = chunks.partition_point(|chunk| chunk.end() <= paragraph.node_start);
+    let last = chunks.partition_point(|chunk| chunk.start < paragraph.pilcrow);
+    let chunks = &chunks[first..last.max(first)];
     let empty: UnitAttrs = Arc::new(BTreeMap::new());
     let mut cache: Vec<Option<UnitAttrs>> = vec![None; chunks.len()];
     (0..paragraph.len())

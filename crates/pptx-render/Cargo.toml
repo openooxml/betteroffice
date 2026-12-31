@@ -17,10 +17,12 @@ name = "pptx_render"
 [features]
 font-registration = []
 fuzzing = []
+pdf = ["dep:ooxml-pdf"]
 
 [dependencies]
 ooxml-drawingml.workspace = true
 ooxml-metafile.workspace = true
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-text.workspace = true
 pptx-edit.workspace = true
 pptx-parse.workspace = true
