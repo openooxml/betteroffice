@@ -131,7 +131,7 @@ async function legacyEditorSizes(props: DocxEditorProps): Promise<number[]> {
 
 for (const [localizedNormalName, size] of [['Normalny', 10], [undefined, 20], ['Standard', 20]] as const) {
   test(`the worker editor opens with localizedNormalName=${localizedNormalName}`, async () => {
-    const sizes = await workerEditorSizes({ documentBuffer: localizedDocx(), localizedNormalName, previewFirstPage: true });
+    const sizes = await workerEditorSizes({ file: localizedDocx(), localizedNormalName, previewFirstPage: true });
     expect(new Set(sizes)).toEqual(new Set([size]));
     expect(opens).toEqual([
       { type: 'openSource', preview: true, name: localizedNormalName },
@@ -140,7 +140,7 @@ for (const [localizedNormalName, size] of [['Normalny', 10], [undefined, 20], ['
   }, 30_000);
 
   test(`the synchronous editor's worker opens with localizedNormalName=${localizedNormalName}`, async () => {
-    const props: DocxEditorProps = { [LEGACY_SYNC_API_PROP]: true, documentBuffer: localizedDocx(), localizedNormalName, previewFirstPage: true };
+    const props: DocxEditorProps = { [LEGACY_SYNC_API_PROP]: true, file: localizedDocx(), localizedNormalName, previewFirstPage: true };
     expect(await legacyEditorSizes(props)).toEqual([size]);
     expect(opens).toEqual([
       { type: 'open', preview: true, name: localizedNormalName },
@@ -150,7 +150,7 @@ for (const [localizedNormalName, size] of [['Normalny', 10], [undefined, 20], ['
 
   for (const previewFirstPage of [false, true]) {
     test(`the main thread opens with localizedNormalName=${localizedNormalName}, previewFirstPage=${previewFirstPage}`, async () => {
-      const props = { experimentalWorkerOpen: false, documentBuffer: localizedDocx(), localizedNormalName, previewFirstPage };
+      const props = { experimentalWorkerOpen: false, file: localizedDocx(), localizedNormalName, previewFirstPage };
       expect(await legacyEditorSizes(props)).toEqual([size]);
       expect(opens).toEqual([]);
     }, 30_000);

@@ -368,7 +368,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   previewFirstPage?: boolean;
   /**
    * The exact name of the localized Normal style in documents from a localized Word, such as `Normalny`. The
-   * built-in Normal style takes over its font size when a `documentBuffer` opens. Off by default.
+   * built-in Normal style takes over its font size when a `file` opens. Off by default.
    */
   localizedNormalName?: string;
   /**
