@@ -2,7 +2,7 @@
 //! paragraphs that read as before.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::paragraph_identity::{
@@ -126,6 +126,11 @@ impl Paragraph<'_> {
     /// with its marks. A save may write what is between those in another way. One that ends in a
     /// later paragraph reads to the end of this one.
     fn outer_fields(&self) -> Vec<(String, Range<usize>)> {
+        self.outer_fields_by(char::is_alphanumeric)
+    }
+
+    /// The same by the letters that `counts` says yes to.
+    fn outer_fields_by(&self, counts: fn(char) -> bool) -> Vec<(String, Range<usize>)> {
         // The first letter and the first mark of each open field, and all four of each whole one.
         let mut open: Vec<(usize, usize)> = Vec::new();
         let mut whole: Vec<(Range<usize>, Range<usize>)> = Vec::new();
@@ -148,7 +153,7 @@ impl Paragraph<'_> {
         let read = |letters: Range<usize>| {
             let letters = self.reads[letters].chars();
             letters
-                .filter(|letter| *letter <= CLOSE || letter.is_alphanumeric())
+                .filter(|letter| *letter <= CLOSE || counts(*letter))
                 .collect()
         };
         let fields = whole.into_iter();
@@ -303,6 +308,93 @@ impl Groups {
     fn at(&mut self, key: &str) -> &mut [Vec<usize>; 2] {
         self.0.entry(key.to_owned()).or_default()
     }
+}
+
+/// A field: the ordinal of its paragraph, how many fields that one has, and which of them it is.
+#[doc(hidden)]
+pub type FieldAt = (u32, usize, usize);
+
+/// A field, with a number that all with the same data share, or `None` for one without data.
+pub type HeldAt = (FieldAt, Option<usize>);
+
+/// The fields that read alike in a paragraph of `source` that stays and in the `removed` ones it is
+/// the nearest to on either side: its own, in order, and theirs. Only where one of its own holds
+/// data and one of theirs other data or none. Deleting from one into the other leaves the words of
+/// either under the ID of the first, or of the second where a suggestion was accepted, and only the
+/// data tells the two apart.
+#[doc(hidden)]
+pub fn like_ones_beside(source: &str, removed: &[u32]) -> Vec<[Vec<HeldAt>; 2]> {
+    if removed.is_empty() || !source.contains("fldData") {
+        return Vec::new();
+    }
+    let Some(paragraphs) = paragraphs(source) else {
+        return Vec::new();
+    };
+    // The plan takes a letter for the element that stands for it, as a hyphen that does not break.
+    let counts = |letter: char| letter.is_alphanumeric() || letter.is_ascii_punctuation();
+    let mut numbers = HashMap::new();
+    let mut fields = |at: usize| -> Vec<(String, Option<usize>)> {
+        let fields = paragraphs[at].outer_fields_by(counts).into_iter();
+        fields
+            .map(|(reads, marks)| {
+                let data = paragraphs[at].data_of(marks);
+                let next = numbers.len();
+                let held = data.iter().any(Option::is_some);
+                (reads, held.then(|| *numbers.entry(data).or_insert(next)))
+            })
+            .collect()
+    };
+    let removed: BTreeSet<usize> = removed
+        .iter()
+        .map(|ordinal| *ordinal as usize)
+        .filter(|at| *at < paragraphs.len())
+        .collect();
+    // The next one that stays, over those that go too: each asks only the one beside it.
+    let mut near = [HashMap::new(), HashMap::new()];
+    let mut ask = |side: usize, at: usize| {
+        let beside = paragraphs[at].beside[side];
+        let stays = beside.filter(|beside| !removed.contains(beside));
+        let stays = stays.or_else(|| near[side].get(&beside?).copied().flatten());
+        near[side].insert(at, stays);
+    };
+    removed.iter().for_each(|&at| ask(0, at));
+    removed.iter().rev().for_each(|&at| ask(1, at));
+    let mut alike = BTreeMap::<usize, BTreeMap<String, [Vec<HeldAt>; 2]>>::new();
+    for &gone in &removed {
+        if paragraphs[gone].marks.is_empty() {
+            continue;
+        }
+        let gone_fields = fields(gone);
+        for stays in near.iter().filter_map(|near| *near.get(&gone)?) {
+            let like = alike.entry(stays).or_insert_with(|| {
+                let mut like = BTreeMap::<_, [Vec<_>; 2]>::new();
+                let own = fields(stays);
+                let of = own.len();
+                for (at, (reads, data)) in own.into_iter().enumerate() {
+                    like.entry(reads).or_default()[0].push(((stays as u32, of, at), data));
+                }
+                like
+            });
+            for (at, (reads, data)) in gone_fields.iter().enumerate() {
+                if let Some([_, theirs]) = like.get_mut(reads) {
+                    theirs.push(((gone as u32, gone_fields.len(), at), *data));
+                }
+            }
+        }
+    }
+    let mut alike: Vec<_> = alike
+        .into_values()
+        .flat_map(BTreeMap::into_values)
+        .collect();
+    alike.retain(|[own, theirs]| {
+        let Some((_, first)) = theirs.first() else {
+            return false;
+        };
+        let mixed = theirs.iter().any(|(_, data)| data != first);
+        let mut own = own.iter();
+        own.any(|(_, data)| data.is_some() && (mixed || data != first))
+    });
+    alike
 }
 
 /// Whether `written` plainly holds all field data of `source`: the same paragraphs by their IDs
@@ -734,6 +826,100 @@ mod tests {
             (4, text("Three ") + &cite("[3]", data[2])),
             (5, text("Last")),
         ]
+    }
+
+    fn other_ones(source: &str, removed: &[u32]) -> Vec<(FieldAt, FieldAt)> {
+        let mut others = Vec::new();
+        for [own, theirs] in like_ones_beside(source, removed) {
+            for (stays, held) in own.iter().filter(|(_, held)| held.is_some()) {
+                let theirs = theirs.iter().filter(|(_, data)| data != held);
+                others.extend(theirs.map(|(gone, _)| (*stays, *gone)));
+            }
+        }
+        others
+    }
+
+    fn lines_beside(source: &str, removed: &[u32]) -> Vec<u32> {
+        let mut lines: Vec<u32> = other_ones(source, removed)
+            .iter()
+            .map(|(stays, _)| stays.0)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    #[test]
+    fn a_line_beside_one_that_goes_is_named_where_it_reads_like_it_with_other_data() {
+        let simple = |shown: &str, data: &str| {
+            let data = match data {
+                "" => String::new(),
+                data => format!("<w:fldData>{data}</w:fldData>"),
+            };
+            let shown = text(shown);
+            format!("<w:fldSimple w:instr=\" X \">{data}{shown}</w:fldSimple>")
+        };
+        let lines = |lines: &[&String]| {
+            let lines = lines.iter().zip(1..);
+            part(
+                &lines
+                    .map(|(line, id)| (id, (*line).clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let none: [u32; 0] = [];
+        for [one, two, bare] in [
+            [cite("(1)", "MTEx"), cite("(1)", "MjIy"), cite("(1)", "")],
+            [
+                simple("(1)", "MTEx"),
+                simple("(1)", "MjIy"),
+                simple("(1)", ""),
+            ],
+        ] {
+            // Whatever else stands in the two lines, and over others that go.
+            let (first, last) = (text("A ") + &one, two.clone() + &text(" b"));
+            let source = lines(&[&first, &last]);
+            assert_eq!(lines_beside(&source, &[0]), [1]);
+            assert_eq!(lines_beside(&source, &[1]), [0]);
+            let (middle, end) = (text("Mid"), text("End"));
+            let source = lines(&[&first, &middle, &last, &end]);
+            assert_eq!(lines_beside(&source, &[1, 2]), [0]);
+            assert_eq!(lines_beside(&source, &[0, 1]), [2]);
+            // A line between them that stays keeps the two apart.
+            assert_eq!(lines_beside(&source, &[0]), none);
+            assert_eq!(lines_beside(&source, &[2]), none);
+            assert_eq!(lines_beside(&source, &[]), none);
+            // The same data is the right one.
+            assert_eq!(lines_beside(&lines(&[&one, &one]), &[1]), none);
+            // One that held none must not get any, and one that is left bare shows none.
+            let source = lines(&[&bare, &one]);
+            assert_eq!(lines_beside(&source, &[0]), [1]);
+            assert_eq!(lines_beside(&source, &[1]), none);
+        }
+        // Another number, another code and other marks around it.
+        for other in [
+            simple("(2)", "MjIy"),
+            cite("(1)", "MjIy"),
+            simple("[1]", "MjIy"),
+        ] {
+            let source = lines(&[&simple("(1)", "MTEx"), &other]);
+            assert_eq!(lines_beside(&source, &[0]), none, "{source}");
+        }
+        // Of two fields in each line only the one whose data is other.
+        let [same, two] = ["MTEx", "MjIy"].map(|data| simple("(1)", data));
+        let source = lines(&[
+            &(same.clone() + &simple("(2)", "Mw==")),
+            &(two + &simple("(2)", "Mw==")),
+        ]);
+        assert_eq!(other_ones(&source, &[1]), [((0, 2, 0), (1, 2, 0))]);
+        // The same data in the line between is no reason, the one behind it is.
+        let source = lines(&[&same, &same, &simple("(1)", "MjIy")]);
+        assert_eq!(other_ones(&source, &[1, 2]), [((0, 1, 0), (2, 1, 0))]);
+        // A cell keeps its own lines.
+        let cells = [simple("(1)", "MTEx"), simple("(1)", "MjIy")];
+        let cells = cells.map(|cell| format!("<w:tc>{}</w:tc>", paragraph(&(0, cell))));
+        let source = body(&format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cells.concat()));
+        assert_eq!(lines_beside(&source, &[1]), none);
     }
 
     #[test]

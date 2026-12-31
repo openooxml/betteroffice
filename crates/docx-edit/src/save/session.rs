@@ -37,12 +37,12 @@ use super::sections::json_equal;
 use crate::compare::{Namespaces, is_revision, word_ids};
 use crate::identity::{
     ParagraphIdOrigin, ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan,
-    SourceIndex, SpliceAnchor, SplicedPart,
+    SourceIndex, SpliceAnchor, SplicedPart, TAKEN_OVER,
 };
 use crate::ops::utf16_len;
 use crate::projection::{
-    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
-    runs,
+    MOVED, ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput,
+    ProjectionRevisionIds, runs, unsourced,
 };
 use crate::{EditingDoc, SegmentContent, StorySegment};
 
@@ -381,8 +381,10 @@ impl BodySourceCheck {
     }
 }
 
+type KeptMarkup = Vec<(u32, Unsupported)>;
+
 enum SaveTarget<'a> {
-    Request(bool),
+    Request(bool, Option<&'a mut KeptMarkup>),
     Native(&'a mut Option<SessionSave>),
 }
 
@@ -398,7 +400,10 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let result = self.as_opened(|| self.save_native(options));
+        let mut result = self.as_opened(|| self.save_native(options, true));
+        if matches!(&result, Err(SessionSaveError::Unsupported(_))) && self.tells_like_fields() {
+            result = self.as_opened(|| self.save_native(options, false));
+        }
         if !cfg!(target_family = "wasm")
             && let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
                 family: ProjectionFamily::Fields,
@@ -418,7 +423,21 @@ impl EditingDoc {
         result
     }
 
-    fn save_native(&self, options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
+    /// Whether the plan writes a line from the model for a like field it took over. A save that
+    /// cannot write such a line copies it.
+    #[doc(hidden)]
+    pub fn tells_like_fields(&self) -> bool {
+        let plan = |like_fields| {
+            self.paragraph_save_plan_with_local_provenance(false, &mut 0, None, false, like_fields)
+        };
+        plan(true) != plan(false)
+    }
+
+    fn save_native(
+        &self,
+        options: &SessionSaveOptions,
+        like_fields: bool,
+    ) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
@@ -435,6 +454,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Native(&mut bookmark),
+            like_fields,
         )?
         else {
             if let Some(saved) = bookmark {
@@ -616,6 +636,24 @@ impl EditingDoc {
             .map(|prepared| prepared.map(|prepared| prepared.request))
     }
 
+    /// For betteroffice-agents, no promise. Without `like_fields` a line that took over a like
+    /// field of a deleted one is copied, see [`Self::tells_like_fields`].
+    #[doc(hidden)]
+    pub fn save_docx_request_with_kept_markup(
+        &self,
+        options: &SessionSaveOptions,
+        like_fields: bool,
+    ) -> Result<Option<(S13SaveRequest, KeptMarkup)>, SessionSaveError> {
+        let mut kept = Vec::new();
+        let prepared = self
+            .prepare_request(options, Some(&mut kept), like_fields)
+            .map_err(|error| match kept.first() {
+                Some((_, refusal)) => refusal.clone().into(),
+                None => error,
+            })?;
+        Ok(prepared.map(|prepared| (prepared.request, kept)))
+    }
+
     fn refuse_explicit_ids_beside_saved_ids(
         &self,
         options: &SessionSaveOptions,
@@ -641,6 +679,15 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        self.prepare_request(options, None, true)
+    }
+
+    fn prepare_request(
+        &self,
+        options: &SessionSaveOptions,
+        kept: Option<&mut KeptMarkup>,
+        like_fields: bool,
+    ) -> Result<Option<PreparedSave>, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let retain_plain_text_edits = options.seed.is_none()
             && options.source_paragraphs.is_none()
@@ -658,13 +705,28 @@ impl EditingDoc {
             return Ok(None);
         }
         let version = self.version();
-        let mut prepared = self.prepare_save(
-            options,
-            &source,
-            unchanged,
-            determinism,
-            SaveTarget::Request(retain_plain_text_edits),
-        )?;
+        let mut kept = kept;
+        let mut prepare = |like_fields| {
+            let determinism = determinism.clone();
+            if let Some(kept) = kept.as_deref_mut() {
+                kept.clear();
+            }
+            let target = SaveTarget::Request(retain_plain_text_edits, kept.as_deref_mut());
+            self.prepare_save(
+                options,
+                &source,
+                unchanged,
+                determinism,
+                target,
+                like_fields,
+            )
+        };
+        let mut prepared = match prepare(like_fields) {
+            Err(SessionSaveError::Unsupported(_)) if like_fields && self.tells_like_fields() => {
+                prepare(false)
+            }
+            prepared => prepared,
+        }?;
         if let Some(prepared) = &mut prepared {
             let parts = if prepared.session_revision_placeholders.is_empty() {
                 Vec::new()
@@ -689,6 +751,7 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         target: SaveTarget<'_>,
+        like_fields: bool,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         let native = matches!(target, SaveTarget::Native(_));
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
@@ -727,9 +790,10 @@ impl EditingDoc {
             &mut 0,
             Some(&mut page_numbers),
             !cfg!(target_family = "wasm"),
+            like_fields,
         );
         let body_part = body_part(&identities);
-        let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
+        let retain_plain_text_edits = matches!(target, SaveTarget::Request(true, _));
         let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
         if let Some(keys) = prefix {
             if !text_before_comments(&plan, &body_part, &keys)
@@ -824,7 +888,41 @@ impl EditingDoc {
                 .filter(|(key, _)| keys.contains(key))
                 .collect();
         }
-        let bookmark = if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
+        let deferrals = refuse_deferrals(&output, &keys, &written, false);
+        let bookmark = if !cfg!(target_family = "wasm")
+            && let Err(refusal) = &deferrals
+            && let SaveTarget::Request(_, Some(kept)) = target
+        {
+            let Some(part) = plan
+                .spliced_parts
+                .iter()
+                .find(|part| part.part == body_part)
+            else {
+                return Err(refusal.clone().into());
+            };
+            // Once a paragraph is written, the one that holds the other end of a permission range
+            // beside it can be deleted.
+            let body = read_source_part(&source.bytes(), &body_part).ok();
+            let body = (body.as_deref()).and_then(|body| std::str::from_utf8(body).ok());
+            let Some(body) =
+                body.filter(|xml| !xml.contains("permStart") && !xml.contains("permEnd"))
+            else {
+                return Err(refusal.clone().into());
+            };
+            let candidates = text_patch_markup(
+                &mut output,
+                &keys,
+                &written,
+                part,
+                &self.seeded_ordinals(BODY_STORY),
+                (&source_body.content, body),
+            );
+            if refuse_deferrals(&output, &keys, &written, false).is_err() {
+                return Err(refusal.clone().into());
+            }
+            *kept = candidates;
+            None
+        } else if let Err(refusal) = deferrals {
             let (slot, paragraph) = match (target, &refusal) {
                 (
                     SaveTarget::Native(slot),
@@ -2075,6 +2173,8 @@ struct WrittenParagraphs {
     spliced: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
+    /// Those that took over a field of a removed one, see [`TAKEN_OVER`].
+    taken_over: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
     /// The paragraphs whose checkboxes are set in place, each with its ordinal and the new
@@ -2537,10 +2637,16 @@ fn written_body_paragraphs(
                 }
             }
         }
+        let taken_over = part.legacy_paragraphs.iter();
+        let taken_over = taken_over.filter(|legacy| legacy.detail.starts_with(TAKEN_OVER));
+        let taken_over: BTreeSet<u32> = taken_over.map(|legacy| legacy.ordinal).collect();
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone(), *ordinal);
             if changed.contains(ordinal) {
                 written.changed.insert(key.clone());
+            }
+            if taken_over.contains(ordinal) {
+                written.taken_over.insert(key.clone());
             }
         }
         written.inserted.extend(&part.inserted);
@@ -2687,6 +2793,162 @@ fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
             (family.east_asia, family.east_asia_theme) = (font.clone(), None);
         }
     }
+}
+
+/// `None` for a `paragraph` with two places a reader can tell apart and `seed`, what the session
+/// holds of it, cannot: text typed at one could be saved at the other.
+fn tells_places_apart(paragraph: &str, seed: &[UnitV1]) -> Option<()> {
+    let mut length = 0;
+    let ends = seed.iter().map(|unit| {
+        length += match unit {
+            UnitV1::Text { text, .. } => utf16_len(text),
+            UnitV1::Atom { .. } => 1,
+        };
+        length
+    });
+    let mut places = Places {
+        ends: ends.collect(),
+        at: 0,
+        last: None,
+    };
+    places.read(paragraph, 0..paragraph.len(), None)?;
+    (places.at == length).then_some(())
+}
+
+struct Places<'x> {
+    ends: BTreeSet<u32>,
+    at: u32,
+    /// What the text before `at` looks like, and the tag of the link it stands in.
+    last: Option<(String, Option<&'x str>)>,
+}
+
+impl<'x> Places<'x> {
+    fn read(&mut self, xml: &'x str, holder: Range<usize>, link: Option<&'x str>) -> Option<()> {
+        for span in children(xml, holder) {
+            let is = |names: &[&str]| names.iter().any(|name| named(xml, &span, name));
+            if is(&["w:r"]) {
+                let width = text_width(xml, &span)?;
+                if width == 0 {
+                    continue;
+                }
+                let place = (shown_look(xml, &span), link);
+                let differs = self.last.as_ref().is_some_and(|last| *last != place);
+                if differs && !self.ends.contains(&self.at) {
+                    return None;
+                }
+                self.at += width;
+                self.last = Some(place);
+            } else if is(&["w:hyperlink"]) && link.is_none() {
+                let tag = content(xml, &span).map_or(span.end, |held| held.start);
+                let tag = &xml[span.start..tag];
+                self.read(xml, span, Some(tag))?;
+            } else if !is(&["w:pPr", "w:proofErr"])
+                && (link.is_some() || !is(&["w:bookmarkStart", "w:bookmarkEnd"]))
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+fn text_width(xml: &str, run: &Range<usize>) -> Option<u32> {
+    children(xml, run.clone()).try_fold(0, |width, held| {
+        let is = |name| named(xml, &held, name);
+        if is("w:t") {
+            let text = content(xml, &held).map_or("", |text| &xml[text]);
+            let known = ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"];
+            let text = (known.iter()).fold(text.to_owned(), |text, name| text.replace(name, "_"));
+            return (!text.contains('&')).then(|| width + utf16_len(&text));
+        }
+        let one = ["w:tab", "w:br", "w:cr", "w:noBreakHyphen", "w:softHyphen"];
+        let none = ["w:rPr", "w:lastRenderedPageBreak"];
+        let wide = u32::from(one.into_iter().any(is));
+        (wide == 1 || none.into_iter().any(is)).then_some(width + wide)
+    })
+}
+
+/// The properties of a run that show, as its source has them.
+fn shown_look(xml: &str, run: &Range<usize>) -> String {
+    let look = child(xml, run.clone(), "w:rPr").into_iter();
+    let quiet = ["w:noProof", "w:webHidden", "w:lang"];
+    look.flat_map(|look| children(xml, look))
+        .filter(|held| !quiet.iter().any(|name| named(xml, held, name)))
+        .map(|held| &xml[held])
+        .collect()
+}
+
+fn text_patch_markup(
+    output: &mut ProjectionOutput,
+    keys: &[String],
+    written: &WrittenParagraphs,
+    part: &SplicedPart,
+    seeded: &BTreeSet<u32>,
+    (source, xml): (&[BlockContent], &str),
+) -> KeptMarkup {
+    let occurrences = paragraph_occurrences(xml).unwrap_or_default();
+    let apart = |patch: &ParagraphPatchV1| {
+        let occurrence = occurrences.get(patch.ordinal as usize)?;
+        let paragraph = &xml[occurrence.tag.start..];
+        let paragraph = &paragraph[element_span(paragraph, &[])?];
+        tells_places_apart(paragraph, &patch.seed.units)
+    };
+    let originals: BTreeSet<_> = source
+        .iter()
+        .filter_map(|block| match block {
+            BlockContent::Paragraph(p) => p.source_ordinal,
+            _ => None,
+        })
+        .collect();
+    let mut patches: BTreeMap<_, _> = part
+        .paragraph_patches
+        .iter()
+        .filter(|patch| {
+            patch.control_text.is_none()
+                && patch.run_edits.is_empty()
+                && patch.para_deltas.is_empty()
+                && !patch.text_edits.is_empty()
+                && patch
+                    .text_edits
+                    .iter()
+                    .flat_map(|edit| &edit.insert)
+                    .all(|run| !run.attrs.contains_key("ins") && !run.attrs.contains_key("del"))
+                && written.changed.contains(&patch.session_key)
+                && written.seeded.get(&patch.session_key) == Some(&patch.ordinal)
+                && seeded.contains(&patch.ordinal)
+                && originals.contains(&patch.ordinal)
+                && apart(patch).is_some()
+        })
+        .map(|patch| (patch.session_key.as_str(), (patch.ordinal, false)))
+        .collect();
+    let mut kept = Vec::new();
+    output.deferred.retain(|entry| {
+        if entry.story_id == BODY_STORY
+            && !entry.block
+            && matches!(
+                (entry.family, entry.kind.as_str()),
+                (ProjectionFamily::Fields, "hyperlink") | (ProjectionFamily::Markers, "bookmarks")
+            )
+            && let Some(paragraph) = entry.paragraph
+            && let Some(key) = keys.get(paragraph)
+            && let Some((ordinal, seen)) = patches.get_mut(key.as_str())
+        {
+            if !*seen {
+                kept.push((
+                    *ordinal,
+                    Unsupported::Paragraph {
+                        family: entry.family,
+                        kind: entry.kind.clone(),
+                        paragraph,
+                    },
+                ));
+                *seen = true;
+            }
+            return false;
+        }
+        true
+    });
+    kept
 }
 
 fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) -> bool {
@@ -3222,6 +3484,10 @@ fn refuse_deferrals(
                 let Some(key) = keys.get(paragraph) else {
                     continue;
                 };
+                let moved = deferral.kind.strip_prefix(MOVED);
+                if moved.is_some() && written.taken_over.contains(key) {
+                    continue;
+                }
                 if written.writes(key) {
                     if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key)
                         || deferral.kind != "sectionRanges" && written.boxes.contains_key(key)
@@ -3233,7 +3499,7 @@ fn refuse_deferrals(
                     } else {
                         Unsupported::Paragraph {
                             family: deferral.family,
-                            kind: deferral.kind.clone(),
+                            kind: moved.map_or_else(|| deferral.kind.clone(), unsourced),
                             paragraph,
                         }
                     });
@@ -4249,7 +4515,7 @@ mod inline_tests {
             kind: kind.to_owned(),
             paragraph: 0,
         };
-        for result in [doc.save_native(&Default::default()), doc.save_docx()] {
+        for result in [doc.save_native(&Default::default(), true), doc.save_docx()] {
             let Err(SessionSaveError::Unsupported(reason)) = result else {
                 panic!("{kind} {case}: expected a paragraph refusal");
             };
@@ -4588,7 +4854,7 @@ mod inline_tests {
             let doc = seeded(&source);
             insert(&doc, 1);
             assert!(matches!(
-                doc.save_native(&Default::default()),
+                doc.save_native(&Default::default(), true),
                 Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind: got, .. }))
                     if got == kind
             ));
@@ -4672,7 +4938,7 @@ mod inline_tests {
     }
 
     fn check_native(doc: &EditingDoc, source: &[u8], atom: &str, single: bool, case: &str) {
-        let expected = doc.save_native(&Default::default());
+        let expected = doc.save_native(&Default::default(), true);
         match (expected, doc.save_docx()) {
             (Ok(expected), Ok(saved)) => assert_eq!(saved.bytes, expected.bytes, "{case}"),
             (Err(SessionSaveError::Unsupported(a)), Err(SessionSaveError::Unsupported(b))) => {

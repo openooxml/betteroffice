@@ -1646,7 +1646,7 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
     }
 }
 
-/// A changed paragraph no patch is tried for, as only the model reads what its source holds.
+/// A changed paragraph a patch could write, but only the model reads what its source holds.
 pub(crate) fn modelled_paragraph(ordinal: u32) -> LegacyParagraphV1 {
     LegacyParagraphV1 {
         ordinal,

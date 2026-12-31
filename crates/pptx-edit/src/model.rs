@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
-pub use pptx_parse::{CommentFlavor, TextCaps};
+pub use pptx_parse::{
+    CommentFlavor, SlideTransition, TextCaps, TransitionDirection, TransitionEffect,
+    TransitionMotion, TransitionOrientation, TransitionSpeed,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -90,6 +93,12 @@ pub struct ParagraphSnapshot {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet_json: Option<String>,
+    /// The left margin in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_left: Option<i64>,
+    /// The first-line indent in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent: Option<i64>,
     pub runs: Vec<TextRunSnapshot>,
 }
 
@@ -282,6 +291,8 @@ pub struct SlideSnapshot {
     /// `background` stands for the slide whatever `p:bg` that part holds.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_edited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<SlideTransition>>,
     pub shapes: Vec<ShapeSnapshot>,
 }
 
@@ -361,6 +372,30 @@ pub struct ShapeZOrderReceipt {
     pub shape_id: String,
     pub from_index: u32,
     pub to_index: u32,
+}
+
+/// The width and height every slide of a deck has, in EMU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlideSize {
+    pub width: i64,
+    pub height: i64,
+}
+
+impl SlideSize {
+    /// The shortest and longest side a PPTX file may store.
+    pub const RANGE: std::ops::RangeInclusive<i64> = pptx_parse::SLIDE_SIDE;
+
+    pub(crate) fn is_valid(self) -> bool {
+        Self::RANGE.contains(&self.width) && Self::RANGE.contains(&self.height)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideSizeReceipt {
+    pub before: SlideSize,
+    pub after: SlideSize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -538,6 +573,27 @@ pub struct PresetShapeDraft {
     pub text_anchor: Option<TextVerticalAnchor>,
 }
 
+/// A new table with even column widths and row heights, a header row and banded rows, in the
+/// deck's default table style.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableDraft {
+    #[serde(default = "default_table_name")]
+    pub name: String,
+    pub rect: ShapeRect,
+    /// 1 to 75, as in PowerPoint.
+    pub rows: u32,
+    /// 1 to 75, as in PowerPoint.
+    pub columns: u32,
+    /// Cell texts row by row; missing rows and cells stay empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<Vec<String>>,
+}
+
+fn default_table_name() -> String {
+    "Table".to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureDraft {
@@ -601,6 +657,14 @@ pub struct SlideHiddenReceipt {
     /// `None` when the deck was stored before slide visibility was read.
     pub before: Option<bool>,
     pub after: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTransitionReceipt {
+    /// The slides whose transition was different.
+    pub changed_slides: Vec<String>,
+    pub after: Option<SlideTransition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -681,6 +745,10 @@ pub enum EditError {
     ParagraphBoundary { start: u32, end: u32 },
     #[error("invalid shape geometry: {0}")]
     InvalidGeometry(String),
+    #[error("invalid slide size {width} by {height}: each side must be 914400 to 51206400 EMU")]
+    InvalidSlideSize { width: i64, height: i64 },
+    #[error("invalid slide transition: {0}")]
+    InvalidTransition(String),
     #[error("invalid fill: {0}")]
     InvalidFill(String),
     #[error("invalid shape adjustment: {0}")]
@@ -688,7 +756,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, changing the slide size or a transition, numbering or bulleting paragraphs, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

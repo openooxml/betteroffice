@@ -5,6 +5,7 @@ use betteroffice_pptx::{
 
 use super::PptxAgentPresentation;
 use super::compare::rect;
+use crate::attribution::{changed, cut};
 use crate::proposals::AcceptResult;
 use crate::{DocumentToolError, Result};
 
@@ -87,18 +88,7 @@ fn text(change: &Change) -> Option<String> {
         parts.push(format!("Moved {name}"));
     }
     if change.old_text != change.new_text {
-        let (old, new) = (&change.old_text, &change.new_text);
-        let prefix = old
-            .chars()
-            .zip(new.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let length = old.chars().count().max(new.chars().count());
-        let start = prefix
-            .saturating_sub(QUOTE / 2)
-            .min(length.saturating_sub(QUOTE));
-        let (old, new) = (cut(old, start), cut(new, start));
-        parts.push(format!("Changed \"{old}\" to \"{new}\""));
+        parts.push(changed(&change.old_text, &change.new_text));
     }
     if let (Some(old), Some(new)) = (&change.before, &change.after) {
         let (from, to) = (rect(old), rect(new));
@@ -113,19 +103,4 @@ fn text(change: &Change) -> Option<String> {
         parts.push(format!("Changed {name}"));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-const QUOTE: usize = 120;
-
-fn cut(text: &str, start: usize) -> String {
-    let mut chars = text.chars().skip(start);
-    let mut short = String::new();
-    if start > 0 {
-        short.push('…');
-    }
-    short.extend(chars.by_ref().take(QUOTE));
-    if chars.next().is_some() {
-        short.push('…');
-    }
-    short
 }

@@ -22,6 +22,8 @@ mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;
 
+pub(crate) use story::{MOVED, unsourced};
+
 pub(crate) use marker_index::MarkerIndex;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

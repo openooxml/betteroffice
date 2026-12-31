@@ -4154,6 +4154,27 @@ describe('XlsxEditor commands', () => {
     });
   }
 
+  it('exports a PNG with no font of its own to load when configureFonts turns font downloads off', async () => {
+    const { configureFonts, resetFontOptionsForTests } = await import('@betteroffice/fonts/options');
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = () => {};
+    configureFonts({ fontSource: 'backstop' });
+    try {
+      const editor = await mountCommands();
+      const handle = editor.api().handle;
+      const renderPng = handle.renderPng;
+      const fonts: unknown[] = [];
+      handle.renderPng = async (_target, options) => { fonts.push(options?.fonts); return Uint8Array.of(137, 80, 78, 71); };
+      try {
+        expect(await editor.execute('exportPng', null)).toEqual({ ok: true, status: 'executed' });
+      } finally { handle.renderPng = renderPng; }
+      expect(fonts).toEqual([[]]);
+    } finally {
+      resetFontOptionsForTests();
+      HTMLAnchorElement.prototype.click = click;
+    }
+  });
+
   it('captures a paint format, applies it to the next selection and resets on read-only or reopen', async () => {
     const editor = await mountCommands();
     await editor.execute('bold', null);

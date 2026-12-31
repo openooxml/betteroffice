@@ -107,7 +107,7 @@ export declare class EditSession {
   delete_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_row(rangeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_story(storyId: string): void
-  delete_table(tableJson: string): string
+  delete_table(tableJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   document_properties_json(): string
   drain_update_event(): Uint8Array
   edit_text_resident(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text?: string | undefined | null): string
@@ -131,6 +131,8 @@ export declare class EditSession {
   find_content_controls_json(query: string, options: string): string
   find_text_json(request: string): string
   finish_compared_docx_json(bytes: Uint8Array): string
+  fit_table_columns(tableJson: string, widths: Float64Array): string
+  fitted_column_widths(tableJson: string): Float64Array | undefined
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
