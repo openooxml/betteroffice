@@ -1630,3 +1630,27 @@ fn a_line_split_in_a_grouped_shape_is_saved_as_in_one_that_stands_alone() {
         .unwrap();
     assert_eq!(text(&session), lines);
 }
+
+#[test]
+fn one_edit_of_a_proposal_groups_and_ungroups_on_its_own() {
+    let session = open(&deck());
+    let before = shapes(&session);
+    let slide = slide_id(&session, 0);
+    let apply = |edit: Value| {
+        let edit = serde_json::from_value(edit).unwrap();
+        session.apply_proposal_edit(&edit).unwrap();
+    };
+    let shape_ids = ids(&before, &["Alpha", "Beta"]);
+    apply(json!({ "type": "groupShapes", "slideId": slide, "shapeIds": shape_ids }));
+    let grouped = shapes(&session);
+    let made = grouped.iter().find(|shape| !shape.children.is_empty());
+    let made = made.unwrap();
+    assert_eq!(names(&made.children), ["Alpha", "Beta"]);
+    apply(json!({ "type": "ungroupShapes", "slideId": slide, "shapeId": made.id }));
+    let after = shapes(&session);
+    assert_eq!(after.len(), before.len());
+    for shape in &before {
+        let same = after.iter().find(|one| one.id == shape.id).unwrap();
+        assert_eq!(frame(same), frame(shape));
+    }
+}
