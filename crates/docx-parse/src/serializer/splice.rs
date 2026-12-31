@@ -3346,7 +3346,11 @@ fn placed_marks<'x>(
     let mut spaces = Some(false);
     for tag in read_tags(xml)? {
         if let Some(start) = text.take() {
-            let text = unescaped(xml, start..tag.range.start)?;
+            let text = if xml[start..tag.range.start].contains('<') {
+                super::field_data::text_in(&xml[start..tag.range.start])
+            } else {
+                unescaped(xml, start..tag.range.start)?
+            };
             let count = text.chars().filter(|c| !" \t\r\n".contains(*c)).count();
             letters += count;
             spaces = match spaces {
@@ -10140,6 +10144,24 @@ mod tests {
             body(&format!("{first}{third}")),
             body(&format!("{kept_first}{kept_third}")),
         )
+    }
+
+    #[test]
+    fn a_mark_is_placed_by_the_text_a_comment_or_cdata_section_stands_in() {
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        let marks = |text: &str| {
+            let xml = format!("<w:p><w:r><w:t>{text}</w:t></w:r>{page}</w:p>");
+            let marks = placed_marks(&xml, &CommentKeys::default(), true).unwrap();
+            marks.into_keys().map(|(place, ..)| place).next().unwrap()
+        };
+        for text in [
+            "A&amp;<!-- note -->B",
+            "A<?note text?>&amp;B",
+            "<![CDATA[A&]]>B",
+        ] {
+            assert_eq!(marks(text), marks("A&amp;B"), "{text}");
+        }
+        assert_ne!(marks("<![CDATA[A&amp;]]>B"), marks("A&amp;B"));
     }
 
     #[test]

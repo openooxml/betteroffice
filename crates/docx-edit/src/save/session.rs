@@ -3068,6 +3068,9 @@ impl EditingDoc {
         let numbered = check.numbered(body)?;
         let renumbered = check.renumbered();
         let xml = std::str::from_utf8(&numbered).ok()?;
+        if UnusualSpots::find(xml)?.holds(ordinal) {
+            return None;
+        }
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
         let root = parse_source_part(&numbered, part, &mut budget).ok()??;
