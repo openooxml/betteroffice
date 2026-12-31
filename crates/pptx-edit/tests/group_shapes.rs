@@ -650,6 +650,32 @@ fn a_moved_group_with_two_versions_of_a_shape_is_not_ungrouped() {
 }
 
 #[test]
+fn a_stretched_group_is_kept_when_only_the_other_version_would_change() {
+    let place = r#"<a:off x="7000000" y="4000000"/><a:ext cx="1000000" cy="500000"/>"#;
+    let at = |width: u32| {
+        let there = format!(r#"<a:off x="0" y="0"/><a:ext cx="{width}" cy="500000"/>"#);
+        let shape = GAMMA.replace(place, &there);
+        assert_ne!(shape, GAMMA);
+        shape
+    };
+    let (line, wide) = (
+        at(0).replace(r#"prst="rect""#, r#"prst="line""#),
+        at(100_000),
+    );
+    let both = versions()
+        .replacen(GAMMA, &wide, 1)
+        .replacen(GAMMA, &line, 1);
+    let twice = PLAIN.replace(r#"<a:chExt cx="12000000""#, r#"<a:chExt cx="6000000""#);
+    assert_ne!(twice, PLAIN);
+    let source = deck_with(&existing_group(&twice, "", &(both.clone() + ALPHA)), "");
+    let message = refusal(ungroup_old(&source).map(|_| ()));
+    assert!(message.contains("second version"), "{message}");
+    let still = deck_with(&existing_group(PLAIN, "", &(both.clone() + ALPHA)), "");
+    let (session, _) = ungroup_old(&still).unwrap();
+    assert!(part(&session.save().unwrap(), SLIDE).contains(&both));
+}
+
+#[test]
 fn a_moved_group_made_here_is_asked_for_second_versions_too() {
     let bytes = deck_with(&(versions() + ALPHA + BETA), "");
     let move_and_ungroup = |session: &DeckSession, index: usize, wanted: &[&str]| {

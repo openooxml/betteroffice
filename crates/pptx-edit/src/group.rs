@@ -40,16 +40,6 @@ pub(crate) struct Placement {
     pub flip_v: bool,
 }
 
-impl Placement {
-    /// Whether the shape says the same of itself without its group.
-    fn keeps(&self, shape: &ShapeSnapshot) -> bool {
-        let rect = (self.rect.x, self.rect.y, self.rect.width, self.rect.height);
-        rect == (shape.x, shape.y, shape.width, shape.height)
-            && self.rotation_deg == shape.rotation_deg
-            && (self.flip_h, self.flip_v) == (shape.flip_h, shape.flip_v)
-    }
-}
-
 fn refused(message: impl Into<String>) -> EditError {
     EditError::InvalidGeometry(message.into())
 }
@@ -387,19 +377,17 @@ pub(crate) fn plan_ungroup(
             })
         })
         .collect::<EditResult<Vec<_>>>()?;
-    let mut moved = group
-        .children
-        .iter()
-        .zip(&placements)
-        .filter(|(child, placement)| child.source_id != 0 && !placement.keeps(child))
-        .peekable();
-    // only the version read here is written anew; the other one is placed by the group alone
-    if moved.peek().is_some() {
+    let drawn = (group.x, group.y, group.width, group.height);
+    let still = !turned && drawn == (frame.x, frame.y, frame.width, frame.height);
+    let mut from_file = group.children.iter().filter(|child| child.source_id != 0);
+    // only the version read here is written anew; the other one, which may be of another size, is
+    // placed by the group alone
+    if !still && from_file.clone().next().is_some() {
         let Some(reader) = reader else {
             return Err(not_open(name));
         };
         let alternates = reader.alternates();
-        if let Some((child, _)) = moved.find(|(child, _)| alternates.contains(&child.source_id)) {
+        if let Some(child) = from_file.find(|child| alternates.contains(&child.source_id)) {
             return Err(refused(format!(
                 "{:?} in {name:?} has a second version for older programs, which ungrouping would leave behind",
                 child.name
