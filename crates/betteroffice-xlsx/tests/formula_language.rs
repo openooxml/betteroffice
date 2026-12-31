@@ -173,21 +173,64 @@ fn english_is_read_where_it_is_unambiguous() {
         ("=TRUE", "=TRUE"),
         ("=NORM.INV(0.5,0,1)", "=NORM.INV(0.5,0,1)"),
         ("=NORM.INV(0,5;0;1)", "=NORMINV(0.5,0,1)"),
-        ("=SUM(1,5)", "=SUM(1.5)"),
+        ("=MAX(1,5)", "=MAX(1.5)"),
         ("=SUM(A1,1)", "=SUM(A1,1)"),
         ("=LET(x,1,2)", "=LET(x,1,2)"),
         ("=LET(waar,2,3)", "=LET(waar,2,3)"),
-        ("=SUM({1,2;3,4})", "=SUM({1.2;3.4})"),
+        ("={1,2;3,4}", "={1.2;3.4}"),
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
     }
 }
 
 #[test]
+fn the_function_names_say_which_language_a_formula_is_in() {
+    for typed in [
+        "=SUM(1,5)",
+        "=SUM({1,2;3,4})",
+        "=IF(A1>0,1)",
+        "=ROUND(A1*2,0)",
+        "=AVERAGE(,2)",
+        "=SEQUENCE(,5)",
+        "=SUM(10,2%)",
+        "=SUM(1,2+3,4)",
+        "=LOG(SUM(A1)+1,10)",
+        "=MAX(A1=TRUE,10,2)",
+        "=IF(MAX(1,5)>2,3)",
+    ] {
+        assert_eq!(delocalize_formula(typed, "nl"), typed);
+    }
+    for (typed, english) in [
+        ("=SOM(1,5)", "=SUM(1.5)"),
+        ("=SOM(1,5;2)", "=SUM(1.5,2)"),
+        ("=SUM(1,5;2)", "=SUM(1.5,2)"),
+        ("=IF(A1>0,5;SUM(1,5);2)", "=IF(A1>0.5,SUM(1.5),2)"),
+        ("=ALS(A1>0;SUM(1,5);2)", "=IF(A1>0,SUM(1.5),2)"),
+        ("=IF(SOM(A1,B1)>0,1)", "=IF(SUM(A1,B1)>0,1)"),
+        ("=1,5*A1", "=1.5*A1"),
+        ("=1,5*A1+(B1=TRUE)", "=1.5*A1+(B1=TRUE)"),
+        ("=MAX(10,2)", "=MAX(10.2)"),
+        ("=MAX(10,-2)", "=MAX(10,-2)"),
+        ("=LOG(A1+1,10)", "=LOG(A1+1.10)"),
+        ("=LOG(A1,10)", "=LOG(A1,10)"),
+        ("=GEMIDDELDE(1,)", "=AVERAGE(1.)"),
+        ("=GEMIDDELDE(10,-2)", "=AVERAGE(10.-2)"),
+        ("=SOM(1,;2)", "=SUM(1.,2)"),
+        ("=MAX(1,;2)", "=MAX(1.,2)"),
+        ("=1,+2", "=1.+2"),
+        ("=1,", "=1."),
+    ] {
+        assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+    let mut workbook = workbook(&[("SOM", "LAMBDA(x,y,x+y)")]);
+    enter(&mut workbook, "B2", "=SOM(1,5)");
+    assert_eq!(english(&workbook, "B2"), "=SOM(1.5)");
+}
+
+#[test]
 fn a_comma_without_a_digit_behind_it_is_no_decimal() {
     for (typed, english) in [
         ("=AVERAGE(10,-2)", "=AVERAGE(10,-2)"),
-        ("=GEMIDDELDE(10,-2)", "=AVERAGE(10,-2)"),
         ("=SUM(1,-2,3)", "=SUM(1,-2,3)"),
         ("=SUM(1,+2)", "=SUM(1,+2)"),
         ("=ROUND(123,-1)", "=ROUND(123,-1)"),
@@ -206,13 +249,16 @@ fn a_comma_without_a_digit_behind_it_is_no_decimal() {
 }
 
 /// What stands before and behind the comma between two arguments.
-const BEFORE: [&str; 13] = [
-    "10", "1.5", "5%", "-3", "A1", "$A$1", "A1:B2", "\"a\"", "(2)", "{1,2}", "TRUE", "#N/A",
-    "SUM(1)",
+const BEFORE: [&str; 17] = [
+    "", "10", "1.5", "A1*2", "A1>0", "B1+1", "5%", "-3", "A1", "$A$1", "A1:B2", "\"a\"", "(2)",
+    "{1,2}", "TRUE", "#N/A", "SUM(1)",
 ];
-const BEHIND: [&str; 24] = [
+const BEHIND: [&str; 27] = [
     "",
+    "0",
     "2",
+    "2%",
+    "2+3,4",
     "-2",
     "+2",
     " 2",
@@ -237,20 +283,18 @@ const BEHIND: [&str; 24] = [
     "SUM(1,-2)",
 ];
 
-/// Two whole numbers around a comma are one Dutch number.
-fn one_dutch_number(before: &str, behind: &str) -> bool {
-    before
-        .bytes()
-        .all(|byte| matches!(byte, b'-' | b'0'..=b'9'))
-        && behind == "2"
-}
-
 #[test]
 fn every_function_keeps_its_english_arguments() {
-    for (english, _) in FormulaLocale::find("nl").unwrap().functions() {
-        for arguments in [
+    for (english, dutch) in FormulaLocale::find("nl").unwrap().functions() {
+        let both = [
             "10,-2", "10,+2", "1,", "10,\"a\"", "10,A1", "A1,2", "10,{1,2}", "10,,-2",
-        ] {
+        ];
+        let only_english = [
+            "10,2", "A1*2,0", "A1>0,1", ",5", "10,2%", "1,2,3", "A1,1,2", "A1*2,0,1", "1,2,A1",
+            "1,A1,2", "A1>0,1,5", ",1,2", "1,2+3,4", "{1,2},3",
+        ];
+        let both_languages = english == dutch || ["NORM.INV", "GAMMA.INV"].contains(english);
+        for arguments in both.iter().chain(only_english.iter().filter(|_| !both_languages)) {
             let typed = format!("={english}({arguments})");
             assert_eq!(delocalize_formula(&typed, "nl"), typed);
             assert_eq!(
@@ -295,9 +339,6 @@ fn english_typed_with_dutch_on_is_the_same_formula() {
     for function in ["SUM", "AVERAGE", "ROUND", "IF", "COUNTIF"] {
         for before in BEFORE {
             for behind in BEHIND {
-                if one_dutch_number(before, behind) {
-                    continue;
-                }
                 let typed = format!("={function}({before},{behind})");
                 let english = FormatConventions::default();
                 typed_in(&mut plain, "", &english);
@@ -321,6 +362,27 @@ fn a_space_before_the_bracket_is_part_of_the_call() {
     ] {
         both_ways(english, dutch);
     }
+}
+
+#[test]
+fn a_cell_or_a_bound_name_before_a_spaced_bracket_is_no_call() {
+    for text in [
+        "=SUM(A1:NHW2 (1:2))",
+        "=NHW2 (A1:B2)",
+        "=XNPV (A1,B1:B3,C1:C3)",
+    ] {
+        assert_eq!(delocalize_formula(text, "nl"), text);
+        assert_eq!(delocalize_formula(&localize_formula(text, "nl"), "nl"), text);
+    }
+    assert_eq!(
+        delocalize_formula("=LET(norm.inv;1;norm.inv (2))", "nl"),
+        "=LET(norm.inv,1,norm.inv (2))"
+    );
+    both_ways(
+        "=LET(sum,A1:B2,sum (A1:A2))",
+        "=LET(sum;A1:B2;sum (A1:A2))",
+    );
+    both_ways("=XNPV(A1,B1:B3,C1:C3)", "=NHW2(A1;B1:B3;C1:C3)");
 }
 
 #[test]

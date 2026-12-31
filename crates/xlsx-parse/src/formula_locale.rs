@@ -27,9 +27,10 @@ pub fn formula_to_locale<'a>(
         .map_or(Cow::Borrowed(formula), Cow::Owned)
 }
 
-/// A formula typed in `locale` in English. English names are read too, and so
-/// are English separators where the text means nothing in `locale`. Text that
-/// is no formula either way comes back as typed.
+/// A formula typed in `locale` in English. Its function names say which
+/// language it is in: with a name only English has it is read as English first
+/// and then in `locale`, otherwise the other way round. Text that is no formula
+/// either way comes back as typed.
 #[doc(hidden)]
 pub fn formula_from_locale<'a>(
     text: &'a str,
@@ -39,18 +40,36 @@ pub fn formula_from_locale<'a>(
     if text.len() > MAX_FORMULA_BYTES {
         return Cow::Borrowed(text);
     }
-    let rename = |text: &str, prefer_english| {
-        let functions = function_names(text, names, Some(locale), prefer_english);
+    let rename = |text: &str, functions: &[(Range<usize>, &'static str)]| {
         let edits = functions
-            .into_iter()
+            .iter()
             .filter(|(span, name)| !text[span.clone()].eq_ignore_ascii_case(name))
-            .map(|(span, name)| (span, Cow::Borrowed(name)));
+            .map(|(span, name)| (span.clone(), Cow::Borrowed(*name)));
         Some(splice(text, edits)).filter(|english| is_formula_source(english))
     };
-    english_punctuation(text, locale)
-        .and_then(|english| rename(&english, false))
-        .or_else(|| rename(text, true))
-        .map_or(Cow::Borrowed(text), Cow::Owned)
+    let functions = function_names(text, names, Some(locale), true);
+    let english = || rename(text, &functions);
+    let local = |bare_decimal| {
+        let text = english_punctuation(text, locale, bare_decimal)?;
+        rename(&text, &function_names(&text, names, Some(locale), false))
+    };
+    let (mut only_english, mut only_local) = (false, false);
+    for (span, name) in &functions {
+        let typed = &text[span.clone()];
+        if !typed.eq_ignore_ascii_case(name) {
+            only_local = true;
+        } else if locale.english(typed).is_none() {
+            only_english = true;
+        }
+    }
+    let read = if only_english {
+        english().or_else(|| local(true))
+    } else if only_local {
+        local(true).or_else(english)
+    } else {
+        local(false).or_else(english).or_else(|| local(true))
+    };
+    read.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> Option<String> {
@@ -96,8 +115,8 @@ fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> O
 /// `text` with the separators, numbers and errors of `locale` in English, or
 /// `None` when they do not read as such. In Dutch `A1,1` holds the number
 /// `,1`, which in English would join the reference as the name `A1.1`.
-fn english_punctuation(text: &str, locale: &FormulaLocale) -> Option<String> {
-    let tokens = lex_localized(text, locale).ok()?;
+fn english_punctuation(text: &str, locale: &FormulaLocale, bare_decimal: bool) -> Option<String> {
+    let tokens = lex_localized(text, locale, bare_decimal).ok()?;
     let decimal = locale.separators().decimal;
     let edits = tokens.iter().filter_map(|token| {
         let slice = &text[token.start..token.end];

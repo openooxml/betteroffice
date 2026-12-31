@@ -17,8 +17,8 @@ pub fn localize_formula(formula: &str, locale: &str) -> String {
 }
 
 /// The English form of a formula written in the language of a BCP-47 tag, the
-/// reverse of [`localize_formula`]. English is read too where it is
-/// unambiguous.
+/// reverse of [`localize_formula`]. A formula with a function name only English
+/// has is read as English.
 pub fn delocalize_formula(formula: &str, locale: &str) -> String {
     translate(formula, locale, |formula, locale| {
         formula_from_locale(formula, locale, FormulaNames::default()).into_owned()

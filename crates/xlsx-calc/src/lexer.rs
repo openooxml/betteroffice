@@ -187,6 +187,7 @@ pub fn lex_with_range_names(
         evaluation_error: None,
         release_grammar: false,
         locale: None,
+        bare_decimal: true,
         braces: 0,
     }
     .run()
@@ -208,6 +209,7 @@ pub(crate) fn lex_for_evaluation(
         evaluation_error: Some(&mut error),
         release_grammar: false,
         locale: None,
+        bare_decimal: true,
         braces: 0,
     }
     .run()?;
@@ -224,6 +226,7 @@ pub(crate) fn lex_released_definition(input: &str) -> Result<Vec<Token>, ParseEr
         evaluation_error: None,
         release_grammar: true,
         locale: None,
+        bare_decimal: true,
         braces: 0,
     }
     .run()
@@ -235,9 +238,14 @@ fn is_formula_parameter(name: &str) -> bool {
 }
 
 /// Tokenize formula text written in `locale`. English booleans and error
-/// values are read too.
+/// values are read too. `bare_decimal` reads a decimal comma with no digit
+/// behind it too, as in `1,`; else that comma is no decimal, and `10,-2` fails.
 #[doc(hidden)]
-pub fn lex_localized(input: &str, locale: &FormulaLocale) -> Result<Vec<Token>, ParseError> {
+pub fn lex_localized(
+    input: &str,
+    locale: &FormulaLocale,
+    bare_decimal: bool,
+) -> Result<Vec<Token>, ParseError> {
     Lexer {
         input,
         pos: 0,
@@ -247,6 +255,7 @@ pub fn lex_localized(input: &str, locale: &FormulaLocale) -> Result<Vec<Token>, 
         evaluation_error: None,
         release_grammar: false,
         locale: Some(locale),
+        bare_decimal,
         braces: 0,
     }
     .run()
@@ -467,6 +476,7 @@ pub fn rewrite_table_columns<'a>(
         evaluation_error: None,
         release_grammar: false,
         locale: None,
+        bare_decimal: true,
         braces: 0,
     };
     let tokens = lexer.run()?;
@@ -604,6 +614,8 @@ struct Lexer<'a> {
     evaluation_error: Option<&'a mut Option<ParseError>>,
     release_grammar: bool,
     locale: Option<&'a FormulaLocale>,
+    /// whether a decimal separator may end a number.
+    bare_decimal: bool,
     /// how many array constants enclose the current position.
     braces: usize,
 }
@@ -847,10 +859,8 @@ impl Lexer<'_> {
             self.bump();
         }
         let decimal = self.decimal();
-        // Where the decimal is a comma, one without a digit or a signed exponent
-        // behind it parts two arguments: `10,-2`, `1,)` and `1,E2`, not `1,E-2`.
         let fraction = |rest: &str| {
-            decimal == '.'
+            self.bare_decimal
                 || rest.starts_with(|c: char| c.is_ascii_digit())
                 || rest
                     .strip_prefix(['e', 'E'])
@@ -1714,6 +1724,7 @@ mod tests {
                 evaluation_error: Some(&mut evaluation_error),
                 release_grammar: false,
                 locale: None,
+                bare_decimal: true,
                 braces: 0,
             }
             .run()

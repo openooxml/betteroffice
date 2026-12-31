@@ -944,15 +944,19 @@ fn parameter_name(text: &str) -> bool {
     {
         return false;
     }
+    !cell_shaped(text) && !r1c1_shaped(text)
+}
+
+/// an A1 reference to one cell without `$`.
+fn cell_shaped(text: &str) -> bool {
     let letters = text.bytes().take_while(u8::is_ascii_alphabetic).count();
     let (column, row) = text.split_at(letters);
-    let cell = column_shaped(column)
+    column_shaped(column)
         && !row.is_empty()
         && row.bytes().all(|byte| byte.is_ascii_digit())
         && row
             .parse::<u32>()
-            .is_ok_and(|row| (1..=MAX_ROWS).contains(&row));
-    !cell && !r1c1_shaped(text)
+            .is_ok_and(|row| (1..=MAX_ROWS).contains(&row))
 }
 
 /// `RnCn` with either number left out, as in `R1C1`, `RC2` or `RC`.
@@ -1110,8 +1114,9 @@ impl<'a> Pass<'a> {
         }
         let text = &self.source[token.start..token.end];
         let parameter = strip_prefix(text, PARAMETER_PREFIX);
-        // a pass that collects names finds one before a spaced bracket too
-        let open = if self.functions.is_some() {
+        // a pass that collects names finds one before a spaced bracket too,
+        // where a cell or a bound name stays what it is
+        let open = if self.functions.is_some() && !cell_shaped(text) && !self.is_bound(text) {
             self.after(index, 1)
         } else {
             Some(index + 1)
