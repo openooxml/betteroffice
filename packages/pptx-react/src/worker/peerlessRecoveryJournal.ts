@@ -25,6 +25,7 @@ export const peerlessRecoveryFactory = {
   create(source: Blob | Uint8Array, journalByteLimit?: number) {
     const sourceSize = source instanceof Uint8Array ? source.byteLength : source.size;
     let saved: { bytes?: Uint8Array; throughSeq: number; version: string } = { throughSeq: 0, version: '' };
+    let savedAt = 0;
     let baseline: RecoveryBaseline | undefined;
     let journal: { throughSeq: number; version: string; updates: Uint8Array[] }[] = [];
     let journalBytes = 0;
@@ -32,6 +33,8 @@ export const peerlessRecoveryFactory = {
     let rebaseFloor = 0;
     return {
       get saved() { return saved; },
+      /** The last whole file and the time it was made, for when the changes since cannot be applied again. */
+      get lastFile() { return saved.bytes && { bytes: saved.bytes, at: savedAt }; },
       get baseline() { return baseline; },
       get journal() { return journal; },
       open(update: ArrayBuffer | undefined, throughSeq: number, version: string,
@@ -64,6 +67,7 @@ export const peerlessRecoveryFactory = {
       checkpoint(result: PresentationCommandSaveResult) {
         if (result.throughSeq < saved.throughSeq) return;
         saved = { bytes: new Uint8Array(result.bytes), throughSeq: result.throughSeq, version: result.version };
+        savedAt = Date.now();
         if (!result.recoveryUpdate || result.throughSeq < (baseline?.throughSeq ?? 0)) return;
         if (baseline?.kind === 'source' && result.recoveryUpdate.byteLength > MAX_RECOVERY_UPDATE_BYTES) {
           rebaseFloor = Math.max(rebaseFloor, journalBytes * 2);

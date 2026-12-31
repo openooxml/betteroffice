@@ -8,6 +8,7 @@
     "recovery": "Download gendannet præsentation",
     "recoveryFailed": "Den gendannede præsentation kunne ikke downloades. Prøv igen.",
     "recoveryIncomplete": "Dine seneste ændringer mangler muligvis.",
+    "recoveryOlder": "De seneste ændringer kunne ikke gendannes. Du kan downloade præsentationen, som den var kl. {time}.",
     "image": "Forbereder billede"
   },
   "toolbar": {
