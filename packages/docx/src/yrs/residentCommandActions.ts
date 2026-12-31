@@ -23,6 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
+import { storyInsideLockedBlockControl as storyInsideLockedControl } from './lockedControls';
 import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
@@ -130,30 +131,10 @@ function storyHoldsNestedLockedControl(engine: DocxWorkerCommandEngine, story: s
 }
 
 function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: string): boolean {
-  const parts = story.split(':');
-  const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join(':'))
-    .filter((prefix) => engine.geometryReader.hasStory(prefix));
-  const locks = (segment: YrsStorySegment) => segment.kind === 'embed' && segment.embedKind === 'blockSdt' &&
-    (segment.payload.lock === 'contentLocked' || segment.payload.lock === 'sdtContentLocked');
-  if (prefixes.slice(1).some((child, index) => {
-    const parent = prefixes[index]!;
-    if (!child.slice(parent.length + 1).startsWith('sdt')) return false;
-    return engine.storySegments(parent).some((segment) => locks(segment) && segment.kind === 'embed' && segment.payload.story === child);
-  })) return true;
-  // The stories of an added repeating item are named after the place of the item, not after each other.
-  const copies = story.indexOf(':repeat:');
-  const seen = new Set<string>();
-  const lockedBelow = (parent: string, locked: boolean): boolean => engine.storySegments(parent).some((segment) => {
-    if (segment.kind !== 'embed') return false;
-    const children = segment.embedKind === 'table' && Array.isArray(segment.payload.rows)
-      ? tableAnchors({ rows: segment.payload.rows }).anchors.map((anchor) => anchor.story) : [segment.payload.story];
-    return children.some((child) => {
-      if (typeof child !== 'string' || !child.startsWith(story.slice(0, copies + 8)) || seen.has(child)) return false;
-      seen.add(child);
-      return child === story ? locked || locks(segment) : lockedBelow(child, locked || locks(segment));
-    });
-  });
-  return copies >= 0 && lockedBelow(story.slice(0, copies), false);
+  return storyInsideLockedControl({
+    hasStory: (at) => engine.geometryReader.hasStory(at),
+    storySegments: (at) => engine.storySegments(at),
+  }, story);
 }
 
 function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine, story: string): boolean {
@@ -266,11 +247,15 @@ function validColumnPatch(value: unknown): boolean {
   });
 }
 
+function validCellPatch(value: unknown): boolean {
+  return object(value) && Object.keys(value).length > 0 && fields(value, { textDirection: nullable(oneOf('btLr', 'tbRl')) });
+}
+
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
   patch: validTablePatch,
   equalRows: (value) => value === undefined,
   format: (value) => object(value) && Object.keys(value).length > 0 &&
-    fields(value, { table: validTablePatch, rows: validRowPatch, columns: validColumnPatch }),
+    fields(value, { table: validTablePatch, rows: validRowPatch, columns: validColumnPatch, cells: validCellPatch }),
 };
 
 function validTablePatch(value: unknown): boolean {
