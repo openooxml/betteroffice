@@ -12,8 +12,8 @@ use crate::deck::{
 };
 use crate::inherit::node_transform;
 use crate::{
-    DeckSession, EditCtx, EditError, EditResult, SHAPES, ShapeKind, ShapeReceipt, ShapeRect,
-    ShapeSnapshot, SlideSnapshot, UngroupReceipt,
+    DeckSession, EditCtx, EditError, EditOrigin, EditResult, SHAPES, ShapeKind, ShapeReceipt,
+    ShapeRect, ShapeSnapshot, SlideSnapshot, UngroupReceipt,
 };
 
 const MAX_GROUP_DEPTH: usize = 32;
