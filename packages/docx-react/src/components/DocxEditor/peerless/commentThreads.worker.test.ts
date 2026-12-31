@@ -147,6 +147,20 @@ test('a comment answered and resolved in one go is resolved, whether somebody ty
   }
 }, 20_000);
 
+test('a resolved comment answered and opened again in one go stays resolved until the answer is on the page', async () => {
+  for (const typing of [false, true]) {
+    const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); }, true);
+    try {
+      const [answered, reopened] = await Promise.all([thread.controller.comment({ kind: 'reply', id: 0, text: 'Wait' }), thread.controller.comment({ kind: 'reopen', id: 0 })]);
+      expect(answered).toEqual({ ok: true, status: 'executed' });
+      expect(reopened).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+      expect({ typing, done: (await thread.comments())[0]!.done }).toEqual({ typing, done: true });
+      expect(await thread.controller.comment({ kind: 'reopen', id: 0 })).toEqual({ ok: true, status: 'executed' });
+      expect((await thread.comments())[0]!.done).toBeFalsy();
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
 test('a comment answered and deleted in one go stays whole with its answer, whether somebody types or not', async () => {
   for (const typing of [false, true]) {
     const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); });
