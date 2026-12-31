@@ -579,7 +579,7 @@ pub fn insertion_keeps_chart_anchor_on_grid(anchor: ChartAnchor, op: &Op) -> boo
 /// anchor moves without resizing, an absolute anchor does neither. `Ok(None)`
 /// when the anchor does not move, `Err` when a marker it must move would leave
 /// the grid.
-fn remap_anchor(anchor: ChartAnchor, op: &Op) -> Result<Option<ChartAnchor>, ()> {
+pub(crate) fn remap_anchor(anchor: ChartAnchor, op: &Op) -> Result<Option<ChartAnchor>, ()> {
     #[derive(Clone, Copy)]
     enum Mode {
         Insert,

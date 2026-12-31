@@ -216,14 +216,14 @@ function slideChange(change: ProposalChange, slide: number, proposal: Proposal, 
     return [{ ...entry, ...was && { before: slides.state(was) } }];
   }
   const result: SlideTextChange[] = [];
-  const layouts = all('setSlideLayout'), backgrounds = all('setSlideBackground'), visibility = all('setSlideHidden').at(-1);
+  const layouts = all('setSlideLayout'), backgrounds = all('setSlideBackground'), transitions = all('setSlideTransition'), visibility = all('setSlideHidden').at(-1);
   if (change.kind === 'inserted') {
     const is = slides.after(change.slideId);
-    result.push({ ...entry, ...is && { after: { ...slides.state(is), ...is.background && { background: is.background } } } });
+    result.push({ ...entry, ...is && { after: { ...slides.state(is), ...is.background && { background: is.background }, ...is.transition && { transition: is.transition } } } });
   } else {
     if (change.kind === 'moved' || entry.oldText !== entry.newText) result.push(entry);
-    const was = layouts.length || backgrounds.length ? slides.before(change.slideId) : undefined;
-    const tell = (kind: 'layout' | 'background', state: Fields, now: Fields, more: ChangeState = {}) => {
+    const was = layouts.length || backgrounds.length || transitions.length ? slides.before(change.slideId) : undefined;
+    const tell = (kind: 'layout' | 'background' | 'changed', state: Fields, now: Fields, more: ChangeState = {}) => {
       const [before, after] = differences(state, now);
       if (Object.keys({ ...after, ...more }).length) result.push({ ...bare, kind, ...Object.keys(before).length && { before }, after: { ...after, ...more } });
     };
@@ -238,6 +238,7 @@ function slideChange(change: ProposalChange, slide: number, proposal: Proposal, 
       // a background of the theme or a picture stands in no snapshot
       if (!result.some(told => told.kind === 'background') && is?.backgroundEdited !== was.backgroundEdited) result.push({ ...bare, kind: 'background' });
     }
+    if (was && transitions.length) tell('changed', { transition: was.transition ?? null }, { transition: slides.after(change.slideId)?.transition ?? null });
     if (!result.length && !visibility || (layouts.length || backgrounds.length) && !result.some(told => told.kind === 'layout' || told.kind === 'background')) result.push({ ...bare, kind: 'changed' });
   }
   if (visibility) result.push({ ...bare, kind: visibility.hidden ? 'hidden' : 'shown' });

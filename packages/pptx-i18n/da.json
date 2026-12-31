@@ -197,6 +197,7 @@
     "backgroundChanged": "Baggrund ændret",
     "slideHidden": "Dias skjult",
     "slideShown": "Dias vist",
+    "transitionChanged": "Overgang ændret",
     "rowInserted": "Række indsat",
     "rowDeleted": "Række slettet",
     "columnInserted": "Kolonne indsat",

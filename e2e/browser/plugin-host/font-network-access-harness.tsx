@@ -78,7 +78,8 @@ function workbook() {
 
 if (setting === 'switch') configureFontCdn({ baseUrl: false, remote: 'off' });
 if (setting === 'configured-backstop') configureFonts({ fontSource: 'backstop' });
-const fontSource = setting === 'backstop' ? { fontSource: 'backstop' as const } : {};
+const fontSource = setting === 'backstop' ? { fontSource: 'backstop' as const }
+  : setting === 'damaged-backstop' ? { fontSource: 'backstop' as const, fontLoading: 'preload' as const } : {};
 const container = document.getElementById('root')!;
 const root = createRoot(container);
 const onReady = (api: unknown) => {
@@ -114,8 +115,9 @@ if (format === 'docx' || format === 'pptx' || format === 'xlsx') {
         return { urls, cdn: fonts.fontCdnConfiguration() };
       });
       if (setting === 'switch') xlsxDefaultFontManager.load = async () => ({ ...fonts, createFontProvider });
-      const appFonts: FontDefinition[] | undefined = setting.startsWith('app')
-        ? [{ family: 'Franklin Gothic', data: await (await fetch('/__font_network_app_face.ttf')).arrayBuffer() }] : undefined;
+      const appFonts: FontDefinition[] | undefined = /^app|^damaged/.test(setting)
+        ? [{ family: 'Franklin Gothic', data: setting.includes('damaged') ? new TextEncoder().encode('not a font')
+          : await (await fetch('/__font_network_app_face.ttf')).arrayBuffer() }] : undefined;
       const legacy = (route === 'legacy' ? { legacySyncApi: true } : {}) as Record<never, never>;
       root.render(<XlsxEditor file={file} showToolbar={false} {...inPage} {...fontSource} {...missingPacks} {...legacy} fonts={appFonts} onReady={onReady} />);
       break;

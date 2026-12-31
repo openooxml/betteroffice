@@ -209,6 +209,21 @@ def test_hidden_slide_round_trip(sample_bytes):
     assert _read_slide(bo.Presentation.open(reopened.save()))["hidden"] is False
 
 
+def test_slide_transition_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    ids = list(deck.slide_ids)
+    fade = {"effect": {"type": "fade", "throughBlack": True}, "durationMs": 700}
+    receipt = deck.set_slide_transition(ids, fade)
+    assert receipt["changedSlides"] == ids
+    assert receipt["after"] == {**fade, "speed": "medium", "advanceOnClick": True}
+    reopened = bo.Presentation.open(deck.save())
+    assert _read_slide(reopened)["transition"] == receipt["after"]
+    assert reopened.set_slide_transition(0, None)["changedSlides"] == [reopened[0].id]
+    assert "transition" not in _read_slide(bo.Presentation.open(reopened.save()))
+    with pytest.raises(ValueError, match="can only be kept"):
+        deck.set_slide_transition(0, {"effect": {"type": "other", "name": "vortex"}})
+
+
 def test_picture_and_media_bytes(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     for media in deck.media():
@@ -290,6 +305,12 @@ def test_story_paragraphs_alignment_and_delete_break(sample_bytes):
     assert deck.story(story.id).paragraphs[0].alignment == "r"
     deck.set_paragraph_alignment(story.id, 0, 5, None)
     assert deck.story(story.id).paragraphs[0].alignment is None
+    numbered = {"type": "autoNumber", "scheme": "arabicPeriod"}
+    edit = deck.set_paragraph_bullet(story.id, 0, 5, numbered)
+    assert isinstance(edit, bo.TextEdit) and edit.story_id == story.id
+    deck.set_paragraph_bullet(story.id, 0, 5, None)
+    with pytest.raises(ValueError, match="unrecognized numbering scheme"):
+        deck.set_paragraph_bullet(story.id, 0, 5, {**numbered, "scheme": "stars"})
     edit = deck.delete_paragraph_break(story.id, 5)
     assert isinstance(edit, bo.TextEdit) and edit.text == "\n"
     assert deck.story(story.id).text == "FirstSecond"

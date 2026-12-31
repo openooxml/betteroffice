@@ -180,6 +180,7 @@
       "editUnsupportedTable": "Denne ændring kan ikke anvendes: En tabel bruger celler, som den ville flytte. Projektmappen er uændret.",
       "editUnsupportedPivot": "Denne ændring kan ikke anvendes: En pivottabel bruger celler, som den ville flytte. Projektmappen er uændret.",
       "editUnsupportedFill": "Denne udfyldning kan ikke anvendes: Den ville ændre celler med links, noter eller regler. Projektmappen er uændret.",
+      "editUnsupportedCellPicture": "Celler med billeder bliver, hvor de er.",
       "sheetProtected": "Denne celle er på et beskyttet ark.",
       "hostRefused": "Denne ændring er ikke tilladt.",
       "tooManyToCheck": "For mange celler til at plugins kan kontrollere dem (grænse {limit}).",

@@ -195,6 +195,7 @@
     "backgroundChanged": "تم تغيير الخلفية",
     "slideHidden": "تم إخفاء الشريحة",
     "slideShown": "تم إظهار الشريحة",
+    "transitionChanged": "تم تغيير الانتقال",
     "rowInserted": "تم إدراج صف",
     "rowDeleted": "تم حذف صف",
     "columnInserted": "تم إدراج عمود",

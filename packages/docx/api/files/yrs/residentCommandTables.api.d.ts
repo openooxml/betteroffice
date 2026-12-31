@@ -3,7 +3,7 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { type TableCellAnchor } from './storyPlainText';
 import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
-export type TableCommandKind = 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
+export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;
@@ -23,6 +23,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
+    /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
+    fittedColumns?: number[] | null;
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
 /** @internal The table the selection is in, and the cells selected there. */

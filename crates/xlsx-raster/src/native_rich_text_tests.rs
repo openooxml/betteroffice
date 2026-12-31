@@ -90,6 +90,7 @@ fn png(fonts: &RasterFonts, commands: Vec<DrawCmd>) -> Vec<u8> {
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     };
     render_png_with_fonts(&list, fonts).unwrap()

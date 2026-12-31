@@ -75,6 +75,7 @@ pub fn sheet_cell_pictures(parts: &[(String, Vec<u8>)], sheet_path: &str) -> Vec
             drawing: String::new(),
             anchor_index: 0,
             anchor: cell_anchor(cell),
+            handle: None,
         });
     }
     pictures
