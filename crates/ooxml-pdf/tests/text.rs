@@ -6,7 +6,7 @@ use std::path::Path;
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
     Affine, Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page,
-    Paint, PdfError, Point, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
+    Paint, PdfError, Point, Stroke, TextMode, WriteOptions, write,
 };
 
 include!("support/fixture_font_metrics.rs");
@@ -689,7 +689,7 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
 }
 
 #[test]
-fn embeds_the_korean_cff_face_in_full() {
+fn subsets_the_korean_cff_face_without_changing_cids() {
     let font = font(KOREAN);
     let run = run(
         "한글",
@@ -710,13 +710,7 @@ fn embeds_the_korean_cff_face_in_full() {
         &WriteOptions::default(),
     )
     .unwrap();
-    assert_eq!(
-        output.warnings,
-        vec![Warning {
-            page: None,
-            kind: WarningKind::FontEmbeddedWhole { font: FontId(0) },
-        }]
-    );
+    assert!(output.warnings.is_empty());
     let streams = content_streams(&output.bytes, 1);
     let pdf = String::from_utf8_lossy(&output.bytes);
     assert!(pdf.contains("/Subtype /CIDFontType0"));

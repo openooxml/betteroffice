@@ -1,7 +1,8 @@
 import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
-import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import { isHostMessage } from '../../../../shared/office-session/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import {
@@ -14,6 +15,7 @@ import { PngExportError } from '../../../../shared/office-session/pngExportError
 import { warnSaveWarnings, type SaveResult } from '../../../../shared/office-session/saveWarnings';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import {
   createWorkbookSnapshotBuilder, initWasm, openWorkbookPeer,
   type OpenWorkbookOptions, type Viewport, type WorkbookCalculationContext, type WorkbookHandle,
@@ -160,7 +162,7 @@ async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
 
 function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessionOptions): {
   document: ArrayBuffer;
-  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean };
+  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions;
   transfer: Transferable[];
 } {
   const document = copyBytes(bytes).buffer;
@@ -169,12 +171,14 @@ function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessi
     ? sampleCalculationContext()
     : undefined);
   const fontCdn = getFontCdnConfiguration();
-  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } = {
+  const { formulaLocale }: FormulaLanguageOptions = options;
+  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions = {
     ...(fontCdn ? { fontCdn } : {}),
     collaborative: options.collaborative,
     clientId: options.clientId,
     calculation: calculation ? { ...calculation } : undefined,
     recalculate: options.recalculate,
+    ...formulaLocale && { formulaLocale },
     retainPeerHydration: options.retainPeerHydration,
     initialViewport: options.initialViewport ? { ...options.initialViewport } : undefined,
     includeEditState: options.includeEditState,
@@ -431,6 +435,9 @@ export async function createWorkbookSession(
         'Workbook worker did not retain peer calculation state');
     }
   } catch (error) {
+    // Silence while opening, before the worker has shared its engine: the download stalled.
+    if (error instanceof SessionFailure && error.code === 'silence' && engineKind !== 'native' && !options.worker && !peerSource &&
+      !input.wasm && !wasmModules.has(wasmAssetUrl(input.png !== false).href)) markEngineLoadError(error);
     await client.dispose();
     throw error;
   } finally { signal?.removeEventListener('abort', abort); }
@@ -469,7 +476,7 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
+    version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
     sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
@@ -597,7 +604,7 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
+      version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
       cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();
@@ -633,7 +640,7 @@ export async function createWorkbookSession(
     get failure() { return edits.failure ?? client.failure; },
     dispose: () => {
       if (peerSource) peerSource.disposed = true;
-      losePipes('Collaboration replica is retired');
+      losePipes(REPLICA_RETIRED);
       recovery?.dispose();
       return edits.dispose();
     },
@@ -691,7 +698,7 @@ export async function createWorkbookSession(
         endpoints.set(provider, { receive, lost });
         return {
           async post(ops) {
-            if (!endpoints.has(provider) || session.failure) throw new Error('Collaboration replica is retired');
+            if (!endpoints.has(provider) || session.failure) throw new Error(REPLICA_RETIRED);
             const payload = { provider, ops };
             if (applyRemotePipe) return applyRemotePipe(payload);
             const outcome = await edits.submit('collabPipe', { payload }, { lane: 'collab', fence: true }).ack;

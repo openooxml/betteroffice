@@ -5,9 +5,10 @@ import type { Rect } from '@betteroffice/xlsx';
 import { cellEditorColors } from '../viewer/cellEditorColors';
 import { xlsxCommandController } from '../commands/createXlsxCommandStore';
 import { XlsxCommandContext } from '../commands/XlsxCommandProvider';
+import { KEYBOARD_FIELD } from '../commands/useCommandShortcuts';
 import { FormulaBarContext, presentInputValue, type FormulaBarBinding } from '../components/toolbar/FormulaBar';
 import { readWorkerCellInput } from './WorkerCellInputReader';
-import type { WorkerDraftController } from './WorkerDraftController';
+import { focusedIn, type WorkerDraftController } from './WorkerDraftController';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import { useTranslation } from '../i18n';
 import { ActiveCellInputContext } from './PeerlessWorkerAnnouncer';
@@ -89,8 +90,18 @@ export const PeerlessWorkerInputs = memo(function PeerlessWorkerInputs({ convent
   </FormulaBarContext.Provider>;
 });
 
-export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ controller, rect, colors, disabled, zoom }: {
+/** What the cell's input needs to have the keyboard while no cell is open. */
+export interface KeyboardFieldOptions {
+  label: string;
+  /** Whether the user may type into this cell. */
+  typing(cell: { row: number; col: number }): boolean;
+}
+
+export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ controller, keyboard, selected, rect, colors, disabled, zoom }: {
   controller: WorkerDraftController;
+  keyboard?: KeyboardFieldOptions;
+  /** The active cell, where the keyboard field waits. */
+  selected?: { row: number; col: number; sheet: number } | null;
   rect(row: number, col: number, sheet: number): { x: number; y: number; w: number; h: number } | null;
   colors?(sheet: number, bounds: Rect): { color: string; background: string };
   disabled: boolean;
@@ -99,15 +110,63 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
   const { t } = useTranslation();
   const store = useContext(XlsxCommandContext);
   const commands = store ? xlsxCommandController(store) : null;
-  const inputRef = useCallback((input: HTMLInputElement | null) => { controller.cellInput = input; }, [controller]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const draft = state.cell;
   const retained = useRef<{ target: string; rect: ReturnType<typeof rect> }>({ target: '', rect: null });
   const target = draft ? `${draft.generation}:${draft.sheet}:${draft.row}:${draft.col}` : '';
   if (target !== retained.current.target) retained.current = { target, rect: null };
   const current = draft ? rect(draft.row, draft.col, draft.sheet) : null;
-  if (current && !controller.isComposing('cell')) retained.current.rect = current;
+  const composing = controller.isComposing('cell');
+  if (current && (!composing || !retained.current.rect)) retained.current.rect = current;
   const bounds = retained.current.rect;
+  const open = draft !== null && bounds !== null && !controller.fieldWaits;
+  const waits = keyboard !== undefined && !disabled;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const handOn = useRef<HTMLElement | null>(null);
+  const attach = useCallback((input: HTMLInputElement | null) => {
+    const previous = inputRef.current;
+    inputRef.current = input;
+    // The input still stands in the page here, with the keyboard; once it is gone, nothing has that.
+    handOn.current = !input && previous && focusedIn(previous)
+      ? previous.parentElement?.closest<HTMLElement>('[tabindex]') ?? null : null;
+  }, []);
+  // Not when the whole editor goes: then no effect runs, and the sheet goes too.
+  useLayoutEffect(() => {
+    const sheet = handOn.current;
+    handOn.current = null;
+    if (!sheet) return;
+    const active = (sheet.getRootNode() as Document | ShadowRoot).activeElement ?? sheet.ownerDocument.activeElement;
+    if (!active || active === sheet.ownerDocument.body) sheet.focus({ preventScroll: true });
+  });
+  const place = useRef<ReturnType<typeof rect>>(null);
+  if (selected && !open) place.current = rect(selected.row, selected.col, selected.sheet) ?? place.current;
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (open) { controller.cellInput = input; return; }
+    if (input && controller.isComposing('cell') && !controller.fieldWaits) return;
+    controller.cellInput = null;
+    if (input?.value && !controller.fieldWaits) input.value = '';
+  }, [controller, open, state]);
+  useLayoutEffect(() => () => { controller.cellInput = null; }, [controller]);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!waits || !input) return;
+    controller.setKeyboardField(input);
+    const root = input.getRootNode() as Document | ShadowRoot;
+    const sheet = input.parentElement?.closest<HTMLElement>('[tabindex]');
+    if (sheet && root.activeElement === sheet && !controller.tapped) input.focus({ preventScroll: true });
+    // Only typed text opens a cell: a paste or an undo from the browser's own menu does nothing here.
+    const beforeInput = (event: InputEvent) => {
+      if (controller.cellInput || controller.isComposing('cell') || event.inputType === 'insertCompositionText') return;
+      event.preventDefault();
+      if (event.inputType === 'insertText' && event.data) controller.typeInField(event.data);
+    };
+    input.addEventListener('beforeinput', beforeInput);
+    return () => {
+      input.removeEventListener('beforeinput', beforeInput);
+      controller.setKeyboardField(null);
+    };
+  }, [controller, waits]);
   useLayoutEffect(() => {
     const input = controller.cellInput;
     if (!input) return;
@@ -121,32 +180,41 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
       input.removeEventListener('beforeinput', beforeInput);
       input.removeEventListener('select', select);
     };
-  }, [controller, draft !== null, bounds !== null]);
+  }, [controller, draft !== null, open]);
   useLayoutEffect(() => {
     const input = controller.cellInput;
     if (!draft || !input || controller.isComposing('cell')) return;
     if (input.value !== draft.value) input.value = draft.value;
-    const active = input.ownerDocument.activeElement;
+    const active = (input.getRootNode() as Document | ShadowRoot).activeElement ?? input.ownerDocument.activeElement;
     if (active !== input) {
-      const surface = input.closest('[tabindex]');
+      const surface = input.parentElement?.closest('[tabindex]');
       if (active && active !== input.ownerDocument.body && !surface?.contains(active)) return;
       input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length);
     }
     controller.restoreCellSelection();
-  }, [controller, draft, bounds !== null]);
-  if (!draft) return null;
-  if (!bounds) return null;
-  const { color, background } = colors?.(draft.sheet, bounds) ?? cellEditorColors(null, bounds);
-  const style: CSSProperties = { position: 'absolute', left: bounds.x * zoom, top: bounds.y * zoom,
-    width: bounds.w * zoom, height: bounds.h * zoom, boxSizing: 'border-box', border: '2px solid #217346',
-    background, color, padding: '0 3px', font: `${13 * zoom}px system-ui, sans-serif`,
-    pointerEvents: 'auto', outline: 'none' };
-  return <input ref={inputRef} data-testid="xlsx-cell-editor"
-    aria-label={t('a11y.cellInputLabel', { address: cellAddress(draft) })} defaultValue={draft.value} disabled={disabled} style={style}
-    onChange={(event) => controller.change('cell', event.target.value, event.currentTarget)}
-    onCompositionStart={() => controller.start('cell')}
+  }, [controller, draft, open]);
+  if (!open && !waits) return null;
+  const at = (open ? bounds : place.current) ?? { x: 0, y: 0, w: 1, h: 1 };
+  const box: CSSProperties = { position: 'absolute', left: at.x * zoom, top: at.y * zoom, width: at.w * zoom, height: at.h * zoom,
+    boxSizing: 'border-box', padding: '0 3px', font: `${13 * zoom}px system-ui, sans-serif`, outline: 'none' };
+  const shown = open ? draft.sheet : controller.showsField ? selected?.sheet : undefined;
+  const style: CSSProperties = shown !== undefined
+    ? { ...box, border: '2px solid #217346', ...colors?.(shown, at) ?? cellEditorColors(null, at), pointerEvents: open ? 'auto' : 'none' }
+    : { ...box, border: 0, opacity: 0, caretColor: 'transparent', pointerEvents: 'none' };
+  // One input from the first key to Enter: a composition ends when its element goes.
+  const locked = !open && !composing && (draft !== null || !selected || !keyboard?.typing(selected));
+  return <input ref={attach} data-testid={open ? 'xlsx-cell-editor' : 'xlsx-keyboard-field'} {...!open && { [KEYBOARD_FIELD]: '' }}
+    tabIndex={open ? undefined : -1} readOnly={locked} autoComplete="off"
+    aria-label={open ? t('a11y.cellInputLabel', { address: cellAddress(draft) }) : keyboard?.label}
+    disabled={disabled} style={style}
+    onChange={(event) => {
+      if (!open && !event.target.value && !controller.isComposing('cell')) return;
+      controller.change('cell', event.target.value, event.currentTarget);
+    }}
+    onCompositionStart={() => { if (open) controller.start('cell'); else controller.startInField(); }}
     onCompositionEnd={(event) => controller.end(event.nativeEvent.data, event.currentTarget.value)}
     onKeyDown={(event) => {
+      if (!open) return;
       if (!commands?.claimsKey(event)) event.stopPropagation();
       if (controller.key('cell', event)) return;
       if (controller.holdCellKey(event)) { event.preventDefault(); event.stopPropagation(); return; }
@@ -154,7 +222,8 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
       else if (event.key === 'Tab') { controller.commit('cell', event.shiftKey ? 'left' : 'right'); event.preventDefault(); }
       else if (event.key === 'Escape') { controller.cancel(); event.preventDefault(); }
     }}
-    onKeyUp={() => controller.keyUp()} onBlur={() => controller.commit('cell')} />;
+    onKeyUp={() => controller.keyUp()}
+    onBlur={(event) => { if (open) controller.commit('cell', undefined, false, event.relatedTarget); }} />;
 });
 
 function cellAddress(cell: { row: number; col: number }): string {

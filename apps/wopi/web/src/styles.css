@@ -6,4 +6,8 @@ html, body, #root { height: 100%; margin: 0; }
 .wopi-close { margin-left: auto; }
 .wopi-banner { padding: 8px 12px; background: #fff4d6; border-bottom: 1px solid #e5c86b; font-size: 13px; }
 .wopi-editor { flex: 1; min-height: 0; }
+/* The banner says it for this page, whose connection also saves. */
+.wopi-cut-off ~ .wopi-editor [data-testid="connection-ended"] { display: none !important; }
+/* Close keeps unsaved edits, a reload would not. */
+.wopi-editor [data-testid="connection-ended"] button { display: none !important; }
 .wopi-error { padding: 24px; font-family: system-ui, sans-serif; }

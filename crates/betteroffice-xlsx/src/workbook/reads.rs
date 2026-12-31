@@ -8,8 +8,8 @@ use xlsx_parse::{DefinedFunctionNames, display_formula};
 use super::batch::MAX_REQUEST_BYTES;
 use super::target::MAX_READ_CELLS;
 use crate::{
-    CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, Sheet, SheetId, SheetInfo,
-    Viewport, Workbook,
+    CellEdit, CellRange, CellRef, DataValidationRule, DifferentialFormat, Error, Result, Sheet,
+    SheetId, SheetInfo, Viewport, Workbook,
 };
 
 /// Sheet metadata shared by binding payloads.
@@ -246,6 +246,20 @@ pub struct DefinedNamesResult {
     pub over_limit: bool,
 }
 
+/// A data validation rule and the cells it covers. Relative references in its
+/// formulas are read from the first cell of `ranges`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataValidationInfo {
+    /// The covered ranges in A1 notation.
+    pub ranges: Vec<String>,
+    /// The rule, as `addDataValidation` takes it.
+    pub rule: DataValidationRule,
+    /// Whether the file keeps the rule in its extension list, as Excel does
+    /// for a rule that refers to another sheet.
+    pub extension: bool,
+}
+
 /// One conditional-format rule and its sheet range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -450,7 +464,7 @@ impl Workbook {
                 .is_none_or(|scope| scope == name.local_sheet.map(|sheet| sheet.0))
         });
         let total = names.clone().count();
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let items = names
             .skip(offset)
             .take(limit)
@@ -478,9 +492,8 @@ impl Workbook {
         let request = serde_json::from_str(request)
             .map_err(|error| Error::InvalidOperation(error.to_string()))?;
         let result = self.list_defined_names(&request)?;
-        let value = serde_json::to_value(result)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&result)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists conditional-format rules in group and rule order.
@@ -489,7 +502,7 @@ impl Workbook {
             .model()
             .sheet(sheet)
             .ok_or_else(|| Error::InvalidOperation(format!("sheet {} not found", sheet.0)))?;
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(sheet_ref
             .conditional_formats
@@ -517,9 +530,59 @@ impl Workbook {
     /// Lists conditional-format rules using the engine's JSON response shape.
     pub fn conditional_formats_json(&self, sheet: SheetId) -> Result<String> {
         let items = self.conditional_formats(sheet)?;
-        let value = serde_json::to_value(items)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&items)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
+    }
+
+    /// Lists the data validations of a sheet, or those on `range`, as a save
+    /// would write them.
+    pub fn data_validations(
+        &self,
+        sheet: SheetId,
+        range: Option<CellRange>,
+    ) -> Result<Vec<DataValidationInfo>> {
+        self.sheet(sheet)?;
+        let index = sheet.0 as usize;
+        let found = match &self.source_package {
+            Some(package) => package.materialize()?.data_validations(
+                self.model(),
+                index,
+                &self.preserved.origins,
+                &self.preserved.axes,
+            )?,
+            None => xlsx_parse::new_workbook_data_validations(self.model(), index)?,
+        };
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
+        let names = defined.visible_from(Some(sheet));
+        Ok(found
+            .into_iter()
+            .filter(|found| {
+                range.is_none_or(|range| found.ranges.iter().any(|held| held.overlaps(&range)))
+            })
+            .map(|mut found| {
+                for formula in found.rule.formulas_mut() {
+                    *formula = display_formula(formula, names).into_owned();
+                }
+                DataValidationInfo {
+                    ranges: found.ranges.iter().map(CellRange::to_a1).collect(),
+                    rule: found.rule,
+                    extension: found.extension,
+                }
+            })
+            .collect())
+    }
+
+    /// Lists data validations, on an A1 `range` when one is given, using the
+    /// engine's JSON response shape.
+    pub fn data_validations_json(&self, sheet: SheetId, range: Option<&str>) -> Result<String> {
+        let range = range
+            .map(|range| {
+                CellRange::parse_a1(range).map_err(|error| {
+                    Error::InvalidRequest(format!("invalid range {range}: {error}"))
+                })
+            })
+            .transpose()?;
+        read_json(&self.data_validations(sheet, range)?)
     }
 
     /// Reads every column and row of the JSON request's `columns` and `rows` A1 spans, in the

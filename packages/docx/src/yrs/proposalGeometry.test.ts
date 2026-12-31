@@ -570,7 +570,7 @@ describe('proposal geometry readers', () => {
         listRevisions: () =>
           main.listRevisions().map((revision) =>
             revision.kind === 'deletion'
-              ? { ...revision, story: 'body:absent' }
+              ? { ...revision, story: 'body:absent', range: { ...revision.range, story: 'body:absent' } }
               : revision
           ),
       };

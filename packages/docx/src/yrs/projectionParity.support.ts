@@ -1,5 +1,5 @@
 import { expect } from 'bun:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
@@ -9,7 +9,7 @@ import type {
   BlockContent, Document, ParagraphContent, RunContent, Shape, StructuredFieldContent, StructuredFieldTree,
 } from '../types/document';
 import { createEditSession as createRoutedEditSession, preloadEditWasm } from '../wasm/edit';
-import initProjectionWasm, { EditSession } from '../wasm/generated/edit/docx_edit.js';
+import initEditGlue, { EditSession } from '../wasm/generated/edit/docx_edit.js';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import type { YrsSession } from './index';
 import { projectionAllowlist, type ProjectionFamily } from './projectionParity.allowlist';
@@ -19,6 +19,7 @@ import { seededCellIndices } from './tableRowSpans';
 import { projectedSessionKey, stableStringify } from './yrsToDocument';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
+const PARITY = resolve(import.meta.dir, '../wasm/generated-parity/edit');
 const FIXTURE_ROOT = resolve(import.meta.dir, '__fixtures__/seed-parity');
 
 const AUTHOR = { name: 'Differential', date: '2026-01-01T00:00:00Z' };
@@ -27,12 +28,29 @@ export function preloadSeedParityWasm(): Promise<void> {
   return preloadEditWasm(new Uint8Array(readFileSync(WASM)));
 }
 
-export async function preloadProjectionWasm(): Promise<void> {
-  await initProjectionWasm({ module_or_path: new Uint8Array(readFileSync(WASM)) });
+/** Loads the published wasm engine for raw sessions, also where the tests run on the native one. */
+export async function preloadEditGlue(): Promise<void> {
+  await initEditGlue({ module_or_path: new Uint8Array(readFileSync(WASM)) });
 }
 
 export function createEditSession(clientId: number): EditSession {
   return new EditSession(clientId);
+}
+
+type ParityEngine = typeof import('../wasm/generated/edit/docx_edit.js');
+let parity: ParityEngine | undefined;
+
+/** Loads the engine with the exports the parity tests compare with. */
+export async function preloadProjectionWasm(): Promise<void> {
+  const glue = join(PARITY, 'docx_edit.js');
+  if (!existsSync(glue)) throw new Error('The parity engine is missing: run bun run build:docx-wasm --parity');
+  parity ??= (await import(glue)) as ParityEngine;
+  await parity.default({ module_or_path: new Uint8Array(readFileSync(join(PARITY, 'docx_edit_bg.wasm'))) });
+}
+
+export function createProjectionSession(clientId: number): EditSession {
+  if (!parity) throw new Error('Await preloadProjectionWasm() first');
+  return new parity.EditSession(clientId);
 }
 
 export function expectCellSpacing(
@@ -378,7 +396,7 @@ const families = new Set<ProjectionFamily>(['fields', 'tables', 'markers', 'stor
 export function projectionExport<K extends ProjectionExport>(session: EditSession, name: K) {
   const method = (session as ProjectionSession)[name];
   if (typeof method !== 'function') {
-    throw new Error(`DOCX projection tests require the edit WASM export EditSession.${name}`);
+    throw new Error(`EditSession.${name} is missing from the parity engine`);
   }
   return method as NonNullable<ProjectionSession[K]>;
 }

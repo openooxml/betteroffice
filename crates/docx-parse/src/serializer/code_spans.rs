@@ -15,15 +15,12 @@ use super::s13::paragraph_content;
 use super::splice::paragraph_span;
 
 #[derive(Clone, Copy)]
-pub(super) struct Position<'a> {
+struct Position<'a> {
     story: &'a [BlockContent],
     index: usize,
 }
 
-pub(super) fn positions<'a>(
-    story: &'a [BlockContent],
-    visit: &mut impl FnMut(Position<'a>, &'a Paragraph),
-) {
+fn positions<'a>(story: &'a [BlockContent], visit: &mut impl FnMut(Position<'a>, &'a Paragraph)) {
     for (index, block) in story.iter().enumerate() {
         match block {
             BlockContent::Paragraph(paragraph) => visit(Position { story, index }, paragraph),

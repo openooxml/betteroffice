@@ -849,6 +849,16 @@ impl DepGraph {
             .flat_map(move |s| s.lookup(SpillIndex::build).reads(range))
     }
 
+    #[doc(hidden)]
+    pub fn spill_anchors(&self, sheet: SheetId, range: CellRange) -> impl Iterator<Item = CellRef> {
+        self.spill_reads(sheet, range)
+            .flat_map(|read| match read {
+                SpillRead::One(spill) => std::slice::from_ref(spill),
+                SpillRead::Run(_, entries, span) => &entries[span],
+            })
+            .map(|s| CellRef::new(s.anchor.1, s.anchor.2))
+    }
+
     #[cfg(test)]
     pub(crate) fn spill_sources(
         &self,
@@ -1449,12 +1459,8 @@ impl DepGraph {
     /// what `Workbook::defined_name` finds among the names snapshot at build,
     /// through the index instead of a scan.
     pub(crate) fn defined_name(&self, sheet: SheetId, name: &str) -> Option<&DefinedName> {
-        let normalized = name.to_ascii_lowercase();
-        let index = self
-            .defined_name_indices
-            .get(&(Some(sheet), normalized.clone()))
-            .or_else(|| self.defined_name_indices.get(&(None, normalized)))?;
-        self.defined_names.get(*index)
+        let (_, index) = self.defined_name_index(sheet, &None, name)?;
+        self.defined_names.get(index)
     }
 
     /// whether the names snapshot at build are still `names`.
@@ -1473,10 +1479,14 @@ impl DepGraph {
             Some(scope) => *with_folded(scope, |key| self.names.get(key))?,
             None => owner,
         };
+        let (local, name) = match name.strip_prefix("[0]!") {
+            Some(name) => (None, name),
+            None => (Some(lookup_sheet), name),
+        };
         let normalized = name.to_ascii_lowercase();
         let index = self
             .defined_name_indices
-            .get(&(Some(lookup_sheet), normalized.clone()))
+            .get(&(local, normalized.clone()))
             .or_else(|| self.defined_name_indices.get(&(None, normalized)))?;
         Some((lookup_sheet, *index))
     }

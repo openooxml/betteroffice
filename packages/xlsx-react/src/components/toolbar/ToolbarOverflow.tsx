@@ -316,7 +316,7 @@ export function ToolbarLegacyContent({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      if (event.composedPath().includes(panelRef.current!)) return;
       setOpen(false);
     };
     const resize = () => setOpen(false);

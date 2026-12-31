@@ -130,6 +130,19 @@ test('refused sidebar replies, resolves and deletes report through onError', asy
   expect(errors).toEqual(['unknown-comment', 'read-only', 'document-replaced']);
 });
 
+test('an answer refused after its editor is gone is reported but not told on the next page', async () => {
+  const { view, hook, comment, errors, told } = mount();
+  let refuse!: (result: DocxCommandResult) => void;
+  comment.mockImplementationOnce(() => new Promise(resolve => { refuse = resolve; }));
+  let answered!: ReturnType<NonNullable<ReturnType<typeof hook>['callbacks']['onCommentReply']>>;
+  await act(async () => { answered = hook().callbacks.onCommentReply!(7, 'Answer'); });
+  view.unmount();
+  refuse(refused('document-replaced'));
+  expect(await answered).toBe(false);
+  expect(errors).toEqual(['document-replaced']);
+  expect(told).toEqual([]);
+});
+
 test('an open composer hides while the editor is read-only and keeps its draft and text for editing again', async () => {
   const { view, Harness, hook, comment, textarea } = mount();
   await act(async () => { await hook().beginAddComment(); });

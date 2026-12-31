@@ -1,0 +1,93 @@
+[
+ {
+  "id": "101",
+  "kind": "insertion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:05:00Z",
+  "text": " before 12:15"
+ },
+ {
+  "id": "103",
+  "kind": "deletion",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:20:00Z",
+  "text": "The Supplier keeps a copy of every weekly menu for three months."
+ },
+ {
+  "id": "105",
+  "kind": "deletion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:12:00Z",
+  "text": "five"
+ },
+ {
+  "id": "106",
+  "kind": "insertion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:12:00Z",
+  "text": "ten"
+ },
+ {
+  "id": "107",
+  "kind": "deletion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:16:00Z",
+  "text": " No notice is needed."
+ },
+ {
+  "id": "108",
+  "kind": "rPrChange",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:31:00Z",
+  "text": "EUR 11.40 per meal"
+ },
+ {
+  "id": "109",
+  "kind": "deletion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:21:00Z",
+  "text": "14"
+ },
+ {
+  "id": "110",
+  "kind": "insertion",
+  "author": "Client Reviewer",
+  "date": "2026-01-08T10:21:00Z",
+  "text": "30"
+ },
+ {
+  "id": "111",
+  "kind": "insertion",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:38:00Z",
+  "text": "The Supplier may adjust the fee once a year, with three months’ written notice."
+ },
+ {
+  "id": "112",
+  "kind": "pPrIns",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:38:00Z",
+  "text": ""
+ },
+ {
+  "id": "114",
+  "kind": "insertion",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:20:00Z",
+  "text": "The Supplier keeps a copy of every weekly menu for three months."
+ },
+ {
+  "id": "116",
+  "kind": "deletion",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:44:00Z",
+  "text": "EUR 50,000"
+ },
+ {
+  "id": "117",
+  "kind": "insertion",
+  "author": "Supplier Reviewer",
+  "date": "2026-01-09T09:44:00Z",
+  "text": "EUR 25,000"
+ }
+]

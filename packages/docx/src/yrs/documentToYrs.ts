@@ -47,6 +47,7 @@ import {
   tableCellRunFormatting,
   tableCellStyleProperties,
   tableColumnCount,
+  leftRightBorders,
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
@@ -54,6 +55,7 @@ import { RAW_INLINE_KIND, linkedPageReference, noteYrsStoriesDirty, unlinkedTocE
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -1275,6 +1277,13 @@ function trackedMark(
   };
 }
 
+/** Whether the session being seeded holds the fields inside tracked changes; one that others can join reads its source without them. */
+let fieldsInChanges = false;
+
+function seedsFieldInChange(child: { type: string }): boolean {
+  return fieldsInChanges && (child.type === 'simpleField' || child.type === 'complexField');
+}
+
 function trackedToUnits(
   content: Extract<ParagraphContent, { type: 'insertion' | 'deletion' | 'moveFrom' | 'moveTo' }>,
   styleFormatting: TextFormatting | undefined,
@@ -1293,10 +1302,10 @@ function trackedToUnits(
     if (child.type === 'run') {
       units.push(...runToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]));
     } else if (child.type === 'hyperlink') {
-      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || child.type === 'inlineSdt' || hasTrackedControlContent(child)) {
+    } else if (inControl || child.type === 'inlineSdt' || seedsFieldInChange(child) || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1792,7 +1801,10 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runTokens(child, tokens);
+        else if (seedsFieldInChange(child)) tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }
@@ -1824,13 +1836,15 @@ function revisionAttrs(info: TrackedChangeInfo): Attrs {
 
 function cellBorders(
   formatting: TableCellFormatting | undefined,
-  tableBorders: TableBorders | undefined,
+  namedBorders: TableBorders | undefined,
   styleBorders: TableBorders | undefined,
+  bidi: boolean,
   firstRow: boolean,
   lastRow: boolean,
   firstColumn: boolean,
   lastColumn: boolean
 ): TableBorders | undefined {
+  const tableBorders = leftRightBorders(namedBorders, bidi), own = leftRightBorders(formatting?.borders, bidi);
   const inherited = tableBorders
     ? {
         top: firstRow ? tableBorders.top : tableBorders.insideH,
@@ -1839,8 +1853,8 @@ function cellBorders(
         right: lastColumn ? tableBorders.right : tableBorders.insideV,
       }
     : undefined;
-  return inherited || styleBorders || formatting?.borders
-    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(formatting?.borders ?? {}) }
+  return inherited || styleBorders || own
+    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(own ?? {}) }
     : undefined;
 }
 
@@ -1882,6 +1896,7 @@ function projectCell(
         formatting,
         options.tableBorders,
         options.styleCell?.borders,
+        options.tableBidi,
         options.firstRow,
         options.lastRow,
         options.firstColumn,
@@ -2026,7 +2041,7 @@ function projectRow(
       }),
     });
   });
-  if (cells.length === 0) {
+  if (row.cells.length === 0) {
     const outer = cellOuterEdges(table.rows.length, rowIndex, 0, totalColumns, totalColumns);
     cells.push({
       extraRunFormatting: tableCellRunFormatting(table, tableStyle, rowIndex, 0, totalColumns, styleColumns),
@@ -2669,6 +2684,8 @@ export function documentToYrs(
   const restoreGroups = recoverGroupedStorySeeds(document, () => sessionMaterializedSource(session));
   const digests = new Map<ComplexField, string | undefined>();
   let restore = () => {};
+  const outer = fieldsInChanges;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   try {
     const untouched = untouchedFieldRuns(document);
     const fonts = seedFontNames(document);
@@ -2676,6 +2693,7 @@ export function documentToYrs(
     restampFieldRuns(untouched, digests);
     seedDocument(session, document, fonts.textBoxes, options);
   } finally {
+    fieldsInChanges = outer;
     for (const [field, digest] of digests) if (field.sourceRunDigest !== digest) field.sourceRunDigest = digest;
     restore();
     restoreGroups();

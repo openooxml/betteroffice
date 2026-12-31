@@ -3,10 +3,14 @@
 
 mod axis;
 mod cell_metadata;
+mod cell_pictures;
 mod chart;
 mod drawing_anchors;
+mod drawing_objects;
 mod facts_codec;
+mod file_language;
 mod formula;
+mod formula_locale;
 mod future_functions;
 mod header_footer;
 #[cfg(test)]
@@ -33,11 +37,14 @@ mod write;
 mod xml;
 
 pub use axis::SheetAxes;
+pub use cell_pictures::{
+    CELL_PICTURE_PARTS, cell_picture_media, sheet_cell_media, sheet_cell_pictures,
+};
 pub use chart::{
     ChartMetadata, ChartRefresh, ChartRefreshPlan, ChartSeriesInfo, agreed_chart_bytes,
     chart_bytes, chart_metadata, chart_references, chart_space, chart_user_shapes,
     conflicting_drawing_anchor, edit_chart, edited_chart_space, is_unwritable_chart_reference,
-    preserved_chart_space,
+    preserved_chart_space, reference_values,
 };
 #[cfg(feature = "test-counters")]
 pub use chart::{chart_counters, chart_save_counters, reset_chart_counters};
@@ -46,7 +53,10 @@ pub use drawing_anchors::{
     sheet_drawings_may_move,
 };
 pub use facts_codec::{PackageFactsBuilder, PackageFactsEncoder, SNAPSHOT_RECORD_MAX_BYTES};
+#[doc(hidden)]
+pub use file_language::{PROPERTIES_PART, file_language, properties_part_name};
 pub use formula::translate_formula;
+pub use formula_locale::{formula_from_locale, formula_to_locale};
 pub use future_functions::{
     DefinedFunctionNames, FormulaNames, display_formula, excel_formula, saves_as,
 };
@@ -58,7 +68,8 @@ pub use inventory::{
     DrawingObject, DrawingObjectKind, InspectionBudget, SheetInventory, SourceObject,
 };
 pub use package::{
-    PreservedPackage, SheetVisibility, SourceSheetKind, worksheet_has_alternate_content,
+    PreservedPackage, SheetVisibility, SourceSheetKind, source_sheet_names,
+    worksheet_has_alternate_content,
 };
 pub use package_facts::{PackageFacts, PackageFactsView};
 pub use page_setup::{
@@ -66,9 +77,9 @@ pub use page_setup::{
     parse_page_setup, parse_print_ranges,
 };
 pub use patch::{keeps_source, keeps_source_conditional_formats};
-pub use pictures::sheet_pictures;
+pub use pictures::{picture_source_parts, sheet_pictures};
 #[doc(hidden)]
-pub use read::{ColorScaleStop, cf_color_scale, styles_part_name};
+pub use read::{ColorScaleStop, cf_color_scale, sheet_table_targets, styles_part_name};
 pub use read::{
     LegacySheetDimensions, SharedStringCells, SourceCellFacts, cf_rule_attribute, parse_workbook,
     workbook_calculation_settings, workbook_full_precision, workbook_iterate,
@@ -85,7 +96,8 @@ pub use styles::source_style_xml_markers;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,
-    PreservedFragmentFailure, serialize_workbook_with_package_and_axes, validate_alternate_content,
+    PreservedFragmentFailure, SheetDataValidation, new_workbook_data_validations,
+    serialize_workbook_with_package_and_axes, table_names_cells, validate_alternate_content,
     validate_defined_name_edits_from_workbook_xml,
 };
 pub use write::{

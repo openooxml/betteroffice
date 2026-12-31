@@ -1,17 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
+use yrs::block::HAS_RIGHT_ORIGIN;
 use yrs::branch::{Branch, BranchID};
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, Observable, Out, ReadTxn, StateVector,
-    StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, Out, ReadTxn, Snapshot,
+    StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -631,7 +633,297 @@ pub(crate) struct ProvenEdit {
     pub(crate) to: u32,
     pub(crate) live_from: u32,
     pub(crate) live_to: u32,
-    pub(crate) donor: DonorV1,
+    /// The recorded donor, or none where only the position is known.
+    pub(crate) donor: Option<DonorV1>,
+}
+
+/// Lookups in one story before an index of its units is cheaper than walking to each.
+const STORY_WALKS: u32 = 64;
+
+/// The most edits of one paragraph found by position. With more, its text is written from the
+/// model, as text too long to align is.
+const POSITIONED_EDITS: usize = 256;
+
+/// Where the units of a document's stories stand, by their ids.
+pub(crate) struct UnitPositions<'a, T> {
+    txn: &'a T,
+    deleted: HashMap<ClientID, Vec<(u32, u32)>>,
+    replica: OnceCell<Option<EditingDoc>>,
+    stories: RefCell<HashMap<String, StoryUnits>>,
+}
+
+#[derive(Default)]
+struct StoryUnits {
+    walks: u32,
+    index: Option<StoryIndex>,
+}
+
+/// The pieces of a story, found by the clocks of their units.
+#[derive(Default)]
+struct StoryIndex {
+    /// The first clock of each piece and its place in `pieces`, by client and in clock order.
+    clocks: HashMap<ClientID, Vec<(u32, u32)>>,
+    /// The width and offset of each piece.
+    pieces: Vec<(u32, u32)>,
+}
+
+impl<'a, T: ReadTxn> UnitPositions<'a, T> {
+    pub(crate) fn new(txn: &'a T) -> Self {
+        let deleted = txn
+            .snapshot()
+            .delete_set
+            .iter()
+            .map(|(client, ranges)| {
+                let mut ranges: Vec<_> = ranges.iter().map(|at| (at.start, at.end)).collect();
+                ranges.sort_unstable();
+                (*client, ranges)
+            })
+            .collect();
+        Self {
+            txn,
+            deleted,
+            replica: OnceCell::new(),
+            stories: RefCell::default(),
+        }
+    }
+
+    fn deleted(&self, client: ClientID, from: u32, to: u32) -> Vec<(u32, u32)> {
+        let ranges = self.deleted.get(&client).map_or(&[][..], Vec::as_slice);
+        ranges[ranges.partition_point(|(_, end)| *end <= from)..]
+            .iter()
+            .take_while(|(start, _)| *start < to)
+            .copied()
+            .collect()
+    }
+
+    fn offset(&self, name: &str, story: &TextRef, id: ID) -> Option<u32> {
+        let mut stories = self.stories.borrow_mut();
+        if !stories.contains_key(name) {
+            stories.insert(name.to_owned(), StoryUnits::default());
+        }
+        let units = stories.get_mut(name)?;
+        units.walks = units.walks.saturating_add(1);
+        if units.walks == STORY_WALKS {
+            units.index = self.index(name);
+        }
+        let indexed = units.index.as_ref().and_then(|index| {
+            let clocks = index.clocks.get(&id.client)?;
+            let at = clocks.partition_point(|(clock, _)| *clock <= id.clock);
+            let (clock, piece) = clocks.get(at.checked_sub(1)?)?;
+            let (width, offset) = index.pieces.get(*piece as usize)?;
+            (id.clock - clock < *width).then(|| offset + id.clock - clock)
+        });
+        indexed.or_else(|| {
+            let offset = StickyIndex::from_id(id, Assoc::After).get_offset(self.txn)?;
+            (offset.branch.id() == AsRef::<Branch>::as_ref(story).id()).then_some(offset.index)
+        })
+    }
+
+    /// Yrs names the units of a story only when it compares two snapshots, which takes a
+    /// transaction that can write, so a replica is asked.
+    fn index(&self, name: &str) -> Option<StoryIndex> {
+        let replica = self.replica.get_or_init(|| {
+            // Not the changes that wait for others: the padding could let them in.
+            let state = crate::deterministic::encode_diff_v1(self.txn, &StateVector::default());
+            let replica = EditingDoc::build(1, true);
+            replica.apply_verbatim_v1(&state).ok()?;
+            let padding = padding(&self.txn.state_vector());
+            replica.apply_verbatim_v1(&padding).ok()?;
+            Some(replica)
+        });
+        let mut txn = replica.as_ref()?.doc.transact_mut();
+        let story = crate::story_text(&txn, name)?;
+        let now = txn.snapshot();
+        let mut index = StoryIndex::default();
+        let mut offset = 0u32;
+        for piece in story.diff_range(
+            &mut txn,
+            Some(&now),
+            Some(&Snapshot::default()),
+            YChange::identity,
+        ) {
+            let width = crate::out_len(&piece.insert);
+            let id = piece
+                .ychange
+                .map(|change| change.id)
+                .or_else(|| match &piece.insert {
+                    Out::YMap(map) => match AsRef::<Branch>::as_ref(map).id() {
+                        BranchID::Nested(id) => Some(id),
+                        BranchID::Root(_) => None,
+                    },
+                    _ => None,
+                });
+            if let Some(id) = id {
+                let piece = u32::try_from(index.pieces.len()).ok()?;
+                index.pieces.push((width, offset));
+                index
+                    .clocks
+                    .entry(id.client)
+                    .or_default()
+                    .push((id.clock, piece));
+            }
+            offset = offset.checked_add(width)?;
+        }
+        for clocks in index.clocks.values_mut() {
+            clocks.sort_unstable();
+        }
+        Some(index)
+    }
+}
+
+/// An update with two collected units for each client of `known` that wrote only one or two. To
+/// compare snapshots Yrs divides by the clock of a client's last unit, and looks past the end of
+/// the client's list when that is one.
+fn padding(known: &StateVector) -> Vec<u8> {
+    use crate::update_chunks::write_var;
+
+    const COLLECTED: u8 = 0;
+    let short = known.iter().filter(|(_, clock)| (1..3).contains(*clock));
+    let short: Vec<_> = short.collect();
+    let mut update = Vec::new();
+    write_var(&mut update, short.len() as u64);
+    for (client, clock) in short {
+        write_var(&mut update, 1);
+        write_var(&mut update, client.get());
+        write_var(&mut update, u64::from(*clock));
+        update.push(COLLECTED);
+        write_var(&mut update, 2);
+    }
+    write_var(&mut update, 0);
+    update
+}
+
+/// The first unit of the fill that wrote a story, after which each unit stands at its place in the
+/// source. An edit never removes a story's last pilcrow, so `last` tells it: that pilcrow and its
+/// place in the source. `kept` gives the place of each pilcrow the story still has from its source,
+/// with its story and map in the shared document.
+///
+/// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
+/// does not fit for another reason gives `None`. The last one may itself be an added one, and an
+/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
+pub(crate) fn story_fill<'a, T: ReadTxn>(
+    txn: &T,
+    story_id: &str,
+    (end, last): (u32, Option<&MapRef>),
+    made: usize,
+    kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
+) -> Option<Option<(ID, ID)>> {
+    let id = |branch: &Branch| match branch.id() {
+        BranchID::Nested(id) => Some(id),
+        BranchID::Root(_) => None,
+    };
+    let origin = crate::story_text(txn, story_id).and_then(|text| id(text.as_ref()));
+    let last = last.and_then(|mark| id(mark.as_ref()));
+    let fill = origin.zip(last).and_then(|(origin, last)| {
+        let first = last.clock.checked_sub(end)?;
+        (last.client == origin.client && first > origin.clock)
+            .then(|| (ID::new(last.client, first), last))
+    });
+    let mut fitting = 1;
+    for (at, story, pilcrow) in kept {
+        let mark = id(pilcrow.as_ref())?;
+        if story != story_id {
+            return None;
+        }
+        let Some((first, last)) = fill.filter(|(first, _)| first.client == mark.client) else {
+            continue;
+        };
+        if first.clock.checked_add(at) == Some(mark.clock) {
+            fitting += usize::from(mark != last);
+        } else if mark.clock <= last.clock {
+            return None;
+        }
+    }
+    Some(fill.filter(|_| fitting > made))
+}
+
+/// Whether the unit `id` was written at the end of its story, as a fill writes it. A pilcrow that an
+/// undo brought back was put in front of the deleted one.
+pub(crate) fn ends_its_story<T: ReadTxn>(txn: &T, id: ID) -> bool {
+    let known = txn.state_vector();
+    let known = known.iter().map(|(client, clock)| {
+        let asked = *client == id.client;
+        (*client, if asked { id.clock } else { *clock })
+    });
+    let update = txn.encode_diff_v1(&known.collect());
+    // Four numbers stand before the first unit: how many clients, how many units, which and where.
+    let mut bytes = update.iter();
+    (0..4).all(|_| bytes.any(|byte| *byte < 0x80))
+        && bytes
+            .next()
+            .is_some_and(|flags| flags & HAS_RIGHT_ORIGIN == 0)
+}
+
+/// The edits of a seeded paragraph, read from which of its seeded units are left and where. `mark`
+/// is the unit the fill wrote its pilcrow as.
+pub(crate) fn positioned_edits<T: ReadTxn>(
+    positions: &UnitPositions<'_, T>,
+    story_id: &str,
+    pilcrow: &MapRef,
+    mark: ID,
+    (seed_width, live_width): (u32, u32),
+) -> Option<Proof> {
+    let story = &crate::story_text(positions.txn, story_id)?;
+    if AsRef::<Branch>::as_ref(pilcrow).id() != BranchID::Nested(mark) {
+        return None;
+    }
+    let first = mark.clock.checked_sub(seed_width)?;
+    let offset = |clock| positions.offset(story_id, story, ID::new(mark.client, clock));
+    let start = offset(mark.clock)?.checked_sub(live_width)?;
+    let live_offset = |clock| offset(clock)?.checked_sub(start);
+    let mut deleted = positions.deleted(mark.client, first, mark.clock);
+    deleted.push((mark.clock, mark.clock));
+    let mut edits = Vec::new();
+    let mut previous = (0, 0);
+    let mut edit = |previous: (u32, u32), from: u32, live_from: u32| {
+        if from < previous.0 || live_from < previous.1 {
+            return None;
+        }
+        if (from, live_from) != previous {
+            if edits.len() == POSITIONED_EDITS {
+                return None;
+            }
+            edits.push(ProvenEdit {
+                from: previous.0,
+                to: from,
+                live_from: previous.1,
+                live_to: live_from,
+                donor: None,
+            });
+        }
+        Some(())
+    };
+    let mut at = first;
+    for (from, to) in deleted {
+        while at < from {
+            let live = live_offset(at)?;
+            // Text typed between two units only moves them apart, so the search can halve.
+            let adjoins = |clock: u32| live_offset(clock) == live.checked_add(clock - at);
+            let (mut last, mut end) = (at, from);
+            if adjoins(end - 1) {
+                last = end - 1;
+            }
+            while end - last > 1 {
+                let middle = last + (end - last) / 2;
+                if adjoins(middle) {
+                    last = middle;
+                } else {
+                    end = middle;
+                }
+            }
+            edit(previous, at - first, live)?;
+            previous = (last + 1 - first, live + (last + 1 - at));
+            at = last + 1;
+        }
+        at = at.max(to);
+    }
+    edit(previous, seed_width, live_width)?;
+    Some(Proof {
+        seed_width,
+        live_width,
+        edits,
+    })
 }
 
 impl Provenance {
@@ -698,7 +990,7 @@ impl Provenance {
                 to,
                 live_from,
                 live_to: live_at.checked_sub(bounds.start)?,
-                donor: splice.donor.clone(),
+                donor: Some(splice.donor.clone()),
             });
             seed_at = to;
         }
@@ -1562,6 +1854,9 @@ fn decode_sidecar(txn: &impl ReadTxn, bytes: &[u8], sidecar: &[u8]) -> Option<In
 
 #[cfg(test)]
 mod tests {
+    use yrs::types::Attrs;
+    use yrs::{Map, MapPrelim, TextPrelim};
+
     use super::*;
 
     #[test]
@@ -1594,6 +1889,144 @@ mod tests {
         let proof = lock_provenance(&proof);
         assert!(proof.unproven("paragraph"));
         assert!(!proof.unproven("neighbor"));
+    }
+
+    #[test]
+    fn a_fill_is_known_by_more_marks_than_were_made_since() {
+        let doc = EditingDoc::build(7, true).doc;
+        let stories = doc.get_or_insert_map(STORIES);
+        let mut txn = doc.transact_mut();
+        let story = stories.insert(&mut txn, "body", TextPrelim::new(""));
+        let mut line = |at: u32, text: &str| {
+            story.insert(&mut txn, at, text);
+            let end = at + u32::try_from(text.len()).unwrap();
+            story.insert_embed(&mut txn, end, MapPrelim::default())
+        };
+        let (first, last) = (line(0, "ab"), line(3, "cde"));
+        let (later, latest) = (line(0, "ab"), line(3, "cde"));
+        let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
+            let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
+            story_fill(&txn, "body", (6, Some(end)), made, kept)
+                .map(|fill| fill.map(|(first, _)| first))
+        };
+        let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
+            unreachable!()
+        };
+        let start = Some(ID::new(mark.client, mark.clock - 2));
+        assert_eq!(fill(&last, &[(2, &first), (6, &last)], 1), Some(start));
+        assert_eq!(fill(&last, &[(6, &last)], 0), Some(start));
+        assert_eq!(fill(&last, &[(2, &later), (6, &last)], 0), Some(start));
+        assert_eq!(fill(&last, &[(2, &later), (6, &latest)], 0), Some(start));
+        // The one that fits may be the one that was made, and two later ones fit by chance.
+        assert_eq!(fill(&last, &[(6, &last)], 1), Some(None));
+        assert_eq!(fill(&latest, &[(2, &later), (6, &latest)], 2), Some(None));
+        // Only the lines of the fill were written at the end.
+        let written = |mark: &MapRef| match AsRef::<Branch>::as_ref(mark).id() {
+            BranchID::Nested(id) => ends_its_story(&txn, id),
+            BranchID::Root(_) => unreachable!(),
+        };
+        assert_eq!(
+            [&first, &last, &later, &latest].map(written),
+            [true, true, false, false]
+        );
+        // A paragraph behind the source's last one, or another source.
+        assert_eq!(fill(&latest, &[(2, &first), (6, &last)], 1), None);
+        assert_eq!(fill(&last, &[(1, &first), (6, &last)], 0), None);
+    }
+
+    #[test]
+    fn a_story_index_finds_each_unit_where_a_walk_does() {
+        let doc = EditingDoc::build(7, true).doc;
+        let stories = doc.get_or_insert_map(STORIES);
+        let story = {
+            let mut txn = doc.transact_mut();
+            let story =
+                stories.insert(&mut txn, "body", TextPrelim::new("one \u{1f600} two three"));
+            story.insert_embed(&mut txn, 4, MapPrelim::default());
+            story
+        };
+        for (at, removed, typed) in [(2, 0, "e"), (9, 3, ""), (0, 1, "\u{e9}"), (6, 0, "xy")] {
+            let mut txn = doc.transact_mut();
+            story.remove_range(&mut txn, at, removed);
+            story.insert(&mut txn, at, typed);
+        }
+        let bold = Attrs::from([("bold".into(), true.into())]);
+        story.format(&mut doc.transact_mut(), 3, 4, bold);
+        indexed_as_walked(&doc, &story);
+        // Somebody who wrote one character, two in a row or apart, and one who took theirs back.
+        type Colleague<'a> = (u64, &'a [(u32, &'a str)], Option<u32>);
+        let colleagues: [Colleague<'_>; 5] = [
+            (11, &[(1, "a")], None),
+            (12, &[(3, "bc")], None),
+            (13, &[(5, "d"), (0, "e")], None),
+            (14, &[(2, "f")], Some(2)),
+            (15, &[(7, "g"), (1, "h")], Some(1)),
+        ];
+        for (client, typed, removed) in colleagues {
+            let colleague = joined(client, &doc);
+            for (at, typed) in typed {
+                body(&colleague).insert(&mut colleague.transact_mut(), *at, typed);
+            }
+            if let Some(at) = removed {
+                body(&colleague).remove_range(&mut colleague.transact_mut(), at, 1);
+            }
+            let known = doc.transact().state_vector();
+            receive(&doc, &colleague, &known);
+            indexed_as_walked(&doc, &story);
+        }
+        // Text behind a letter that is still on its way is not in the document yet.
+        for (client, waiting) in [(21, "x"), (31, "xyz")] {
+            let first = joined(client, &doc);
+            body(&first).insert(&mut first.transact_mut(), 1, "ab");
+            let known = doc.transact().state_vector();
+            receive(&doc, &first, &known);
+            body(&first).insert(&mut first.transact_mut(), 3, "c");
+            let second = joined(client + 1, &first);
+            let known = second.transact().state_vector();
+            body(&second).insert(&mut second.transact_mut(), 4, waiting);
+            let before = story.len(&doc.transact());
+            receive(&doc, &second, &known);
+            assert!(doc.transact().store().pending_update().is_some());
+            assert_eq!(story.len(&doc.transact()), before);
+            indexed_as_walked(&doc, &story);
+        }
+    }
+
+    fn body(doc: &Doc) -> TextRef {
+        crate::story_text(&doc.transact(), "body").unwrap()
+    }
+
+    /// A participant who opens `doc` as it is.
+    fn joined(client: u64, doc: &Doc) -> Doc {
+        let colleague = EditingDoc::build(client, true).doc;
+        receive(&colleague, doc, &StateVector::default());
+        colleague
+    }
+
+    /// Gives `doc` what `from` holds beyond `known`.
+    fn receive(doc: &Doc, from: &Doc, known: &StateVector) {
+        let update = from.transact().encode_diff_v1(known);
+        let update = yrs::Update::decode_v1(&update).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+    }
+
+    fn indexed_as_walked(doc: &Doc, story: &TextRef) {
+        let txn = doc.transact();
+        let positions = UnitPositions::new(&txn);
+        let index = positions.index("body").unwrap();
+        let mut seen = 0;
+        for (client, clocks) in index.clocks {
+            for (clock, piece) in clocks {
+                let (width, offset) = index.pieces[piece as usize];
+                for at in 0..width {
+                    let id = ID::new(client, clock + at);
+                    let walked = StickyIndex::from_id(id, Assoc::After).get_offset(&txn);
+                    assert_eq!(walked.unwrap().index, offset + at);
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, story.len(&txn));
     }
 
     #[test]

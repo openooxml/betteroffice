@@ -187,8 +187,8 @@ enum Unknown {
 /// Each sheet's rules, aggregates and decided cells for one model epoch, the
 /// decided cells of the epoch before, and shifted formulas parsed in any.
 pub(crate) struct Cache {
-    /// The model epoch and the bits of the calculation date the cache holds.
-    epoch: Option<(u64, Option<u64>)>,
+    /// What [`Self::effects`] starts a new epoch at a change of.
+    epoch: Option<EpochKey>,
     /// The calculation date rules on the clock are decided with.
     now_serial: Option<f64>,
     rules: HashMap<SheetId, Arc<[Rule]>>,
@@ -297,6 +297,10 @@ enum Op {
     Between(bool),
 }
 
+/// The model epoch, the bits of the calculation date and the language criteria
+/// are read in.
+type EpochKey = (u64, Option<u64>, Option<(&'static str, bool)>);
+
 /// A rule formula as written at the anchor.
 struct Formula {
     source: String,
@@ -364,7 +368,7 @@ impl Cache {
         ConditionalStats {
             cached_cells: self.results.len(),
             previous_cells: self.previous.len(),
-            epoch: self.epoch.map_or(0, |(epoch, _)| epoch),
+            epoch: self.epoch.map_or(0, |(epoch, ..)| epoch),
             ..self.stats
         }
     }
@@ -380,7 +384,8 @@ impl Cache {
     /// from the highest-priority matching rule that sets it, and no rule
     /// below a matching `stopIfTrue` rule applies; a color scale stops none.
     /// `epoch` is the model epoch and the date its cells were last calculated
-    /// with; a change of either starts a new epoch of the cache. `limited` are
+    /// with; a change of either, or of the language criteria are read in,
+    /// starts a new epoch of the cache. `limited` are
     /// the cells whose last recalculation the calc engine refused or cut
     /// short. A color scale is painted while `axes` hold no edit that moved it.
     #[allow(clippy::too_many_arguments)]
@@ -396,7 +401,11 @@ impl Cache {
         budget: Budget<'_>,
     ) -> (CellFormats, u32) {
         let (epoch, now_serial) = epoch;
-        let key = (epoch, now_serial.map(f64::to_bits));
+        let key = (
+            epoch,
+            now_serial.map(f64::to_bits),
+            model.styles.text_language(),
+        );
         if self.epoch != Some(key) {
             self.epoch = Some(key);
             self.now_serial = now_serial;
@@ -2205,6 +2214,43 @@ mod tests {
         let mut context = EvalContext::new(&model, SheetId(0));
         let aggregate = cache.aggregate(&model, SheetId(0), 0, &rule, &mut context, &mut 0);
         for (row, count) in [1.0, 1.0, 0.0].into_iter().enumerate() {
+            let at = CellRef::new(row as u32, 3);
+            context.restart();
+            context.cell = Some(at);
+            assert_eq!(
+                cache.formula(&rule, 0, &aggregate, at, &context),
+                Some(number(count))
+            );
+            assert!(!context.exhausted());
+        }
+    }
+
+    /// Two ranges of 600,000 cells are more than one formula may read, so each criterion has to be
+    /// answered from the table of its range.
+    #[test]
+    fn a_count_table_answers_a_criterion_written_as_a_date() {
+        let mut data = xlsx_model::Sheet::new("Sheet1");
+        for (row, col, value) in [
+            (0, 0, text("1/1/2024")),
+            (1, 0, number(45_292.0)),
+            (599_999, 0, number(1.0)),
+            (599_999, 2, text("2024-01-01")),
+            (0, 1, text("1/1/2024")),
+            (1, 1, text("2024-01-01")),
+            (2, 1, text("1/2/2024")),
+        ] {
+            put(&mut data, CellRef::new(row, col), value, None);
+        }
+        let mut model = Workbook::default();
+        model.sheets.push(data);
+        let rule = expression_rule(
+            "D1:D3",
+            "COUNTIF($A$1:$A$600000,B1)+COUNTIF($C$1:$C$600000,B1)",
+        );
+        let mut cache = Cache::default();
+        let mut context = EvalContext::new(&model, SheetId(0));
+        let aggregate = cache.aggregate(&model, SheetId(0), 0, &rule, &mut context, &mut 0);
+        for (row, count) in [2.0, 2.0, 0.0].into_iter().enumerate() {
             let at = CellRef::new(row as u32, 3);
             context.restart();
             context.cell = Some(at);

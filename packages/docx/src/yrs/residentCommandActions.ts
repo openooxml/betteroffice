@@ -23,6 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
+import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
@@ -132,12 +133,27 @@ function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: s
   const parts = story.split(':');
   const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join(':'))
     .filter((prefix) => engine.geometryReader.hasStory(prefix));
-  return prefixes.slice(1).some((child, index) => {
+  const locks = (segment: YrsStorySegment) => segment.kind === 'embed' && segment.embedKind === 'blockSdt' &&
+    (segment.payload.lock === 'contentLocked' || segment.payload.lock === 'sdtContentLocked');
+  if (prefixes.slice(1).some((child, index) => {
     const parent = prefixes[index]!;
     if (!child.slice(parent.length + 1).startsWith('sdt')) return false;
-    return engine.storySegments(parent).some((segment) => segment.kind === 'embed' && segment.embedKind === 'blockSdt' &&
-      segment.payload.story === child && (segment.payload.lock === 'contentLocked' || segment.payload.lock === 'sdtContentLocked'));
+    return engine.storySegments(parent).some((segment) => locks(segment) && segment.kind === 'embed' && segment.payload.story === child);
+  })) return true;
+  // The stories of an added repeating item are named after the place of the item, not after each other.
+  const copies = story.indexOf(':repeat:');
+  const seen = new Set<string>();
+  const lockedBelow = (parent: string, locked: boolean): boolean => engine.storySegments(parent).some((segment) => {
+    if (segment.kind !== 'embed') return false;
+    const children = segment.embedKind === 'table' && Array.isArray(segment.payload.rows)
+      ? tableAnchors({ rows: segment.payload.rows }).anchors.map((anchor) => anchor.story) : [segment.payload.story];
+    return children.some((child) => {
+      if (typeof child !== 'string' || !child.startsWith(story.slice(0, copies + 8)) || seen.has(child)) return false;
+      seen.add(child);
+      return child === story ? locked || locks(segment) : lockedBelow(child, locked || locks(segment));
+    });
   });
+  return copies >= 0 && lockedBelow(story.slice(0, copies), false);
 }
 
 function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine, story: string): boolean {
@@ -219,7 +235,7 @@ function validDelta(value: unknown): value is YrsInlineFormatDelta {
 
 function validBorders(value: unknown): boolean {
   if (!object(value)) return false;
-  const sides = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV'];
+  const sides = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV', 'tl2br', 'tr2bl'];
   return Object.entries(value).every(([key, entry]) => {
     if (!sides.includes(key)) return false;
     if (entry === null) return true;
@@ -330,13 +346,13 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
+  insertImage: { keys: ['image'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
   mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
-  setTableBorders: { keys: ['borders'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
+  setTableBorders: { keys: ['borders'] }, setTableHeaderRows: { keys: ['count'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
   moveObject: { keys: ['handle', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
   moveEmbed: { keys: ['handle', 'expectVersion', 'drop', 'suggesting'], exact: true },
@@ -528,6 +544,9 @@ function validCommandIntent(
       break;
     case 'setTableBorders':
       if (!validBorders(payload.borders)) return refuse('invalid-payload');
+      break;
+    case 'setTableHeaderRows':
+      if (!Number.isSafeInteger(payload.count) || Number(payload.count) < 0) return refuse('invalid-payload');
       break;
     case 'setTableProperties':
       if (payload.op !== 'patch' || !validTablePatch(payload.patch) ||
@@ -991,6 +1010,7 @@ export function preflightDocxCommand(
     if (!tableResolved.ok) return refuse(tableResolved.reason);
     const tabled = preflightTableCommand(engine, command as TableCommandIntent, tableResolved.selection);
     if ('reason' in tabled) return refuse(tabled.reason);
+    if (storyInsideLockedBlockControl(engine, tabled.target.table.story)) return refuse('locked-target');
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: tableResolved.selection, range: tableResolved.range, table: tabled.target,
     } };
@@ -1059,6 +1079,21 @@ export function preflightDocxCommand(
       return { status: 'ready', prepared: { command: structuredClone(command), selection: resolved.selection, range: resolved.range,
         sectionBreakProperties: properties } };
     }
+  }
+  if (command.kind === 'insertFootnote' || command.kind === 'deleteFootnote') {
+    if (command.payload.suggesting !== undefined) return refuse('unsupported-suggesting');
+    const { story, end } = resolved.range;
+    const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, { story, ...end }) : null;
+    if (command.kind === 'insertFootnote' ? rootOf(story) !== 'body' : !footnote) {
+      return refuse(command.kind === 'insertFootnote' ? 'unsupported-story' : 'invalid-selection');
+    }
+    if (!footnote && hasUnreadFootnotes(engine.partDocument())) return refuse('unsupported-command');
+    const { story: changed, paraId } = footnote?.reference ?? { story, ...end };
+    // The start of the paragraph: an offset here also counts deleted text, which the accepted view does not have.
+    const start = { paraId, offset: 0 };
+    const checked = engine.proposalEngine.validateEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'deleteText', target: { kind: 'range', story: changed, view: 'accepted', start, end: start } }], history: 'none' });
+    if (!checked.ok && checked.failure.code === 'locked-target') return refuse('locked-target');
   }
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {
@@ -1529,6 +1564,7 @@ function applyPreparedDocxCommand(
     const beforeHead = engine.selection()?.head ?? null;
     const tables = beforeHead ? liveTableAncestors(engine, beforeHead.story) : [];
     const nearby = tables.map((table) => nearTable(engine, table)).filter((at): at is YrsLoc => !!at);
+    const note = state.activePart?.kind === 'footnote' ? footnoteAt(engine, { story: state.activePart.story, paraId: '', offset: 0 })?.reference ?? null : null;
     engine.addUndoBoundary();
     const changed = command.kind === 'redo' ? engine.redo() : engine.undo();
     if (!changed) return result('noop');
@@ -1538,7 +1574,7 @@ function applyPreparedDocxCommand(
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];
       if (paragraph) {
-        const at = { story: 'body', paraId: paragraph.paraId, offset: 0 };
+        const at = note && commandSelectionRange(engine, { anchor: note, focus: note }) ? note : { story: 'body', paraId: paragraph.paraId, offset: 0 };
         engine.setSelection(at, at);
         state.selection = mintCommandSelection(engine, state, { anchor: at, focus: at });
       }
@@ -1768,6 +1804,26 @@ function applyPreparedDocxCommand(
     case 'changeIndent':
       for (const change of prepared.paragraphChanges ?? []) engine.setParagraphAttrs(change.range, change.attrs, command.payload.suggesting);
       break;
+    case 'insertFootnote': case 'deleteFootnote': {
+      const at = { story: range.story, ...range.end };
+      const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, at)! : null;
+      if (footnote && hasOwnMark(engine, footnote.id)) return { ...result('noop'), status: 'refused', reason: 'unsupported-object' };
+      state.storedMarks = null;
+      engine.beginUndoCapture();
+      engine.addUndoBoundary();
+      if (!footnote) {
+        const added = insertFootnote(engine, pastLeadingBlocks(engine, at) ?? at, environment?.collaboration === true);
+        caret(added.caret);
+        state.activePart = added.target;
+      } else {
+        const { reference } = footnote;
+        const { story, ...start } = reference;
+        engine.deleteRange({ story, start, end: { ...start, offset: start.offset + 1 } });
+        caret(reference);
+      }
+      engine.addUndoBoundary();
+      break;
+    }
     case 'insertImage': case 'insertTable': case 'insertPageBreak': case 'insertSectionBreak': {
       let at = { story: range.story, ...range.start };
       if (!collapsed(range)) {
@@ -1801,7 +1857,8 @@ function applyPreparedDocxCommand(
       break;
     }
     case 'insertTableRow': case 'insertTableColumn': case 'deleteTableRow': case 'deleteTableColumn':
-    case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties': {
+    case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties':
+    case 'setTableHeaderRows': {
       if (!prepared.table) throw new Error('Prepared command lacks table target');
       const focus = selection.focus;
       applyTableCommand(engine, state, prepared.command as TableCommandIntent, prepared.table,

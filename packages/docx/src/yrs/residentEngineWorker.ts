@@ -6,8 +6,11 @@ import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { rememberReviewCards, rememberReviewList } from './residentReviewLists';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -368,10 +371,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   const queriesFor = (frame: RetainedFrame, version: string) => {
     if (selectionQueries?.frame !== frame || selectionQueries.frameEpoch !== frame.frameEpoch ||
       selectionQueries.layoutRevision !== layoutRevision || selectionQueries.version !== version) {
-      selectionQueries?.queries.dispose();
       selectionQueries = {
         frame, frameEpoch: frame.frameEpoch, layoutRevision, version,
-        queries: createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined),
+        queries: residentCaretQueries(engine, frame),
       };
     }
     return selectionQueries.queries;
@@ -593,6 +595,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
+    if (kind === 'insertFootnote' || kind === 'deleteFootnote') await engine.loadFootnotes();
     const result = await applyCommand(prepared, context);
     const applied = result.status === 'applied';
     const toolbar = result.editState?.toolbar;
@@ -941,7 +944,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             if (caretPosition !== null) {
               const trailingCaretOnPage = (pageIndex: number) => {
                 const rect = focus.offset === length && caretPosition > 0
-                  ? residentDisplayListQueries(engine, retainedFrame!.displayList).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
+                  ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
                 return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
               };
@@ -952,7 +955,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 trackBuilt(finalized.delta);
                 probed = true;
               };
-              let caret = residentDisplayListQueries(engine, retainedFrame.displayList).caretRect(caretPosition);
+              let caret = residentDisplayListQueries(engine, retainedFrame).caretRect(caretPosition);
               if (!caret || caret.height <= 0 || retainedFrame.pages[caret.pageIndex]?.page.unbuilt) {
                 for (const [pageId, pageIndex] of builtPages!) {
                   const page = retainedFrame.pages[pageIndex];
@@ -970,7 +973,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 if (caret && retainedFrame.pages[caret.pageIndex]?.page.unbuilt) candidates.add(caret.pageIndex);
                 for (const index of candidates) {
                   await install(engine.buildDisplayPagesFrame([index], retainedFrame!.frameEpoch));
-                  caret = residentDisplayListQueries(engine, retainedFrame!.displayList).caretRect(caretPosition);
+                  caret = residentDisplayListQueries(engine, retainedFrame!).caretRect(caretPosition);
                   if (!caret || caret.height <= 0 || retainedFrame!.pages[caret.pageIndex]?.page.unbuilt) {
                     caret = trailingCaretOnPage(index) ?? caret;
                   }
@@ -1021,7 +1024,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           residency.caretFocus = focus ? { story: focus.story, paraId: focus.paraId } : undefined;
           if (modelCaret) finalized.caret = { frameEpoch: retainedFrame!.frameEpoch, caretRect: modelCaret };
           if (probed || entering.length || distant.length) {
-            selectionQueries?.queries.dispose();
+            releaseResidentCaretQueries(engine);
             selectionQueries = undefined;
           }
         }
@@ -1196,7 +1199,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     },
   });
   commandInit = init;
-  commandQueries = (frame) => residentDisplayListQueries(engine, frame.displayList);
+  commandQueries = (frame) => residentDisplayListQueries(engine, frame);
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
@@ -1209,7 +1212,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   releaseCommandHost = () => {
     commandQueries = null;
     commandShownText = null;
-    selectionQueries?.queries.dispose();
+    releaseResidentCaretQueries(engine);
     selectionQueries = undefined;
     releaseResidentDisplayListQueries(engine);
     releaseResidentSelectionReads(engine);
@@ -1716,11 +1719,11 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
-    kind === 'setTableBorders' || kind === 'setTableProperties';
+    kind === 'setTableBorders' || kind === 'setTableProperties' || kind === 'setTableHeaderRows';
 }
 
 function isLegacyMutation(request: DocxEngineWorkerRequest): boolean {
@@ -2475,11 +2478,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
-        let queries: ReturnType<typeof createDisplayListQueries> | undefined;
-        try {
-          value = readControlHandles(session, frame, layoutRevision,
-            frame && (() => queries ??= createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined)));
-        } finally { queries?.dispose(); }
+        value = readControlHandles(session, frame, layoutRevision,
+          frame && (() => residentDisplayListQueries(session!, frame)));
         break;
       }
       case 'fontOutlinesInstalled':
@@ -2543,6 +2543,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = commandHost && review && (review.previewVersion !== previewVersion || review.version !== layoutVersion ||
           registry.snapshot().previewVersion !== previewVersion || engine.version() !== layoutVersion || retainedFrame?.frameEpoch !== frame?.frameEpoch)
           ? null : review;
+        if (value) rememberReviewList(session);
         break;
       }
       case 'toolbarMetadata':
@@ -2576,6 +2577,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
         value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
+        rememberReviewList(session);
         break;
       }
       case 'listStories':
@@ -2704,9 +2706,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
           request.read.expectVersion
         );
         break;
-      case 'sidebar':
-        value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+      case 'sidebar': {
+        const sidebar = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+        if (sidebar) rememberReviewCards(session, sidebar.trackedChanges.entries);
+        value = sidebar;
         break;
+      }
       case 'headings':
         value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
@@ -2718,10 +2723,15 @@ async function handle(request: ScheduledRequest): Promise<void> {
           ? null : { pages: JSON.parse(session.pageTextsJson(Uint32Array.from(request.read.pages))),
             frameEpoch: retainedFrame.frameEpoch, layoutRevision };
         break;
-      case 'adjacentRevision':
-        value = readAdjacentRevision(session.geometryReader, request.read.selection, request.read.direction,
+      case 'adjacentRevision': {
+        const { selection, direction } = request.read;
+        // Others may have edited in front of the selection since the page saw it.
+        const now = selection && currentSelectionRange(session, selection);
+        value = readAdjacentRevision(session.geometryReader,
+          now ? { anchor: { story: now.story, ...now.start }, focus: { story: now.story, ...now.end } } : selection, direction,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
+      }
       case 'stickyAnchors': {
         const currentSession = session;
         value = request.read.locs.map((loc) => {

@@ -35,6 +35,8 @@ from ._betteroffice_xlsx import (
     RangeError,
     RenderError,
     StaleProposalError,
+    delocalize_formula,
+    localize_formula,
 )
 from ._betteroffice_xlsx import Workbook as _Workbook
 from ._betteroffice_xlsx import XlsxError, __version__
@@ -168,6 +170,8 @@ __all__ = [
     "__version__",
     "export_xlsx_markdown",
     "export_xlsx_structured",
+    "localize_formula",
+    "delocalize_formula",
     "render_xlsx_markdown",
 ]
 
@@ -758,6 +762,12 @@ class Workbook:
 
     def conditional_formats(self, sheet: SheetKey) -> "list[dict[str, Any]]":
         return json.loads(self._inner.conditional_formats_json(sheet))
+
+    def data_validations(
+        self, sheet: SheetKey, range: Optional[str] = None
+    ) -> "list[dict[str, Any]]":
+        """The sheet's data validation rules, or only those on an A1 ``range``."""
+        return json.loads(self._inner.data_validations_json(sheet, range))
 
     def search_text(
         self,

@@ -5,7 +5,7 @@ import type { PipeOutputBatch } from '../../../../shared/collaboration-pipe/prot
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandHooksFactory } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
-import { type DisplayListRect } from '../layout/render/displayListQueries';
+import type { DisplayListRect } from '../layout/render/displayListQueries';
 export interface DocxPresencePeer {
     clientId: number;
     clock: number;

@@ -8,6 +8,8 @@ export declare function editorSaveKeys(document: Document, comments?: readonly C
     comments: string;
     commentIds: number[];
 };
+/** Whether `document` has the metadata of `opened` apart from footnotes added since. @internal */
+export declare function addsOnlyFootnotes(document: Document, opened: string): boolean;
 /** @internal */
 export declare function noteSeparatorKeys(document: Document): {
     footnotes: string;
