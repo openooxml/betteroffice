@@ -1872,6 +1872,14 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
       .toMatch(/<w:del [^>]*w:author="Ada"(?:(?!<\/w:del>).)*<w:br w:type="page"\/>/);
   });
 
+  for (const [resolution, text] of [['accept', 'OneInSdtendTwo'], ['reject', 'OneIngone[br]SdtendTwo']] as const) {
+    it(`takes a page break in a control along with its deletion on ${resolution}`, async () => {
+      const inner = t('In') + tracked(DEL, dt('gone') + PAGE) + t('Sdt');
+      const xml = await resolved(docx(numbered(1, t('One') + control(inner) + t('end')) + numbered(2, t('Two'))), resolution, 'Grace');
+      expect(render(body(xml))).toBe(text);
+    });
+  }
+
   it('keeps the formatting of a control that holds a page break', async () => {
     const formatted = `<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r>`;
     const source = numbered(1, t('One') + inserted(control(t('a') + PAGE + formatted))) + numbered(2, t('Two'));
@@ -2026,7 +2034,9 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
         const bytes = docx(first + numbered(2, t('Two')) + numbered(3, t('Three')));
         const xml = part(await typedInto(bytes, 'x', paraId), 'word/document.xml');
         expect(linkText(xml).join('')).toBe(expected);
-        expect(render(body(xml)).replace('x', '')).toBe(`Head${expected}struckendTwoThree`);
+        // A deletion the session does not hold goes back behind the letters in front of it, before their break.
+        const behind = !alone && edited === 'its' && name === 'after its text';
+        expect(render(body(xml)).replace('x', '')).toBe(behind ? 'HeadPQstruck[br]endTwoThree' : `Head${expected}struckendTwoThree`);
         if (paraId !== '10000001') expect(xml).toContain(first);
       });
     }

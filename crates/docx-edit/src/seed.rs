@@ -5841,7 +5841,7 @@ fn settle_break_changes(context: &mut LoweringContext) {
         InlineSource::Break {
             revision: Some(revision),
             ..
-        } if !record.in_control => Some(revision.clone()),
+        } => Some(revision.clone()),
         _ => None,
     };
     let key = |revision: Revision| {

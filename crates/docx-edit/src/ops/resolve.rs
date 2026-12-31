@@ -340,8 +340,7 @@ impl TrackedBreaks {
             .flat_map(|(records, _)| records)
             .flat_map(|index| {
                 let record = &provenance.inline[*index];
-                let outer = record.within.as_ref().filter(|_| !record.in_control);
-                let changes = record.follows.iter().chain(outer);
+                let changes = record.follows.iter().chain(&record.within);
                 changes.map(move |revision| (record, revision))
             })
             .filter_map(|(record, revision)| {
