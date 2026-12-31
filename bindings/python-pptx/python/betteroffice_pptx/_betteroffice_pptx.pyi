@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from typing import TypedDict, Any, Callable, Literal, final, overload
 
 class PngTarget(TypedDict):
@@ -224,6 +225,40 @@ class Png:
     def write(self, path: str | os.PathLike[str]) -> None: ...
     def __len__(self) -> int:
         """Byte count."""
+
+@final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "text_shadow_dropped",
+        "effect_dropped",
+        "picture_rasterized",
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "text_unmapped",
+        "visibility_unknown",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
 
 @final
 class DisplayList:
@@ -681,6 +716,15 @@ class Presentation:
     def render_slide(self, slide: int | str) -> DisplayList: ...
     def render_png(self, target: PngTarget, *, scale: float = ...,
                    background: str = ..., max_shadow_pixels: int | None = ...) -> Png: ...
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = ...,
+        include_hidden: bool = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        max_bytes: int | None = ...,
+    ) -> PdfExport: ...
     def save(self) -> bytes:
         """Serialize back to PPTX bytes, edits included."""
     def save_path(self, path: str | os.PathLike[str]) -> None:

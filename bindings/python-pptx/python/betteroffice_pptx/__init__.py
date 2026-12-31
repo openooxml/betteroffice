@@ -84,6 +84,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -144,6 +146,8 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
@@ -1059,6 +1063,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:

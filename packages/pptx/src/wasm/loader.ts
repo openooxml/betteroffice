@@ -154,6 +154,8 @@ export interface PresentationHandle extends CollaborationReplica {
    * `@betteroffice/pptx-native`.
    */
   renderPng(target: PptxPngTarget, options?: PptxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'visibility_unknown' | 'other'; name: string | null }> }>;
   isProposalsAvailable(): boolean;
   propose(agentId: string, note: string | null, edits: readonly ProposalEdit[]): Proposal;
   listProposals(): Proposal[];
@@ -1431,6 +1433,22 @@ function openPresentationInternal(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<PresentationHandle['exportPdf']>>>;
+    handle.exportPdf = async (optionsJson) => wasmCall(() => {
+      const exporter = new PptxRenderer() as PptxRenderer & {
+        exportPdf(document: PptxDocument, optionsJson: string): PdfResult;
+      };
+      try {
+        for (const face of exportFaces.values()) {
+          registerFont(exporter, face, fontFaceBytes(face), face.fallback);
+        }
+        return exporter.exportPdf(doc, optionsJson);
+      } finally {
+        exporter.free();
+      }
+    });
+  }
   presentationContexts.set(handle, { doc, renderer, wasmCall, jsonWasmCall, peer: Boolean(peer) });
   Object.defineProperty(handle, Symbol.for('@betteroffice/pptx/slide-layout-cache'), {
     value: {

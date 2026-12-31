@@ -141,7 +141,7 @@ fn changes(
 }
 
 /// `TODAY` and `NOW` read the time in UTC. Without a clock the engine stores `#VALUE!` for them.
-fn clock() -> CalculationOptions {
+pub(super) fn clock() -> CalculationOptions {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     CalculationOptions {
         now_serial: now.ok().map(|now| now.as_secs_f64() / 86_400.0 + 25_569.0),

@@ -694,6 +694,10 @@ const oneEngineOnly: OneEngineOnly[] = [
     note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
   },
   {
+    name: 'PptxRenderer.exportPdf', side: 'native', reason: 'BY_DESIGN',
+    note: 'Only the native renderer includes the PDF painter.',
+  },
+  {
     name: 'PptxDocument.applyUpdates', side: 'native', reason: 'BY_DESIGN',
     note: 'The WASM binding uses skip_typescript and is typed locally in recoveryUpdates.ts.',
   },
