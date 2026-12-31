@@ -434,12 +434,16 @@ impl DeckSession {
         snapshot_doc(&self.doc, &self.package)
     }
 
-    /// The whole deck without unsaved picture texts.
+    /// The deck with only this slide, without unsaved picture texts; with none when it does not
+    /// show such a slide.
     #[cfg(any(feature = "engine", test))]
-    pub(crate) fn selection_snapshot_json(&self) -> EditResult<String> {
-        change_json(&snapshot_with_media(
+    pub(crate) fn slide_snapshot_json(&self, slide_id: &str) -> EditResult<String> {
+        let mut ids = live_slide_ids(&self.doc.transact())?;
+        ids.retain(|id| id == slide_id);
+        change_json(&snapshot_selected_slides(
             &self.doc,
             &self.package,
+            &ids,
             &mut ShapeWalk {
                 media: Some(&mut |_: &str, _: Arc<str>| String::new()),
                 ..Default::default()
@@ -577,6 +581,22 @@ impl DeckSession {
     /// Slide ids in deck order, matching `snapshot().slides` without walking shapes.
     pub fn slide_ids(&self) -> EditResult<Vec<String>> {
         live_slide_ids(&self.doc.transact())
+    }
+
+    #[doc(hidden)]
+    pub fn slide_hidden_flags(&self) -> EditResult<Vec<Option<bool>>> {
+        let txn = self.doc.transact();
+        live_slide_ids(&txn)?
+            .into_iter()
+            .map(|id| {
+                let slide = slide_ref(&txn, &id)?;
+                let path = map_string(&slide, &txn, "sourcePartPath");
+                Ok(crate::paragraph::slide_hidden(
+                    &self.package,
+                    path.as_deref(),
+                ))
+            })
+            .collect()
     }
 
     /// Snapshot one slide without materializing the rest of the deck.
@@ -3219,6 +3239,7 @@ pub(crate) fn snapshot_selected_slides(
     doc: &Doc,
     package: &PptxPackage,
     ids: &[String],
+    walk: &mut ShapeWalk<'_>,
 ) -> EditResult<DeckSnapshot> {
     let txn = doc.transact();
     let meta = required_map(&txn, META)?;
@@ -3230,13 +3251,7 @@ pub(crate) fn snapshot_selected_slides(
     for id in ids {
         if seen.insert(id) {
             selected.push(snapshot_slide(
-                &slides,
-                &shapes,
-                &stories,
-                package,
-                &txn,
-                id,
-                &mut ShapeWalk::default(),
+                &slides, &shapes, &stories, package, &txn, id, walk,
             )?);
         }
     }
@@ -5073,7 +5088,7 @@ mod tests {
             .id
             .clone();
         let picture = insert_png(&session, b"abc");
-        let selection = session.selection_snapshot_json().unwrap();
+        let selection = session.slide_snapshot_json(&picture.slide_id).unwrap();
         assert!(!selection.contains("YWJj"));
         let inserted = reader.read(&session);
         let id = reader.picture(&picture).unwrap();
@@ -5173,6 +5188,44 @@ mod tests {
         reader.read(&removed);
         assert!(removed.undo());
         reader.read(&removed);
+    }
+
+    #[test]
+    fn a_slide_for_a_selection_is_the_one_of_the_whole_deck() {
+        fn without_pictures(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    if let Some(media) = fields.get_mut("pendingMedia") {
+                        media["base64"] = "".into();
+                    }
+                    fields.values_mut().for_each(without_pictures);
+                }
+                serde_json::Value::Array(values) => values.iter_mut().for_each(without_pictures),
+                _ => {}
+            }
+        }
+        let read = |session: &DeckSession, id: &str| -> serde_json::Value {
+            serde_json::from_str(&session.slide_snapshot_json(id).unwrap()).unwrap()
+        };
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let session = DeckSession::open(deck, 101).unwrap();
+        let picture = insert_png(&session, b"abc");
+        let context = EditCtx::local("test");
+        let last = session.slide_ids().unwrap().pop().unwrap();
+        session.delete_slide(&context, &last).unwrap();
+        let mut whole = serde_json::to_value(session.snapshot().unwrap()).unwrap();
+        without_pictures(&mut whole);
+        let slides = whole["slides"].as_array().unwrap();
+        assert!(slides.len() > 1 && slides.iter().any(|slide| slide["id"] == picture.slide_id));
+        for slide in slides {
+            let alone = read(&session, slide["id"].as_str().unwrap());
+            assert_eq!(alone["slides"], serde_json::json!([slide]));
+            assert_eq!(alone["widthEmu"], whole["widthEmu"]);
+            assert_eq!(alone["heightEmu"], whole["heightEmu"]);
+        }
+        for id in [last.as_str(), "nobody"] {
+            assert_eq!(read(&session, id)["slides"], serde_json::json!([]));
+        }
     }
 
     #[test]

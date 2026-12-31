@@ -579,10 +579,10 @@ impl PptxDocument {
 
     #[doc(hidden)]
     #[napi(catch_unwind)]
-    pub fn change_snapshot_json(&self, env: Env, publish: bool) -> Result<String> {
+    pub fn change_snapshot_json(&self, env: Env, slide_id: Option<String>) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .change_snapshot_json(publish)
+            .change_snapshot_json(slide_id.as_deref())
             .map_err(|error| map_error(env, error))
     }
 

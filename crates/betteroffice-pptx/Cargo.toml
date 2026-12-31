@@ -18,9 +18,11 @@ fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
 raster = ["dep:pptx-raster", "dep:base-latin"]
+pdf = ["dep:ooxml-pdf", "pptx-render/pdf"]
 
 [dependencies]
 betteroffice-fonts = { workspace = true }
+ooxml-pdf = { workspace = true, optional = true }
 pptx-edit = { workspace = true, features = ["engine", "metafile-svg"] }
 pptx-parse.workspace = true
 pptx-raster = { workspace = true, optional = true }

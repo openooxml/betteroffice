@@ -143,8 +143,10 @@ impl PptxDocument {
 
     #[doc(hidden)]
     #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
-    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, JsValue> {
-        self.inner.change_snapshot_json(publish).map_err(to_js)
+    pub fn change_snapshot_json(&self, slide_id: Option<String>) -> Result<String, JsValue> {
+        self.inner
+            .change_snapshot_json(slide_id.as_deref())
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = sessionMetadataJson)]
