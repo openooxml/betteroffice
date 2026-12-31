@@ -195,9 +195,17 @@ describe('with a page break in the document', () => {
     for (const next of [tracked('<w:br/>', ' w:author="A"'), tracked('<w:tab/>', ' w:author="A"'), tracked('<w:br/>', '')]) {
       expect(count(await save(lines(line + PAGE, next), typed)).breaks).toBe(1);
     }
-    const saved = await save(lines(line + PAGE, `<w:permStart w:id="5" w:edGrp="everyone"/>${text('Free')}<w:permEnd w:id="5"/>`), typed);
-    expect(count(saved).breaks).toBeLessThanOrEqual(1);
+  });
+
+  test.each([
+    ['a word', text('aa') + LINE],
+    ['a word and a field', text('ab') + LINE + FIELD],
+  ])('a letter typed in %s leaves the page break in front of an editable range', async (_name, line) => {
+    const free = `<w:permStart w:id="5" w:edGrp="everyone"/>${text('Free')}<w:permEnd w:id="5"/>`;
+    const saved = await save(lines(line + PAGE, free), (session, at) => void session.insertText(at(0, 1), 'X'));
+    expect(count(saved).breaks).toBe(1);
     expect(saved).toContain('<w:permStart w:id="5" w:edGrp="everyone"/>');
+    expect(saved).toContain('<w:permEnd w:id="5"/>');
   });
 
   const twice: Edit = (session, at) => void session.insertText(at(0, 3), 'b');
