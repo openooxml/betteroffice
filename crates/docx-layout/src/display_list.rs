@@ -21157,6 +21157,53 @@ mod tests {
     }
 
     #[test]
+    fn an_inline_pie_keeps_the_outlines_of_its_slices() {
+        let mut value = json!({
+            "id": "chart:inline", "width": 192, "height": 96,
+            "chart": {"chartType": "pie", "series": [{
+                "name": "Share", "categories": ["A", "B", "C"], "values": [2.0, 1.0, 1.0],
+                "line": {"none": false, "color": "#FF0000", "widthEmu": 28575.0},
+                "points": [
+                    {"index": 1, "color": "#00FF00", "line": {"none": true}},
+                    {"index": 2, "color": "none"}
+                ]
+            }]}
+        });
+        normalize_integral_json_numbers(&mut value);
+        let chart = inline_chart_block(&value).unwrap();
+        for chart in [&*chart, &through_json::<ChartBlockIn>(&value).unwrap()] {
+            let mut prims = Vec::new();
+            let fragment = ChartFragmentIn {
+                block_id: chart.id.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: 192.0,
+                height: 96.0,
+                doc_start: None,
+                doc_end: None,
+                pm_start: None,
+                pm_end: None,
+            };
+            emit_chart_fragment(&mut prims, &fragment, chart);
+            let slices: Vec<_> = prims
+                .iter()
+                .filter_map(|prim| match prim {
+                    Primitive::Shape(shape) => Some((
+                        shape.fill.as_deref(),
+                        shape.stroke.as_ref().map(|stroke| stroke.color.as_str()),
+                    )),
+                    _ => None,
+                })
+                .skip_while(|(_, stroke)| stroke.is_none())
+                .collect();
+            assert_eq!(slices.len(), 3);
+            assert_eq!(slices[0].1, Some("#FF0000"));
+            assert_eq!(slices[1], (Some("#00FF00"), None));
+            assert_eq!(slices[2], (Some("#FFFFFF00"), Some("#FF0000")));
+        }
+    }
+
+    #[test]
     fn inline_chart_preserves_run_attributes() {
         let input = json!({
             "contractVersion": 1,
