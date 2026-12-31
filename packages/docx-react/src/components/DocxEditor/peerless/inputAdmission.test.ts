@@ -3,7 +3,7 @@ import type { DocxCommandAck, DocxCommandPayload, DocxCommandSelection, DocxWork
 import type { CommandTicket, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
-import { admitDeferredPaste, admitInputIntents, admitIntent, createInputAdmission, submitFormattingIntent, submitPasteFragment, type PeerlessFormattingIntent } from './inputAdmission';
+import { admitDeferredPaste, admitInputIntents, admitIntent, createInputAdmission, submitFormattingIntent, submitPasteFragment, type PeerlessFormattingIntent, flushAdmittedInput } from './inputAdmission';
 import { normalizeInputEvent, type PeerlessInputIntent } from './inputEvents';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { beginComposition, endComposition, updateComposition } from './composition';
@@ -158,6 +158,85 @@ test.each(['acceptRevision', 'rejectRevision'] as const)('a refused %s fence wit
     expect(admitIntent(h.admission, { kind: 'insertText', payload: { text: 'next' } }))
       .toMatchObject({ status: 'submitted', echoEnabled: true });
     expect(h.submitted[0]!.options.echo?.intent.payload).toEqual({ text: 'next' });
+  } finally { h.admission.dispose(); }
+});
+
+test.each([
+  ['a format', { kind: 'toggleMark', payload: { mark: { type: 'bold' } } }, false],
+  ['a table setting', { kind: 'setTableProperties', payload: { op: 'patch', patch: { justification: 'center' } } }, false],
+  ['a table setting for a version', { kind: 'setTableProperties', payload: { op: 'patch', patch: { justification: 'center' }, expectVersion: 'v1' } }, true],
+  ['a replacement of matches', { kind: 'replaceMatches', payload: { targets: [], text: 'x', expectVersion: 'v1' } }, true],
+] as const)('behind a decision %s waits for the answer unless it names its version', async (_name, intent, atOnce) => {
+  const h = lane();
+  try {
+    admitIntent(h.admission, { kind: 'acceptRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    admitIntent(h.admission, intent as never);
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision', ...(atOnce ? [intent.kind] : [])]);
+    h.submitted[0]!.settle({ status: 'refused', seq: 1 } as TicketOutcome);
+    await h.waitForSubmitted(2);
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision', intent.kind]);
+  } finally { h.admission.dispose(); }
+});
+
+test.each(['refused', 'applied'] as const)('a format behind a decision that is %s waits for the answer and stands before a later switch to read-only', async (status) => {
+  const h = lane();
+  try {
+    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
+    admitIntent(h.admission, { kind: 'acceptRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    submitFormattingIntent(h.admission, { kind: 'toggleMark', payload: { mark: { type: 'bold' } } });
+    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(0), focus: at(3) } } });
+    h.admission.setReadOnly(true);
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision']);
+    h.submitted[0]!.settle({ status, seq: 1 } as TicketOutcome);
+    await h.waitForSubmitted(2);
+    h.submitted[1]!.settle({ status: 'applied', seq: 2 } as TicketOutcome);
+    await h.waitForSubmitted(3);
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision', 'toggleMark', 'setReadOnly']);
+  } finally { h.admission.dispose(); }
+});
+
+test('a place read after a decision was refused is used behind the arrow key that waited for it', async () => {
+  const h = lane();
+  try {
+    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
+    admitIntent(h.admission, { kind: 'acceptRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } });
+    h.submitted[0]!.settle({ status: 'refused', seq: 1 } as TicketOutcome);
+    await h.waitForSubmitted(2);
+    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(0), focus: at(3) } } });
+    await h.waitForSubmitted(3);
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision', 'navigate', 'select']);
+  } finally { h.admission.dispose(); }
+});
+
+test('whoever waits for the last command waits for a picture before it, although the place behind the picture is refused, and what is typed there', async () => {
+  const h = lane();
+  try {
+    let read!: () => void;
+    const ready = new Promise<void>((resolve) => { read = resolve; });
+    admitIntent(h.admission, { kind: 'acceptRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } });
+    admitDeferredPaste(h.admission, { isCurrent: () => true, resolve: async (paste) => {
+      await ready;
+      paste.pasteFragment({ paragraphs: [{ text: 'pasted' }] }, () => {});
+      return [];
+    } });
+    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
+    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(0), focus: at(3) } } });
+    admitIntent(h.admission, { kind: 'insertText', payload: { text: 'X' } });
+    let saved = false;
+    const saving = flushAdmittedInput(h).then(() => { saved = true; });
+    h.submitted[0]!.settle({ status: 'applied', seq: 1 } as TicketOutcome);
+    await h.waitForSubmitted(2);
+    h.submitted[1]!.settle({ status: 'applied', seq: 2 } as TicketOutcome);
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(saved).toBe(false);
+    read();
+    await h.waitForSubmitted(3);
+    h.submitted[2]!.settle({ status: 'applied', seq: 3 } as TicketOutcome);
+    await saving;
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['acceptRevision', 'navigate', 'pasteFragment']);
   } finally { h.admission.dispose(); }
 });
 
