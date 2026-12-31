@@ -1259,11 +1259,12 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         }
         if (command.type === 'setShape') {
           const selection = session.selection();
+          const target = command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id };
+          if (collaboration && session.shapeProperties(target).id !== null) {
+            throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+          }
           const before = session.version();
-          session.setShape(
-            command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id },
-            command.change
-          );
+          session.setShape(target, command.change);
           return session.version() !== before && syncYrsInputState(true);
         }
         if (activeYrsRootStory !== 'body') return false;
@@ -1566,6 +1567,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       [
         activeYrsRootStory,
         author,
+        collaboration,
         handleYrsStateChange,
         isSuggesting,
         syncYrsInputState,

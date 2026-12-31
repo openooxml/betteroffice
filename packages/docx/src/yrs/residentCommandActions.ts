@@ -1432,6 +1432,9 @@ function applyPreparedDocxCommand(
   if (command.kind === 'setShape') {
     const { id, change } = command.payload;
     const target = id === undefined ? selectedShape(selection?.anchor, selection?.focus) : { id };
+    if (environment?.collaboration && engine.shapeProperties(target).id !== null) {
+      throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+    }
     const before = engine.proposalEngine.version();
     engine.beginUndoCapture();
     engine.addUndoBoundary();

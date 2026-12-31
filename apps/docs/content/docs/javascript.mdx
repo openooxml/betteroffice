@@ -1154,7 +1154,9 @@ if (shape) {
 `outline: null` takes them away. A shape from Word keeps its effects, its text
 and the older copy Word saves with it. A shape that cannot be changed without
 losing something, such as a group, fails with `invalid-arguments` and stays as it
-was. The command is off in suggesting mode, like the picture commands.
+was. The command is off in suggesting mode, like the picture commands. In a
+document that others share it changes the shapes inserted there; one that came with
+the file is changed in a document you edit alone.
 `YrsSession` has `setShape(target, change)` and `shapeProperties(target)`.
 
 `DocxProposalInput` replacements accept an optional `at: { offset }` in the
