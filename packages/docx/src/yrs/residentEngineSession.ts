@@ -51,7 +51,7 @@ import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxSvgMedia } from './residentCommandProtocol';
-import { endsInSectionBreak, lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type HeadersFooters } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
 import type { SectionInfo } from './sections';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
@@ -229,8 +229,6 @@ export type ResidentEngineSession = Pick<
    * section, which the list does not, only `final` does.
    */
   namesSection(section: string): boolean;
-  /** The id the list of sections has for `section`, which may be the paragraph that closes it as well. */
-  sectionName(section: string): string;
   /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
@@ -473,9 +471,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
     const removed = !endsInBreak ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
-    if (!endsInBreak) for (const id of savedParts) if (!hasStory(storyOf(id))) removed.add(id);
+    const gone = [...savedParts].filter(id => !hasStory(storyOf(id)));
+    // One that went when its text was in the file already stays in that file whole, with the settings that belong to it.
+    const written = same ? writtenHeadersFooters(saved, gone.filter(id => added.has(id))) : new Set<string>();
+    if (!endsInBreak) for (const id of gone) if (!written.has(id)) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
-      added, id => hasStory(storyOf(id))) : null;
+      added, id => written.has(id) || hasStory(storyOf(id))) : null;
     const missing = missingHeadersFooters(saved, opened);
     if (!lacking && !missing.size && !removed.size) return saved;
     // One that the opened file names without its part stays.
@@ -893,7 +894,6 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return { headerReferences: inherited('headerReferences'), footerReferences: inherited('footerReferences') };
     },
     namesSection: section => !endsInBreak && (section === 'final' || sectionsTouched || !otherSections),
-    sectionName: section => sectionNames.resident.has(section) ? section : sectionNames.host.get(section) ?? section,
     storesAddedReferences: section => {
       const key = sectionNames.resident.get(section) ?? section;
       const seeded = seededSectionMarks.get(key);

@@ -1418,18 +1418,15 @@ test('who joins an ordinary text that a colleague left ending in a section break
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-for (const joins of [false, true]) test(`a section that an app gave a name takes a header by that name and by its paragraph, for who ${joins ? 'joins' : 'opens'}`, async () => {
+for (const joins of [false, true]) test(`a section that an app gave a name takes a header by that name, for who ${joins ? 'joins' : 'opens'}`, async () => {
   const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
   const parsed = await parsedDocument(bytes), { document } = parsed.package;
   const named = { ...parsed, package: { ...parsed.package, document: { ...document, sections: document.sections!.map((section, index) => index ? section : { ...section, id: 'intro' }) } } };
   const server = await openServer(bytes), page = await open(9292, joins ? server.encodeState().slice() : undefined, named, bytes);
   try {
-    const { engine } = page, byParagraph = engine.sectionProperties().sections[0]!.section;
-    expect([engine.partDocument().package.document.sections![0]!.id, byParagraph]).toEqual(['intro', engine.paragraphs('body')[0]!.paraId]);
-    for (const [kind, section] of [['header', 'intro'], ['footer', byParagraph]] as const)
-      expect([kind, (await page.session.submit('ensurePart' as 'insertText', { kind, section, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status]).toEqual([kind, 'applied']);
-    const first = engine.partDocument().package.document.sections![0]!.properties;
-    expect([first.headerReferences?.length, first.footerReferences?.length]).toEqual([1, 1]);
+    const { engine } = page;
+    expect((await page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'intro', page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    expect(engine.partDocument().package.document.sections!.map(({ id, properties }) => [id, properties.headerReferences?.length ?? 0])[0]).toEqual(['intro', 1]);
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 

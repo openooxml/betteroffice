@@ -52,6 +52,7 @@ for (const [name, lost] of Object.entries({
   'other prefixes': `<x:sectPr xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:y="${R}"><x:headerReference y:id="rIdLost" x:type="default"/></x:sectPr>`,
   'alternate content': `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">${paragraph('In', section(reference('rIdLost')))}</mc:Choice><mc:Fallback/></mc:AlternateContent>`,
   'behind another reference in a comment': `<!-- headerReference id="rId5" ${reference('rIdLost')} -->`,
+  'its name in the text': paragraph('headerReference id="rIdLost"'),
   'a closing tag': "<w:sectPr><w:footerReference\n r:id = 'rIdLost' w:type='even'></w:footerReference></w:sectPr>",
 })) for (const main of ['document', 'document2']) test(`a new reference without its header is found and left out: ${name}, word/${main}.xml`, () => {
   const before = build({
@@ -60,11 +61,12 @@ for (const [name, lost] of Object.entries({
     [`word/_rels/${main}.xml.rels`]: relationships(relationship('rId5', 'header', 'header1.xml')),
     'word/header1.xml': header('Kept'),
   });
-  expect([...missingHeadersFooters(before, new Set())]).toEqual(['rIdLost']);
+  // What a comment or the text says is no reference.
+  const none = lost.startsWith('<!--') || name === 'its name in the text';
+  expect([...missingHeadersFooters(before, new Set())]).toEqual(none ? [] : ['rIdLost']);
   expect(missingHeadersFooters(before, new Set(['rIdLost'])).size).toBe(0);
   const after = withoutMissingHeadersFooters(before, new Set(['rId5', 'rIdLost']));
-  // What a comment says is no reference.
-  if (lost.startsWith('<!--')) return expect(after).toBe(before);
+  if (none) return expect(after).toBe(before);
   expect(read(after)[`word/${main}.xml`]).not.toContain('rIdLost');
   expect(missingHeadersFooters(after, new Set()).size).toBe(0);
 });

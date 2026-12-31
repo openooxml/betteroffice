@@ -131,7 +131,16 @@ export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<st
   const { xml, present } = mainDocument(saved);
   const added = new Set([...xml.matchAll(REFERENCE_NAME)].map(([, attributes]) => attribute(attributes!, 'id')).filter(id => !opened.has(id)));
   if (added.size) for (const id of present()) added.delete(id);
-  return added;
+  const named = added.size ? elements(xml, REFERENCES) : null;
+  return named ? new Set(named.map(({ tag }) => attribute(tag, 'id')).filter(id => added.has(id))) : added;
+}
+
+/** Those of `ids` whose part in `file` has content, which is more than empty paragraphs. */
+export function writtenHeadersFooters(file: ArrayBuffer, ids: readonly string[]): Set<string> {
+  if (!ids.length) return new Set();
+  const { relationships, relationshipsIn, text, targetOf } = mainDocument(file);
+  return new Set(relationshipsIn(relationships).filter(({ tag }) => ids.includes(attribute(tag, 'Id')) &&
+    /<(?:[\w.-]+:)?r[\s/>]/.test(markup(text(targetOf(relationships, tag) ?? '')))).map(({ tag }) => attribute(tag, 'Id')));
 }
 
 /**

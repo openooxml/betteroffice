@@ -41,8 +41,8 @@ const withoutHeader = (document: Document): Document => ({ ...document, package:
 
 type Change = (engine: ResidentEngineSession) => void;
 
-/** Saves the document with the new header while `changes` run, each at its pause of that save, and gives the file, the next one and the number of pauses. */
-async function saveWith(changes: Record<number, Change>, ready?: Change) {
+/** Saves the document with the new header while `changes` run, each at its pause of that save, `again` after a save in front, and gives the file, the next one and the number of pauses. */
+async function saveWith(changes: Record<number, Change>, ready?: Change, again = false) {
   const engine = await createResidentEngineSession(undefined, 9400);
   try {
     const hostJson = engine.openSourceDocx(bytes.slice(), {}), record = { full: false };
@@ -53,6 +53,7 @@ async function saveWith(changes: Record<number, Change>, ready?: Change) {
       const files = unzipContainer(new Uint8Array(await engine.save(bytes.slice(), hostJson, undefined, [], record, undefined, yieldSave)));
       return { files, text: (name: string) => new TextDecoder().decode(files[name]) };
     };
+    if (again) await save();
     const first = await save(async () => { changes[pauses++]?.(engine); });
     return { first, second: await save(), pauses };
   } finally { engine.destroy(); }
@@ -140,49 +141,63 @@ test('a footer added elsewhere while the page saves leaves the new header in its
   }
 }, TIMEOUT);
 
-test('a new header that goes while the page saves is in the file with its text and its reference, or not at all', async () => {
-  const write: Change = engine => { const story = engine.partStory(NEW); engine.insertText({ story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 }, 'Draft'); };
+for (const again of [false, true]) for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}that goes while the page saves ${again ? 'again ' : ''}is in the file with its text and its reference, or not at all`, async () => {
+  const write: Change = engine => { const story = engine.partStory(NEW); engine.insertText({ story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 }, 'Draft');
+    if (split) engine.insertSectionBreak({ story: 'body', paraId: ids(engine)[2]!, offset: 5 }, 'nextPage'); };
   const remove: Change = engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); };
-  const { pauses } = await saveWith({}, write);
+  const { pauses } = await saveWith({}, write, again);
   for (let turn = 0; turn < pauses; turn++) {
-    const { first, second } = await saveWith({ [turn]: remove }, write);
-    const named = closing(first.text('word/document.xml'))['Section one']!.includes(NEW), part = first.files['word/header-new.xml'] !== undefined;
+    const { first, second } = await saveWith({ [turn]: remove }, write, again);
+    const named = Object.values(closing(first.text('word/document.xml'))).flat().includes(NEW), part = first.files['word/header-new.xml'] !== undefined;
     expect([turn, part, part && !first.text('word/header-new.xml').includes('Draft'), unheld(first)]).toEqual([turn, named, false, []]);
     expect([turn, /header-new|rIdPartNew/.test(first.text('word/_rels/document.xml.rels') + first.text('[Content_Types].xml'))]).toEqual([turn, named]);
-    expect([turn, closing(second.text('word/document.xml'))['Section one'], second.files['word/header-new.xml'] === undefined]).toEqual([turn, [], true]);
+    expect([turn, Object.values(closing(second.text('word/document.xml'))).flat().filter(id => id === NEW), second.files['word/header-new.xml'] === undefined]).toEqual([turn, [], true]);
   }
 }, TIMEOUT);
 
 const END = 'rIdPartEnd';
 const story = (engine: ResidentEngineSession) => engine.partStory(END);
-const addAtEnd: Change = engine => {
+const addsAtEnd = (type: 'default' | 'first'): Change => engine => {
   engine.beginUndoCapture();
   engine.addUndoBoundary();
   const document = engine.partDocument(), { document: body, headers, relationships } = document.package;
-  expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: new Map([...headers ?? [], [END, { type: 'header', hdrFtrType: 'default', content: [] }]]),
+  expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: new Map([...headers ?? [], [END, { type: 'header', hdrFtrType: type, content: [] }]]),
     relationships: new Map([...relationships ?? [], [END, { id: END, type: `${REL}/header`, target: 'header-end.xml' }]]),
-    document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [{ type: 'default', rId: END }] } } } })).toBe(true);
+    document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [{ type, rId: END }], ...type === 'first' ? { titlePg: true } : {} } } } })).toBe(true);
   engine.insertText({ story: story(engine), paraId: engine.paragraphs(story(engine))[0]!.paraId, offset: 0 }, 'Draft');
 };
+const addAtEnd = addsAtEnd('default');
 const undoAtEnd: Change = engine => { while (engine.geometryReader.hasStory(story(engine))) expect(engine.undo()).toBe(true); };
 const removeAtEnd: Change = engine => {
   const document = engine.partDocument(), { document: body } = document.package, without = <T>(map?: ReadonlyMap<string, T>) => new Map([...map ?? []].filter(([id]) => id !== END));
   expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: without(document.package.headers), relationships: without(document.package.relationships),
     document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [] } } } }, [story(engine)])).toBe(true);
 };
-for (const [name, gone] of [['undone', undoAtEnd], ['removed', removeAtEnd]] as const) for (const during of [false, true])
-  test(`a header added to the last section ${during ? 'and' : 'is'} ${name} ${during ? 'again ' : ''}while the page saves, and the file has it whole or not at all`, async () => {
-    const { pauses } = await saveWith({});
+for (const [name, gone] of [['undone', undoAtEnd], ['removed', removeAtEnd]] as const) for (const [when, during, again] of [['added before', false, false], ['added and saved before', false, true], ['added in the same save', true, false]] as const)
+  test(`a header of the last section, ${when}, is ${name} while the page saves, and the file has it whole or not at all`, async () => {
+    const { pauses } = await saveWith({}, undefined, again);
     for (let turn = 0; turn < pauses; turn++) for (const added of during ? Array.from({ length: turn }, (_, at) => at) : [undefined]) {
-      const { first, second } = await saveWith({ ...added === undefined ? {} : { [added]: addAtEnd }, [turn]: gone }, during ? undefined : addAtEnd);
+      const { first, second } = await saveWith({ ...added === undefined ? {} : { [added]: addAtEnd }, [turn]: gone }, during ? undefined : addAtEnd, again);
       for (const [index, file] of [first, second].entries()) {
         const part = file.files['word/header-end.xml'] !== undefined, named = file.text('word/document.xml').includes(`"${END}"`);
         expect([added, turn, index, part, unheld(file)]).toEqual([added, turn, index, named, []]);
+        expect([added, turn, index, file.text('word/_rels/document.xml.rels').includes(`"${END}"`), file.text('[Content_Types].xml').includes('/word/header-end.xml')]).toEqual([added, turn, index, named, named]);
         if (part) expect([added, turn, index, file.text('word/header-end.xml')]).toEqual([added, turn, 0, expect.stringContaining('Draft')]);
         expect([added, turn, index, closing(file.text('word/document.xml'))['Section one']]).toEqual([added, turn, index, [NEW]]);
       }
     }
   }, TIMEOUT);
+
+test('a first header undone when its text is in the file stays in that file with its page set apart, and the next file has neither', async () => {
+  const { pauses } = await saveWith({}), kept: number[] = [];
+  for (let turn = 0; turn < pauses; turn++) {
+    const { first, second } = await saveWith({ [turn]: undoAtEnd }, addsAtEnd('first'));
+    if (first.files['word/header-end.xml']) kept.push(turn);
+    expect([turn, first.files['word/header-end.xml'] === undefined || first.text('word/header-end.xml').includes('Draft') && first.text('word/document.xml').includes('<w:titlePg')]).toEqual([turn, true]);
+    expect([turn, second.files['word/header-end.xml'] === undefined, /titlePg|rIdPartEnd/.test(second.text('word/document.xml'))]).toEqual([turn, true, false]);
+  }
+  expect(kept).toContain(pauses - 1);
+}, TIMEOUT);
 
 for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}removed while the page saves leaves no part in the next file`, async () => {
   // A section break gives the section in front the header of the one it splits.
