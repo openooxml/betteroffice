@@ -627,7 +627,7 @@ impl FontRequirementCollector {
 
     fn finish_with(
         mut self,
-        name: impl FnOnce(&mut BTreeMap<String, FontRequirement>, &PaintedNames),
+        name: impl FnOnce(&mut BTreeMap<String, FontRequirement>, &BTreeSet<String>),
     ) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
         let runs = std::mem::take(&mut self.runs);
@@ -1181,52 +1181,33 @@ fn collect_paragraph_font_requirements(
     }
 }
 
-/// The requirements a compound or quoted name paints under, by key.
-#[derive(Default)]
-struct PaintedName {
-    /// Whether nothing but painting asks for it.
-    added: bool,
-    /// The keys of the names that paint under it.
-    names: Vec<String>,
-}
-
-type PaintedNames = BTreeMap<String, PaintedName>;
-
 /// Names the families that may draw each requirement whose own face is missing:
 /// those the document gives in `alternates`, by lowercase family. A compound
-/// name is drawn as the name it is painted under, which has alternates only
-/// when something asks for it by itself.
+/// name and the one it is painted under, whose key is in `painted`, have none:
+/// measured and painted by their own names, they could take different faces.
 fn name_font_alternates(
     requirements: &mut BTreeMap<String, FontRequirement>,
     alternates: Option<&BTreeMap<String, Vec<String>>>,
-    painted: &PaintedNames,
+    painted: &BTreeSet<String>,
 ) {
-    for (key, requirement) in requirements.iter_mut() {
+    for (key, requirement) in requirements {
+        if painted.contains(key) || css_primary_family(&requirement.family) != requirement.family {
+            continue;
+        }
         let family = requirement.family.trim().to_lowercase();
         if family == "aptos narrow" {
             requirement.alternates = vec!["Calibri".to_owned()];
             requirement.exact_alternates = true;
-        } else if !painted.get(key).is_some_and(|name| name.added)
-            && let Some(names) = alternates.and_then(|known| known.get(&family))
-        {
+        } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
             requirement.alternates.clone_from(names);
-        }
-    }
-    for (key, PaintedName { names, .. }) in painted {
-        let shared = &requirements[key];
-        let shared = (shared.alternates.clone(), shared.exact_alternates);
-        for name in names {
-            if let Some(requirement) = requirements.get_mut(name) {
-                (requirement.alternates, requirement.exact_alternates) = shared.clone();
-            }
         }
     }
 }
 
 /// Adds the family each compound or quoted name paints under, which only the
-/// rasterizer looks up.
-fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> PaintedNames {
-    let mut names = PaintedNames::new();
+/// rasterizer looks up. Returns the keys of those families.
+fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
     let painted: Vec<FontRequirement> = requirements
         .values()
         .filter(|requirement| {
@@ -1236,7 +1217,6 @@ fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> 
         .cloned()
         .collect();
     for requirement in painted {
-        let asked = requirements.len();
         let key = add_font_requirement(
             css_primary_family(&requirement.family),
             requirement.bold,
@@ -1244,16 +1224,14 @@ fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> 
             &requirement.scripts,
             requirements,
         );
-        let name = names.entry(key.clone()).or_default();
-        name.added |= requirements.len() > asked;
-        name.names.push(requirement.key.clone());
         requirements
             .get_mut(&key)
             .unwrap()
             .characters
             .extend(&requirement.characters);
+        keys.insert(key);
     }
-    names
+    keys
 }
 
 fn prefer_cjk_script(
@@ -10760,7 +10738,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compound_name_is_drawn_as_the_name_it_is_painted_under() {
+    fn a_compound_name_and_the_one_it_is_painted_under_have_no_alternates() {
         let alternates = |families: &[&str], table: &[(&str, &str)]| {
             let runs: Vec<_> = families
                 .iter()
@@ -10790,14 +10768,15 @@ mod tests {
         ];
         assert_eq!(alternates(&["Garden,Bold"], &table), none);
         assert_eq!(alternates(&["Garden,Bold", "Garden,Italic"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden"], &table), none);
+        assert_eq!(alternates(&["\"Garden\"", "Garden"], &table), none);
         assert_eq!(
-            alternates(&["Garden,Bold", "Garden"], &table),
-            ["garden,bold|0|0 Willow", "garden|0|0 Willow"]
+            alternates(&["Aptos Narrow,Bold", "Aptos Narrow"], &table),
+            none
         );
-        assert_eq!(alternates(&["Garden,Bold", "Garden"], &table[..1]), none);
         assert_eq!(
-            alternates(&["ABCDEE+Garden,Bold", "Garden"], &table),
-            ["garden|0|0 Willow"]
+            alternates(&["ABCDEE+Garden,Bold", "Garden", "Aptos Narrow"], &table),
+            ["aptos narrow|0|0 Calibri", "garden|0|0 Willow"]
         );
     }
 

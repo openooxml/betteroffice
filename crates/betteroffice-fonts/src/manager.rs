@@ -241,7 +241,7 @@ impl FontManager {
         italic: bool,
         office: LastResortOffice,
     ) -> bool {
-        [(bold, italic), (false, false)]
+        [(false, false), (true, false), (false, true), (true, true)]
             .into_iter()
             .any(|(bold, italic)| self.resolves_family_face(family, bold, italic))
             || crate::resolution::draws_family(family, bold, italic)

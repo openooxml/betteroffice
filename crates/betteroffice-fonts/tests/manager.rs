@@ -539,6 +539,54 @@ impl FontProvider for SuppliedProvider {
     }
 }
 
+/// Supplies `Garden` in bold alone.
+struct BoldProvider;
+
+impl FontProvider for BoldProvider {
+    fn resolve_family(&self, family: &str, bold: bool, italic: bool) -> Option<FontFaceHandle> {
+        (family == "Garden" && bold && !italic)
+            .then(|| SuppliedProvider.resolve_family(family, bold, italic))
+            .flatten()
+    }
+
+    fn resolve_script_fallback(&self, _: &str, _: bool, _: bool) -> Option<FontFaceHandle> {
+        None
+    }
+
+    fn resolve_glyph_fallback(
+        &self,
+        _: &str,
+        _: bool,
+        _: bool,
+        _: LastResortOffice,
+    ) -> Option<FontFaceHandle> {
+        None
+    }
+
+    fn resolve_last_resort(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        office: LastResortOffice,
+    ) -> FontFaceHandle {
+        SuppliedProvider.resolve_last_resort(family, bold, italic, office)
+    }
+}
+
+#[test]
+fn a_family_supplied_in_one_style_alone_has_more_than_a_general_fallback() {
+    let fonts = FontManager::new(
+        &FontSource::Provider(Arc::new(BoldProvider)),
+        FontLoading::OnDemand,
+    )
+    .unwrap();
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert!(fonts.draws_family("Garden", bold, italic, LastResortOffice::Word));
+        assert!(!fonts.draws_family("Orchard", bold, italic, LastResortOffice::Word));
+    }
+}
+
 #[test]
 fn provider_source_is_used_verbatim() {
     let provider: Arc<dyn FontProvider> = Arc::new(SuppliedProvider);
