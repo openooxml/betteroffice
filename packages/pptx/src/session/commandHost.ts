@@ -43,6 +43,7 @@ import type { createCommandDefaultFonts } from './commandDefaultFonts';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
+import { presentationApplyUpdates } from '../wasm/recoveryUpdates';
 import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
@@ -153,7 +154,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'observer'; enabled: boolean }
     | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
       error?: DirectMutationError }
-    | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
+    | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; journal?: boolean; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
     | { kind: 'insertSlide'; index: number; layoutPartPath?: string; receipt?: PresentationHistoryReceipt }
@@ -196,6 +197,8 @@ export function registerPresentationCommandHandlers(
   let slicedFonts: ReturnType<typeof createSlicedFontFaces> | undefined;
   let defaultFonts: ReturnType<typeof createCommandDefaultFonts> | undefined;
   const defaultPaintFamilies = new Map<number, Map<string, string>>();
+  /** Whether the session has taken in its recovery journal and nothing else. */
+  let recovering = true;
   let creatingDefaultFonts: Promise<ReturnType<typeof createCommandDefaultFonts> | undefined> | undefined;
   let cancelDefaultFontImport: (() => void) | undefined;
   let defaultFontImportAttempts = 0;
@@ -728,6 +731,14 @@ export function registerPresentationCommandHandlers(
     return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
   }
 
+  /** Applies in one step what a session before took in update by update. False when that is refused. */
+  function applyJournal(opened: PresentationHandle, updates: readonly Uint8Array[]): boolean {
+    try { presentationApplyUpdates(opened, updates); return true; } catch (error) {
+      if (isEngineTrap(error)) throw error;
+      return false;
+    }
+  }
+
   function change(): WireChange {
     const published = partialChanges ? changeSnapshotJson() : undefined;
     return { ...identity!, throughSeq, version,
@@ -1131,7 +1142,8 @@ export function registerPresentationCommandHandlers(
         if (!(update instanceof ArrayBuffer) || update.byteLength === 0) return 'invalid-payload';
         total += update.byteLength;
       }
-      return bytes.length > 0 && total <= 16 * 1024 * 1024 ? { kind: 'remote', bytes: bytes as ArrayBuffer[] } : 'invalid-payload';
+      return bytes.length > 0 && total <= 16 * 1024 * 1024 ? { kind: 'remote', bytes: bytes as ArrayBuffer[],
+        journal: (command.payload as { journal?: boolean }).journal === true } : 'invalid-payload';
     }
     if (command.afterSeq !== undefined) {
       if (!outcomes.has(command.afterSeq)) return 'stale-basis';
@@ -1648,6 +1660,7 @@ export function registerPresentationCommandHandlers(
 
   function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean {
     const opened = presentation();
+    recovering &&= admitted.kind === 'remote' && admitted.journal === true;
     if (admitted.kind === 'noop') return false;
     if (admitted.kind === 'remote') {
       const selected = selection ? anchor(selection) : null;
@@ -1656,7 +1669,10 @@ export function registerPresentationCommandHandlers(
       if (!admitted.pipe) { pointerRange = undefined; closeTyping(); }
       const before = opened.version();
       if (admitted.pipe) pipe!.run(admitted.pipe);
-      else for (const update of admitted.bytes!) opened.applyUpdate(new Uint8Array(update));
+      else {
+        const updates = admitted.bytes!.map((update) => new Uint8Array(update));
+        if (!recovering || !applyJournal(opened, updates)) for (const update of updates) opened.applyUpdate(update);
+      }
       if (before === opened.version()) return false;
       if (admitted.pipe) { pointerRange = undefined; closeTyping(); }
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: true, slideOrderChanged: true };

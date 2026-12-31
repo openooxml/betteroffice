@@ -51,6 +51,7 @@ export declare class PptxDocument {
   encodeDiff(remoteStateVector: Uint8Array): Uint8Array
   setCollaborative(): void
   applyUpdateJson(update: Uint8Array): string
+  applyUpdates(updates: Uint8Array, lengths: Uint32Array): void
   startUpdateObservation(): void
   clearUpdateObservation(): void
   drainUpdateEvent(): Uint8Array
