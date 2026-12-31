@@ -4,6 +4,7 @@ import {
   resolveMetricCompatFace,
   resolveScriptFallbackFace,
   resolveLastResortChoice,
+  drawsNamedFamily,
   resolveGlyphFallbackFace,
   resolveLightVariantFace,
   type BundledFontFace,
@@ -17,6 +18,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
   /** Word measurement family; defaults to the requested family. */
   measureAs?: string;
   onlyIfPrimaryFails?: boolean;
+  /** @internal Whether the requested name itself leads to this face, as a lighter or heavier member of a bundled family or by its widths. */
+  ownFamily?: boolean;
   /**
    * Present for a face shipped in slices: `openSlicedFace` from
    * `@betteroffice/fonts/progressive` opens it as a face whose outlines load as
@@ -80,9 +83,9 @@ export function fontProvider(
   const loaders = new Map<string, BundledFontLoader>();
   const load = (
     face: BundledFontFace,
-    options?: Pick<BundledFontLoader, 'measureAs' | 'onlyIfPrimaryFails'>,
+    options?: Pick<BundledFontLoader, 'measureAs' | 'onlyIfPrimaryFails' | 'ownFamily'>,
   ): BundledFontLoader => {
-    const key = `${face.file}|${options?.measureAs ?? ''}|${options?.onlyIfPrimaryFails ?? false}`;
+    const key = `${face.file}|${options?.measureAs ?? ''}|${options?.onlyIfPrimaryFails ?? false}|${options?.ownFamily ?? false}`;
     let loader = loaders.get(key);
     if (loader === undefined) {
       const slices = locateSlices?.(face);
@@ -123,7 +126,8 @@ export function fontProvider(
     },
     resolveLastResort(family, bold, italic, office) {
       const { face, onlyIfPrimaryFails } = resolveLastResortChoice(family, bold, italic, office);
-      return load(face, onlyIfPrimaryFails ? { onlyIfPrimaryFails } : undefined);
+      if (onlyIfPrimaryFails) return load(face, { onlyIfPrimaryFails });
+      return load(face, drawsNamedFamily(family, bold, italic) ? { ownFamily: true } : undefined);
     },
   };
 }

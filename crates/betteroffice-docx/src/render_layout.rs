@@ -525,6 +525,20 @@ mod font_table_tests {
         );
     }
 
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_face_the_name_itself_leads_to_is_kept_against_an_alternate() {
+        for family in ["Montserrat Light", "Poppins Black", "Verdana"] {
+            for format in ["", "<w:b/>", "<w:i/>"] {
+                let plain = drawn(&open(family, format, ""));
+                let hinted = open(family, format, &alt_name("Times New Roman, Arial"));
+                assert_eq!(drawn(&hinted), plain, "{family} {format}");
+            }
+        }
+        let light = drawn(&open("Garden Light", "", &alt_name("Times New Roman")));
+        assert_eq!(light.2, ["Garden Light -> Liberation Serif"]);
+    }
+
     #[test]
     fn a_missing_family_is_drawn_with_the_first_alternate_that_is_available() {
         for names in ["Orchard", "Willow, Orchard", "Orchard,Willow"] {

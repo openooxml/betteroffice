@@ -771,6 +771,18 @@ function heavyVariantOf(family: string, italic: boolean): BundledFontFace | unde
   return resolveMetricCompatFace(words.slice(0, -1).join(' '), true, italic);
 }
 
+/**
+ * Whether the name itself leads to the last-resort face of a family without one
+ * of its own: a lighter or heavier member of a bundled family, or a stand-in
+ * with the widths of the requested one.
+ * @internal
+ */
+export function drawsNamedFamily(family: string, bold: boolean, italic: boolean): boolean {
+  return resolveMetricCompatFace(family, bold, italic) === undefined &&
+    ((lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic)) !== undefined ||
+      resolveWidthMatchedSubstitute(family) !== undefined);
+}
+
 const EMULATED_SYMBOL_FAMILIES = new Set(['wingdings', 'wingdings 2', 'wingdings 3', 'webdings']);
 
 /** The Office application whose font substitution a last-resort pick follows. */

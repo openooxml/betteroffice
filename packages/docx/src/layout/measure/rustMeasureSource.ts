@@ -54,6 +54,12 @@ export function fontRequirementCharacters(requirement: ResidentFontRequirement):
 /** The requirement of the regular default family, the one layout draws the tracked paragraph mark in. */
 const PARAGRAPH_MARK_KEY = 'calibri|0|0';
 
+/** The first family of a list, unquoted: the one a painter looks up. */
+function paintedFamily(families: string): string {
+  const [, quoted, plain] = /^\s*(?:["']([^"']*)["']|([^,]*))/.exec(families) ?? [];
+  return (quoted ?? plain ?? families).trim() || families;
+}
+
 function mergeRequirements(requirements: ResidentFontRequirement[]): ResidentFontRequirement[] {
   const merged = new Map<string, ResidentFontRequirement>();
   for (const requirement of requirements) {
@@ -162,14 +168,15 @@ export function createRustMeasureSource(options: {
       : undefined },
   );
   let compat: CompatibilityFlags | undefined;
-  /** The families that may put their own face in front of this one's chain: none when it has a face of its own. */
-  const alternatesFor = ({ family, bold, italic, alternates }: ResidentFontRequirement) =>
-    alternates?.length && !hosted?.has(family.trim().toLowerCase()) &&
-      registry.getCachedFamilyFace(family, bold, italic) === undefined ? alternates : [];
+  /** The families that may put their own face in front of this one's chain: none when it, or the name it is painted under, has a face of its own. */
+  const alternatesFor = ({ family, bold, italic, alternates, exactAlternates }: ResidentFontRequirement) =>
+    alternates?.length && ![family, paintedFamily(family)].some(name => hosted?.has(name.trim().toLowerCase()) || (exactAlternates
+      ? registry.getCachedFamilyFace(name, bold, italic) !== undefined
+      : registry.drawsFamily(name, bold, italic))) ? alternates : [];
 
   /** Loads the family and its alternates up to the first usable one; whether any was new. */
   const prepareFamily = async (requirement: ResidentFontRequirement) => {
-    const { family, bold, italic, exactAlternates } = requirement;
+    const { family, bold, italic, alternates, exactAlternates } = requirement;
     let changed = false;
     const load = async (name: string, alternate?: 'own' | 'supplied') => {
       const cached = registry.getCachedFontIdChain(name, bold, italic, false, alternate);
@@ -180,6 +187,7 @@ export function createRustMeasureSource(options: {
     };
     try {
       await load(family);
+      if (alternates?.length) await load(paintedFamily(family));
       for (const name of alternatesFor(requirement)) {
         const ids = await load(name, exactAlternates ? 'supplied' : 'own');
         if (ids.length) break;
@@ -190,7 +198,8 @@ export function createRustMeasureSource(options: {
 
   /** The faces tried for a requirement before the base Latin ones; `undefined` until those that decide it settle. */
   const cachedFaces = (requirement: ResidentFontRequirement, consume = false) => {
-    const { family, bold, italic, scripts, exactAlternates } = requirement;
+    const { family, bold, italic, scripts, alternates, exactAlternates } = requirement;
+    if (alternates?.length && !registry.getCachedFontIdChain(paintedFamily(family), bold, italic, false)) return undefined;
     let familyIds = registry.getCachedFontIdChain(family, bold, italic, consume);
     if (familyIds === undefined) return undefined;
     let coverageUnknown = hostedCoverageUnknown(family);

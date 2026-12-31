@@ -5,7 +5,7 @@ import { createFontProvider as createCdnFontProvider } from './cdn';
 import { spyOnFontFetch } from './fontFetch.test-support';
 import {
   BASE_LATIN_FONTS, createFontProvider, registerBundledFontFace,
-  resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
+  BUNDLED_FONTS, drawsNamedFamily, resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
   resolveLightVariantFace, resolveMetricCompatFace, resolveScriptFallbackFace,
   type BundledFontFace, type FontDecoder,
 } from './index';
@@ -222,4 +222,29 @@ test('shared face loaders keep conditional fallback and measurement metadata sep
   expect(raw).not.toBe(measured);
   expect(provider.resolveFamily('Selawik', false, false)).toBe(raw);
   expect(provider.resolve('Segoe UI', false, false)).toBe(measured);
+});
+
+test('the last resort of a name that leads to a bundled family is marked, for every one of them', () => {
+  const provider = fontProvider(async () => new ArrayBuffer(16));
+  const names = [...new Set(BUNDLED_FONTS.filter(face => !face.script).flatMap(face => face.metricCompatWith ?? []))];
+  expect(names.length).toBeGreaterThan(20);
+  let marked = 0;
+  for (const name of names) for (const weight of ['Thin', 'Light', 'Medium', 'Black', 'ExtraBold', 'Heavy']) {
+    for (const [bold, italic] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+      const family = `${name} ${weight}`;
+      if (!resolveMetricCompatFace(name, false, italic) || resolveMetricCompatFace(family, bold, italic)) continue;
+      expect(drawsNamedFamily(family, bold, italic), family).toBe(true);
+      const loader = provider.resolveLastResort(family, bold, italic, 'word');
+      expect(loader.ownFamily, family).toBe(true);
+      expect(resolveLastResortFace(family, bold, italic, 'word').family, family)
+        .toBe(resolveMetricCompatFace(name, false, italic)!.family);
+      marked += 1;
+    }
+  }
+  expect(marked).toBeGreaterThan(300);
+  expect(provider.resolveLastResort('Verdana', false, false, 'word').ownFamily).toBe(true);
+  for (const family of ['Garden', 'Garden Light', 'Garden Black', 'Menlo', 'Wingdings', 'Calibri', 'Arial']) {
+    expect(provider.resolveLastResort(family, false, false, 'word').ownFamily, family).toBeUndefined();
+  }
+  expect(provider.resolveLastResort('Arial Light', false, false, 'word')).not.toBe(provider.resolveLastResort('Garden', false, false, 'word'));
 });

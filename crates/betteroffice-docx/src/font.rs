@@ -507,6 +507,21 @@ impl Document {
         }
     }
 
+    /// Whether `family` is drawn with a face of its own, or with the one its name leads to.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn draws_family(&self, fonts: &FontRegistry, need: &FontRequirement, family: &str) -> bool {
+        let (bold, italic) = (need.bold, need.italic);
+        #[cfg(feature = "fonts")]
+        if !need.exact_alternates
+            && self
+                .font_manager
+                .draws_family(family, bold, italic, LastResortOffice::Word)
+        {
+            return true;
+        }
+        fonts.own_face(&chain_key(family, bold, italic)).is_some()
+    }
+
     /// Puts the face of the first available alternate in front of the chain of every family
     /// without a face of its own. An alternate that fails to load counts as missing.
     #[cfg(any(feature = "raster", feature = "pdf"))]
@@ -518,7 +533,12 @@ impl Document {
     ) {
         for need in needs {
             let key = chain_key(&need.family, need.bold, need.italic);
-            if need.alternates.is_empty() || fonts.own_face(&key).is_some() {
+            let painted = docx_layout::measure_blocks::css_primary_family(&need.family);
+            if need.alternates.is_empty()
+                || [need.family.as_str(), painted]
+                    .into_iter()
+                    .any(|family| self.draws_family(fonts, need, family))
+            {
                 continue;
             }
             let alternate = need

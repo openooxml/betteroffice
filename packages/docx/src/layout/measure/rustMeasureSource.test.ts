@@ -681,6 +681,24 @@ for (const origin of ['embedded', 'app'] as const) {
   }));
 }
 
+test('a face the name itself leads to is kept against an alternate', () => silently(async () => {
+  for (const family of ['Montserrat Light', 'Poppins Medium', 'Inter Black', 'DM Sans-ExtraBold', 'Calibri Thin', 'Verdana']) {
+    for (const [bold, italic] of [[false, false], [true, false], [false, true]] as const) {
+      const plain = { ...missing(family), key: `${family.toLowerCase()}|${Number(bold)}|${Number(italic)}`, bold, italic };
+      const hinted = { ...plain, alternates: ['Times New Roman', 'Arial'] };
+      expect((await drawnWith([hinted])).head(plain.key), plain.key).toEqual((await drawnWith([plain])).head(plain.key));
+    }
+  }
+  for (const family of ['Montserrat Light,Bold', '"Poppins Medium", serif', 'Verdana,Italic']) {
+    const plain = missing(family);
+    expect((await drawnWith([{ ...plain, alternates: ['Times New Roman'] }])).head(plain.key), family).toEqual((await drawnWith([plain])).head(plain.key));
+  }
+  const times = (await drawnWith([missing('Times New Roman')])).head('times new roman|0|0');
+  for (const family of ['Garden Light', 'Garden Black', 'Garden']) {
+    expect((await drawnWith([missing(family, ['Times New Roman'])])).head(`${family.toLowerCase()}|0|0`).bytes).toEqual(times.bytes);
+  }
+}));
+
 test('an exact alternate takes a supplied face and never a stand-in for it', () => silently(async () => {
   const plain = (await drawnWith([missing('Aptos Narrow')])).head('aptos narrow|0|0');
   const narrow = missing('Aptos Narrow', ['Calibri'], true);

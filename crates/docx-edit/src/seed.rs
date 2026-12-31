@@ -8984,7 +8984,9 @@ fn has_font_metrics(name: &str) -> bool {
 fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
     let name = font.name.trim();
     let key = name.to_lowercase();
-    if name.is_empty() || name.contains('|') || has_font_metrics(&key) {
+    let painted = docx_layout::measure_blocks::css_primary_family(&key);
+    if name.is_empty() || name.contains('|') || has_font_metrics(&key) || has_font_metrics(painted)
+    {
         return None;
     }
     let mut alternates: Vec<String> = Vec::new();
@@ -10686,6 +10688,8 @@ mod tests {
             ("Impact", "", "swiss", SWISS, latin, none),
             ("Garden Light", "", "swiss", SWISS, latin, calibri),
             ("Lucida Grande", "Segoe UI", "swiss", REGULAR, latin, none),
+            ("Verdana,Bold", "Arial", "swiss", REGULAR, latin, none),
+            ("Garden,Bold", "Arial", "swiss", REGULAR, latin, &["Arial"]),
             ("Garden", "", "roman", SWISS, latin, cambria),
             ("Garden", "", "swiss", ROMAN, latin, calibri),
             ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),

@@ -230,6 +230,22 @@ impl FontManager {
         })
     }
 
+    /// Whether [`Self::resolve`] draws `family`, which it has no face of, with the one its name
+    /// leads to: a lighter or heavier member of a family it carries, or one with its widths.
+    #[doc(hidden)]
+    pub fn draws_family(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        office: LastResortOffice,
+    ) -> bool {
+        crate::resolution::draws_family(family, bold, italic)
+            && self.provider.as_ref().is_some_and(|provider| {
+                self.admits(&provider.resolve_last_resort(family, bold, italic, office))
+            })
+    }
+
     /// Whether `face` comes from a pack this manager carries, or it limits none.
     fn admits(&self, face: &FontFaceHandle) -> bool {
         self.packs.as_ref().is_none_or(|packs| {

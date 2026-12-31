@@ -9364,9 +9364,7 @@ impl EngineSession {
         for watermark in regions.header_watermarks.values() {
             collector.collect_watermark(watermark);
         }
-        let mut requirements = collector.finish();
-        docx_layout::measure_blocks::name_font_alternates(
-            &mut requirements,
+        let requirements = collector.finish_with_alternates(
             self.doc
                 .source_metadata()
                 .as_deref()

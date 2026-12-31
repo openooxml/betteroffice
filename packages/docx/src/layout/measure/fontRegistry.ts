@@ -33,6 +33,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
   measureAs?: string;
   /** Only stands in for a primary face that failed to load. */
   onlyIfPrimaryFails?: boolean;
+  /** @internal Whether the requested name itself leads to this face, as a lighter or heavier member of a bundled family or by its widths. */
+  ownFamily?: boolean;
   /** Locates a sliced face whose outlines load as they are needed. */
   slices?: SliceLocation;
   /** @internal Precomputed base Latin coverage bits of the face. */
@@ -186,6 +188,8 @@ interface ChainResolution {
   retryable: boolean;
   /** The head of `ids` when it is the family's own face: an embedded or app face, or the face the provider resolves it to. */
   own?: number;
+  /** Whether `ids` starts with a face the family's name leads the provider to, such as a light member drawn in the regular one. */
+  named?: boolean;
 }
 
 interface ScriptResolution {
@@ -390,6 +394,12 @@ export class TextMeasureFontRegistry {
   /** The settled head of a family's chain when it is the family's own face: an embedded or app face, or the face the provider resolves it to; never a last-resort or glyph fallback face. */
   getCachedFamilyFace(family: string, bold: boolean, italic: boolean): number | undefined {
     return this.chainResults.get(chainKey(family, bold, italic))?.own;
+  }
+
+  /** @internal Whether the settled chain starts with a face of the family: its own, or the one its name leads the provider to. */
+  drawsFamily(family: string, bold: boolean, italic: boolean): boolean {
+    const resolution = this.chainResults.get(chainKey(family, bold, italic));
+    return resolution?.own !== undefined || resolution?.named === true;
   }
 
   coverageOf(id: number): FontCoverage | undefined {
@@ -631,8 +641,10 @@ export class TextMeasureFontRegistry {
           `${error instanceof Error ? error.message : String(error)}`
       );
     }
+    let named = false;
     if (lastResort && !(lastResort.onlyIfPrimaryFails && primaryRegistered)) {
       const id = await fromCdn(this.registerLastResort(key, lastResort, family));
+      named = lastResort.ownFamily === true && id !== null && ids.length === 0;
       if (id !== null && !ids.includes(id)) ids.push(id);
       if (id === null) retryable = true;
       else if (standsIn && noOtherFace && standIn?.report(family)) this.warnStandIn(family);
@@ -670,7 +682,7 @@ export class TextMeasureFontRegistry {
       );
     }
 
-    return own === undefined ? { ids, retryable } : { ids, retryable, own };
+    return { ids, retryable, ...(own !== undefined && { own }), ...(named && { named }) };
   }
 
   private warnStandIn(family: string): void {

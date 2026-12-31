@@ -254,6 +254,40 @@ fn word_draws_aptos_narrow_by_its_stand_in_and_other_families_by_their_glyph_fal
 }
 
 #[test]
+fn the_name_of_a_light_or_heavy_member_leads_to_its_family() {
+    let root = tempfile::tempdir().unwrap();
+    deploy_flat(root.path());
+    let packs = [vec![(FontPack::Latin, root.path().into())], Vec::new()];
+    let [latin, none] = packs.map(|packs| {
+        let fonts = BundledFonts::from_pack_directories(packs).unwrap();
+        FontManager::new(
+            &FontSource::Provider(Arc::new(fonts)),
+            FontLoading::OnDemand,
+        )
+        .unwrap()
+    });
+    let draws = |manager: &FontManager, family: &str| {
+        [(false, false), (true, false), (false, true)].map(|(bold, italic)| {
+            manager.draws_family(family, bold, italic, LastResortOffice::Word)
+        })
+    };
+    for family in [
+        "Montserrat Light",
+        "Poppins Medium",
+        "Inter Black",
+        "DM Sans-ExtraBold",
+        "Calibri Thin",
+        "Verdana",
+    ] {
+        assert_eq!(draws(&latin, family), [true; 3], "{family}");
+        assert_eq!(draws(&none, family), [false; 3], "{family}");
+    }
+    for family in ["Garden", "Garden Light", "Garden Black", "Menlo", "Calibri"] {
+        assert_eq!(draws(&latin, family), [false; 3], "{family}");
+    }
+}
+
+#[test]
 fn flat_pack_directories_reject_duplicate_packs_and_empty_paths() {
     let root = tempfile::tempdir().unwrap();
     assert!(matches!(
