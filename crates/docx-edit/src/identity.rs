@@ -1485,11 +1485,6 @@ impl UnitState {
         use sha2::{Digest, Sha256};
         self.flow_breaks != <[u8; 32]>::from(Sha256::new().finalize())
     }
-
-    /// Whether the segments after a story's last pilcrow are page and column breaks alone.
-    fn only_flow_breaks(&self) -> bool {
-        !self.has_blocks() && self.content_digest == self.flow_breaks
-    }
 }
 
 impl UnitProjection {
@@ -6222,8 +6217,7 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
 /// embeds except for a table that now leads its successor, and a paragraph the source lacks
 /// holds none and sits next to a source paragraph of its story with no block embed between
 /// them, unless it is an empty editor-only one. A page or column break leads the unit behind the
-/// paragraph that may hold it, or ends the story, so that paragraph changes with the breaks; the
-/// last value lists those, which the units themselves do not show as changed.
+/// paragraph that may hold it, so that paragraph changes with the breaks; the last value lists those, which the units themselves do not show as changed.
 fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,
@@ -6355,12 +6349,8 @@ fn spliced_part<'a>(
         };
         let (was_units, was_tail) = split_tail(&seed.units);
         let (is_units, is_tail) = split_tail(&now.units);
-        let break_tails = [was_tail, is_tail]
-            .iter()
-            .flatten()
-            .all(|tail| tail.only_flow_breaks());
         match (was_tail, is_tail) {
-            _ if break_tails => {}
+            (None, None) => {}
             (Some(was), Some(is))
                 if was.content_digest == is.content_digest
                     && (!is.inline || was.digest == is.digest) => {}
@@ -6374,8 +6364,7 @@ fn spliced_part<'a>(
             .iter()
             .map(|unit| unit.key.as_deref())
             .collect::<Option<_>>()?;
-        if !break_tails
-            && was_tail.is_some_and(|tail| tail.inline)
+        if was_tail.is_some_and(|tail| tail.inline)
             && (was_keys.len() != is_keys.len()
                 || was_keys.keys().any(|key| !is_keys.contains(key)))
         {
@@ -6410,24 +6399,6 @@ fn spliced_part<'a>(
                     break_holders.push(ordinal);
                 }
                 _ => return None,
-            }
-        }
-        let last = |units: &'_ [UnitState]| units.last().and_then(|unit| unit.key.clone());
-        let (was_last, is_last) = (last(was_units), last(is_units));
-        let tail_breaks = |tail: Option<&UnitState>| tail.map(|tail| tail.flow_breaks);
-        if break_tails
-            && (tail_breaks(was_tail) != tail_breaks(is_tail)
-                || was_tail.is_some() && was_last != is_last)
-        {
-            for key in was_last.iter().chain(&is_last) {
-                match source.view_of(key) {
-                    _ if !is_keys.contains(key.as_str()) => {}
-                    Some(((part_index, ordinal), 0)) if part_index == index => {
-                        break_holders.push(ordinal);
-                    }
-                    None => {}
-                    _ => return None,
-                }
             }
         }
         for was in was_units {
@@ -6896,15 +6867,12 @@ fn source_rewrite_loss(xml: &str, content_controls: bool) -> Option<KeptReason> 
 }
 
 /// `units` without, and then with, the segments after the last pilcrow.
-/// Whether a story of `part` ends with inline content other than page and column breaks after its
-/// last pilcrow. Such a part splices only since the unchanged tail is accepted; before, it was
-/// always written whole.
+/// Whether a story of `part` ends with inline content after its last pilcrow. Such a part
+/// splices only since the unchanged tail is accepted; before, it was always written whole.
 fn ends_with_inline_tail(seeded: &HashMap<String, Arc<StoryState>>, part: &SourcePart) -> bool {
-    part_stories(seeded, part).values().any(|state| {
-        split_tail(&state.units)
-            .1
-            .is_some_and(|tail| tail.inline && !tail.only_flow_breaks())
-    })
+    part_stories(seeded, part)
+        .values()
+        .any(|state| split_tail(&state.units).1.is_some_and(|tail| tail.inline))
 }
 
 /// Whether a paragraph's change is of run formatting alone: its markers, content, paragraph

@@ -889,6 +889,24 @@ describe('nested deletion in another author’s insertion', () => {
     });
   }
 
+  for (const words of ['', 'gone']) {
+    it(`keeps an ordinary page break in place and a nested deleted one ${words ? 'behind its text' : 'alone in it'} inside a control`, async () => {
+      const held = `<w:sdt><w:sdtPr><w:id w:val="16"/></w:sdtPr><w:sdtContent>${t('In')}${nestedBreak(words)}${t('Sdt')}</w:sdtContent></w:sdt>`;
+      const edited = await typedAndSaved(docx(
+        `<w:p w14:paraId="1A2B3C02">${t('A')}${run('<w:br w:type="page"/>')}${t('B')}${held}</w:p>` +
+        `<w:p w14:paraId="1A2B3C03">${t('End')}</w:p>`
+      ), 'X');
+      const xml = part(edited, 'word/document.xml');
+      expect(count(xml, EMPTY_RUN)).toBe(0);
+      expect(xml.match(/<w:sdtContent>[\s\S]*<\/w:sdtContent>/)![0]).toMatch(wrapped(words));
+      expect(lines(xml).map(render)).toEqual([`XA[br]BIn${words}[br]Sdt`, 'End']);
+      if (!words || !removesBreaks) return;
+      const accepted = await resolved(edited);
+      expect(count(accepted, /<w:del\b/g)).toBe(0);
+      expect(lines(accepted).map(render)).toEqual(['XA[br]BInSdt', 'End']);
+    });
+  }
+
   for (const tag of ['tab', 'br']) {
     it(`keeps a deleted ${tag} with its text until acceptance after reopening`, async () => {
       const inner = dt('left') + run(`<w:${tag}/>`) + dt('right');
@@ -1213,12 +1231,13 @@ describe('nested deletion in another author’s insertion', () => {
       const kind = breaks === PAGE ? 'page' : breaks === COLUMN ? 'column' : 'page and column';
       const shown = '[br]'.repeat(count(breaks, /<w:br\b/g));
 
-      it(`keeps the other paragraphs as written on Enter when the last one ends with ${name} ${kind} break`, async () => {
+      it(`keeps the other paragraphs on Enter when the last one ends with ${name} ${kind} break`, async () => {
         const session = await opened(source());
         session.splitParagraph({ story: 'body', ...at(1, 1) });
         const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });
         const xml = part(bytes, 'word/document.xml');
-        expect(xml).toContain(numbered(2, t('Two')) + marked + last);
+        expect(xml).toContain(markChange);
+        expect(lines(xml).map(render)).toEqual(['O', 'ne', 'Two', 'Marked', `Four${shown}`]);
         expect(structureDropped ?? []).toEqual([]);
       });
 
@@ -1226,22 +1245,21 @@ describe('nested deletion in another author’s insertion', () => {
         const session = await opened(source());
         session.splitParagraph({ story: 'body', ...at(4, 2) });
         const xml = part(await save(session), 'word/document.xml');
-        expect(xml).toContain(numbered(1, t('One')) + numbered(2, t('Two')) + marked);
+        expect(xml).toContain(markChange);
         expect(xml.match(/<w:p\b[\s\S]*?<\/w:p>/g)!.map(render)).toEqual(['One', 'Two', 'Marked', 'Fo', `ur${shown}`]);
       });
     }
   }
 
   for (const resolution of ['accept', 'reject'] as const) {
-    it(`keeps the other paragraphs as written on ${resolution} of the deleted break ending the last one`, async () => {
+    it(`keeps the other paragraphs on ${resolution} of the deleted break ending the last one`, async () => {
       const others = numbered(1, t('One')) + numbered(2, t('Two')) + marked;
       const xml = await resolved(docx(others + numbered(4, t('Four') + tracked(DEL, dt('gone') + PAGE))), resolution, 'Grace');
-      expect(xml).toContain(others);
+      expect(xml).toContain(markChange);
       expect(render(body(xml))).toBe(`OneTwoMarkedFour${resolution === 'reject' ? 'gone[br]' : removesBreaks ? '' : '[br]'}`);
       expect(count(xml, /<w:del\b/g)).toBe(0);
     });
   }
-
 
   it('keeps the other paragraphs as written when a paragraph with a control behind a page break is edited', async () => {
     const [first, edited, last] = [
@@ -1261,7 +1279,7 @@ describe('nested deletion in another author’s insertion', () => {
       const session = await opened(docx(numbered(1, t('One') + control(t('in') + PAGE + t('side'))) + numbered(2, t('Two')) + marked + last));
       session.splitParagraph({ story: 'body', ...at(1, 1) });
       const xml = part(await save(session), 'word/document.xml');
-      expect(xml).toContain(marked + last);
+      expect(xml).toContain(ending ? markChange : marked + last);
       expect(render(body(xml))).toMatch(/^One(?:in\[br\]side|inside\[br\])TwoMarkedFour/);
     });
   }

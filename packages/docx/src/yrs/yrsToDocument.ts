@@ -299,6 +299,8 @@ interface BreakPlace {
   at: number;
   type: BlockBreakKind;
   holders: Array<BreakHolder & { beside?: number[] }>;
+  /** Whether the story does not hold it. */
+  unseen: boolean;
 }
 
 interface OriginalRunBoundary {
@@ -318,8 +320,8 @@ interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
   leadingPage: boolean;
-  /** The places of all breaks of a paragraph of `units` with one in a tracked change, a link or a control, when they are known. */
-  places?: { units: number; breaks: BreakPlace[] };
+  /** The places of all breaks of a paragraph of `units` with one in a tracked change, a link or a control, when they are known; `partial` leaves out those the story holds. */
+  places?: { units: number; breaks: BreakPlace[]; partial: boolean };
 }
 
 interface TableCellPayload {
@@ -2162,6 +2164,7 @@ function openedBreaks(paragraph: Paragraph | undefined, marked: boolean): Opened
   const top: OpenedText = { text: '' };
   let known = true;
   const breaks: OpenedBreaks['breaks'] = [];
+  const changes: (BreakHolder & { type: 'change' })[] = [];
   const append = (into: OpenedText, units: string | null): void => {
     known &&= units !== null;
     into.text += units ?? '';
@@ -2191,7 +2194,8 @@ function openedBreaks(paragraph: Paragraph | undefined, marked: boolean): Opened
       ]);
       append(into, '\uFFFC');
     } else if (isTrackedWrapper(child)) {
-      const holder: BreakHolder = { type: 'change', change: { type: child.type, info: child.info }, from, to: from };
+      const holder: BreakHolder & { type: 'change' } = { type: 'change', change: { type: child.type, info: child.info }, from, to: from };
+      if (into === top) changes.push(holder);
       for (const entry of child.content as ParagraphContent[]) read(entry, into, [...holders, holder]);
       holder.to = into.text.length;
       // Without a unit of the move nothing tells which side of its range marks the break is on.
@@ -2208,6 +2212,12 @@ function openedBreaks(paragraph: Paragraph | undefined, marked: boolean): Opened
     }
   };
   for (const child of paragraph.content) read(child, top, []);
+  // A break alone in its part of a change goes with the text the change holds elsewhere in the paragraph.
+  for (const alone of changes.filter(({ from, to }) => from === to)) {
+    const rest = changes.find(({ change, from, to }) =>
+      from < to && change.type === alone.change.type && sameRevision(change.info, alone.change.info));
+    if (rest) Object.assign(alone, { from: rest.from, to: rest.to });
+  }
   return known && breaks.length > 0 ? { text: top.text, breaks } : undefined;
 }
 
@@ -2610,7 +2620,8 @@ function restoreOriginalRuns(
 ): ParagraphContent[] {
   if (liveBreaks.places) {
     const placed = withOpenedBreaks(content, liveBreaks.places);
-    if (placed !== content && paragraphBreaksAreLive(placed, liveBreaks) &&
+    if (liveBreaks.places.partial) content = placed;
+    else if (placed !== content && paragraphBreaksAreLive(placed, liveBreaks) &&
       trailingBlockBreaks({ type: 'paragraph', content: placed }).length === liveBreaks.trailing.length) return placed;
   }
   if (!boundaries?.length) {
@@ -5349,7 +5360,8 @@ class SaveContext {
   /**
    * Where the breaks of `opened` stand now, by the ids of the units beside them: opening numbers
    * the units of a paragraph, its mark and the breaks behind it in one row. `stamps` are the marks
-   * of the live breaks behind it. Undefined unless every live break is one from opening.
+   * of the live breaks behind it. Undefined unless every live break is one from opening, and
+   * `partial` when only the breaks the story does not hold have a clear place.
    */
   private breakPlaces(
     { text, breaks }: OpenedBreaks,
@@ -5372,10 +5384,13 @@ class SaveContext {
       const found = at && item(at);
       return found?.client === end.client && found.clock === clock ? at! : undefined;
     };
-    // In front of the row and of its hoisted breaks stands the mark of the paragraph before. Otherwise the
-    // row is not as long as `text`, or `mark` is that of a paragraph this one was joined to.
+    const outside = (clock: number): boolean =>
+      !this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
+    // In front of the row and of its hoisted breaks stands the mark of the paragraph before, or nothing of
+    // this story. Otherwise the row is not as long as `text`, or `mark` is that of a paragraph this one was joined to.
     for (let before = 1; ; before += 1) {
       const front = placed(end.clock - text.length - before);
+      if (!front && outside(end.clock - text.length - before) && !outside(end.clock - text.length)) break;
       if (!front || front.offset !== (front.paraId === paraId ? hoisted - before : lengths.get(front.paraId))) return undefined;
       if (front.paraId !== paraId) break;
     }
@@ -5402,25 +5417,38 @@ class SaveContext {
       return undefined;
     };
     const places: BreakPlace[] = [];
+    let partial = false;
     for (const entry of breaks) {
       const { offset, type, unseen } = entry;
-      if (unseen ? (unit(offset - 1, unseen.from - 1) ?? unit(offset, unseen.to)) === undefined : !kept.has(entry)) continue;
+      if (unseen ? (unit(offset - 1, unseen.from - 1) ?? unit(offset, unseen.to)) === undefined : partial || !kept.has(entry)) continue;
       const inside = entry.holders.findIndex((holder) => holder.type === 'control');
       const control = inside < 0 ? undefined : unit(offset, offset + 1);
       const before = unit(offset - 1, -1);
       const after = unit(offset, text.length);
       // The story holds a break that closed its paragraph behind it: words typed at the end stand in front.
-      const at = leading === 1 && entry === seen[0] && inside < 0 ? 0 : offset === text.length ? now.length : after ?? (before ?? -1) + 1;
+      let at = leading === 1 && entry === seen[0] && inside < 0 ? 0 : offset === text.length ? now.length : after ?? (before ?? -1) + 1;
+      // Words typed between the units beside a break, or a change that went with all its text, leave no clear place.
+      const parted = offset > 0 && offset < text.length && [unit(offset - 1, offset - 2), unit(offset, offset + 1)];
+      let clear = !parted || parted.includes(undefined) || parted[1] === parted[0]! + 1;
       const holders: BreakPlace['holders'] = [];
       for (const [index, holder] of entry.holders.entries()) {
         if (inside >= 0 && index >= inside) {
           if (control !== undefined) holders.push(holder);
         } else if (holder.type !== 'change') holders.push(holder);
         else {
-          const beside = inside >= 0 ? [control] : [unit(offset - 1, holder.from - 1), unit(offset, holder.to)];
-          const live = beside.filter((found) => found !== undefined);
-          if (holder.from === holder.to || live.length > 0) holders.push({ ...holder, beside: live });
+          const { from, to, change } = holder;
+          const front = offset > from ? unit(Math.min(offset, to) - 1, from - 1) : undefined;
+          const behind = offset < to ? unit(Math.max(offset, from), to) : undefined;
+          const beside = (inside >= 0 ? [control] : [front, behind]).filter((found) => found !== undefined);
+          if (from === to || beside.length > 0) holders.push({ ...holder, beside });
+          else clear &&= Array.from({ length: to - from }, (_, index) => placed(end.clock - text.length + from + index)).some(Boolean);
+          // A moved break belongs inside the range marks of its move.
+          if (inside < 0 && change.type.startsWith('move')) at = behind ?? (front === undefined ? at : front + 1);
         }
+      }
+      if (inside < 0 && !unseen && !clear) {
+        partial = true;
+        continue;
       }
       const stamp = kept.get(entry);
       for (const [key, kind, type, move] of [
@@ -5436,9 +5464,10 @@ class SaveContext {
         if (link < 0) holders.push(holder);
         else holders.splice(link, 0, holder);
       }
-      places.push({ at, type, holders });
+      places.push({ at, type, holders, unseen: unseen !== undefined });
     }
-    return places.length > 0 ? { units: now.length, breaks: places } : undefined;
+    const placeable = partial ? places.filter((place) => place.unseen) : places;
+    return placeable.length > 0 ? { units: now.length, breaks: placeable, partial } : undefined;
   }
 
   private storyRawMarks(storyId: string): readonly YrsRawMark[] {
