@@ -12396,6 +12396,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
             })
             .collect(),
         axes: chart.axis_list.iter().map(plot_axis_from).collect(),
+        display_blanks_as: None,
         text: PlotChartText {
             chart: plot_text_from(chart.text.as_ref()),
             title: plot_text_from(chart.title_text.as_ref()),
@@ -12548,6 +12549,8 @@ fn plot_series_from<'a>(
         marker: plot_marker_from(series.marker.as_ref()),
         x_values: &series.x_values,
         bubble_sizes: &series.bubble_sizes,
+        not_available_indices: &[],
+        error_indices: &[],
         smooth: series.smooth,
         labels,
         line: None,

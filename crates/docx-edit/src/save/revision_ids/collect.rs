@@ -1487,7 +1487,7 @@ record!(ooxml_drawingml::chart::ChartSeries {
     marker,
     data_labels => "dataLabels",
     line,
-} skip { values, index, order, smooth, x_values, bubble_sizes });
+} skip { values, index, order, smooth, x_values, bubble_sizes, not_available_indices, error_indices });
 
 record!(ooxml_drawingml::chart::ChartTextProperties {
     font, color,
