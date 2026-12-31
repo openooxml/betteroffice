@@ -1800,7 +1800,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slice_without_a_fill_of_its_own_has_its_series() {
+    fn a_slice_has_its_series_fill_where_the_host_reads_a_clear_one() {
         let outline = |color: &str| {
             let color = Node::val("a:srgbClr", color);
             Node::el("a:ln", vec![Node::el("a:solidFill", vec![color])])
