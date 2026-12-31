@@ -207,7 +207,7 @@ describe('saving a body with XML the model cannot hold', () => {
       session.insertText({ story, paraId, offset: 1 }, 'Q', AUTHOR);
     }],
     ['made bold', (session, story, paraId, end) => {
-      session.toggleMark({ story, start: { paraId, offset: 0 }, end: { paraId, offset: end } }, 'bold');
+      session.toggleMark({ story, start: { paraId, offset: 0 }, end: { paraId, offset: end } }, { type: 'bold' });
     }],
     ['split', (session, story, paraId) => {
       session.splitParagraph({ story, paraId, offset: 2 });
