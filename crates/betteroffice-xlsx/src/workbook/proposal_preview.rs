@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[cfg(feature = "raster")]
 use ooxml_drawingml::chart::ChartSpace;
 #[cfg(feature = "raster")]
-use xlsx_model::SheetChart;
+use xlsx_model::{SheetChart, SheetPicture};
 #[cfg(feature = "raster")]
 use xlsx_parse::ChartRefreshPlan;
 #[cfg(feature = "raster")]
@@ -150,6 +150,14 @@ impl Workbook {
             ),
         };
         let owner = sheet_ref.name.clone();
+        // a cell the proposal writes holds no picture any more, whatever its new value
+        let mut pictures = self.sheet_pictures(sheet);
+        let ended = |picture: &SheetPicture| {
+            xlsx_render::picture_cell(picture).is_some_and(|at| written.contains(&(sheet, at)))
+        };
+        if pictures.iter().any(ended) {
+            Arc::make_mut(&mut pictures).retain(|picture| !ended(picture));
+        }
         let display_list = build_display_list_with_geometry_and_formats(
             &after,
             sheet,
@@ -157,7 +165,7 @@ impl Workbook {
             &[],
             geometry,
             None,
-            &self.sheet_pictures(sheet),
+            &pictures,
             self.text_runs_lookup(&runs),
             |chart| self.outcome_chart_space(&after, &owner, chart),
             |rows, cols| {
