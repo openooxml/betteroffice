@@ -472,17 +472,17 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
     const removed = !endsInBreak ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
     const gone = [...savedParts].filter(id => !hasStory(storyOf(id)));
-    // One that went when its text was in the file already stays in that file whole, with the settings that belong to it.
-    const written = same ? writtenHeadersFooters(saved, gone.filter(id => added.has(id))) : new Set<string>();
+    // One that went when its text was in the file already stays in that file whole, with the settings that belong to it, if a section names it.
+    const written = endsInBreak ? new Set<string>() : writtenHeadersFooters(saved, gone.filter(id => added.has(id)));
     if (!endsInBreak) for (const id of gone) if (!written.has(id)) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
       added, id => written.has(id) || hasStory(storyOf(id))) : null;
     const missing = missingHeadersFooters(saved, opened);
-    if (!lacking && !missing.size && !removed.size) return saved;
-    // One that the opened file names without its part stays.
-    const source = missing.size ? partBase.originalBuffer : undefined;
-    for (const id of source ? missingHeadersFooters(source, opened) : []) missing.delete(id);
-    return missing.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, missing, removed, lacking) : saved;
+    // One that the opened file names without its part stays unless a section names it now. Reading all paragraphs for that is dear in a long document.
+    const source = missing.size ? partBase.originalBuffer : undefined, broken = source ? missingHeadersFooters(source, opened) : new Set<string>();
+    const now = broken.size ? new Set([...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)]) : broken;
+    for (const id of broken) if (!now.has(id)) missing.delete(id);
+    return missing.size || removed.size || written.size || lacking ? withoutMissingHeadersFooters(saved, missing, removed, lacking, written) : saved;
   };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&

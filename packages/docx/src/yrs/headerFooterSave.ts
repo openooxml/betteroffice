@@ -146,10 +146,11 @@ export function writtenHeadersFooters(file: ArrayBuffer, ids: readonly string[])
 /**
  * The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have, `missing` when there
  * was one, and with no section of the body naming a header or footer in `removed`, whose part goes when nothing else names it. Its sections name
- * those of `lacking` as well. Nothing changes in a document whose tags do not pair.
+ * those of `lacking` as well. A part of `spare` goes when nothing names it then. Nothing changes in a document whose tags do not pair.
  */
 export function correctedHeadersFooters(
   saved: ArrayBuffer, ids: ReadonlySet<string>, removed: ReadonlySet<string> = new Set(), lacking: readonly SectionReferences[] | null = null,
+  spare: ReadonlySet<string> = new Set(),
 ): { file: ArrayBuffer; missing: boolean } {
   const { parts, document, xml, present, names, relationships, relationshipsIn, text, targetOf } = mainDocument(saved), held = present();
   const absent = [...ids].some(id => !held.has(id));
@@ -159,9 +160,9 @@ export function correctedHeadersFooters(
   const dropped = without(xml, references.filter(reference => lost.includes(reference) || removed.has(attribute(reference.tag, 'id')) &&
     reference.parent?.name === 'sectPr' && reference.parent.prefix === reference.prefix && inBody(reference.parent)));
   const after = lacking ? withReferences(dropped, lacking, held) : dropped;
-  const related = removed.size ? relationshipsIn(relationships) : [];
+  const leaving = new Set([...removed, ...spare]), related = leaving.size ? relationshipsIn(relationships) : [];
   const named = new Set(related.length ? Array.from(markup(after).matchAll(REFERENCE_NAME), ([, tag]) => attributes(tag!).map(([, value]) => value)).flat() : []);
-  const gone = related.filter(({ tag }) => removed.has(attribute(tag, 'Id')) && !named.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
+  const gone = related.filter(({ tag }) => leaving.has(attribute(tag, 'Id')) && !named.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
   if (after === xml && !gone.length) return { file: saved, missing: false };
   const next = parts();
   if (after !== xml) next.set(document, toBytes(after));

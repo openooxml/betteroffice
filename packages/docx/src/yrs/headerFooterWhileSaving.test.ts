@@ -150,6 +150,7 @@ for (const again of [false, true]) for (const split of [false, true]) test(`a ne
     const { first, second } = await saveWith({ [turn]: remove }, write, again);
     const named = Object.values(closing(first.text('word/document.xml'))).flat().includes(NEW), part = first.files['word/header-new.xml'] !== undefined;
     expect([turn, part, part && !first.text('word/header-new.xml').includes('Draft'), unheld(first)]).toEqual([turn, named, false, []]);
+    if (turn === pauses - 1) expect(part).toBe(true);
     expect([turn, /header-new|rIdPartNew/.test(first.text('word/_rels/document.xml.rels') + first.text('[Content_Types].xml'))]).toEqual([turn, named]);
     expect([turn, Object.values(closing(second.text('word/document.xml'))).flat().filter(id => id === NEW), second.files['word/header-new.xml'] === undefined]).toEqual([turn, [], true]);
   }
