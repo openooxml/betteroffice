@@ -936,11 +936,9 @@ pub fn serialize_shape_content(
     let graphic = graphic.finish();
 
     let mut writer = XmlWriter::with_capacity(graphic.len() + 512);
-    writer.start_element("w:drawing").start_element(if floating {
-        "wp:anchor"
-    } else {
-        "wp:inline"
-    });
+    writer
+        .start_element("w:drawing")
+        .start_element(if floating { "wp:anchor" } else { "wp:inline" });
     if new {
         writer.attribute(
             "xmlns:wp",

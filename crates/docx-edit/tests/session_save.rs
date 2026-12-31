@@ -692,7 +692,9 @@ fn a_suggested_text_box_stays_when_the_file_is_opened_and_saved_again() {
 #[test]
 fn a_shape_goes_into_a_part_that_declares_no_drawing_namespace() {
     let untouched = "<w:p><w:r><w:t>Second line</w:t></w:r></w:p>";
-    let source = package(&format!("<w:p><w:r><w:t>First line</w:t></w:r></w:p>{untouched}"));
+    let source = package(&format!(
+        "<w:p><w:r><w:t>First line</w:t></w:r></w:p>{untouched}"
+    ));
     let parts: Vec<_> = ooxml_opc::unzip_parts(&source)
         .unwrap()
         .into_iter()

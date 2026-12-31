@@ -128,8 +128,8 @@ pub fn parse_shape_change(source: &str) -> Edit<ShapeChange> {
     let mut change: ShapeChange =
         serde_json::from_str(source).map_err(|error| ShapeDraftError::new(error.to_string()))?;
     for (name, value) in [
-        ("width", &mut change.width),
-        ("height", &mut change.height),
+        ("width", change.width.as_mut()),
+        ("height", change.height.as_mut()),
     ] {
         if let Some(value) = value {
             *value = length(name, *value)?;
@@ -1560,7 +1560,11 @@ mod tests {
     #[test]
     fn a_height_leaves_a_width_in_percent_alone() {
         let (_, xml) = changed(SHAPE, r#"{"height":1371600}"#).unwrap().unwrap();
-        for kept in ["<wp14:pctWidth>40000<", "width:2in", "mso-width-percent:400"] {
+        for kept in [
+            "<wp14:pctWidth>40000<",
+            "width:2in",
+            "mso-width-percent:400",
+        ] {
             assert!(xml.contains(kept), "{kept}: {xml}");
         }
         assert!(xml.contains("height:108pt"), "{xml}");
