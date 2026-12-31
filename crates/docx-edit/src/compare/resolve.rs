@@ -28,8 +28,8 @@ fn matches_view(output: &[u8], input: &[u8], part: &str, view: View) -> Option<b
     }
     for (block, target) in a.blocks.into_iter().zip(b.blocks) {
         let (x, y) = (block.as_ref(), target.as_ref());
-        let same = match (a.ns.w_local(x), b.ns.w_local(y)) {
-            (Some("p"), Some("p")) => {
+        let same = match (is_paragraph(&mut a.ns, x), is_paragraph(&mut b.ns, y)) {
+            (true, true) => {
                 if matches!(block, Cow::Owned(_)) && empty_runs(x) > empty_runs(y) {
                     return Some(false);
                 }
@@ -47,14 +47,21 @@ fn matches_view(output: &[u8], input: &[u8], part: &str, view: View) -> Option<b
                 let left = read_paragraph(x, &mut a.ns, true);
                 left.same_content(&read_paragraph(y, &mut b.ns, true))
             }
-            (Some("p"), _) | (_, Some("p")) => false,
-            _ => canonical_string(x, &mut a.ns) == canonical_string(y, &mut b.ns),
+            (true, false) | (false, true) => false,
+            (false, false) => canonical_string(x, &mut a.ns) == canonical_string(y, &mut b.ns),
         };
         if !same {
             return Some(false);
         }
     }
     Some(true)
+}
+
+fn is_paragraph(ns: &mut Namespaces, block: &XmlElement) -> bool {
+    let depth = ns.enter(block);
+    let paragraph = ns.w_local(block) == Some("p");
+    ns.leave(depth);
+    paragraph
 }
 
 fn empty_runs(p: &XmlElement) -> usize {
@@ -75,7 +82,11 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
     let physical = docx_parse::story_block_elements(body);
     let holes = physical
         .iter()
-        .map(|(path, _)| std::iter::once(index as u32).chain(path.iter().copied()).collect())
+        .map(|(path, _)| {
+            std::iter::once(index as u32)
+                .chain(path.iter().copied())
+                .collect()
+        })
         .collect();
     let skeleton = canonical_skeleton(root, &mut Namespaces::default(), &holes);
     let mut pieces = skeleton.split("<#block/>");
@@ -83,18 +94,21 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
     let mut blocks = Vec::new();
     let mut pending = None;
     for (_, block) in physical {
-        let paragraph = ns.w_local(block) == Some("p");
+        let paragraph = is_paragraph(&mut ns, block);
         if !paragraph && pending.is_some() {
             return None;
         }
-        let removed = paragraph && tracked_mark(block).is_some_and(|mark| {
-            (view == View::Original) == mark.matches_name("w", "ins")
-        });
+        let removed = paragraph
+            && tracked_mark(block)
+                .is_some_and(|mark| (view == View::Original) == mark.matches_name("w", "ins"));
         if removed {
             let runs = pending.get_or_insert_with(Vec::new);
             let mut source = ns.clone();
             source.enter(block);
-            for child in block.child_elements().filter(|e| !e.matches_name("w", "pPr")) {
+            for child in block
+                .child_elements()
+                .filter(|e| !e.matches_name("w", "pPr"))
+            {
                 let mut run = child.clone();
                 super::compose::bind(&mut run, &source, &Namespaces::default());
                 runs.push(XmlNode::Element(run));
@@ -104,9 +118,13 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
             if let Some(runs) = pending.take()
                 && !runs.is_empty()
             {
-                let at = block.children.iter().position(|node| {
-                    matches!(node, XmlNode::Element(e) if e.matches_name("w", "pPr"))
-                }).map_or(0, |i| i + 1);
+                let at = block
+                    .children
+                    .iter()
+                    .position(
+                        |node| matches!(node, XmlNode::Element(e) if e.matches_name("w", "pPr")),
+                    )
+                    .map_or(0, |i| i + 1);
                 kept.to_mut().children.splice(at..at, runs);
             }
             blocks.push(kept);
@@ -169,9 +187,9 @@ fn check_mark(p: &XmlElement, mark: &XmlElement, ns: &mut Namespaces) -> Option<
     if !ppr.matches_name("w", "pPr")
         || ppr.has_child("w", "sectPr")
         || !mark.children.is_empty()
-        || p.children.iter().any(|node| {
-            matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty())
-        })
+        || p.children.iter().any(
+            |node| matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty()),
+        )
     {
         return None;
     }
@@ -202,9 +220,9 @@ fn check_mark(p: &XmlElement, mark: &XmlElement, ns: &mut Namespaces) -> Option<
             || id == content.attribute(Some("w"), "id")?
             || author != content.attribute(Some("w"), "author")?
             || date != content.attribute(Some("w"), "date")?
-            || content.children.iter().any(|node| {
-                matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty())
-            })
+            || content.children.iter().any(
+                |node| matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty()),
+            )
         {
             return None;
         }

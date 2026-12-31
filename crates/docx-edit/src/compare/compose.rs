@@ -200,7 +200,11 @@ fn marked_properties(raw: &str, ppr: &XmlElement, mark: &str, binding: &str) -> 
         if child.matches_name("w", "rPr") {
             let span = element_span(raw, &[index as u32])?;
             let marked = add_child(&raw[span.clone()], child, mark, true)?;
-            return Some(format!("{}{marked}{}", &raw[..span.start], &raw[span.end..]));
+            return Some(format!(
+                "{}{marked}{}",
+                &raw[..span.start],
+                &raw[span.end..]
+            ));
         }
     }
     let rpr = format!("<w:rPr{binding}>{mark}</w:rPr>");
@@ -272,7 +276,11 @@ impl Writer<'_> {
         let Some(kind) = paragraph.mark else {
             return Some(properties.map_or("", |(_, raw)| raw).to_owned());
         };
-        let name = if kind == Whole::Deletion { "del" } else { "ins" };
+        let name = if kind == Whole::Deletion {
+            "del"
+        } else {
+            "ins"
+        };
         let mark = self.revision(name).to_xml();
         paragraph.mark_id = Some(self.id);
         match properties {
@@ -637,7 +645,8 @@ fn write(
             let marked;
             let parsed;
             let (raw, left) = if pair.mark.is_some() {
-                marked = writer.marked_pair(paragraph, raw, (left, &ns), (right, &right_runs.ns))?;
+                marked =
+                    writer.marked_pair(paragraph, raw, (left, &ns), (right, &right_runs.ns))?;
                 parsed = package::parse(marked.as_bytes(), part)?;
                 (marked.as_str(), parsed.root()?)
             } else {

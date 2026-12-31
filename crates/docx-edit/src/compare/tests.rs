@@ -1952,12 +1952,27 @@ fn whole_paragraphs_anchor_to_the_next_kept_paragraph() {
     let base = docx(&[p("One"), p("Two"), p("End")].concat());
     let more = docx(&format!(
         "<w:p/>{}{}{}{}<w:p></w:p>{}{}",
-        p("A😀"), p("One"), p("B"), p("C"), p("Two"), p("End")
+        p("A😀"),
+        p("One"),
+        p("B"),
+        p("C"),
+        p("Two"),
+        p("End")
     ));
     let settings = CompareOptions::new(AUTHOR, DATE);
     for (from, to, kind, code) in [
-        (&base, &more, ChangeKind::Insertion, CompareDiagnosticCode::ParagraphInsertion),
-        (&more, &base, ChangeKind::Deletion, CompareDiagnosticCode::ParagraphDeletion),
+        (
+            &base,
+            &more,
+            ChangeKind::Insertion,
+            CompareDiagnosticCode::ParagraphInsertion,
+        ),
+        (
+            &more,
+            &base,
+            ChangeKind::Deletion,
+            CompareDiagnosticCode::ParagraphDeletion,
+        ),
     ] {
         let (saved, changes, diagnostics) = checked_redline(from, to, &settings);
         assert_eq!(changes.len(), 5);
@@ -1979,10 +1994,15 @@ fn whole_paragraphs_anchor_to_the_next_kept_paragraph() {
             let span = docx_parse::element_span(&xml, &[0, pos]).unwrap();
             assert!(xml[span].ends_with("</w:rPr></w:pPr></w:p>"));
         }
-        for (index, (position, anchor, text)) in
-            [(0, 0, ""), (1, 0, "A😀"), (3, 1, "B"), (4, 1, "C"), (5, 1, "")]
-                .into_iter()
-                .enumerate()
+        for (index, (position, anchor, text)) in [
+            (0, 0, ""),
+            (1, 0, "A😀"),
+            (3, 1, "B"),
+            (4, 1, "C"),
+            (5, 1, ""),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let change = &changes[index];
             assert_eq!(change.id, format!("change-{index}"));
@@ -1994,11 +2014,17 @@ fn whole_paragraphs_anchor_to_the_next_kept_paragraph() {
             };
             assert_eq!(full.path, [0, position]);
             assert_eq!(full.text, text);
-            assert_eq!((full.start, full.end), (0, text.encode_utf16().count() as u32));
+            assert_eq!(
+                (full.start, full.end),
+                (0, text.encode_utf16().count() as u32)
+            );
             assert_eq!(empty.path, [0, anchor]);
             assert_eq!((empty.start, empty.end, empty.text.as_str()), (0, 0, ""));
             let diagnostic = &diagnostics[index];
-            assert_eq!((diagnostic.code, diagnostic.severity), (code, Severity::Info));
+            assert_eq!(
+                (diagnostic.code, diagnostic.severity),
+                (code, Severity::Info)
+            );
             assert_eq!(diagnostic.locations.len(), 2);
             for (location, span) in diagnostic
                 .locations
@@ -2006,7 +2032,10 @@ fn whole_paragraphs_anchor_to_the_next_kept_paragraph() {
                 .zip([&change.original, &change.revised])
             {
                 assert_eq!(location.path.as_ref(), Some(&span.path));
-                assert_eq!((location.start, location.end), (Some(span.start), Some(span.end)));
+                assert_eq!(
+                    (location.start, location.end),
+                    (Some(span.start), Some(span.end))
+                );
             }
         }
     }
@@ -2111,10 +2140,17 @@ fn moves_ambiguous_gaps_and_large_gaps_are_in_document_order() {
     let (_, changes, _) = checked_redline(&a, &b, &opts);
     assert_eq!(
         changes.iter().map(|c| c.kind).collect::<Vec<_>>(),
-        [ChangeKind::Deletion, ChangeKind::Deletion, ChangeKind::Insertion, ChangeKind::Insertion]
+        [
+            ChangeKind::Deletion,
+            ChangeKind::Deletion,
+            ChangeKind::Insertion,
+            ChangeKind::Insertion
+        ]
     );
     let gap = |prefix| {
-        let mut body = (0..65).map(|i| p(&format!("{prefix} {i}"))).collect::<String>();
+        let mut body = (0..65)
+            .map(|i| p(&format!("{prefix} {i}")))
+            .collect::<String>();
         body.push_str(&p("End"));
         docx(&body)
     };
@@ -2151,7 +2187,10 @@ fn segments_keep_their_final_mark_and_require_one_on_both_sides() {
     let empty = docx(&format!("{table}{}{}", p("Old"), p("Two")));
     let different = docx(&format!(
         "{}<w:p><w:pPr><w:bidi/></w:pPr>{}</w:p>{table}{}{}",
-        p("One"), plain("Last"), p("Old"), p("Two")
+        p("One"),
+        plain("Last"),
+        p("Old"),
+        p("Two")
     ));
     for (from, to, code) in [
         (&empty, &a, CompareDiagnosticCode::ParagraphInsertion),
@@ -2182,7 +2221,11 @@ fn resolve_each_alone(saved: &[u8]) {
             }
             let remaining = doc.list_changes(BODY).unwrap();
             assert_eq!(remaining.len(), changes.len() - 1);
-            assert!(remaining.iter().all(|c| c.revision_id != change.revision_id));
+            assert!(
+                remaining
+                    .iter()
+                    .all(|c| c.revision_id != change.revision_id)
+            );
         }
     }
 }
@@ -2203,8 +2246,20 @@ fn trailing_paragraphs_track_the_preceding_mark_and_anchor_at_the_end() {
         }
         let more = docx(&body);
         for (from, to, kind, code, name) in [
-            (&base, &more, ChangeKind::Insertion, CompareDiagnosticCode::ParagraphInsertion, "ins"),
-            (&more, &base, ChangeKind::Deletion, CompareDiagnosticCode::ParagraphDeletion, "del"),
+            (
+                &base,
+                &more,
+                ChangeKind::Insertion,
+                CompareDiagnosticCode::ParagraphInsertion,
+                "ins",
+            ),
+            (
+                &more,
+                &base,
+                ChangeKind::Deletion,
+                CompareDiagnosticCode::ParagraphDeletion,
+                "del",
+            ),
         ] {
             let (saved, changes, diagnostics) = checked_redline(from, to, &opts);
             resolve_each_alone(&saved);
@@ -2239,15 +2294,35 @@ fn trailing_paragraphs_track_the_preceding_mark_and_anchor_at_the_end() {
                 assert_eq!((empty.start, empty.end, empty.text.as_str()), (3, 3, ""));
                 assert_eq!(full.path, [0, i as u32 + 1]);
                 assert_eq!(full.text, text);
-                assert_eq!((full.start, full.end), (0, text.encode_utf16().count() as u32));
+                assert_eq!(
+                    (full.start, full.end),
+                    (0, text.encode_utf16().count() as u32)
+                );
                 let diagnostic = &diagnostics[i];
-                assert_eq!((diagnostic.code, diagnostic.severity), (code, Severity::Info));
-                let action = if kind == ChangeKind::Insertion { "inserted" } else { "deleted" };
-                assert_eq!(diagnostic.message, format!("a whole paragraph was {action}"));
+                assert_eq!(
+                    (diagnostic.code, diagnostic.severity),
+                    (code, Severity::Info)
+                );
+                let action = if kind == ChangeKind::Insertion {
+                    "inserted"
+                } else {
+                    "deleted"
+                };
+                assert_eq!(
+                    diagnostic.message,
+                    format!("a whole paragraph was {action}")
+                );
                 assert_eq!(diagnostic.locations.len(), 2);
-                for (location, span) in diagnostic.locations.iter().zip([&change.original, &change.revised]) {
+                for (location, span) in diagnostic
+                    .locations
+                    .iter()
+                    .zip([&change.original, &change.revised])
+                {
                     assert_eq!(location.path.as_ref(), Some(&span.path));
-                    assert_eq!((location.start, location.end), (Some(span.start), Some(span.end)));
+                    assert_eq!(
+                        (location.start, location.end),
+                        (Some(span.start), Some(span.end))
+                    );
                 }
             }
             assert_eq!(xml.matches("w:id=").count(), id);
@@ -2263,11 +2338,25 @@ fn trailing_marks_precede_text_and_run_edits_and_restore_the_final_properties() 
     let front = "<w:pPr><w:bidi/><w:rPr><w:i/></w:rPr></w:pPr>";
     let long = docx(&format!(
         "<w:p>{front}{}{}</w:p><w:p>{last}{}</w:p>",
-        formatted("Keep", "<w:b/>"), plain(" new"), plain("Tail")
+        formatted("Keep", "<w:b/>"),
+        plain(" new"),
+        plain("Tail")
     ));
     for (from, to, before, after, code) in [
-        (&short, &long, "old", "new", CompareDiagnosticCode::ParagraphInsertion),
-        (&long, &short, "new", "old", CompareDiagnosticCode::ParagraphDeletion),
+        (
+            &short,
+            &long,
+            "old",
+            "new",
+            CompareDiagnosticCode::ParagraphInsertion,
+        ),
+        (
+            &long,
+            &short,
+            "new",
+            "old",
+            CompareDiagnosticCode::ParagraphDeletion,
+        ),
     ] {
         let (saved, changes, diagnostics) = checked_redline(from, to, &opts);
         resolve_each_alone(&saved);
@@ -2286,7 +2375,11 @@ fn trailing_marks_precede_text_and_run_edits_and_restore_the_final_properties() 
         assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
         assert_eq!(diagnostics[1].code, code);
         let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
-        let ids: Vec<_> = xml.split("w:id=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        let ids: Vec<_> = xml
+            .split("w:id=\"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap())
+            .collect();
         assert_eq!(ids, ["1", "2", "3", "4", "5"]);
         assert!(xml.contains(r#"<w:rPrChange w:id="2""#));
         let mark = docx_parse::element_span(&xml, &[0, 0, 0, 1, 0]).unwrap();
@@ -2308,13 +2401,42 @@ fn both_sides_unmatched_or_uneditable_front_keeps_the_final_pair() {
     let a = docx(&p("Keep"));
     for front in [
         formatted("Keep", r#"<w:bdr w:val="single"/>"#),
-        format!(r#"<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}"#, plain("Keep")),
+        format!(
+            r#"<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}"#,
+            plain("Keep")
+        ),
     ] {
         let b = docx(&format!("<w:p>{front}</w:p>{}", p("Tail")));
         for (from, to) in [(&a, &b), (&b, &a)] {
             let (_, changes, _) = checked_redline(from, to, &opts);
             assert_eq!(changes.len(), 2);
             assert_eq!(changes[1].kind, ChangeKind::Replacement);
+        }
+    }
+}
+
+#[test]
+fn paragraphs_with_other_ids_keep_the_ids_of_the_original() {
+    let identified = |id: &str, text: &str| {
+        format!(r#"<w:p w14:paraId="{id}" w14:textId="77777777">{}</w:p>"#, plain(text))
+    };
+    let a = docx(&[identified("00000001", "One"), identified("00000002", "End")].concat());
+    let b = docx(
+        &[
+            identified("00000011", "One"),
+            identified("00000002", "New"),
+            identified("00000012", "End"),
+        ]
+        .concat(),
+    );
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    for (from, to, kept) in [(&a, &b, ["00000001", "00000002"]), (&b, &a, ["00000011", "00000012"])]
+    {
+        let (saved, changes, _) = checked_redline(from, to, &opts);
+        assert_eq!(changes.len(), 1);
+        let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+        for id in kept {
+            assert_eq!(xml.matches(&format!(r#"paraId="{id}""#)).count(), 1);
         }
     }
 }
@@ -2328,7 +2450,10 @@ fn whole_paragraphs_bind_word_namespaces_in_both_directions() {
             let xml = format!(
                 r#"<w:document xmlns:{prefix}="{namespace}"><w:body>{body}</w:body></w:document>"#
             );
-            input.insert(main.into(), xml.replace("w:", &format!("{prefix}:")).into_bytes());
+            input.insert(
+                main.into(),
+                xml.replace("w:", &format!("{prefix}:")).into_bytes(),
+            );
             zip(&input)
         };
         let a = input("w", &p("End"));
@@ -2355,7 +2480,10 @@ fn outer_spaces_are_trimmed_for_text_formatting_and_paragraph_marks() {
     let (saved, changes, diagnostics) = checked_redline(&a, &b, &opts);
     assert_eq!(changes.len(), 2);
     assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
-    assert_eq!(diagnostics[1].code, CompareDiagnosticCode::ParagraphInsertion);
+    assert_eq!(
+        diagnostics[1].code,
+        CompareDiagnosticCode::ParagraphInsertion
+    );
     let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
     assert_eq!(xml.matches(r#"w:author="Review team""#).count(), 5);
 }
@@ -2370,7 +2498,10 @@ fn whole_paragraphs_share_the_id_sequence_and_limits_with_text_and_formatting() 
             docx(&format!("{marker}{}{}{}", p("Old"), p("Keep"), p("End"))),
             docx(&format!(
                 "{marker}{}<w:p>{}</w:p>{}{}",
-                p("New"), formatted("Keep", "<w:b/>"), p("Added"), p("End")
+                p("New"),
+                formatted("Keep", "<w:b/>"),
+                p("Added"),
+                p("End")
             )),
         )
     };
@@ -2382,7 +2513,10 @@ fn whole_paragraphs_share_the_id_sequence_and_limits_with_text_and_formatting() 
     assert_eq!(changes[1].revised.text, "Added");
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
-    assert_eq!(diagnostics[1].code, CompareDiagnosticCode::ParagraphInsertion);
+    assert_eq!(
+        diagnostics[1].code,
+        CompareDiagnosticCode::ParagraphInsertion
+    );
     let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
     let ids = xml
         .split("w:id=\"")
@@ -2392,7 +2526,11 @@ fn whole_paragraphs_share_the_id_sequence_and_limits_with_text_and_formatting() 
     assert_eq!(ids, [41, 41, 42, 43, 44, 45, 46]);
     for (name, value, code) in [
         ("maxChanges", 2usize, CompareDiagnosticCode::LimitExceeded),
-        ("maxDiagnostics", 1, CompareDiagnosticCode::DiagnosticsTruncated),
+        (
+            "maxDiagnostics",
+            1,
+            CompareDiagnosticCode::DiagnosticsTruncated,
+        ),
         ("maxOutputBytes", 1, CompareDiagnosticCode::LimitExceeded),
         ("maxStagedBytes", 1, CompareDiagnosticCode::BatchRefused),
         (
@@ -2439,9 +2577,12 @@ fn whole_paragraphs_reject_non_text_content_and_section_boundaries() {
         };
         for (from, to) in [(&a, &b), (&b, &a)] {
             let result = compare_docx(from, to, &CompareOptions::new(AUTHOR, DATE)).unwrap();
-            assert!(matches!(
-                &result, CompareResult::Refused { diagnostics } if diagnostics[0].code == code
-            ), "{content}: {result:?}");
+            assert!(
+                matches!(
+                    &result, CompareResult::Refused { diagnostics } if diagnostics[0].code == code
+                ),
+                "{content}: {result:?}"
+            );
         }
     }
 }
@@ -2454,7 +2595,9 @@ fn a_live_refusal_carries_the_standalone_redline() {
     let original = docx(&p("End"));
     let revised = docx(&format!("{}{}", p("New"), p("End")));
     let wire = json!({"author": AUTHOR, "date": DATE}).to_string();
-    let result = session.compare_docx_json(&original, &revised, &wire).unwrap();
+    let result = session
+        .compare_docx_json(&original, &revised, &wire)
+        .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["ok"], false);
     assert_eq!(result["diagnostics"][0]["code"], "paragraph-insertion");
@@ -2506,7 +2649,12 @@ fn a_trailing_mark_must_be_on_the_planned_paragraph_with_the_planned_text() {
         let mut lost = xml.clone();
         lost.replace_range(docx_parse::element_span(&xml, &[0, 2, 0]).unwrap(), "");
         let matches = |s: &str| {
-            resolve::matches(s.as_bytes(), &unzip(original)[part], &unzip(revised)[part], part)
+            resolve::matches(
+                s.as_bytes(),
+                &unzip(original)[part],
+                &unzip(revised)[part],
+                part,
+            )
         };
         assert!(matches(&moved));
         assert!(!matches(&lost));
@@ -2527,7 +2675,12 @@ fn a_disappearing_mark_requires_a_following_paragraph_block() {
         let output = parts(&format!("{mark}{rest}"));
         let original = parts(rest);
         let revised = parts(&format!("<w:p/>{rest}"));
-        assert!(!resolve::matches(&output[part], &original[part], &revised[part], part));
+        assert!(!resolve::matches(
+            &output[part],
+            &original[part],
+            &revised[part],
+            part
+        ));
     }
 }
 

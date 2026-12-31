@@ -473,7 +473,12 @@ mod tests {
             alignment_cells: 0,
             diff_cells: 0,
         };
-        assert!(align(&original, &revised, &mut none, true).unwrap().pairs.is_empty());
+        assert!(
+            align(&original, &revised, &mut none, true)
+                .unwrap()
+                .pairs
+                .is_empty()
+        );
         let mut tight = Budget {
             alignment_cells: 10,
             diff_cells: 4_000_000,

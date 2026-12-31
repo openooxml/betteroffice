@@ -702,9 +702,11 @@ impl BodyParagraph {
         !self.source.section
             && self.formats.is_some()
             && self.source.text == self.text
-            && self.source.blocker.as_ref().is_none_or(|blocker| {
-                blocker.code == CompareDiagnosticCode::UnsupportedFormatting
-            })
+            && self
+                .source
+                .blocker
+                .as_ref()
+                .is_none_or(|blocker| blocker.code == CompareDiagnosticCode::UnsupportedFormatting)
     }
 }
 
@@ -1011,12 +1013,21 @@ fn inspect_gap(
     diagnostics: &mut Diagnostics,
 ) -> Result<(), Stop> {
     for (whole, gap, package, body) in [
-        (Whole::Deletion, removed, inputs.original, inputs.original_body),
+        (
+            Whole::Deletion,
+            removed,
+            inputs.original,
+            inputs.original_body,
+        ),
         (Whole::Insertion, added, inputs.revised, inputs.revised_body),
     ] {
         let offset = match whole {
-            Whole::Deletion if trailing => inputs.revised_body.paragraphs[revised].source.units.len(),
-            Whole::Insertion if trailing => inputs.original_body.paragraphs[original].source.units.len(),
+            Whole::Deletion if trailing => {
+                inputs.revised_body.paragraphs[revised].source.units.len()
+            }
+            Whole::Insertion if trailing => {
+                inputs.original_body.paragraphs[original].source.units.len()
+            }
             _ => 0,
         } as u32;
         for &index in gap {
@@ -1077,7 +1088,11 @@ fn trailing_mark(
     let new = &inputs.revised_body.paragraphs;
     let left = &inputs.original_body.view.paragraphs[old[a[i]].session];
     let right = &inputs.revised_body.view.paragraphs[new[b[j]].session];
-    let joined = if kind == Whole::Insertion { left } else { right };
+    let joined = if kind == Whole::Insertion {
+        left
+    } else {
+        right
+    };
     // Removing a mark keeps the run attributes seeded under the preceding paragraph's style.
     if !joined.text.is_empty()
         && left.style_id != right.style_id
@@ -1136,8 +1151,8 @@ fn inspect_bodies(
             .iter()
             .map(|j| b.paragraphs[*j].text.as_str())
             .collect();
-        let mut alignment = align::align(&texts_a, &texts_b, &mut budget, inputs.compose)
-            .map_err(|exhausted| {
+        let mut alignment =
+            align::align(&texts_a, &texts_b, &mut budget, inputs.compose).map_err(|exhausted| {
                 diagnostics.needs_composer |= inputs.same_frame && exhausted == Exhausted::Gap;
                 diagnostics.budget(exhausted, limits)
             })?;
@@ -1171,7 +1186,8 @@ fn inspect_bodies(
                 mark,
                 &mut budget,
                 diagnostics,
-            )? else {
+            )?
+            else {
                 continue;
             };
             if inputs.compose {
@@ -1322,7 +1338,10 @@ fn plan_comparison(
                         },
                     }
                 };
-            let kind = match (hunk.original.is_empty() && !deletion, hunk.revised.is_empty()) {
+            let kind = match (
+                hunk.original.is_empty() && !deletion,
+                hunk.revised.is_empty(),
+            ) {
                 (true, _) => ChangeKind::Insertion,
                 (_, true) => ChangeKind::Deletion,
                 _ => ChangeKind::Replacement,
@@ -1356,8 +1375,16 @@ fn plan_comparison(
             mark: pair.mark,
             appended: pair.appended,
             mark_id: None,
-            revised_text: if deletion { String::new() } else { r.text.clone() },
-            revised_atoms: if deletion { Vec::new() } else { r.atoms.clone() },
+            revised_text: if deletion {
+                String::new()
+            } else {
+                r.text.clone()
+            },
+            revised_atoms: if deletion {
+                Vec::new()
+            } else {
+                r.atoms.clone()
+            },
             revised_attrs: revised_attrs.iter().map(verify::comparable).collect(),
             original_formats: if insertion {
                 Vec::new()
