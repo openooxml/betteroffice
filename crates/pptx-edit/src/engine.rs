@@ -675,12 +675,12 @@ impl Document {
     }
 
     #[doc(hidden)]
-    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
-        if publish {
-            self.session
-                .publish_change(&mut self.published.borrow_mut())
-        } else {
-            self.session.selection_snapshot_json()
+    pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
+        match slide_id {
+            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            None => self
+                .session
+                .publish_change(&mut self.published.borrow_mut()),
         }
         .map_err(message_error)
     }

@@ -1012,7 +1012,12 @@ impl DeckSession {
             return Ok(Err(refusal(version, request_limit())));
         }
         let snapshot = match &request.slide_ids {
-            Some(ids) => crate::deck::snapshot_selected_slides(&self.doc, &self.package, ids)?,
+            Some(ids) => crate::deck::snapshot_selected_slides(
+                &self.doc,
+                &self.package,
+                ids,
+                &mut Default::default(),
+            )?,
             None => self.snapshot()?,
         };
         let read = match self.read_snapshot(request, snapshot, version)? {

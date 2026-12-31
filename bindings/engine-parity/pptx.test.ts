@@ -337,10 +337,10 @@ const rows: Row<Pptx>[] = [
     name: 'PptxDocument.snapshotJson after internal change snapshots',
     call: ({ doc }) => {
       doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 }));
-      const internal = doc as Doc & { changeSnapshotJson(publish: boolean): string };
-      const selection = internal.changeSnapshotJson(false);
-      const first = internal.changeSnapshotJson(true);
-      const second = internal.changeSnapshotJson(true);
+      const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
+      const selection = internal.changeSnapshotJson(slideId(doc, 1));
+      const first = internal.changeSnapshotJson();
+      const second = internal.changeSnapshotJson();
       expect(selection).not.toContain(PNG_BASE64);
       expect(first).toContain(PNG_BASE64);
       expect(second).not.toContain(PNG_BASE64);

@@ -608,7 +608,7 @@ export function registerPresentationCommandHandlers(
     object: PresentationCommandObjectSelection;
     allowZeroAxis: boolean;
   } | null {
-    const deck = selectionSnapshot();
+    const deck = slideSnapshot(slideId);
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
     const geometry = authoritativeGeometry(slideId);
@@ -716,21 +716,22 @@ export function registerPresentationCommandHandlers(
     return handle;
   }
 
-  function changeSnapshotJson(publish: boolean): string | undefined {
+  function changeSnapshotJson(slideId?: string): string | undefined {
     const context = presentationContexts.get(presentation());
-    type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(publish: boolean): string };
+    type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(slideId?: string): string };
     const doc = context?.doc as ChangeSnapshotDocument | undefined;
-    if (!partialChanges || !context || typeof doc?.changeSnapshotJson !== 'function') return undefined;
-    return context.wasmCall(() => doc.changeSnapshotJson(publish));
+    if (!context || typeof doc?.changeSnapshotJson !== 'function') return undefined;
+    return context.wasmCall(() => doc.changeSnapshotJson(slideId));
   }
 
-  function selectionSnapshot(): DeckSnapshot {
-    const json = changeSnapshotJson(false);
+  /** The deck with at least this slide, when it shows it; new pictures may come without their data. */
+  function slideSnapshot(slideId: string): DeckSnapshot {
+    const json = changeSnapshotJson(slideId);
     return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
   }
 
   function change(): WireChange {
-    const published = changeSnapshotJson(true);
+    const published = partialChanges ? changeSnapshotJson() : undefined;
     return { ...identity!, throughSeq, version,
       ...(wholeChanges || published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
   }
@@ -920,7 +921,7 @@ export function registerPresentationCommandHandlers(
         && cached.text.paragraphs.some((paragraph) => paragraph.paragraphId === neighbour.paragraphId
           && paragraph.editable && paragraph.fields.length === 0)) echoRun = neighbour.neighbour;
     }
-    const slide = objectSelection ? selectionSnapshot().slides.find((slide) => slide.id === objectSelection!.slideId) : null;
+    const slide = objectSelection ? slideSnapshot(objectSelection.slideId).slides.find((slide) => slide.id === objectSelection!.slideId) : null;
     const shape = slide && slide.shapes.find((shape) => shape.id === objectSelection!.shapeId);
     const color = (value: string | null | undefined) => value && /^[#]?[0-9a-f]{6}$/i.test(value) ? `#${value.replace(/^#/, '')}` : null;
     lastEditState = { readOnly, ...(opened.isProposalsAvailable() ? { proposals: opened.listProposals() } : {}), notes: activeSlideId ? { slideId: activeSlideId, text: notes.get(activeSlideId) ?? '' } : null,
@@ -1260,7 +1261,7 @@ export function registerPresentationCommandHandlers(
       if ('shapeId' in command.payload) {
         if (typeof command.payload.shapeId !== 'string') return 'invalid-payload';
         const { shapeId } = command.payload;
-        const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
+        const slide = slideSnapshot(tag.slideId).slides.find((slide) => slide.id === tag.slideId);
         const shape = slide && findDrawnShape(slide.shapes, shapeId);
         const part = shape?.id !== shapeId;
         // Only a press, which sends its point too, reaches a frame through its SmartArt.
@@ -1272,7 +1273,7 @@ export function registerPresentationCommandHandlers(
       const geometry = frames.get(frameKey(tag))!.geometry;
       const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, undefined, scale));
       if (hit?.kind !== 'shape') return 'bad-target';
-      const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
+      const slide = slideSnapshot(tag.slideId).slides.find((slide) => slide.id === tag.slideId);
       const shape = slide && findTopLevelShape(slide, hit.shapeId);
       const object = shape ? selectedObject(tag.slideId, shape.id) : null;
       return object ? { kind: 'object', object, part: shape!.kind === 'graphicFrame' && shape!.id !== hit.shapeId } : 'bad-target';
@@ -1287,7 +1288,7 @@ export function registerPresentationCommandHandlers(
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
       const slide = relative && objectSelection
-        && presentation().snapshot().slides.find((slide) => slide.id === objectSelection!.slideId);
+        && slideSnapshot(objectSelection.slideId).slides.find((slide) => slide.id === objectSelection!.slideId);
       const resolvedTarget = relative ? objectSelection && (objectSelection.shapeId === relative.shapeId ||
         slide && findTopLevelShape(slide, relative.shapeId)?.id === objectSelection.shapeId)
         ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
