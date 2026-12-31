@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useInsertionEffect, useRef } from 'react';
 import type { XlsxEditorProps } from '../XlsxEditor';
 import { XlsxCommandAdmissionError } from './createXlsxCommandStore';
 import type { XlsxCommandResult, XlsxPluginCommandResult } from './types';
@@ -10,7 +10,7 @@ export function useSaveRequest(options: {
   fail(error: unknown): string | void;
 }) {
   const latest = useRef(options);
-  latest.current = options;
+  useInsertionEffect(() => { latest.current = options; });
   const pending = useRef<{ document: object; promise: Promise<XlsxPluginCommandResult> } | null>(null);
   return useCallback((save: () => Promise<XlsxPluginCommandResult>): Promise<XlsxPluginCommandResult> => {
     const current = latest.current;

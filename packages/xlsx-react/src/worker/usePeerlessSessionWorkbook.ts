@@ -2,8 +2,9 @@ import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroff
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
 import { workbookSessionInternals } from '@betteroffice/xlsx/worker';
 import { fontOptionsKey, fontPropsKey } from '@betteroffice/fonts/options';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useEditorRef } from '../../../../shared/editorRef';
+import { useDocumentEffect, useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
 import { fontPreparation, openFontEnvironment, prepareWorkerFonts } from '../fontEnvironment';
@@ -380,7 +381,7 @@ export function usePeerlessSessionWorkbook(
     console.warn('font props are read when the workbook opens; reopen to change them');
   }, [openedRun, fontSource, fontLoading, fonts]);
 
-  useEffect(() => {
+  useDocumentEffect(() => {
     const token = ++generation.current;
     const controller = new AbortController();
     let disposed = false;
@@ -463,7 +464,7 @@ export function usePeerlessSessionWorkbook(
     };
   }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError, publish]);
 
-  useLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
+  useDocumentLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
 
   const onReplica = collaboration?.onReplica;
   const replicaReady = run instanceof PeerlessWorkbookSession && run.ready;

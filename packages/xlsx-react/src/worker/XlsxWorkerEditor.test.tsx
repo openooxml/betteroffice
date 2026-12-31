@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { AwarenessPeer, CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { createRef, Profiler, startTransition, StrictMode, Suspense } from 'react';
+import { createRef, Profiler, startTransition, StrictMode, Suspense, use } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
@@ -2872,6 +2872,33 @@ for (const cached of [true, false]) describe(`peerless F2 prefill keyboard repla
   });
 });
 
+it('keeps a running autosave from an onSave the host has taken away', async () => {
+  const host = peerlessHarness();
+  const delivered = mock((_bytes: Uint8Array) => {});
+  const ready = mock((_api: XlsxAsyncEditorApi) => {});
+  const view = render(host.asyncEditor({ onReady: ready, onSave: delivered, autosave: { idleMs: 500 } }));
+  await opened();
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const clock = selectionClock();
+  const bytes = Promise.withResolvers<Uint8Array>();
+  const save = spyOn(host.session, 'save').mockImplementation(() => bytes.promise);
+  restorers.push(clock.restore, () => save.mockRestore());
+  let acked = 0;
+  const settle = async (ms = 0) => {
+    await act(async () => { await clock.tick(ms); });
+    await act(async () => { while (acked < host.sent.length) host.ack(host.sent[acked++]!, { paint: true }); });
+  };
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'a' }); });
+  fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
+  await settle();
+  await settle(501);
+  expect(save).toHaveBeenCalledTimes(1);
+  view.rerender(host.asyncEditor({ onReady: ready }));
+  await act(async () => { bytes.resolve(Uint8Array.of(7)); });
+  await settle();
+  expect(delivered).not.toHaveBeenCalled();
+});
+
 it('autosaves committed cells without submitting the next draft, even after retries run out', async () => {
   const host = peerlessHarness();
   const delivered = mock((_bytes: Uint8Array) => {});
@@ -3934,6 +3961,29 @@ describe('XlsxEditor async API', () => {
     expect(api.commands.getState('bold').enabled).toBe(true);
     api.focus();
     expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
+  });
+
+  it('hands a running save to the last committed onSave, not to that of a dropped render', async () => {
+    const host = peerlessHarness();
+    const bytes = Promise.withResolvers<Uint8Array>();
+    const save = spyOn(host.session, 'save').mockImplementation(() => bytes.promise);
+    restorers.push(() => save.mockRestore());
+    const kept = mock((_bytes: Uint8Array) => {});
+    const dropped = mock((_bytes: Uint8Array) => {});
+    const ready = mock((_api: XlsxAsyncEditorApi) => {});
+    const never = new Promise<never>(() => {});
+    function Loading() { use(never); return null; }
+    const page = (onSave: typeof kept, loading = false) => <Suspense fallback={null}>
+      {host.asyncEditor({ onReady: ready, onSave })}{loading && <Loading />}
+    </Suspense>;
+    const view = render(page(kept));
+    await opened();
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const saving = ready.mock.calls[0]![0].save();
+    await act(async () => { view.rerender(page(dropped, true)); });
+    await act(async () => { bytes.resolve(Uint8Array.of(7)); await saving; });
+    expect(kept.mock.calls).toEqual([[Uint8Array.of(7)]]);
+    expect(dropped).not.toHaveBeenCalled();
   });
 
   it('cleans up replaced and unmounted workbooks and refuses stale APIs', async () => {

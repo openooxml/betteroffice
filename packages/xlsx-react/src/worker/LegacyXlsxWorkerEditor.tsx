@@ -24,6 +24,7 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, SetStateAction, Syntheti
 import { flushSync } from 'react-dom';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { createXlsxCommandController, XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import { commandReason, type XlsxCommandEnvironment } from '../commands/evaluate';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from '../commands/refusalCause';
@@ -755,7 +756,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     for (const waiter of paintWaiters.current.splice(0)) waiter.resolve(false);
   }, []);
 
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setRefusal(null);
     setPainted(null); setPreviewDraft(null); setSelection(null); setView(null); setEditing(null);
     setFormulaDraft(null); setSelectedChart(null); setChartPreview(null); setFocusedCell(null);
