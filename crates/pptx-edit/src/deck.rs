@@ -37,14 +37,15 @@ use crate::{
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
-    SlideSize, SlideSizeReceipt, SlideSnapshot, TextAutofitMode, TextInsets, TextStyle,
-    TextVerticalAnchor, TransformReceipt,
+    SlideSize, SlideSizeReceipt, SlideSnapshot, SlideTransition, SlideTransitionReceipt,
+    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt, TransitionEffect,
+    TransitionSpeed,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
 /// Of a deck in which shapes were grouped or ungrouped, a slide was hidden or shown, a table was
-/// added, a paragraph was numbered or bulleted or the slide size was changed, so that releases
-/// which would save that incompletely do not open it.
+/// added, a paragraph was numbered or bulleted or the slide size or a transition was changed, so
+/// that releases which would save that incompletely do not open it.
 const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
@@ -1094,6 +1095,62 @@ impl DeckSession {
             slide_id: slide_id.to_owned(),
             before,
             after: hidden,
+        })
+    }
+
+    /// Gives every listed slide the same transition, as one undo step; `None` removes it.
+    pub fn set_slide_transition<S: AsRef<str>>(
+        &self,
+        context: &EditCtx,
+        slide_ids: &[S],
+        transition: Option<&SlideTransition>,
+    ) -> EditResult<SlideTransitionReceipt> {
+        // Peers on the previous release save a slide with the transition of its file.
+        if self.collaborative.get() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let after = transition.map(normalized_transition);
+        let same = |other: Option<&SlideTransition>| other == transition || other == after.as_ref();
+        let mut changes = Vec::new();
+        let mut changed_slides = Vec::new();
+        {
+            let read = self.doc.transact();
+            let mut seen = HashSet::new();
+            for id in slide_ids.iter().map(AsRef::as_ref) {
+                let slide = slide_ref(&read, id)?;
+                let restores = same(declared_transition(&slide, &read, &self.package));
+                if !restores {
+                    validate_transition(transition)?;
+                }
+                if !seen.insert(id)
+                    || same(slide_transition(&slide, &read, &self.package).as_deref())
+                {
+                    continue;
+                }
+                changes.push((slide, restores));
+                changed_slides.push(id.to_owned());
+            }
+        }
+        if !changes.is_empty() {
+            let json = serde_json::to_string(&after)
+                .map_err(|error| EditError::Json(error.to_string()))?;
+            self.automatic_undo_barrier();
+            self.raise_version()?;
+            let mut txn = self.transact_for(context);
+            for (slide, restores) in changes {
+                if restores {
+                    slide.remove(&mut txn, "transitionJson");
+                } else {
+                    slide.insert(&mut txn, "transitionJson", json.as_str());
+                }
+            }
+            drop(txn);
+            self.automatic_undo_barrier();
+            self.drop_history_when_shared();
+        }
+        Ok(SlideTransitionReceipt {
+            changed_slides,
+            after,
         })
     }
 
@@ -3274,6 +3331,7 @@ fn snapshot_slide<T: ReadTxn>(
     let slide = slide_ref(txn, slide_id)?;
     snapshot.notes = slide_notes(&slide, txn, package);
     (snapshot.background, snapshot.background_edited) = slide_background(&slide, txn, package);
+    snapshot.transition = slide_transition(&slide, txn, package);
     let context = SlideContext::new(
         package,
         snapshot.source_part_path.as_deref(),
@@ -3339,6 +3397,7 @@ pub(crate) fn slide_parts<T: ReadTxn>(
             notes: String::new(),
             background: None,
             background_edited: false,
+            transition: None,
             shapes: Vec::new(),
         },
         theme,
@@ -3556,6 +3615,54 @@ pub(crate) fn slide_background<T: ReadTxn>(
         return (None, declares);
     }
     (declared, false)
+}
+
+fn declared_transition<'a, T: ReadTxn>(
+    slide: &MapRef,
+    txn: &T,
+    package: &'a PptxPackage,
+) -> Option<&'a SlideTransition> {
+    let source = map_string(slide, txn, "sourcePartPath");
+    source_slide(package, source.as_deref())?
+        .transition
+        .as_deref()
+}
+
+fn slide_transition<T: ReadTxn>(
+    slide: &MapRef,
+    txn: &T,
+    package: &PptxPackage,
+) -> Option<Box<SlideTransition>> {
+    map_string(slide, txn, "transitionJson")
+        .and_then(|json| serde_json::from_str::<Option<Box<SlideTransition>>>(&json).ok())
+        .filter(|stored| validate_transition(stored.as_deref()).is_ok())
+        .unwrap_or_else(|| {
+            declared_transition(slide, txn, package)
+                .cloned()
+                .map(Box::new)
+        })
+}
+
+pub(crate) fn validate_transition(transition: Option<&SlideTransition>) -> EditResult<()> {
+    match transition.map(|transition| &transition.effect) {
+        Some(TransitionEffect::Other { name }) => Err(EditError::InvalidTransition(format!(
+            "the {name:?} effect can only be kept, not written"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `transition` with the speed older versions show for its duration.
+pub(crate) fn normalized_transition(transition: &SlideTransition) -> SlideTransition {
+    let mut transition = transition.clone();
+    if transition.speed.is_none() {
+        transition.speed = transition.duration_ms.map(|duration| match duration {
+            0..=500 => TransitionSpeed::Fast,
+            501..=750 => TransitionSpeed::Medium,
+            _ => TransitionSpeed::Slow,
+        });
+    }
+    transition
 }
 
 pub(crate) fn source_slide<'a>(
@@ -4038,6 +4145,7 @@ fn unread_slide(slide: &Slide, id: String) -> SlideSnapshot {
         notes: String::new(),
         background: None,
         background_edited: false,
+        transition: None,
         shapes: Vec::new(),
     }
 }
@@ -4133,6 +4241,7 @@ fn baseline_slide(
         notes: slide.notes.clone(),
         background: source_fill(&slide.background).cloned(),
         background_edited: false,
+        transition: slide.transition.clone(),
         shapes,
     })
 }

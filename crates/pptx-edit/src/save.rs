@@ -13,7 +13,7 @@ use pptx_parse::{
     CommentsWrite, DeckWrite, FileLines, GraphicFrameData, GroupAdd, InheritedTransform, Letters,
     LinkTextColor, NotesWrite, ParagraphWrite, PictureAdd, PptxPackage, RunProperties, RunWrite,
     ShapeAdd, ShapeNode, ShapePatch, ShapeWrite, SlideWrite, Table, TableAdd, TableRowAdd,
-    TextAutofit, TextTarget, TextWrite,
+    TextAutofit, TextTarget, TextWrite, TransitionWrite,
 };
 use yrs::Transact;
 
@@ -509,6 +509,7 @@ fn deck_write(
                             run_data,
                         )?,
                         background: background_write(slide, &base),
+                        transition: transition_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
                         hidden: slide.hidden_edit,
                     }
@@ -539,6 +540,7 @@ fn deck_write(
                         run_data,
                     )?,
                     background: background_write(slide, &base),
+                    transition: transition_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
                     hidden: slide.hidden_edit,
                 }
@@ -558,6 +560,7 @@ fn deck_write(
                 )?,
                 background: slide.background.clone().map(Box::new),
                 hidden: slide.hidden_edit == Some(true),
+                transition: slide.transition.clone(),
             },
         };
         slides.push(write);
@@ -605,6 +608,13 @@ fn background_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option
         }
         _ => None,
     }
+}
+
+fn transition_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option<TransitionWrite> {
+    (current.transition != baseline.transition).then(|| match &current.transition {
+        Some(transition) => TransitionWrite::Set(transition.clone()),
+        None => TransitionWrite::Clear,
+    })
 }
 
 fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesWrite> {
@@ -2039,6 +2049,18 @@ mod tests {
         }
     }
 
+    fn fade() -> crate::SlideTransition {
+        crate::SlideTransition {
+            effect: crate::TransitionEffect::Fade {
+                through_black: true,
+            },
+            speed: None,
+            duration_ms: Some(700),
+            advance_on_click: true,
+            advance_after_ms: None,
+        }
+    }
+
     /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
     fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
         let context = EditCtx::local("test");
@@ -2049,7 +2071,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 28 {
+        match choice % 29 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -2102,8 +2124,12 @@ mod tests {
                 drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
             }
             27 => {
+                let transition = (choice / 28 % 3 > 0).then(fade);
+                drop(session.set_slide_transition(&context, &[slide], transition.as_ref()));
+            }
+            28 => {
                 let bullet = [None, Some(Bullet::None), Some(dash()), Some(third())];
-                let bullet = bullet[choice as usize / 28 % 4].as_ref();
+                let bullet = bullet[choice as usize / 29 % 4].as_ref();
                 drop(story.map(|(id, _)| session.set_paragraph_bullet(&context, id, 0, 0, bullet)));
             }
             _ => {}
@@ -2416,6 +2442,41 @@ mod tests {
         saved(source);
         assert!(session.redo() && session.redo());
         saved(Some(third));
+    }
+
+    #[test]
+    fn a_transition_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let saved = |fades: [bool; 3]| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap().snapshot().unwrap();
+            let effects = opened.slides.iter().map(|slide| {
+                let transition = slide.transition.as_ref();
+                transition.is_some_and(|transition| transition.effect == fade().effect)
+            });
+            assert_eq!(effects.collect::<Vec<_>>(), fades);
+        };
+        let set = |at: usize, transition: Option<&crate::SlideTransition>| {
+            session
+                .set_slide_transition(&context, &[&slides[at]], transition)
+                .unwrap()
+        };
+        set(1, Some(&fade()));
+        saved([false, true, false]);
+        set(2, Some(&fade()));
+        set(1, None);
+        saved([false, false, true]);
+        assert!(session.undo());
+        saved([false, true, true]);
+        assert!(session.undo());
+        saved([false, true, false]);
+        assert!(session.undo());
+        saved([false; 3]);
     }
 
     #[test]

@@ -28,6 +28,7 @@ const originalProposals = {
   "backgroundChanged": "Background changed",
   "slideHidden": "Slide hidden",
   "slideShown": "Slide shown",
+  "transitionChanged": "Transition changed",
   "rowInserted": "Row inserted",
   "rowDeleted": "Row deleted",
   "columnInserted": "Column inserted",

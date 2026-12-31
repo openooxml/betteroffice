@@ -122,6 +122,12 @@ class PptxSlideHiddenStep(TypedDict):
     hidden: bool
 
 
+class PptxSlideTransitionStep(TypedDict):
+    op: Literal["setSlideTransition"]
+    target: PptxSlideTarget
+    transition: Union[Dict[str, Any], None]
+
+
 class PptxShapeAdjustStep(TypedDict):
     op: Literal["setShapeAdjust"]
     target: PptxShapeTarget
@@ -180,6 +186,7 @@ PptxEditStep = Union[
     PptxSlideBackgroundStep,
     PptxSlideSizeStep,
     PptxSlideHiddenStep,
+    PptxSlideTransitionStep,
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxShapeRectStep,

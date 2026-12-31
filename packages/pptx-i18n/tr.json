@@ -195,6 +195,7 @@
     "backgroundChanged": "Arka plan değiştirildi",
     "slideHidden": "Slayt gizlendi",
     "slideShown": "Slayt gösterildi",
+    "transitionChanged": "Geçiş değiştirildi",
     "rowInserted": "Satır eklendi",
     "rowDeleted": "Satır silindi",
     "columnInserted": "Sütun eklendi",

@@ -22,6 +22,7 @@ use crate::model::{
 };
 use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
+use crate::transition::SlideTransition;
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
     alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
@@ -71,6 +72,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     Clone {
         part_path: String,
@@ -79,6 +81,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     /// Mint a new slide part.
     Add {
@@ -88,6 +91,7 @@ pub enum SlideWrite {
         shapes: Vec<ShapeWrite>,
         background: Option<Box<ShapeFill>>,
         hidden: bool,
+        transition: Option<Box<SlideTransition>>,
     },
 }
 
@@ -97,6 +101,23 @@ pub enum SlideWrite {
 pub enum BackgroundWrite {
     Set(Box<ShapeFill>),
     Clear,
+}
+
+/// A slide transition write: `Set` replaces the slide's transition, `Clear` removes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransitionWrite {
+    Set(Box<SlideTransition>),
+    Clear,
+}
+
+impl TransitionWrite {
+    fn apply(&self, root: &mut XmlElement) {
+        let transition = match self {
+            Self::Set(transition) => Some(transition.as_ref()),
+            Self::Clear => None,
+        };
+        crate::transition::write_transition(root, transition);
+    }
 }
 
 pub enum ShapeWrite {
@@ -387,6 +408,7 @@ fn write_deck(
                 background,
                 layout_part_path,
                 hidden,
+                transition,
             } = slide
             {
                 let bytes = package
@@ -406,7 +428,10 @@ fn write_deck(
                     &mut sink,
                     &mut budget,
                 )?;
-                if (layout_part_path.is_some() || hidden.is_some() || has_placeholder_patch(shapes))
+                if (layout_part_path.is_some()
+                    || hidden.is_some()
+                    || has_placeholder_patch(shapes)
+                    || transition.is_some())
                     && background.is_none()
                     && only_placeholder_edits(shapes)
                 {
@@ -414,6 +439,9 @@ fn write_deck(
                 }
                 if let Some(hidden) = hidden {
                     set_slide_hidden(&mut root, *hidden);
+                }
+                if let Some(transition) = transition {
+                    transition.apply(&mut root);
                 }
                 if root != original_root {
                     let xml = if layout_part_path.is_some() || has_placeholder_patch(shapes) {
@@ -471,6 +499,7 @@ fn write_deck(
                             background,
                             layout_part_path,
                             hidden,
+                            transition,
                         } => {
                             let bytes = package
                                 .part_bytes(source)
@@ -540,6 +569,9 @@ fn write_deck(
                             if let Some(hidden) = hidden {
                                 set_slide_hidden(&mut root, *hidden);
                             }
+                            if let Some(transition) = transition {
+                                transition.apply(&mut root);
+                            }
                             sink.store(&part_path, serialize_xml(&root));
                         }
                         SlideWrite::Add {
@@ -548,6 +580,7 @@ fn write_deck(
                             shapes,
                             background,
                             hidden,
+                            transition,
                         } => {
                             let layout = layout_part_path
                                 .clone()
@@ -574,6 +607,7 @@ fn write_deck(
                                 shapes,
                                 background.as_deref(),
                                 *hidden,
+                                transition.as_deref(),
                                 &part_path,
                                 &mut sink,
                                 &mut budget,
@@ -5646,6 +5680,7 @@ fn slide_xml(
     shapes: &[ShapeWrite],
     background: Option<&ShapeFill>,
     hidden: bool,
+    transition: Option<&SlideTransition>,
     part: &str,
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
@@ -5716,6 +5751,9 @@ fn slide_xml(
         XmlElement::new(prefixes.presentation("clrMapOvr"))
             .with_child(XmlElement::new(prefixes.drawing("masterClrMapping"))),
     );
+    if transition.is_some() {
+        crate::transition::write_transition(&mut root, transition);
+    }
     Ok(serialize_xml(&root))
 }
 
@@ -6279,6 +6317,7 @@ mod tests {
             &[],
             Some(&fill),
             false,
+            None,
             "ppt/slides/slide9.xml",
             &mut sink,
             &mut budget,
