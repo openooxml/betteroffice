@@ -193,7 +193,8 @@ test('a command the worker refuses while the document stays open ends the connec
   pipe.piped.onStatus((change) => ended.push(change.ended));
   await new Promise((resolve) => setTimeout(resolve, 0));
   pipe.refuse('Collaboration pipe refused: invalid-payload');
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // The refusal arrives in this task, its report in the next.
+  for (let task = 0; task < 2; task++) await new Promise((resolve) => setTimeout(resolve, 0));
   expect(pipe.piped.ended).toBe('reload');
   expect(ended).toEqual(['reload']);
   expect(pipe.errors.map((error) => error.message)).toEqual(['Collaboration pipe refused: invalid-payload']);
