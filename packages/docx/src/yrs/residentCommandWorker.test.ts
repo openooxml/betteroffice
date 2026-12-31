@@ -2494,6 +2494,36 @@ for (const kind of ['header', 'footer'] as const) for (const own of [false, true
   }, TIMEOUT);
 }
 
+test('a first page header that is there already leaves its section as it is', async () => {
+  const sectPr = '<w:sectPr><w:headerReference w:type="first" r:id="rIdHeader"/><w:formProt/><w:sectPrChange w:id="9" w:author="A" w:date="2025-03-04T05:06:07Z"><w:sectPr/></w:sectPrChange></w:sectPr>';
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr });
+  try {
+    for (const [index, at] of [{}, { page: 0 }].entries()) {
+      const target = { kind: 'header', section: 'final', variant: 'first', ...at, expectVersion: engine.proposalEngine.version() } as const;
+      expect((await client.edit(intent(index + 1, 0, 'ensurePart', target))).outcomes[0]?.status).toBe('noop');
+    }
+    expect((await savedParts(client)).text('word/document.xml')).toContain(sectPr);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a document that ends in a section break takes a header by its page only, and its own last one stays', async () => {
+  const own = '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>';
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr: own,
+    bodyXml: ['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  try {
+    const two = engine.paragraphs('body')[1]!.paraId;
+    const target = (section: string, at = {}) => ({ kind: 'header', section, ...at, expectVersion: engine.proposalEngine.version() }) as const;
+    let seq = 0;
+    for (const command of ['openPart', 'ensurePart', 'removePart'] as const) for (const section of [two, 'final']) {
+      expect((await client.edit(intent(++seq, 0, command, target(section)))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    }
+    expect((await client.edit(intent(++seq, 0, 'ensurePart', target(two, { page: 1 })))).outcomes[0]?.status).toBe('applied');
+    const { marks } = await savedParts(client);
+    expect(marks.map(mark => mark.split('<w:headerReference').length - 1)).toEqual([0, 1, 1]);
+    expect(marks[2]).toContain('r:id="rIdHeader"');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('an even page header is refused until the file sets even pages apart', async () => {
   const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
   try {

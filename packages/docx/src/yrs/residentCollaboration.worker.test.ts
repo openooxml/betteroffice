@@ -1346,8 +1346,23 @@ test('in a shared document that ends in a section break the last marked section 
     const submit = (command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, section: second, expectVersion: page.engine.proposalEngine.version() } as never).ack;
     expect((await submit('setSectionProperties', { patch: { pageWidth: 10000 } })).status).toBe('applied');
     expect((await submit('setSectionMargins', { margins: { marginLeft: 2880 } })).status).toBe('applied');
-    for (const target of [{ page: 0 }, {}]) expect(await submit('ensurePart', { kind: 'header', ...target })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
+    expect(await submit('ensurePart', { kind: 'header', page: 0 })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
   } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+test('in a document that ends in a section break a first page header and a page width a colleague sets at the same time both stay', async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  for (const [first, second] of [[9292, 9293], [9293, 9292]] as const) {
+    const a = await open(first, undefined, undefined, bytes), b = await open(second, a.engine.encodeState().slice(), undefined, bytes);
+    try {
+      const submit = (page: typeof a, command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+      const receipts = await Promise.all([submit(a, 'ensurePart', { kind: 'header', section: 'final', variant: 'first', page: 0 }),
+        submit(b, 'setSectionProperties', { section: b.engine.paragraphs('body')[1]!.paraId, patch: { pageWidth: 10000 } })]);
+      expect(receipts.map(({ status }) => status)).toEqual(['applied', 'applied']);
+      b.engine.applyUpdate(a.engine.encodeStateAsUpdate(b.engine.encodeStateVector()).slice()); a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()).slice());
+      for (const { engine } of [a, b]) expect([first, engine.sectionProperties().sections[1]!.properties.pageWidth]).toEqual([first, 10000]);
+    } finally { a.session.dispose(); b.session.dispose(); }
+  }
 }, TIMEOUT);
 
 for (const late of [false, true]) test(`a first page header${late ? ' added again' : ''} and a page width a colleague sets at the same time both stay`, async () => {

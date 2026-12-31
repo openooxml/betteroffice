@@ -23,7 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { validPartTarget, resolvePart, ensurePartDocument, firstPageDocument, partRefusal, removePartDocument, type DocxPartTarget } from './residentParts';
+import { validPartTarget, resolvePart, ensurePartDocument, partRefusal, removePartDocument, type DocxPartTarget } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
@@ -1410,10 +1410,8 @@ function applyPreparedDocxCommand(
       state.storedMarks = null;
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
-    const added = command.kind !== 'ensurePart' ? null
-      : target ? firstPageDocument(engine, command.payload, environment?.collaboration) : ensurePartDocument(engine, command.payload, environment?.collaboration);
-    if (added) {
-      changed = engine.setPartDocument(added);
+    if (command.kind === 'ensurePart' && !target) {
+      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload, environment?.collaboration)!);
       target = resolvePart(engine, command.payload);
     }
     if (command.kind === 'removePart') {
