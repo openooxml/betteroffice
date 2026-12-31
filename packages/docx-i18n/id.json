@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Hapus item"
   },
   "commands": {
+    "insertFootnote": "Sisipkan catatan kaki",
+    "deleteFootnote": "Hapus catatan kaki",
     "paragraphStyle": "Gaya paragraf",
     "fontFamily": "Font",
     "imageWrap": "Lipat Teks",

@@ -20,6 +20,8 @@ import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
+import { withAddedFootnotes, withoutUnusedFootnotes } from './addedFootnotes';
+import { modelReferences } from './noteSave';
 import { withoutMissingHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
@@ -147,6 +149,7 @@ function storyBlocks(document: Document): BlockContent[][] {
 }
 
 const COMMENTS_PART = 'word/comments.xml';
+const FOOTNOTES_PART = 'word/footnotes.xml';
 const COMMENT_SOURCE_PARTS = [COMMENTS_PART, 'word/commentsExtended.xml', 'word/commentsIds.xml', 'word/commentsExtensible.xml', 'word/_rels/comments.xml.rels', '[Content_Types].xml', 'word/_rels/document.xml.rels', 'docProps/core.xml'];
 
 function commentSourceBuffer(original: ArrayBuffer, baseline: Uint8Array): ArrayBuffer {
@@ -156,8 +159,8 @@ function commentSourceBuffer(original: ArrayBuffer, baseline: Uint8Array): Array
     if (saved[path]) parts[path] = saved[path];
     else delete parts[path];
   }
-  // The save writes an added header or footer itself while the document still has it.
-  const added = Object.keys(saved).filter((path) => /^word\/(?:header|footer)[^/]*\.xml$/.test(path) && !parts[path]);
+  // The save writes an added part itself while the document still needs it.
+  const added = Object.keys(saved).filter((path) => /^word\/[^/]*\.xml$/.test(path) && !parts[path]);
   for (const path of added.length ? ['[Content_Types].xml', 'word/_rels/document.xml.rels'] : []) {
     const xml = new TextDecoder().decode(parts[path]).replace(/<(?:Override|Relationship)\b[^>]*>/g, (tag) =>
       added.some((part) => tag.includes(`PartName="/${part}"`) || tag.includes(`Target="${part.slice('word/'.length)}"`)) ? '' : tag);
@@ -965,6 +968,8 @@ export async function saveYrsDocx(
   const listed = sessionPartMetadata(session);
   const added = listed && addedHeaderFooterReferences(session, base);
   if (listed) base = withAddedHeadersFooters(base, listed);
+  const opened = base;
+  base = withAddedFootnotes(base, opened, session.storyIds());
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
   let capture = captureSessionSaveInternal(session, options.useLocalProvenance);
   if (options.commentBaseline) {
@@ -1002,16 +1007,19 @@ export async function saveYrsDocx(
         },
       }
     : base;
-  const document = checkedProjection(session, () =>
+  const projected = checkedProjection(session, () =>
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
+  const document = base === opened ? projected
+    : withoutUnusedFootnotes(projected, opened, modelReferences(projected.package.document.content));
+  const footnotesAdded = (document.package.footnotes?.length ?? 0) > (opened.package.footnotes?.length ?? 0);
   const saved = await writeSessionSaveInternal(
     session,
     document,
     capture,
     base.originalBuffer!,
     options,
-    (part) => !comments.changed || part !== COMMENTS_PART,
+    (part) => (!comments.changed || part !== COMMENTS_PART) && (!footnotesAdded || part !== FOOTNOTES_PART),
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
   );

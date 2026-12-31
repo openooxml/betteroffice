@@ -144,6 +144,10 @@ export interface DocxCommandArgs {
   insertImage: null;
   insertTable: { rows: number; columns: number };
   insertPageBreak: null;
+  /** Adds an empty footnote after the selection and puts the caret in it. */
+  insertFootnote: null;
+  /** Removes the footnote the caret is in, or whose number the caret touches. */
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;
@@ -229,6 +233,8 @@ export interface DocxCommandValues {
   insertImage: null;
   insertTable: null;
   insertPageBreak: null;
+  insertFootnote: null;
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;
