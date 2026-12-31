@@ -121,7 +121,7 @@ test('a thread in which somebody changes the last letter of a very long comment 
   }
 }, 20_000);
 
-test('a thread changed long before the press is refused once, however little others pause', async () => {
+test('a changed thread is refused once when others type under the press, and the next press is about the new version', async () => {
   let typed = 0;
   const thread = await openThread((engine, command) => { if (typed++ === 0) typesElsewhere(engine, command); });
   try {
