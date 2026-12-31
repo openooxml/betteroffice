@@ -4,7 +4,10 @@ use quick_xml::events::Event;
 use quick_xml::name::ResolveResult;
 use quick_xml::reader::NsReader;
 
+use serde_json::Value;
+
 use crate::inline::{SdtProperties, parse_sdt_properties};
+use crate::paragraph_patch::Attrs;
 use crate::serializer::raw::CONTENT_FRAGMENT_PREFIX;
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml_strict};
 
@@ -228,6 +231,132 @@ fn checked_element(source: &str, write: Option<bool>) -> Result<CheckedElement, 
     found.ok_or_else(|| {
         ParseError::Canonical("the properties hold no w14:checkbox state".to_owned())
     })
+}
+
+/// The fonts a checkbox's character takes from its state, each with the theme font it replaces.
+pub(crate) const FONT_SLOTS: [(&str, &str); 3] = [
+    ("ascii", "asciiTheme"),
+    ("hAnsi", "hAnsiTheme"),
+    ("eastAsia", "eastAsiaTheme"),
+];
+
+/// Whether an inline control's payload is a checkbox.
+#[doc(hidden)]
+pub fn is_checkbox(payload: &Attrs) -> bool {
+    payload.get("sdtType").and_then(Value::as_str) == Some("checkbox")
+}
+
+/// The one character a checkbox shows.
+#[doc(hidden)]
+pub fn checkbox_glyph(payload: &Attrs) -> Option<char> {
+    let [run] = payload.get("content")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let mut text = run.get("text")?.as_str()?.chars();
+    let glyph = text.next()?;
+    (run["kind"] == "text" && text.next().is_none()).then_some(glyph)
+}
+
+/// The font a checkbox's state names for its character.
+pub(crate) fn checkbox_font(payload: &Attrs) -> Option<String> {
+    let properties: Value = serde_json::from_str(payload.get("propertiesJson")?.as_str()?).ok()?;
+    let state = if payload.get("checked")?.as_bool()? {
+        "checkedState"
+    } else {
+        "uncheckedState"
+    };
+    let font = properties.get(state)?.get("font")?.as_str()?;
+    (!font.is_empty()).then(|| font.to_owned())
+}
+
+/// The payload of a checkbox once it is ticked or cleared, as a `setCheckbox` step writes it:
+/// its `w14:checked`, and the character and the font of its one run. `None` for a box whose
+/// content is locked or whose payload does not say how it would look.
+#[doc(hidden)]
+pub fn set_checkbox(payload: &Attrs, checked: bool) -> Option<Attrs> {
+    let raw = payload.get("rawPropertiesXml")?.as_str()?;
+    if !is_checkbox(payload)
+        || payload.get("showingPlaceholder") == Some(&Value::Bool(true))
+        || matches!(
+            payload.get("lock").and_then(Value::as_str),
+            Some("contentLocked" | "sdtContentLocked")
+        )
+        || payload.get("checked")?.as_bool()? != checkbox_checked_xml(raw).ok()?
+    {
+        return None;
+    }
+    checkbox_glyph(payload)?;
+    let raw = Value::String(set_checkbox_checked_xml(raw, checked).ok()?);
+    let mut properties: Value =
+        serde_json::from_str(payload.get("propertiesJson")?.as_str()?).ok()?;
+    let part = |state: bool, key: &str| {
+        let state = if state {
+            "checkedState"
+        } else {
+            "uncheckedState"
+        };
+        let value = properties.get(state)?.get(key)?.as_str()?;
+        Some(value.to_owned())
+    };
+    let code =
+        part(checked, "value").unwrap_or_else(|| (if checked { "2612" } else { "2610" }).into());
+    let glyph = u32::from_str_radix(&code, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .filter(|glyph| !glyph.is_control() && !matches!(glyph, '\u{ad}' | '\u{2011}'))?;
+    let font = part(checked, "font").filter(|font| !font.is_empty());
+    if font.is_none() && part(!checked, "font").is_some_and(|font| !font.is_empty()) {
+        return None;
+    }
+    let state = properties.as_object_mut()?;
+    state.insert("checked".to_owned(), Value::Bool(checked));
+    if let Some(Value::Object(state)) = state.get_mut("controlState") {
+        state.insert("checked".to_owned(), Value::Bool(checked));
+    }
+    state.insert("rawPropertiesXml".to_owned(), raw.clone());
+    let mut next = payload.clone();
+    next.insert("checked".to_owned(), Value::Bool(checked));
+    next.insert("rawPropertiesXml".to_owned(), raw);
+    next.insert(
+        "propertiesJson".to_owned(),
+        Value::String(serde_json::to_string(&properties).ok()?),
+    );
+    let run = next.get_mut("content")?.get_mut(0)?.as_object_mut()?;
+    run.insert("text".to_owned(), Value::String(glyph.to_string()));
+    if let Some(font) = font {
+        let font = Value::String(font);
+        let attrs = run
+            .entry("attrs")
+            .or_insert_with(|| Value::Object(Default::default()));
+        let mut family = match attrs.get("fontFamily") {
+            Some(Value::Object(family)) => family.clone(),
+            _ => Default::default(),
+        };
+        for (slot, theme) in FONT_SLOTS {
+            family.insert(slot.to_owned(), font.clone());
+            if family.get(theme).is_some_and(|theme| !theme.is_null()) {
+                family.remove(theme);
+            }
+        }
+        attrs
+            .as_object_mut()?
+            .insert("fontFamily".to_owned(), Value::Object(family));
+    }
+    Some(next)
+}
+
+/// The payload of a checkbox once it shows `glyph`: as it is, or in the one state that shows it.
+#[doc(hidden)]
+pub fn checkbox_showing(payload: &Attrs, glyph: char) -> Option<Attrs> {
+    if checkbox_glyph(payload)? == glyph {
+        return Some(payload.clone());
+    }
+    let mut states = [true, false]
+        .into_iter()
+        .filter_map(|checked| set_checkbox(payload, checked))
+        .filter(|next| checkbox_glyph(next) == Some(glyph));
+    let next = states.next()?;
+    states.next().is_none().then_some(next)
 }
 
 #[cfg(test)]

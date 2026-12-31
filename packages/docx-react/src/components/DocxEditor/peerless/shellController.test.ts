@@ -274,6 +274,37 @@ test('save includes navigation and typing deferred behind the first acknowledgem
   binding.admission.dispose();
 });
 
+test('refreshPageNumbers resolves the worker result and refuses modes without submitting', async () => {
+  const { controller, binding, present } = shellFixture();
+  let seq = 6;
+  let resolveAck!: (value: { status: string; seq: number }) => void;
+  const submit = mock(() => ({ status: 'submitted', ticket: { seq: ++seq, ack: new Promise<{ status: string; seq: number }>((resolve) => { resolveAck = resolve; }) } }));
+  binding.commands = { submit } as never;
+  for (const [status, result] of [
+    ['noop', { ok: false as const, reason: 'no-source' as const }],
+    ['applied', { ok: true as const, changed: 2 }],
+  ] as const) {
+    const pending = controller.ref.refreshPageNumbers();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(submit).toHaveBeenLastCalledWith({ kind: 'refreshPageNumbers', payload: {} }, { fence: true });
+    const view = structuredClone(controller.getSnapshot().view!);
+    view.editState!.pageNumbers = { seq, result };
+    present(view);
+    resolveAck({ status, seq });
+    await expect(pending).resolves.toEqual(result);
+  }
+
+  submit.mockClear();
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, readOnly: true });
+  await expect(controller.ref.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, mode: 'viewing' });
+  await expect(controller.ref.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, mode: 'suggesting' });
+  await expect(controller.ref.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'suggesting' });
+  expect(submit).not.toHaveBeenCalled();
+  controller.dispose();
+});
+
 test('layout waits issued while the worker opens settle on the first complete layout, a failure or unmount', async () => {
   const { controller, binding, viewStore } = fixture(-1);
   const subscribe = viewStore.subscribe;
@@ -596,7 +627,7 @@ test.each([
   expect(controller.trackedChanges()).toBeNull();
   expect(await decision).toEqual({ ok: true, status: 'executed' });
   expect(submit).toHaveBeenCalledWith(
-    { kind: command === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision', payload: { revisionId: '123:4' } },
+    { kind: command === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision', payload: { revisionId: '123:4', expectVersion: '0' } },
     { fence: true }
   );
 });
@@ -798,7 +829,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
@@ -830,7 +861,7 @@ test('table structure actions submit the worker table commands without a selecti
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
@@ -869,15 +900,30 @@ test('the header row toggle covers the selected rows', async () => {
   }
 });
 
+test('diagonal border actions draw a missing line and remove a drawn one', async () => {
+  const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
+  for (const drawn of [false, true]) {
+    const { controller, submit } = tableFixture({ cellDiagonals: { down: drawn, up: !drawn } });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalDown')).toMatchObject({ ok: true, status: 'executed' });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalUp')).toMatchObject({ ok: true, status: 'executed' });
+    expect((submit.mock.calls as unknown as Array<[unknown]>).map(([intent]) => intent)).toEqual([
+      { kind: 'setTableBorders', payload: { borders: { tl2br: drawn ? none : pen } } },
+      { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : none } } },
+    ]);
+  }
+});
+
 test('table border actions submit hybrid presets and pen state', async () => {
   const { controller, submit, viewStore } = tableFixture();
   const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
   const all = (border: typeof pen) => ({ top: border, bottom: border, left: border, right: border, insideH: border, insideV: border });
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
   const cases: Array<[unknown, unknown]> = [
     ['borderAll', { kind: 'setTableBorders', payload: { borders: all(pen) } }],
     ['borderOutside', { kind: 'setTableBorders', payload: { borders: { top: pen, bottom: pen, left: pen, right: pen } } }],
     ['borderInside', { kind: 'setTableBorders', payload: { borders: { insideH: pen, insideV: pen } } }],
-    ['borderNone', { kind: 'setTableBorders', payload: { borders: all({ style: 'none', size: 0, color: { rgb: '000000' } }) } }],
+    ['borderNone', { kind: 'setTableBorders', payload: { borders: { ...all(none), tl2br: none, tr2bl: none } } }],
     ['borderTop', { kind: 'setTableBorders', payload: { borders: { top: pen } } }],
     ['borderBottom', { kind: 'setTableBorders', payload: { borders: { bottom: pen } } }],
     ['borderLeft', { kind: 'setTableBorders', payload: { borders: { left: pen } } }],

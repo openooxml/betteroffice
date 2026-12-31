@@ -36,6 +36,7 @@ export const xlsxdocument_chartsJson: (a: number, b: number) => [number, number,
 export const xlsxdocument_clearUpdateObservation: (a: number) => void;
 export const xlsxdocument_clientId: (a: number) => number;
 export const xlsxdocument_conditionalFormatsJson: (a: number, b: number) => [number, number, number, number];
+export const xlsxdocument_dataValidationsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const xlsxdocument_displayListForJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const xlsxdocument_displayListJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_displayListProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -46,7 +47,7 @@ export const xlsxdocument_editCellProfiledJson: (a: number, b: number, c: number
 export const xlsxdocument_editCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_editChartsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_encodeDiff: (a: number, b: number, c: number) => [number, number, number, number];
-export const xlsxdocument_encodeStateAsUpdate: (a: number) => [number, number];
+export const xlsxdocument_encodeStateAsUpdate: (a: number) => [number, number, number, number];
 export const xlsxdocument_encodeStateVector: (a: number) => [number, number];
 export const xlsxdocument_endPeerSnapshot: (a: number) => void;
 export const xlsxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

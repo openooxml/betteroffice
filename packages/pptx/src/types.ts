@@ -460,6 +460,14 @@ export interface ShapeAdjustReceipt {
   after: Record<string, number>;
 }
 
+export interface ShapeRotationReceipt {
+  slideId: string;
+  shapeId: string;
+  /** Clockwise degrees. */
+  before: number;
+  after: number;
+}
+
 export interface HistoryResult {
   applied: boolean;
   snapshot: DeckSnapshot;

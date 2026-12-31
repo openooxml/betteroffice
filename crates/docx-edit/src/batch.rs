@@ -1991,7 +1991,10 @@ fn plan_delete_paragraphs<T: ReadTxn>(
             ));
         }
         if let Some((kind, _)) = paragraph.embeds.iter().find(|(kind, field)| {
-            if matches!(kind.as_str(), "break" | "image") {
+            let linked_page_reference = field
+                .as_ref()
+                .is_some_and(|field| field.contains_key(views.txn(), crate::seed::LINK_RUNS));
+            if matches!(kind.as_str(), "break" | "image") || linked_page_reference {
                 return false;
             }
             let local_page_reference = kind == "field"

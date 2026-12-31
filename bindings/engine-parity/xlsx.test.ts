@@ -903,6 +903,7 @@ const exclusions: Exclusion[] = [
   { method: 'XlsxDocument.captureFormatJson', reason: GOLDEN },
   { method: 'XlsxDocument.chartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.conditionalFormatsJson', reason: GOLDEN },
+  { method: 'XlsxDocument.dataValidationsJson', reason: GOLDEN },
   { method: 'XlsxDocument.editChartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.findTextJson', reason: GOLDEN },
   { method: 'XlsxDocument.historyStateJson', reason: GOLDEN },

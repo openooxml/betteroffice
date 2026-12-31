@@ -10,7 +10,7 @@ const mutations = {
   setParagraphAlignment: true, insertSlide: true, duplicateSlide: true, deleteSlide: true, moveSlide: true,
   setSlideNotes: true, setSlideLayout: true, addTextBox: true, addShape: true, addLine: true, addPicture: true, removeShape: true,
   moveShape: true, resizeShape: true, setShapeRect: true, setShapeFill: true, setShapeStroke: true,
-  setShapeAdjust: true, bringShapeToFront: true, sendShapeToBack: true, bringShapeForward: true,
+  setShapeAdjust: true, setShapeRotation: true, bringShapeToFront: true, sendShapeToBack: true, bringShapeForward: true,
   sendShapeBackward: true, addComment: true, replyToComment: true, setCommentStatus: true,
   setCommentPosition: true, removeComment: true, setCommentFlavor: true, propose: true,
   acceptProposal: true, rejectProposal: true, applyEdits: true, addUndoBoundary: true, undo: true, redo: true,

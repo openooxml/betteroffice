@@ -1785,7 +1785,7 @@ impl EditSession {
     /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
     /// names on every page and stops every other row repeating. Always a plain
     /// local edit. Errors when the table has fewer rows.
-    pub fn set_table_header_rows(&self, table_json: &str, count: u32) -> Result<String, JsValue> {
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> Result<String, JsValue> {
         self.core
             .set_table_header_rows(table_json, count)
             .map_err(JsValue::from)
@@ -3079,6 +3079,16 @@ impl EditSession {
 
 #[wasm_bindgen]
 impl EditSession {
+    #[wasm_bindgen(js_name = refreshPageNumbers)]
+    pub fn refresh_page_numbers(&self) -> String {
+        self.core.refresh_page_numbers()
+    }
+
+    #[wasm_bindgen(js_name = isInContents)]
+    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+        self.core.is_in_contents(story, paragraph_id)
+    }
+
     /// Gives every paragraph that saves without a Word paragraph ID a fresh
     /// one and repairs duplicates; see [`EditingDoc::persist_paragraph_ids`].
     /// Receipt: `{"status":"applied","assignments":[{"paragraph",
@@ -3185,6 +3195,14 @@ impl EditSession {
             inner: crate::seed::RunInheritance::new(Some(&styles)),
         })
     }
+}
+
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
 }
 
 /// Structured export of DOCX bytes as a snapshot; `options` as for

@@ -49,18 +49,21 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
+import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxSvgMedia } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
+import { engineReadsFieldsInChanges, fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
 import { residentBodyPositions } from './residentSearch';
-import type { RetainedFrame } from '../layout/render/frameDelta';
+import { frameDeltaEpoch, type RetainedFrame } from '../layout/render/frameDelta';
+import type { DrawnPages } from './residentDisplayListQueries';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
 import { withPackageMetadata, type ResidentPackageMetadata } from './residentProperties';
@@ -179,6 +182,8 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Internal: the pages the engine drew last, which the worker's queries read. */
+  drawnPages?: DrawnPages;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -256,6 +261,8 @@ export type ResidentEngineSession = Pick<
    * region pass or where no text run holds `position`.
    */
   echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
+  refreshPageNumbers(): { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
+  isInContents(story: string, paragraphId: string): boolean;
   /** @internal */
   proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
   /** @internal */
@@ -416,21 +423,25 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const mergeRemote = <T>(apply: () => T): T => {
     sectionLayout = sectionSnapshot = null;
     const before = session.resident_section_revision().split(':')[1];
-    const result = apply();
+    const result = mergeBesideReviewLists(resident, apply);
     if (session.resident_section_revision().split(':')[1] !== before) sectionsTouched = true;
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
   const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    const saved = await save();
+    if (!partBase) return saved;
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
-    const opened = new Set(partBase ? [...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []] : []);
-    const marks = partBase ? resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined) : [];
-    const added = new Set([...marks.flatMap(named), ...partBase ? listed(partDocument().package.document) : []].filter(id => !opened.has(id)));
-    const saved = await save();
-    return added.size ? (await import('./headerFooterSave')).withoutMissingHeadersFooters(saved, added) : saved;
+    const opened = new Set([...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []]);
+    const { missingHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    // Reading all paragraphs is dear in a long document, and only a file with such a reference needs it.
+    if (!missingHeadersFooters(saved, opened).size) return saved;
+    const marks = resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined);
+    const added = new Set([...marks.flatMap(named), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
+    return added.size ? withoutMissingHeadersFooters(saved, added) : saved;
   };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
@@ -618,9 +629,19 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     for (const story of stories) projectionStories.add(story);
   };
 
-  const applyResidentInput = <T>(apply: () => T): T => {
+  let drawnEpoch = 0;
+  /** Runs a call that changes the pages the engine holds and keeps the epoch of the frame that shows them. */
+  const drawing = (draw: () => Uint8Array): Uint8Array => {
+    const shown = drawnEpoch;
+    drawnEpoch = 0;
+    const frame = draw();
+    drawnEpoch = frame.length === 0 ? shown : frameDeltaEpoch(frame);
+    return frame;
+  };
+
+  const applyResidentInput = (apply: () => Uint8Array): Uint8Array => {
     ensureUndo();
-    const result = apply();
+    const result = drawing(apply);
     const selection = JSON.parse(session.selection()) as YrsSelection | null;
     projectionStories.add(selection?.head.story ?? 'body');
     return result;
@@ -749,6 +770,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
 
   const resident: ResidentEngineSession = {
     clientId,
+    drawnPages: {
+      frameEpoch: () => drawnEpoch,
+      displayHitTestRegionsJson: (pageIndex, x, y) => session.display_hit_test_regions_json(pageIndex, x, y),
+      displayVerticalMoveJson: (position, direction, goalX) => session.display_vertical_move_json(position, direction, goalX),
+      displayRangeRectsOnPagesJson: (from, to, firstPage, lastPage) =>
+        session.display_range_rects_on_pages_json(from, to, firstPage, lastPage),
+      displayRangeRectsRegionJson: (region, partId, from, to) =>
+        session.display_range_rects_region_json(region, partId, from, to),
+    },
     splitSection: (at, properties, start) => {
       ensureUndo();
       const split = splitSection(resident, session, at, () => properties, start);
@@ -1044,6 +1074,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories(ranges.map(range => range.story));
     },
     listComments: () => JSON.parse(session.list_comments()),
+    refreshPageNumbers: () => {
+      ensureUndo();
+      const since = storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+      const result = JSON.parse(session.refreshPageNumbers()) as ReturnType<ResidentEngineSession['refreshPageNumbers']>;
+      if (result.ok && result.changed) markProjectionStories(storiesChangedSince(since).stories);
+      return result;
+    },
+    isInContents: (story, paragraphId) => session.isInContents(story, paragraphId),
     updateComment: (id, patch) => {
       ensureUndo();
       session.update_comment_metadata_json(id, JSON.stringify(patch));
@@ -1103,7 +1141,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     openSourceDocx: (bytes, options) => {
       session.set_media_tokens(options.mediaTokens === true);
       const state = options.state ?? options.initialUpdate;
-      const json = resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
+      // Only the editor that keeps the document to itself asks for them; a program may share the state it gets.
+      const alone = collaboration === undefined && fieldsInChanges === true && engineReadsFieldsInChanges();
+      const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const json = alone ? readingFieldsInChanges(open) : open();
+      if (alone) fieldsInChangesSessions.add(session);
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);
@@ -1155,6 +1198,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { mergeDocxHostMetadata } = await import('./editorSave');
       const { yrsToDocument } = await import('./yrsToDocument');
       const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
+      if (fieldsInChangesSessions.has(session)) fieldsInChangesSessions.add(opened.session);
       const base = record.base ?? opened.session.materializeDocx();
       if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
       const metadata = sourceProjectionHost(host) ?? opened.host.document;
@@ -1162,12 +1206,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     saveDocument: async (host, comments, record) => {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
-      const { saveEditorDocument } = await import('./editorSave');
+      const { saveWorkerDocument } = await import('./residentSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
       return withoutMissingReferences(async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
-        const saved = await saveEditorDocument(facade, document, comments, record);
+        const saved = await saveWorkerDocument(facade, document, comments, record);
         document.originalBuffer = saved;
         record.base = document;
         pending.clear();
@@ -1182,6 +1226,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       geometryStories.clear();
       projectionStories.clear();
       forgetMaterializedSource(session);
+      fieldsInChangesSessions.delete(session);
       const opened = session.open_docx(bytes, seedStories, generation, digest);
       const host = decodeDocxHostJson(opened, bytes).document;
       if (seedStories) seedDocxCommentMetadata(session, host.package.document.comments);
@@ -1291,16 +1336,16 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       session.layout_document_with_regions_after_edit(partLayoutInput(input)),
     retainedHeadersFootersJson: () => session.retained_headers_footers_json(),
     buildDisplayListFrame: (input, expectedFrameEpoch) =>
-      session.build_display_list_frame(input, expectedFrameEpoch),
+      drawing(() => session.build_display_list_frame(input, expectedFrameEpoch)),
     setDisplayWindow: (start, end) => session.set_display_window(start, end),
     setDisplayRetainBuiltPages: (retain) => session.set_display_retain_built_pages(retain),
     setWindowedIncrementalBuilds: (enabled) => session.set_windowed_incremental_builds(enabled),
     setDirectBatches: (enabled) => session.set_direct_batches(enabled),
     directBatchesApplied: () => session.direct_batches_applied(),
     buildDisplayPagesFrame: (pages, expectedFrameEpoch) =>
-      session.build_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch),
+      drawing(() => session.build_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch)),
     releaseDisplayPagesFrame: (pages, expectedFrameEpoch) => {
-      const frame = session.release_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch);
+      const frame = drawing(() => session.release_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch));
       return frame.length === 0 ? null : frame;
     },
     residentCaretSnapshot: () =>
@@ -1358,7 +1403,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     loadState: (update) => {
       geometryStories.clear();
       sectionLayout = sectionSnapshot = null;
-      session.load(update);
+      mergeBesideReviewLists(resident, () => session.load(update));
     },
     applyUpdate: (update) => mergeRemote(() => JSON.parse(session.apply_update_with_inference(update)) as CollaborationTextInsertion | null),
     applyUpdateChunks: (updates) => mergeRemote(() => session.apply_update_chunks([...updates])),
@@ -1390,6 +1435,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       parsedSvg = [];
       parsedFacade = undefined;
       partBase = undefined;
+      drawnEpoch = 0;
       if (dispatchingUpdates) queueMicrotask(destroyNative);
       else destroyNative();
     },

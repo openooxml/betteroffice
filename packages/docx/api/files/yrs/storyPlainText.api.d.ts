@@ -30,15 +30,13 @@ export interface TableCellAnchor {
     colspan: number;
     story: string;
 }
-/** @internal The rows a cell selection covers, including all of every merged cell it touches. */
-export declare function selectedTableRows(anchors: TableCellAnchor[], { anchor, head }: {
+/** @internal The rows a cell selection covers, grown until no merged cell of the table, whose `anchors` come row by row, reaches out of them. */
+export declare function selectedTableRows(anchors: readonly Pick<TableCellAnchor, 'row' | 'rowspan'>[], { anchor, head }: {
     anchor: {
         row: number;
-        column: number;
     };
     head: {
         row: number;
-        column: number;
     };
 }): {
     first: number;

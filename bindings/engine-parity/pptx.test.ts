@@ -337,10 +337,10 @@ const rows: Row<Pptx>[] = [
     name: 'PptxDocument.snapshotJson after internal change snapshots',
     call: ({ doc }) => {
       doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 }));
-      const internal = doc as Doc & { changeSnapshotJson(publish: boolean): string };
-      const selection = internal.changeSnapshotJson(false);
-      const first = internal.changeSnapshotJson(true);
-      const second = internal.changeSnapshotJson(true);
+      const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
+      const selection = internal.changeSnapshotJson(slideId(doc, 1));
+      const first = internal.changeSnapshotJson();
+      const second = internal.changeSnapshotJson();
       expect(selection).not.toContain(PNG_BASE64);
       expect(first).toContain(PNG_BASE64);
       expect(second).not.toContain(PNG_BASE64);
@@ -446,6 +446,7 @@ const rows: Row<Pptx>[] = [
   { method: 'PptxDocument.moveShapeJson', mutates: true, call: ({ doc }) => doc.moveShapeJson(json({ ...ids(doc, 'Body'), x: 500000, y: 600000 })) },
   { method: 'PptxDocument.resizeShapeJson', mutates: true, call: ({ doc }) => doc.resizeShapeJson(json({ ...ids(doc, 'Body'), width: 4000000, height: 800000 })) },
   { method: 'PptxDocument.setShapeRectJson', mutates: true, call: ({ doc }) => doc.setShapeRectJson(json({ ...ids(doc, 'Body'), rect: RECT })) },
+  { method: 'PptxDocument.setShapeRotationJson', mutates: true, call: ({ doc }) => doc.setShapeRotationJson(json({ ...ids(doc, 'Body'), degrees: -45 })) },
   { method: 'PptxDocument.setShapeFillJson', mutates: true, call: ({ doc }) => doc.setShapeFillJson(json({ ...ids(doc, 'Body'), color: '#3367D6' })) },
   {
     method: 'PptxDocument.setShapeStrokeJson',

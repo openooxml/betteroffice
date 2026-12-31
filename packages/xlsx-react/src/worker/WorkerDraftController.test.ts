@@ -15,7 +15,7 @@ afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
-  reads: { held?: Promise<void>; resolveSheet?: (sheetId: string) => number | undefined } = {}) {
+  reads: { held?: Promise<void>; resolveSheet?: (sheetId: string) => number | undefined; leaves?: (to: EventTarget) => boolean } = {}) {
   let resolve!: (value: string) => void;
   const prefill = mock(() => new Promise<string>((done) => { resolve = done; }));
   const edits: WorkerNativeDraft[] = [];
@@ -32,7 +32,7 @@ function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
     target: () => ({ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }),
     resolveSheet: reads.resolveSheet ?? (() => 0), editable: () => true, prefill, select,
     selectionTarget: () => undefined, dependency: () => null, navigate: () => {},
-    committed: () => {}, fail: (error) => { throw error; }, report: (error) => { throw error; }, focus,
+    committed: () => {}, fail: (error) => { throw error; }, report: (error) => { throw error; }, focus, leaves: reads.leaves,
   });
   controller.attach({
     get submittedThroughSeq() { return state.throughSeq; },
@@ -591,6 +591,145 @@ describe('loading cell input', () => {
   });
 });
 
+
+test('the sheet leaves the keyboard where a click put it, and takes it back from everywhere else', () => {
+  const field = document.createElement('input');
+  const { controller, edits, focus } = setup(undefined, { leaves: (to) => to === field });
+  controller.open('7');
+  controller.commit('cell', undefined, false, field);
+  expect(edits.map(({ value }) => value)).toEqual(['7']);
+  expect(controller.getSnapshot().cell).toBeNull();
+  expect(focus).not.toHaveBeenCalled();
+  for (const to of [null, document.createElement('button')]) {
+    controller.open('8');
+    controller.commit('cell', undefined, false, to);
+  }
+  controller.open('9');
+  controller.commit('cell', 'down');
+  expect(focus).toHaveBeenCalledTimes(3);
+});
+
+test('the sheet takes the keyboard back from any formula bar', () => {
+  const { controller, edits, focus } = setup(undefined, { leaves: () => true });
+  controller.formulaInput = document.createElement('input');
+  controller.open('9');
+  controller.commit('cell', undefined, false, controller.formulaInput);
+  expect(edits.map(({ value }) => value)).toEqual(['9']);
+  expect(controller.getSnapshot()).toMatchObject({ cell: null, formula: null });
+  expect(focus).toHaveBeenCalledTimes(1);
+});
+
+describe('a composition that ends empty', () => {
+  async function endEmpty(before: string, focused = true) {
+    const bench = setup();
+    const input = document.createElement('input');
+    document.body.append(input);
+    bench.controller.open(before);
+    bench.controller.cellInput = input;
+    input.value = before;
+    input.focus();
+    bench.controller.start('cell');
+    input.value = '한';
+    bench.controller.change('cell', '한', input);
+    input.value = '';
+    bench.controller.change('cell', '', input);
+    if (!focused) input.blur();
+    bench.controller.end('', input.value);
+    await Promise.resolve();
+    return { ...bench, input };
+  }
+
+  test('leaves the cell open for the text that follows', async () => {
+    const { controller, edits, input } = await endEmpty('');
+    expect(controller.getSnapshot().cell?.value).toBe('');
+    input.value = '한';
+    controller.change('cell', '한', input);
+    controller.commit('cell', 'down');
+    expect(edits.map(({ value }) => value)).toEqual(['한']);
+    input.remove();
+  });
+
+  test('is no edit by itself, also when it replaced text', async () => {
+    const { controller, edits, input } = await endEmpty('old');
+    controller.commit('cell');
+    expect(edits).toEqual([]);
+    expect(controller.getSnapshot().cell).toBeNull();
+    input.remove();
+  });
+
+  test('closes the cell when something else has the keyboard by then', async () => {
+    const { controller, edits, input } = await endEmpty('', false);
+    expect(controller.getSnapshot().cell).toBeNull();
+    expect(edits).toEqual([]);
+    input.remove();
+  });
+});
+
+test('a press ends an open composition with the text it shows and then goes on', async () => {
+  const { controller, edits } = setup();
+  expect(controller.afterComposition(() => {})).toBe(false);
+  const input = document.createElement('input');
+  controller.open('');
+  controller.cellInput = input;
+  controller.start('cell');
+  input.value = '漢字';
+  const seen: unknown[] = [];
+  expect(controller.afterComposition(() => { seen.push(edits.map(({ value }) => value), controller.isComposing('cell')); })).toBe(true);
+  expect(seen).toEqual([]);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(seen).toEqual([['漢字'], false]);
+});
+
+test('a press is over when a save took the composed text along as the cell lost the keyboard', async () => {
+  const { controller, edits } = setup();
+  const input = document.createElement('input');
+  document.body.append(input);
+  controller.open('');
+  controller.cellInput = input;
+  controller.start('cell');
+  input.value = '漢字';
+  input.focus();
+  const seals: ReturnType<typeof controller.seal>[] = [];
+  input.addEventListener('blur', () => { seals.push(controller.seal()); }, { once: true });
+  let pressed = false;
+  controller.afterComposition(() => { pressed = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(seals[0].compositionDraft?.()?.value).toBe('漢字');
+  expect(pressed).toBe(false);
+  expect(edits).toEqual([]);
+  input.remove();
+});
+
+test('a press does not go on in an editor that was closed meanwhile', async () => {
+  const { controller } = setup();
+  controller.open('');
+  controller.start('cell');
+  let pressed = false;
+  controller.afterComposition(() => { pressed = true; });
+  controller.dispose();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(pressed).toBe(false);
+});
+
+for (const again of [false, true]) {
+  test(again ? 'a cell opened again at once keeps the keyboard' : 'the sheet takes the keyboard of a cell that was sent on', async () => {
+    const { controller, focus } = setup();
+    const input = document.body.appendChild(document.createElement('input'));
+    controller.open('7');
+    controller.cellInput = input;
+    input.focus();
+    controller.submitted(controller.getSnapshot().cell!, 1);
+    expect(controller.getSnapshot().cell).toBeNull();
+    expect(focus).not.toHaveBeenCalled();
+    if (again) controller.open('8');
+    await Promise.resolve();
+    expect(focus).toHaveBeenCalledTimes(again ? 0 : 1);
+    input.remove();
+  });
+}
 
 test('keeps formula changes and commits in order while selection resolution is pending', () => {
   const tasks: (() => void)[] = [];

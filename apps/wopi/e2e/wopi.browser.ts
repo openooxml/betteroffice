@@ -106,7 +106,7 @@ async function loadedCount(page: Page): Promise<number> {
 
 async function edit(frame: FrameLocator, page: Page, format: Format, marker: string, row = 0): Promise<void> {
   if (format === "docx") {
-    await frame.locator(".canvas-page canvas").first().click({ position: { x: 150, y: 150 } });
+    await frame.locator(".canvas-page").first().click({ position: { x: 150, y: 150 } });
     const input = frame.locator("[data-testid=yrs-input], .paged-editor__input");
     await expect(input).toBeEditable();
     await input.press("ControlOrMeta+Home");

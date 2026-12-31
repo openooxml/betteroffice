@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Redigering er ikke tilgængelig. Download den gendannede præsentation for at beholde dine ændringer.",
     "loadError": "Editoren kunne ikke indlæses",
     "loadErrorDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "failedToSave": "Præsentationen kunne ikke gemmes. Dine ændringer er her stadig.",
     "reloadPage": "Genindlæs siden",
     "showDetails": "Vis detaljer",
     "placeholders": {

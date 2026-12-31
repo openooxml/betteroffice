@@ -61,6 +61,11 @@ export interface DocxCommandTableContext {
     justification?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+    cellDiagonals?: {
+        down: boolean;
+        up: boolean;
+    };
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -81,6 +86,17 @@ export interface DocxEditState {
     batch?: {
         seq: number;
         result: DocxEditResult;
+    };
+    pageNumbers?: {
+        seq: number;
+        result: {
+            ok: true;
+            changed: number;
+            skipped?: string[];
+        } | {
+            ok: false;
+            reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+        };
     };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
@@ -330,6 +346,7 @@ export interface DocxCommandPayloads {
         request: DocxEditRequest;
         suggesting?: YrsAuthor;
     };
+    refreshPageNumbers: Record<string, never>;
     setRenderEnvironment: {
         themeColors: Record<string, string>;
         showHiddenText: boolean;

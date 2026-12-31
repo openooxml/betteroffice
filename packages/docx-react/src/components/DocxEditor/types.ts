@@ -61,4 +61,5 @@ export interface TableContextInfo {
   columnSpan?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  cellDiagonals?: { down: boolean; up: boolean };
 }

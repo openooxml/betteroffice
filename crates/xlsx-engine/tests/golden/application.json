@@ -1,0 +1,1 @@
+{"applied":true,"baseVersion":"<base>","calculation":{"changed":[],"cycleCells":[],"limitedCells":[],"truncated":false},"changedSheets":["sheet:0"],"ok":true,"receipts":[{"changed":true,"changedCells":[{"a1":"B1","col":1,"row":0,"sheetId":"sheet:0"}],"stepIndex":0,"target":{"range":{"a1":"B1","kind":"a1"},"sheetId":"sheet:0"}}],"source":"host","version":"<next>"}

@@ -143,8 +143,10 @@ impl PptxDocument {
 
     #[doc(hidden)]
     #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
-    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, JsValue> {
-        self.inner.change_snapshot_json(publish).map_err(to_js)
+    pub fn change_snapshot_json(&self, slide_id: Option<String>) -> Result<String, JsValue> {
+        self.inner
+            .change_snapshot_json(slide_id.as_deref())
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = sessionMetadataJson)]
@@ -518,6 +520,11 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = setShapeAdjustJson)]
     pub fn set_shape_adjust_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.set_shape_adjust_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = setShapeRotationJson)]
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_shape_rotation_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = undoCaptureMode)]

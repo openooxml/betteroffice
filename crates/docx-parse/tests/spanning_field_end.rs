@@ -187,7 +187,7 @@ fn package_with_story(
         parts.push((format!("word/{target}"), story_xml.into_bytes()));
     }
     let document = format!(
-        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}{section}</w:body></w:document>"#
+        r#"<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}{section}</w:body></w:document>"#
     );
     parts.insert(
         0,
@@ -1561,7 +1561,8 @@ fn move_range_starts_round_trip_author_and_date() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn tracked_opener_keeps_the_main_save_behavior() -> Result<(), Box<dyn Error>> {
+fn tracked_opener_keeps_its_text_when_rewritten() -> Result<(), Box<dyn Error>> {
+    docx_parse::xml::read_fields_in_changes(true);
     let empty = r#"<w:ins w:id="17" w:author="Reviewer" w:date="2000-01-01T00:00:00Z">"#;
     let revision = format!(
         "{empty}{}{}</w:ins>",
@@ -1579,7 +1580,8 @@ fn tracked_opener_keeps_the_main_save_behavior() -> Result<(), Box<dyn Error>> {
         let xml = document_xml(&saved)?;
         assert!(xml.contains(">BODYNEXT edited<"), "{xml}");
         if matches!(route, WriteRoute::Whole) {
-            assert!(xml.contains(&format!("{empty}</w:ins>")), "{xml}");
+            let text = text_run("TRACKED");
+            assert!(xml.contains(&format!("{empty}{text}</w:ins>")), "{xml}");
             assert!(!xml.contains("w:fldChar"), "{xml}");
         } else {
             assert!(xml.contains(&revision), "{xml}");

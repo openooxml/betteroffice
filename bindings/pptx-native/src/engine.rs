@@ -579,10 +579,10 @@ impl PptxDocument {
 
     #[doc(hidden)]
     #[napi(catch_unwind)]
-    pub fn change_snapshot_json(&self, env: Env, publish: bool) -> Result<String> {
+    pub fn change_snapshot_json(&self, env: Env, slide_id: Option<String>) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .change_snapshot_json(publish)
+            .change_snapshot_json(slide_id.as_deref())
             .map_err(|error| map_error(env, error))
     }
 
@@ -1142,6 +1142,14 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_shape_adjust_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn set_shape_rotation_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_rotation_json(&args)
             .map_err(|error| map_error(env, error))
     }
 

@@ -4,11 +4,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use betteroffice_xlsx::{CellRange, CellRef, SheetId, Workbook};
 use serde_json::json;
 
+use crate::checkpoint::Checkpoints;
 use crate::{DocumentToolError, Result};
 
 mod anchor;
 #[cfg(feature = "raster")]
 mod check;
+mod checkpoint;
+mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
 mod proposals;
@@ -19,6 +22,8 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
+pub use checkpoint::{Changes, SheetChange};
+pub use dry_run::*;
 #[cfg(feature = "raster")]
 pub use labels::*;
 pub use proposals::*;
@@ -28,6 +33,7 @@ pub use render_around::{Margin, RenderAround, RenderedArea};
 
 pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,
+    checkpoints: Checkpoints<checkpoint::State>,
     proposals: proposals::Store,
     workbook: Workbook,
 }
@@ -39,12 +45,13 @@ pub fn open_xlsx(bytes: &[u8]) -> Result<XlsxAgentWorkbook> {
 pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
     XlsxAgentWorkbook {
         catalog: Mutex::new(SheetCatalog::new(&workbook)),
+        checkpoints: Default::default(),
         proposals: Default::default(),
         workbook,
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SheetCatalog {
     entries: Vec<(String, String)>,
     next: usize,

@@ -610,6 +610,25 @@ describe('Canvas text-run slot clipping', () => {
 });
 
 describe('Canvas substitute widths', () => {
+  it('paints mixed-direction field text in one call with the field direction', async () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.textRendering = 'auto';
+    ctx.measureText = () => ({ width: 20 }) as TextMetrics;
+    const calls: Array<[string, string]> = [];
+    ctx.fillText = text => { calls.push([text, ctx.direction]); };
+    const text = 'page אבג 12';
+    for (const rtl of [false, true]) {
+      await drawPrimitive(ctx, { ...textRun(text, 0, 100, 'Calibri', rtl), field: { type: 'REF' } });
+    }
+    expect(calls).toEqual([[text, 'ltr'], [text, 'rtl']]);
+    calls.length = 0;
+    const withoutRtlLetters = ['page 2026年', 'page ١٢'];
+    for (const text of withoutRtlLetters) {
+      await drawPrimitive(ctx, { ...textRun(text, 0, 100, 'Calibri', true), field: { type: 'REF' } });
+    }
+    expect(calls).toEqual(withoutRtlLetters.map(text => [text, 'rtl']));
+  });
+
   it('suppresses optional ligatures for text and glyph fallback and restores canvas state', async () => {
     const fontFeatures = undefined;
     for (const path of ['text', 'glyphRun', 'modernEffects'] as const) {
@@ -817,6 +836,24 @@ describe('Canvas substitute widths', () => {
       expect(stroke.mock.calls[0][0]).toBe(widenedPath);
       expect(fill).toHaveBeenCalledTimes(fillEnabled ? 1 : 0);
       if (fillEnabled) expect(fill.mock.calls[0][0]).toBe(widenedPath);
+    }
+  });
+
+  it('draws no outline around glyphs whose outline has no fill', async () => {
+    const path = { width: 2048, height: 2048 } as unknown as Path2D;
+    const glyphCache = { get: () => ({ path, upem: 2048 }) } as unknown as GlyphCache;
+    for (const textFill of [undefined, { kind: 'none' as const }]) {
+      const { ctx } = recordingContext(new Map());
+      const stroke = spyOn(ctx, 'stroke');
+      const fill = spyOn(ctx, 'fill');
+      const run: GlyphRunPrimitive = {
+        kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'a',
+        glyphs: [{ id: 1, x: 10, y: 20, cluster: 0, advance: 16 }],
+        modernEffects: { textOutline: { width: 1, noFill: true }, textFill },
+      };
+      await drawPrimitive(ctx, run, { glyphCache });
+      expect(stroke).not.toHaveBeenCalled();
+      expect(fill).toHaveBeenCalledTimes(textFill ? 0 : 1);
     }
   });
 

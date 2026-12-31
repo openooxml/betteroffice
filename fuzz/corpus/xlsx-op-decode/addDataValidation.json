@@ -1,0 +1,1 @@
+{"type":"addDataValidation","sheet":2,"range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"rule":{"type":"list","values":["Yes","No"],"allowBlank":true,"inCellDropdown":true,"showInputMessage":true,"showErrorMessage":true,"errorStyle":"stop","prompt":"Pick"}}

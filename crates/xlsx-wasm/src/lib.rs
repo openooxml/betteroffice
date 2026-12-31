@@ -377,8 +377,10 @@ impl XlsxDocument {
     }
 
     #[wasm_bindgen(js_name = encodeStateAsUpdate)]
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.inner.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .encode_state_as_update()
+            .map_err(map_engine_error)
     }
 
     #[wasm_bindgen(js_name = encodeDiff)]
@@ -604,6 +606,17 @@ impl XlsxDocument {
     pub fn conditional_formats_json(&self, sheet: u32) -> Result<String, JsValue> {
         self.inner
             .conditional_formats_json(sheet)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = dataValidationsJson)]
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .data_validations_json(sheet, range.as_deref())
             .map_err(map_engine_error)
     }
 

@@ -58,6 +58,7 @@ export declare class XlsxDocument {
   chartsJson(sheet: number): string
   editChartsJson(edits: string): string
   conditionalFormatsJson(sheet: number): string
+  dataValidationsJson(sheet: number, range?: string | undefined | null): string
   applyOpsProfiledJson(transactionJson: string): string
   undoJson(): string
   redoJson(): string

@@ -68,6 +68,7 @@ pub mod scalars;
 pub mod section;
 pub mod serializer;
 pub mod settings;
+mod sha256;
 pub mod shape;
 pub mod smart_art;
 pub mod styles;
@@ -348,8 +349,8 @@ fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
 }
 
 fn parse_s9_wire_json(data: &[u8], options: S9ParseOptions) -> Result<String, ParseError> {
-    let (envelope, _, depth) =
-        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default())?;
+    let (envelope, _, depth, _) =
+        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default(), |_| None)?;
     nesting::with_nesting_stack(depth, move || {
         serde_json::to_string(&envelope).map_err(|error| ParseError::Canonical(error.to_string()))
     })

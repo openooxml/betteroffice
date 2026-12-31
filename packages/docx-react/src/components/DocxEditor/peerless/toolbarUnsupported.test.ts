@@ -85,6 +85,21 @@ test('worker table formatting gates match hybrid', () => {
   }
 });
 
+test('diagonal borders are offered where the table context reports them', () => {
+  const { controller, viewStore, selection } = toolbarFixture();
+  for (const cellDiagonals of [undefined, { down: true, up: false }]) {
+    const state = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection,
+      editState: { ...state.editState!, tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0,
+        rowCount: 2, columnCount: 2, hasMultiCellSelection: false, canSplitCell: true, cellDiagonals } } });
+    expect(controller.commands.store.getState('tableAction').value?.cellDiagonals).toEqual(cellDiagonals);
+    for (const action of ['borderDiagonalDown', 'borderDiagonalUp'] as const) {
+      expect(controller.commands.store.getState('tableAction', action)).toMatchObject(cellDiagonals
+        ? { enabled: true } : { enabled: false, disabledReason: { code: 'unsupported-command' } });
+    }
+  }
+});
+
 test('worker image properties need a selected image', () => {
   const { controller } = toolbarFixture();
   expect(controller.commands.store.getState('imageProperties')).toMatchObject({ enabled: false, disabledReason: { code: 'image-required' } });

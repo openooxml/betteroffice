@@ -1,4 +1,5 @@
 import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
@@ -431,6 +432,9 @@ export async function createWorkbookSession(
         'Workbook worker did not retain peer calculation state');
     }
   } catch (error) {
+    // Silence while opening, before the worker has shared its engine: the download stalled.
+    if (error instanceof SessionFailure && error.code === 'silence' && engineKind !== 'native' && !options.worker && !peerSource &&
+      !input.wasm && !wasmModules.has(wasmAssetUrl(input.png !== false).href)) markEngineLoadError(error);
     await client.dispose();
     throw error;
   } finally { signal?.removeEventListener('abort', abort); }
@@ -469,7 +473,7 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
+    version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
     sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
@@ -597,7 +601,7 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
+      version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
       cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();

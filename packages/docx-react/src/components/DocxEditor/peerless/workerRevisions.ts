@@ -1,6 +1,7 @@
 import { yrsIdToNumericId, type DisplayListRect } from '@betteroffice/docx/layout/render';
 import type { DocxDocumentRead, DocxDocumentReadValues, DocxReviewSnapshot } from '@betteroffice/docx/yrs';
 import type { DocxRevisionEnvironment } from '../../../commands/evaluate';
+import type { DocxCommandResult } from '../../../commands/types';
 import type { CommentCallbacks } from '../../../hooks/useCommentSidebarItems';
 import type { TrackedChangeEntry } from '../../sidebar/cardUtils';
 
@@ -47,11 +48,25 @@ export function workerRevisions(review: DocxReviewSnapshot, sidebar: DocxDocumen
 
 export function workerRevisionCallbacks(controller: {
   trackedChanges(): WorkerRevisionState | null;
-  commands: { store: { execute(id: 'reviewAccept' | 'reviewReject', args: { revisionId: string }): unknown } };
-}): Pick<CommentCallbacks, 'onAcceptChangeById' | 'onRejectChangeById'> {
-  const decide = (id: 'reviewAccept' | 'reviewReject', numeric: number) => {
-    const revisionId = [...controller.trackedChanges()?.ids ?? []].find(candidate => yrsIdToNumericId(candidate) === numeric);
-    if (revisionId) void controller.commands.store.execute(id, { revisionId });
+  pressTrackedChanges(): <T>(send: () => T) => T;
+  commands: { store: { execute(id: 'reviewAccept' | 'reviewReject', args: { revisionId: string }): Promise<DocxCommandResult> } };
+}, refused: (result: DocxCommandResult) => void, pressed: () => void = () => {}): Pick<CommentCallbacks, 'onAcceptChangeById' | 'onRejectChangeById'> {
+  const running = new Set<string>();
+  /** The presses that decided a change of the list the page still shows. */
+  let decided: { list: WorkerRevisionState | null; presses: Set<string> } = { list: null, presses: new Set() };
+  const decide = async (id: 'reviewAccept' | 'reviewReject', numeric: number) => {
+    pressed();
+    const list = controller.trackedChanges();
+    const revisionId = [...list?.ids ?? []].find(candidate => yrsIdToNumericId(candidate) === numeric);
+    const press = `${id} ${revisionId}`;
+    if (!revisionId || running.has(press)) return;
+    running.add(press);
+    try {
+      const result = await controller.pressTrackedChanges()(() => controller.commands.store.execute(id, { revisionId }));
+      if (decided.list !== list) decided = { list, presses: new Set() };
+      if (result.ok) decided.presses.add(press);
+      else if (result.failure.code !== 'revision-not-found' || !decided.presses.has(press)) refused(result);
+    } finally { running.delete(press); }
   };
   return { onAcceptChangeById: numeric => decide('reviewAccept', numeric), onRejectChangeById: numeric => decide('reviewReject', numeric) };
 }

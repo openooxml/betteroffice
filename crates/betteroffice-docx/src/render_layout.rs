@@ -138,7 +138,7 @@ impl Document {
         docx_edit::seed_from_parsed_docx(
             engine.doc(),
             self.envelope(),
-            self.original_parts.clone(),
+            self.original_parts.to_vec(),
             self.source_bytes(),
             self.source_depth,
         )
@@ -152,7 +152,7 @@ impl Document {
         consume: impl FnOnce(&docx_edit::EngineSession, &Value, usize) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         let bytes = self.save()?;
-        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+        let (parsed, parts, depth, _) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
             docx_parse::S9ParseOptions {
                 detect_variables: false,
@@ -160,6 +160,7 @@ impl Document {
                 ..Default::default()
             },
             limits,
+            |_| None,
         )
         .map_err(Error::from)?;
         docx_parse::nesting::with_nesting_stack(depth, || {

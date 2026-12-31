@@ -28,8 +28,12 @@ export function Presentation({ file, fontBytes }: {
 }
 ```
 
-`fonts` is required. Byte faces supply a family name and the bytes of a TTF or OTF file, for example
-fetched from your server or loaded with `loadBundledFontBytes` from
+`fonts` is optional: without it, the default editor uses the faces in `@betteroffice/fonts`, which is
+installed with this package, also with `readOnly`. On screen, the deprecated `legacySyncApi` editors and viewer,
+`experimentalWorkerOpen={false}` and the fallback without a worker use only the fonts you pass.
+In the browser, font packs that are not installed load from jsDelivr;
+[turn that off](https://docs.betteroffice.dev/docs/fonts#font-network-access) with `configureFontCdn`. Byte faces supply a family name and the bytes of a TTF or
+OTF file, for example fetched from your server or loaded with `loadBundledFontBytes` from
 [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts).
 You can also pass a bundled face from `@betteroffice/fonts` as a descriptor; the editor decodes it in its
 worker without loading the main-thread decoder. The face serves the font it substitutes
@@ -45,13 +49,12 @@ const arial = resolveMetricCompatFace('Arial', false, false)!;
 
 ## Key options
 
-The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are
-optional except `fonts`.
+The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are optional.
 
 | prop | type | description |
 | --- | --- | --- |
 | `file` | `Uint8Array \| ArrayBuffer` | Presentation bytes to open. |
-| `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Font bytes or bundled face descriptors for text layout. |
+| `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Your own font bytes, or bundled face descriptors, for text layout. |
 | `readOnly` | `boolean` | Block user edits while retaining navigation and selection; clicking a link follows it. |
 | `initialSlide` | `number` | Initial slide, numbered from 1 and clamped to the deck. |
 | `fileName` | `string` | Download name; defaults to `presentation.pptx`. |

@@ -92,6 +92,7 @@ enum Op {
     SetShapeFill(String, String, Option<String>),
     SetShapeStroke(String, String, ShapeStroke),
     SetShapeAdjust(String, String, BTreeMap<String, f64>),
+    SetShapeRotation(String, String, f64),
     BringShapeToFront(String, String),
     SendShapeToBack(String, String),
     BringShapeForward(String, String),
@@ -563,6 +564,10 @@ impl WireOp {
                 let (slide, shape, adj) = tuple(a, 3, 3)?;
                 Op::SetShapeAdjust(slide, shape, adj)
             }
+            "setShapeRotation" => {
+                let (slide, shape, degrees) = tuple(a, 3, 3)?;
+                Op::SetShapeRotation(slide, shape, degrees)
+            }
             "bringShapeToFront" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
                 Op::BringShapeToFront(slide, shape)
@@ -717,6 +722,9 @@ impl Op {
             }
             Self::SetShapeAdjust(slide, shape, adj) => {
                 value(session.set_shape_adjust(&ctx, slide, shape, adj)?)
+            }
+            Self::SetShapeRotation(slide, shape, degrees) => {
+                value(session.set_shape_rotation(&ctx, slide, shape, *degrees)?)
             }
             Self::BringShapeToFront(slide, shape) => {
                 value(session.bring_to_front(&ctx, slide, shape)?)
@@ -1118,6 +1126,7 @@ mod tests {
             json!({"method":"setShapeFill","args":[slide,shape,"#112233"]}),
             json!({"method":"setShapeStroke","args":[slide,shape,{"color":"#332211","widthPt":2}]}),
             json!({"method":"setShapeAdjust","args":[slide,shape,{"adj":12000,"adj1":100}]}),
+            json!({"method":"setShapeRotation","args":[slide,shape,-45]}),
             json!({"method":"bringShapeToFront","args":[slide,shape]}),
             json!({"method":"sendShapeToBack","args":[slide,shape]}),
             json!({"method":"bringShapeForward","args":[slide,shape]}),

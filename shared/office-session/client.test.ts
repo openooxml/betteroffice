@@ -104,8 +104,10 @@ describe('session client', () => {
     let off = () => {};
     h.client.onFailure(() => { off(); });
     off = h.client.onFailure((error) => { failures.push(error); });
-    h.error(new SessionFailure('crash', 'failed'));
+    const failure = new SessionFailure('crash', 'failed');
+    h.error(failure);
     expect(failures).toEqual([]);
+    expect(h.client.failure).toBe(failure);
   });
 
   it('arms only for pending calls and rejects every call on silence', async () => {

@@ -390,6 +390,17 @@ def test_adjustments_are_clamped_not_rejected(deck):
     assert deck[0].shapes[edit.index].adjustments["adj"] == pytest.approx(0.5)
 
 
+def test_rotation_is_normalized_and_saved(deck):
+    edit = deck.add_shape(0, "rect", x=0, y=0, width=1000, height=1000)
+    rotation = deck.set_shape_rotation(0, edit.shape_id, -45)
+
+    assert (rotation.before, rotation.after) == (0.0, 315.0)
+    saved = bo.Presentation.open(deck.save())
+    assert saved[0].shapes[edit.index].rotation == 315.0
+    with pytest.raises(ValueError, match="rotation"):
+        deck.set_shape_rotation(0, edit.shape_id, float("nan"))
+
+
 def test_slide_lifecycle(deck):
     inserted = deck.insert_slide(1)
     assert deck.slide_count == 4

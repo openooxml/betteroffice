@@ -40,28 +40,20 @@ export interface TableCellAnchor {
   story: string;
 }
 
-/** @internal The rows a cell selection covers, including all of every merged cell it touches. */
+/** @internal The rows a cell selection covers, grown until no merged cell of the table, whose `anchors` come row by row, reaches out of them. */
 export function selectedTableRows(
-  anchors: TableCellAnchor[],
-  { anchor, head }: { anchor: { row: number; column: number }; head: { row: number; column: number } }
+  anchors: readonly Pick<TableCellAnchor, 'row' | 'rowspan'>[], { anchor, head }: { anchor: { row: number }; head: { row: number } }
 ): { first: number; last: number } {
   let first = Math.min(anchor.row, head.row);
   let last = Math.max(anchor.row, head.row);
-  let left = Math.min(anchor.column, head.column);
-  let right = Math.max(anchor.column, head.column);
-  for (let grown = true; grown; ) {
-    grown = false;
-    for (const cell of anchors) {
-      const bottom = cell.row + cell.rowspan - 1;
-      const end = cell.column + cell.colspan - 1;
-      if (cell.row > last || bottom < first || cell.column > right || end < left) continue;
-      if (cell.row >= first && bottom <= last && cell.column >= left && end <= right) continue;
-      first = Math.min(first, cell.row);
-      last = Math.max(last, bottom);
-      left = Math.min(left, cell.column);
-      right = Math.max(right, end);
-      grown = true;
-    }
+  for (let index = anchors.length - 1; index >= 0; index -= 1) {
+    const { row, rowspan } = anchors[index]!;
+    if (row >= first || row + rowspan <= first) continue;
+    first = row;
+    last = Math.max(last, row + rowspan - 1);
+  }
+  for (const { row, rowspan } of anchors) {
+    if (row <= last) last = Math.max(last, row + rowspan - 1);
   }
   return { first, last };
 }

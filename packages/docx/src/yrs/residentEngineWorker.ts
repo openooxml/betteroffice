@@ -6,8 +6,11 @@ import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { rememberReviewCards, rememberReviewList } from './residentReviewLists';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -52,7 +55,7 @@ import type {
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
-import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
+import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -368,10 +371,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   const queriesFor = (frame: RetainedFrame, version: string) => {
     if (selectionQueries?.frame !== frame || selectionQueries.frameEpoch !== frame.frameEpoch ||
       selectionQueries.layoutRevision !== layoutRevision || selectionQueries.version !== version) {
-      selectionQueries?.queries.dispose();
       selectionQueries = {
         frame, frameEpoch: frame.frameEpoch, layoutRevision, version,
-        queries: createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined),
+        queries: residentCaretQueries(engine, frame),
       };
     }
     return selectionQueries.queries;
@@ -576,11 +578,31 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     const env = JSON.parse(init.layoutInput).renderEnv;
     return [env?.showHiddenText === true, env?.trackedChangeAppearance === 'word'].join(',');
   };
+  /** Whether text in the style at the caret is measured without its own face, by a stand-in or not at all. */
+  const lacksFace = ({ bold, italic, fontFamily }: Pick<YrsSelectionContext, 'bold' | 'italic' | 'fontFamily'>) => {
+    const { fontChains = {}, standInFonts = [] } = (JSON.parse(init.layoutInput) as {
+      measurement?: { fontChains?: Record<string, unknown>; standInFonts?: string[] };
+    }).measurement ?? {};
+    const style = `|${bold === true ? 1 : 0}|${italic === true ? 1 : 0}`;
+    const standIns = new Set(standInFonts);
+    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standIns.has(key));
+    if (!fontFamily && !own.length) return style !== '|0|0';
+    // Text without a family of its own takes one from its styles, which the caret does not name.
+    const families = fontFamily ? [fontFamily.toLowerCase()] : own.map(key => key.slice(0, -style.length));
+    return families.some(family => !own.includes(family + style));
+  };
+  let typedStyle: string | undefined;
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
     const result = await applyCommand(prepared, context);
-    if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
+    const applied = result.status === 'applied';
+    const toolbar = result.editState?.toolbar;
+    const types = applied && toolbar && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
+    const style = types ? JSON.stringify([toolbar.bold, toolbar.italic, toolbar.fontFamily]) : undefined;
+    const typesNewStyle = types && style !== typedStyle && lacksFace(toolbar);
+    if (style || (kind !== 'setFontEnvironment' && result.status !== 'refused')) typedStyle = style;
+    if (!fontRequirementsHinted && (typesNewStyle || (applied && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
@@ -674,6 +696,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           await loadRustDisplayListQueryEngine();
         }
         if (prefix && !(await host.withFrameWork(async () => canUsePrefix(command, context)))) await completeCommandPrefix(host);
+        if (command.kind === 'refreshPageNumbers' && (changes.layoutStale || layoutDirty)) relayout();
         selectionPage = command.kind === 'moveEmbed'
           ? (command.payload as { drop?: { page?: DocxCommandPageIdentity } } | null)?.drop?.page
           : command.kind === 'selectPoint' || command.kind === 'extendSelection'
@@ -920,7 +943,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             if (caretPosition !== null) {
               const trailingCaretOnPage = (pageIndex: number) => {
                 const rect = focus.offset === length && caretPosition > 0
-                  ? residentDisplayListQueries(engine, retainedFrame!.displayList).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
+                  ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
                 return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
               };
@@ -931,7 +954,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 trackBuilt(finalized.delta);
                 probed = true;
               };
-              let caret = residentDisplayListQueries(engine, retainedFrame.displayList).caretRect(caretPosition);
+              let caret = residentDisplayListQueries(engine, retainedFrame).caretRect(caretPosition);
               if (!caret || caret.height <= 0 || retainedFrame.pages[caret.pageIndex]?.page.unbuilt) {
                 for (const [pageId, pageIndex] of builtPages!) {
                   const page = retainedFrame.pages[pageIndex];
@@ -949,7 +972,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 if (caret && retainedFrame.pages[caret.pageIndex]?.page.unbuilt) candidates.add(caret.pageIndex);
                 for (const index of candidates) {
                   await install(engine.buildDisplayPagesFrame([index], retainedFrame!.frameEpoch));
-                  caret = residentDisplayListQueries(engine, retainedFrame!.displayList).caretRect(caretPosition);
+                  caret = residentDisplayListQueries(engine, retainedFrame!).caretRect(caretPosition);
                   if (!caret || caret.height <= 0 || retainedFrame!.pages[caret.pageIndex]?.page.unbuilt) {
                     caret = trailingCaretOnPage(index) ?? caret;
                   }
@@ -1000,7 +1023,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           residency.caretFocus = focus ? { story: focus.story, paraId: focus.paraId } : undefined;
           if (modelCaret) finalized.caret = { frameEpoch: retainedFrame!.frameEpoch, caretRect: modelCaret };
           if (probed || entering.length || distant.length) {
-            selectionQueries?.queries.dispose();
+            releaseResidentCaretQueries(engine);
             selectionQueries = undefined;
           }
         }
@@ -1175,7 +1198,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     },
   });
   commandInit = init;
-  commandQueries = (frame) => residentDisplayListQueries(engine, frame.displayList);
+  commandQueries = (frame) => residentDisplayListQueries(engine, frame);
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
@@ -1188,7 +1211,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   releaseCommandHost = () => {
     commandQueries = null;
     commandShownText = null;
-    selectionQueries?.queries.dispose();
+    releaseResidentCaretQueries(engine);
     selectionQueries = undefined;
     releaseResidentDisplayListQueries(engine);
     releaseResidentSelectionReads(engine);
@@ -1691,7 +1714,7 @@ function classify(request: ScheduledRequest): SchedulerMessage {
 }
 
 function isUserInputCommand(kind: string): boolean {
-  return kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
+  return kind === 'refreshPageNumbers' || kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
@@ -2449,13 +2472,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'validateEdits':
         value = engine.validateEdits(request.read.request);
         break;
+      case 'isInContents':
+        value = session.isInContents(request.read.story, request.read.paraId);
+        break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
-        let queries: ReturnType<typeof createDisplayListQueries> | undefined;
-        try {
-          value = readControlHandles(session, frame, layoutRevision,
-            frame && (() => queries ??= createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined)));
-        } finally { queries?.dispose(); }
+        value = readControlHandles(session, frame, layoutRevision,
+          frame && (() => residentDisplayListQueries(session!, frame)));
         break;
       }
       case 'fontOutlinesInstalled':
@@ -2480,7 +2503,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
             const input = JSON.parse(currentRequest);
             const owned = JSON.parse(commandInit.layoutInput);
             if (input?.measurement && typeof input.measurement === 'object' && !Array.isArray(input.measurement) && owned.measurement?.fontChains) {
-              input.measurement = { ...input.measurement, fontChains: owned.measurement.fontChains };
+              const { fontChains, standInFonts } = owned.measurement;
+              input.measurement = { ...input.measurement, fontChains, standInFonts };
               currentRequest = JSON.stringify(input);
             }
           } catch {}
@@ -2518,6 +2542,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = commandHost && review && (review.previewVersion !== previewVersion || review.version !== layoutVersion ||
           registry.snapshot().previewVersion !== previewVersion || engine.version() !== layoutVersion || retainedFrame?.frameEpoch !== frame?.frameEpoch)
           ? null : review;
+        if (value) rememberReviewList(session);
         break;
       }
       case 'toolbarMetadata':
@@ -2551,6 +2576,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
         value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
+        rememberReviewList(session);
         break;
       }
       case 'listStories':
@@ -2679,9 +2705,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
           request.read.expectVersion
         );
         break;
-      case 'sidebar':
-        value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+      case 'sidebar': {
+        const sidebar = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+        if (sidebar) rememberReviewCards(session, sidebar.trackedChanges.entries);
+        value = sidebar;
         break;
+      }
       case 'headings':
         value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
@@ -2693,10 +2722,15 @@ async function handle(request: ScheduledRequest): Promise<void> {
           ? null : { pages: JSON.parse(session.pageTextsJson(Uint32Array.from(request.read.pages))),
             frameEpoch: retainedFrame.frameEpoch, layoutRevision };
         break;
-      case 'adjacentRevision':
-        value = readAdjacentRevision(session.geometryReader, request.read.selection, request.read.direction,
+      case 'adjacentRevision': {
+        const { selection, direction } = request.read;
+        // Others may have edited in front of the selection since the page saw it.
+        const now = selection && currentSelectionRange(session, selection);
+        value = readAdjacentRevision(session.geometryReader,
+          now ? { anchor: { story: now.story, ...now.start }, focus: { story: now.story, ...now.end } } : selection, direction,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
+      }
       case 'stickyAnchors': {
         const currentSession = session;
         value = request.read.locs.map((loc) => {
@@ -3719,6 +3753,7 @@ function destroySession(keepSurfaces = false): void {
   commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
+  fontRequirementsHinted = false;
   forgetRequirementsCache();
   requestedRequirements = null;
   unsubscribe?.();
