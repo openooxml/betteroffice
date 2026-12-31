@@ -620,8 +620,10 @@ fn write_borders(writer: &mut XmlWriter, borders: Option<&Borders>, element: &'s
     let tr2bl = borders.tr2bl.as_ref().filter(|_| in_cell);
     let sides = [
         (borders.top.as_ref(), BorderSide::Top),
+        (borders.start.as_ref(), BorderSide::Start),
         (borders.left.as_ref(), BorderSide::Left),
         (borders.bottom.as_ref(), BorderSide::Bottom),
+        (borders.end.as_ref(), BorderSide::End),
         (borders.right.as_ref(), BorderSide::Right),
         (borders.inside_h.as_ref(), BorderSide::InsideH),
         (borders.inside_v.as_ref(), BorderSide::InsideV),
