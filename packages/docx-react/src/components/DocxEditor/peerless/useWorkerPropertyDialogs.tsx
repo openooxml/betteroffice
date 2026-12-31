@@ -14,6 +14,7 @@ import type { DocxDeferredCommand, DocxPendingCommand } from '../../../commands/
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
 import { TableSortDialog } from '../../dialogs/TableSortDialog';
+import type { TableSort } from '../../../commands/tableSort';
 import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
 import type { DocxCommandResult, DocxImageTransform, DocxTableValue } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
@@ -85,6 +86,15 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     if (table) setTableSort({ table, command: controller.commands.prepare('tableAction', 'selection') });
   }, [controller]);
   const closeTableSort = () => { setTableSort(null); controller.ref.focus(); };
+  const applyTableSort = async (sort: Omit<TableSort, 'type'>): Promise<DocxCommandResult> => {
+    const { table, command } = tableSort!;
+    const now = controller.commands.store.getState('tableAction').value;
+    // Somebody else's new or deleted column gives the columns other numbers.
+    if (now?.columnIndex !== table.columnIndex || now?.columnCount !== table.columnCount) {
+      return { ok: false, failure: { code: 'target-changed', message: 'The columns of the table changed.' } };
+    }
+    return command.execute({ type: 'sortTable', ...sort });
+  };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
   useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
@@ -248,8 +258,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {tableProps && <TablePropertiesDialog isOpen onClose={() => setTableProps(null)}
         currentProps={tableProps.initial as Record<string, unknown>} currentSizes={tableProps.sizes}
         onApply={(props, change) => { void tableProps.apply(props, change); setTableProps(null); }} />}
-      {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort}
-        onApply={(sort) => tableSort.command.execute({ type: 'sortTable', ...sort })} />}
+      {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort} onApply={applyTableSort} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

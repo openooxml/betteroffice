@@ -35,6 +35,7 @@ function open(value: Partial<DocxTableValue>) {
     change: (key: number, label: string, next: string) => fireEvent.change(keys[key]!.getByLabelText(label), { target: { value: next } }),
     answer: (result: DocxCommandResult | Promise<DocxCommandResult>) => results.push(result),
     show: () => act(() => show()),
+    now: (next: Partial<DocxTableValue>) => { value = next; },
     apply: async () => { await act(async () => { fireEvent.submit(dialog()!); }); return execute.mock.calls.at(-1)?.[1]; } };
 }
 
@@ -100,4 +101,19 @@ test('a dialog closed while its sort runs leaves the next one open', async () =>
   await act(async () => running.resolve({ ok: true, status: 'executed' }));
   expect(dialog()).not.toBeNull();
   expect(focus).toHaveBeenCalledTimes(1);
+});
+
+test('a column that somebody else adds or removes while the dialog is open stops the sort', async () => {
+  const opened = { columnIndex: 1, columnCount: 3, headerRow: true };
+  for (const changed of [{ ...opened, columnIndex: 2, columnCount: 4 }, { ...opened, columnCount: 4 }, { ...opened, columnCount: 2 }]) {
+    const { form, apply, now, execute, dialog } = open(opened);
+    now(changed);
+    await apply();
+    expect(execute).not.toHaveBeenCalled();
+    expect(form.getByRole('alert').textContent).toBe('The content this action was opened for changed before it could be applied.');
+    now({ ...opened, headerRow: false });
+    expect(await apply()).toMatchObject({ keys: [{ column: 1 }] });
+    expect(dialog()).toBeNull();
+    cleanup();
+  }
 });

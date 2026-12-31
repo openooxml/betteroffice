@@ -36,6 +36,7 @@ export function sortRefusal(
   { code, message }: Extract<DocxCommandResult, { ok: false }>['failure'],
   t: TFunction
 ): string {
-  const reason = REASONS[message] ?? (code === 'command-failed' && 'commands.reasons.commandFailed');
+  const reason = REASONS[message] ?? (code === 'target-changed' ? 'commands.reasons.targetChanged'
+    : code === 'command-failed' && 'commands.reasons.commandFailed');
   return reason ? t(reason) : message;
 }
