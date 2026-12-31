@@ -373,7 +373,7 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
     case 'insertShape':
       return isRecord(value) && nonEmpty(value.preset) && [value.width, value.height].every(Number.isFinite);
     case 'setShape':
-      return isRecord(value) && (value.id === undefined || nonEmpty(value.id));
+      return isRecord(value) && (value.id === undefined || typeof value.id === 'string');
     case 'imageWrap':
       return isRecord(value) && typeof value.wrap === 'string' && IMAGE_WRAPS.has(value.wrap);
     case 'imageTransform':
