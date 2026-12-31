@@ -2481,6 +2481,81 @@ pub(super) fn changes_comment_references(
     counts(source) != counts(written)
 }
 
+/// The marks of comments in the paragraph `xml`, in order: element name, canonical ID and place. A
+/// reference is its whole run.
+fn placed_comment_marks(xml: &str) -> Option<Vec<(&str, String, Range<usize>)>> {
+    let tags = tags(xml)?;
+    let mut marks = Vec::new();
+    let mut run = 0;
+    for (index, tag) in tags.iter().enumerate() {
+        let closed = |name| {
+            let mut behind = tags[index..].iter();
+            behind.find(|tag| tag.end && tag.name == name)
+        };
+        let place = match tag.name {
+            "w:r" if !tag.end => {
+                run = tag.range.start;
+                continue;
+            }
+            "w:commentRangeStart" | "w:commentRangeEnd" if tag.empty => tag.range.clone(),
+            "w:commentRangeStart" | "w:commentRangeEnd" if !tag.end => {
+                tag.range.start..closed(tag.name)?.range.end
+            }
+            "w:commentReference" if !tag.end => run..closed("w:r")?.range.end,
+            _ => continue,
+        };
+        let id = unescaped(xml, attribute(tag, "w:id")?)?;
+        marks.push((tag.name, canonical_id(id), place));
+    }
+    Some(marks)
+}
+
+/// The canonical IDs of the comments `xml` holds a mark of.
+pub(super) fn comment_ids(xml: &str) -> HashSet<String> {
+    comment_keys(xml).into_iter().map(|(_, id)| id).collect()
+}
+
+/// The patched paragraph `patch` with the marks of the comments that only the model's paragraph
+/// `written` holds, as those of a reply given since, each directly behind the last one in the row
+/// of marks before it there that `patch` holds too. `None` where that row has none. A comment the
+/// source of the part holds a mark of, by its canonical ID in `source_ids`, is not among them.
+pub(super) fn with_new_comments<'p>(
+    source_ids: impl FnOnce() -> &'p HashSet<String>,
+    written: &str,
+    patch: &'p str,
+) -> Option<Cow<'p, str>> {
+    // A part with a prefix of its own is not read here.
+    if !written.contains("<w:comment") || !patch.starts_with("<w:p") {
+        return Some(Cow::Borrowed(patch));
+    }
+    let marks = placed_comment_marks(written).unwrap_or_default();
+    let own = comment_ids(patch);
+    if marks.iter().all(|(_, id, _)| own.contains(id)) {
+        return Some(Cow::Borrowed(patch));
+    }
+    let source_ids = source_ids();
+    let mut result = Cow::Borrowed(patch);
+    for (index, (_, id, place)) in marks.iter().enumerate() {
+        if own.contains(id) || source_ids.contains(id) {
+            continue;
+        }
+        let held = placed_comment_marks(&result)?;
+        let mut next = place.start;
+        let mut row = marks[..index].iter().rev().take_while(|(_, _, before)| {
+            let beside = before.end == next;
+            next = before.start;
+            beside
+        });
+        let at = row.find_map(|(name, id, _)| {
+            let mut held = held.iter();
+            held.find(|(other, held, _)| other == name && held == id)
+        });
+        let at = at?.2.end;
+        result.to_mut().insert_str(at, &written[place.clone()]);
+    }
+    Some(result)
+}
+
 /// The comment markers of `source`, a story part's source XML, whose comment is not one
 /// `comments` deletes and which neither the saved model holds anywhere in the document nor any
 /// XML of `written` holds, by canonical ID: markers the editing model did not load, which a save
@@ -4562,6 +4637,61 @@ mod tests {
     use crate::serializer::{S13SaveRequest, write_docx_s13, write_docx_s13_with_warnings};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_patch_gains_the_marks_of_a_new_comment_behind_those_it_follows() {
+        let mark = |side: &str, id: u32| format!(r#"<w:commentRange{side} w:id="{id}"/>"#);
+        let run = |inner: &str| format!("<w:r>{inner}</w:r>");
+        let reference = |id: u32| run(&format!(r#"<w:commentReference w:id="{id}"/>"#));
+        let (words, data) = (
+            run("<w:t>Xnoted</w:t>"),
+            run(r#"<w:fldChar w:fldCharType="begin"><w:fldData>QUFB</w:fldData></w:fldChar>"#),
+        );
+        let line =
+            |start: &str, middle: &str, end: &str| format!("<w:p>{start}{middle}{end}</w:p>");
+        let patch = line(
+            &mark("Start", 1),
+            &(words.clone() + &data),
+            &(mark("End", 1) + &reference(1)),
+        );
+        let model = line(
+            &(mark("Start", 1) + &mark("Start", 2) + &mark("Start", 3)),
+            &words,
+            &(mark("End", 1)
+                + &(mark("End", 2) + &reference(2))
+                + &(mark("End", 3) + &reference(3))
+                + &reference(1)),
+        );
+        let source_ids = HashSet::from(["1".to_owned()]);
+        let gained = with_new_comments(|| &source_ids, &model, &patch);
+        let expected = model.replace(&words, &(words.clone() + &data));
+        assert_eq!(gained.as_deref(), Some(expected.as_str()));
+        let closed = |xml: &str, id: u32| {
+            ["Start", "End"].iter().fold(xml.to_owned(), |xml, side| {
+                let whole = format!(r#"<w:commentRange{side} w:id="{id}"></w:commentRange{side}>"#);
+                xml.replace(&mark(side, id), &whole)
+            })
+        };
+        let whole = closed(&patch, 1);
+        let gained = with_new_comments(|| &source_ids, &model, &whole);
+        assert_eq!(gained, Some(Cow::Owned(closed(&expected, 1))));
+        // The reference stands in the next paragraph, and the model's writer gives this one another.
+        let ends = |xml: &str| xml.replace(&reference(1), "");
+        let model_alone = ends(&model).replace(&mark("End", 1), &(mark("End", 1) + &reference(1)));
+        let first = ends(&patch);
+        let gained = with_new_comments(|| &source_ids, &model_alone, &first);
+        assert_eq!(gained, Some(Cow::Owned(ends(&expected))));
+
+        let known = HashSet::from(["1", "2", "3"].map(str::to_owned));
+        let same = with_new_comments(|| &known, &model, &patch);
+        assert!(matches!(same, Some(Cow::Borrowed(same)) if same == patch));
+        let alone = line(&mark("Start", 2), &words, &(mark("End", 2) + &reference(2)));
+        assert_eq!(with_new_comments(|| &source_ids, &alone, &patch), None);
+        let other = patch.replace("w:", "x:");
+        assert!(
+            with_new_comments(|| &source_ids, &model, &other).is_some_and(|same| same == other)
+        );
+    }
 
     #[test]
     fn a_story_loss_is_what_the_whole_part_holds_fewer_of() {
