@@ -372,7 +372,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const nudgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealing = useRef<{ generation: number; navigation: number } | null>(null);
   const flushNudgeRef = useRef<(retained?: boolean) => void>(() => {});
-  const focus = useCallback(() => scrollRef.current?.focus({ preventScroll: true }), []);
+  const keyboardRef = useRef<() => HTMLElement | null>(() => null);
+  const beginTyping = useRef<() => boolean>(() => false);
+  const focus = useCallback(() => (keyboardRef.current() ?? scrollRef.current)?.focus({ preventScroll: true }), []);
   const nameNavigation = useRef<(cell: CellAddr) => void>(() => {});
   const sheetNavigation = useRef<(sheet: number) => void>(() => {});
   const sheetLayout = useRef(0);
@@ -628,6 +630,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     activeCell: (selected: Selection) => selected.anchor,
     limits, hidden, merges,
     known: geometryKnown,
+    held: (run: () => void) => draftController.holdForField(run),
     query: (context: { sheet: number; selection: Selection }, direction: import('@betteroffice/xlsx').Direction | 'usedRange' | 'rowEnd' | 'merge' | undefined) =>
       ownerRef.current!.session.call.selectionData(context.sheet, context.selection.focus.row, context.selection.focus.col, direction),
     apply: (next: Selection, sheet = activeRef.current) => {
@@ -738,6 +741,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     resolveSheet: (sheetId) => (run?.session.editState.sheets ?? run?.session.state.sheets)?.find((sheet) => sheet.id === sheetId)?.index,
     editable,
+    begin: () => beginTyping.current(),
     formatConventions: () => heldSeparators.current ? heldSeparators.current.value : conventionsRef.current,
     prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.formatConventions),
     select: (sheet, cell, move) => {
@@ -2268,12 +2272,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const fillCellAt = useCallback((clientX: number, clientY: number): CellAddr | null =>
     point({ clientX, clientY }).cell, []);
-  const openCell = (seed?: string) => {
+  beginTyping.current = () => {
     const selected = selectionRef.current;
-    if (!run?.ready || !editable() || !selected || !typingAllowed(selected.anchor)) return;
+    if (!run?.ready || !editable() || !selected || !typingAllowed(selected.anchor)) return false;
     reveal(activeRef.current, selected.anchor);
-    draftController.open(seed);
+    return true;
   };
+  const openCell = (seed?: string) => { if (beginTyping.current()) draftController.open(seed); };
+  keyboardRef.current = () => draftController.tapped ? null : draftController.keyboardField;
+  const sheetLabel = catalog.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel');
+  const keyboard = useMemo(() => ({ label: sheetLabel, typing: typingAllowed }),
+    [sheetLabel, typingAllowed, pluginHost.activations]);
   const onMouseDown = (event: MouseEvent, pressed?: ReturnType<typeof point>) => {
     if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node)) return;
     const at = pressed ?? (draftController.compositionId === undefined ? undefined : point(event));
@@ -2305,6 +2314,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     predict(activeRef.current, next, true);
     command({ kind: 'select', payload: { selection: rangeTarget(activeRef.current, next) } });
     clickStart.current = cell; dragging.current = true; focus();
+    // the press's default action would take the keyboard from the field to the sheet around it.
+    if (keyboardRef.current()) event.preventDefault();
   };
   const onMouseMove = (event: MouseEvent<HTMLDivElement>) => {
     if (fromPlugin(event) || run?.failure) return;
@@ -2383,6 +2394,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   }, []);
   const onKeyDown = (event: KeyboardEvent) => {
     armedPaste.current = null;
+    if (event.target === draftController.keyboardField && (draftController.fieldWaits || !draftController.getSnapshot().cell) &&
+      draftController.composesKey(event)) return;
     if (fromPlugin(event) || !run?.ready || run.failure || !selectionRef.current || !viewRef.current ||
       draftController.isComposing('formula') || commands.claimsKey(event)) return;
     const mod = event.metaKey || event.ctrlKey;
@@ -2509,7 +2522,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       selectedChart={selectedChart !== null} error={Boolean(error)} readOnly={Boolean(props.readOnly)} navigation={navigation}
       cellEditable={typingAllowed} gateRevision={pluginHost.activations}>
       <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}
-        onPointerDownCapture={() => { pressedAt.current = performance.now(); }}
+        onPointerDownCapture={(event) => { pressedAt.current = performance.now(); draftController.tapped = event.pointerType === 'touch'; }}
         onKeyDownCapture={(event) => {
           pressedAt.current = performance.now();
           if (!fromPlugin(event) && event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('[role="menu"]'))) {
@@ -2547,7 +2560,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           <div ref={scrollRef} id={gridId} data-testid="xlsx-scroll" tabIndex={0} onKeyDown={onKeyDown}
             role="group" aria-roledescription={t('a11y.gridRoleDescription')}
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}
-            onFocus={(event) => { if (event.target === event.currentTarget) announceRef.current?.(); }}
+            onFocus={(event) => {
+              const field = keyboardRef.current();
+              if (event.target === event.currentTarget && field && event.relatedTarget !== field) field.focus({ preventScroll: true });
+              else if (event.target === event.currentTarget || event.target === field) announceRef.current?.();
+            }}
             onBlur={() => { armedPaste.current = null; }}
             onMouseDown={(event) => onMouseDown(event)} onMouseMove={onMouseMove} onClick={onClick}
             onDoubleClick={(event) => {
@@ -2569,7 +2586,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
                 onResizeNudge={nudgeChartResize}
                 controller={draftController} run={run} disabled={Boolean(error) || Boolean(props.readOnly)}
                 showSheetHeaders={Boolean(props.showSheetHeaders)}
-                onFill={fillSelection} cellAt={fillCellAt} fillHandle={props.fillHandle} />
+                onFill={fillSelection} cellAt={fillCellAt} fillHandle={props.fillHandle} keyboard={keyboard} />
               <PeerlessWorkerPresence store={presentation} run={run} provider={props.collaboration?.provider}
                 active={active} sheets={sheets} />
               {pluginHost.managed && <PluginOverlays host={pluginHost.host} activations={pluginHost.activations}
@@ -2714,7 +2731,8 @@ function cycleEditorRegion(root: HTMLElement, grid: HTMLElement | null, backward
     const target = targets[index];
     if (!target) continue;
     target.focus();
-    if (root.ownerDocument.activeElement === target) return true;
+    const reached = root.ownerDocument.activeElement;
+    if (reached === target || target === grid && target.contains(reached)) return true;
   }
   return false;
 }

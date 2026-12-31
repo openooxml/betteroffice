@@ -212,6 +212,8 @@ export interface NavigationOptions {
   known?(context: NavigationContext, cell: CellAddr): boolean;
   query(context: NavigationContext, direction: Direction | 'usedRange' | 'rowEnd' | 'merge' | undefined): SelectionData | Promise<SelectionData>;
   apply(selection: Selection, sheet?: number): boolean | Promise<boolean>;
+  /** The end of the composition whose text this deferred action takes, while that is still open. */
+  held?(run: () => void): Promise<void> | null;
 }
 
 interface DeferredAction {
@@ -312,6 +314,8 @@ export function createSelectionDataNavigation() {
         const selected = itemOptions.context();
         if (!samePosition(batch.context, selected) || !selected) return;
         if (isAction(key)) {
+          const held = itemOptions.held?.(key.run);
+          if (held) { await held; continue; }
           batch.keys.shift();
           inAction = true;
           actionInsert = 0;

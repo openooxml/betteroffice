@@ -18,10 +18,13 @@ export interface XlsxShortcutOptions {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
+/** Marks the empty input that has the sheet's keyboard while no cell is open. */
+export const KEYBOARD_FIELD = 'data-xlsx-keyboard';
+
 export function isTextField(target: EventTarget | null): boolean {
   const element = target instanceof Element ? target : null;
   const field = element?.closest('input, textarea, select, [contenteditable]');
-  return field != null && field.getAttribute('contenteditable') !== 'false';
+  return field != null && field.getAttribute('contenteditable') !== 'false' && !field.hasAttribute(KEYBOARD_FIELD);
 }
 
 /** Whether the keyboard went out of the editor and its chrome: the sheet must not take it back from there. */
