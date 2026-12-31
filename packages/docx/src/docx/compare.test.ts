@@ -16,7 +16,7 @@ import {
   AUTHOR, BOLD_CHAIN_OPTIONS, fixture, OPTIONS, p, paragraphCases, redlines, refusalCases, run, serviceAgreement, text, UTC, W,
 } from './compare.fixtures';
 import { repackDocx } from './rezip';
-import { unzipContainer } from './wasm';
+import { rezipContainer, unzipContainer } from './wasm';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
 
@@ -425,6 +425,48 @@ describe('compareDocx', () => {
   it('addresses paragraphs by position when their ids repeat', async () => {
     const result = await expectRedline(...redlines.repeatedIds());
     expect(result.diagnostics).toMatchObject([{ code: 'ambiguous-identity', severity: 'warning' }]);
+  });
+
+  it('lists the fonts of both files when tracking a text edit', async () => {
+    const path = 'word/fontTable.xml';
+    const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml';
+    const encode = (xml: string) => new TextEncoder().encode(xml);
+    const withFont = (value: string, font: string, rest = '') => {
+      const entries = parts(fixture({ body: text(value) + rest }));
+      const types = '[Content_Types].xml';
+      entries[types] = encode(decode(entries[types]!).replace(
+        '</Types>',
+        `<Override PartName="/${path}" ContentType="${type}"/></Types>`
+      ));
+      entries[path] = encode(`<w:fonts xmlns:w="${W}"><w:font w:name="${font}"/></w:fonts>`);
+      return rezipContainer(entries);
+    };
+    const original = withFont('old', 'Calibri');
+    const revised = withFont('new', 'Arial');
+    const result = redline(await compareDocx(original, revised, OPTIONS));
+    expect(result.changes.map((change) => change.kind)).toEqual(['replacement']);
+    expect(result.diagnostics).toMatchObject([{
+      code: 'metadata-difference',
+      severity: 'info',
+      message: 'word/fontTable.xml lists other fonts; the redline lists the fonts of both files',
+      locations: [{ input: 'revised', part: path }],
+    }]);
+    expect(decode(parts(result.docx)[path]!)).toBe(
+      `<w:fonts xmlns:w="${W}"><w:font w:name="Calibri"/><w:font w:name="Arial"/></w:fonts>`
+    );
+    const unchanged = redline(await compareDocx(original, withFont('old', 'Arial'), OPTIONS));
+    expect(unchanged.docx).toEqual(original);
+    const field = (name: string) => `<w:p><w:fldSimple w:instr="${name}">${run('1')}</w:fldSimple></w:p>`;
+    const refused = await compareDocx(
+      withFont('old', 'Calibri', field('PAGE')),
+      withFont('new', 'Arial', field('NUMPAGES')),
+      { ...OPTIONS, unsupported: 'report' }
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
+      ['field-change', 'error'],
+      ['metadata-difference', 'info'],
+    ]);
   });
 
   it('keeps the original title and creator unless a field shows properties', async () => {
