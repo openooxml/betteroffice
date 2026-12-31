@@ -10,7 +10,7 @@ import { projectDocxEditState } from './residentCommandEditState';
 import { readResidentProperties } from './residentProperties';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 import { unzipContainer } from '../wasm/opc';
-import type { TableCommandIntent } from './residentCommandTables';
+import { resolveTableTarget, type TableCommandIntent } from './residentCommandTables';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -1141,6 +1141,36 @@ test('sorting_by_two_columns_moves_whole_rows_and_undoes_in_one_step', async () 
   expect(firstColumn(arm)).toEqual(order);
 }, TIMEOUT);
 
+/** The selected rows as the editor shows them, which have to be those the next command takes. */
+function selectedRows(arm: Arm): number[] {
+  const { first, last } = projectDocxEditState(arm.engine, arm.state).tableContext!.selectedRows!;
+  const { anchor, head } = resolveTableTarget(arm.engine, arm.state.selection!)!.range;
+  expect([first, last]).toEqual([Math.min(anchor.row, head.row), Math.max(anchor.row, head.row)]);
+  return [first, last];
+}
+
+test('after_a_sort_the_rows_shown_as_selected_are_those_the_next_command_takes', async () => {
+  const keys = [{ column: 0, direction: 'ascending' }];
+  for (const caret of ['b', 'a', 'd', 'c']) {
+    const arm = await inCell(caret, table(['b', 'a', 'd', 'c'].map((text) => cell(text) + cell('1'))) + paragraph('After'));
+    selectCells(arm, [0, 0], [3, 1]);
+    expect(sortBy(arm, { keys, header: false, rows: 'selected' }).status).toBe('applied');
+    expect(firstColumn(arm)).toEqual(['a', 'b', 'c', 'd']);
+    expect(selectedRows(arm)).toEqual([0, 3]);
+    expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'selected' }).status).toBe('applied');
+    expect(firstColumn(arm)).toEqual(['d', 'c', 'b', 'a']);
+    for (const step of [undo, undo, redo]) {
+      expect(step(arm).status).toBe('applied');
+      selectedRows(arm);
+    }
+  }
+  const watching = await inCell('a', table(['b', 'a', 'd', 'c'].map((text) => cell(text) + cell('1'))) + paragraph('After'));
+  selectCells(watching, [0, 0], [2, 0]);
+  expect(selectedRows(watching)).toEqual([0, 2]);
+  watching.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [0, 2, 3, 1]);
+  expect(selectedRows(watching)).toEqual([3, 3]);
+}, TIMEOUT);
+
 test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
   const arm = await inCell('Lis', people);
   const by = (column: number, type?: string) => [{ column, direction: 'ascending', ...(type ? { type } : {}) }];
@@ -1190,10 +1220,10 @@ test.each(RANGES)('a_%s_over_two_rows_keeps_them_from_being_sorted', async (_, s
   expect(firstColumn(beside).slice(2)).toEqual(['a', 'b']);
 }, TIMEOUT);
 
-test.each(RANGES)('a_%s_within_a_row_does_not_keep_it_from_being_sorted', async (_, start, end) => {
+test.each(RANGES)('a_%s_within_a_row_does_not_keep_it_from_being_sorted', async (name, start, end) => {
   const arm = await inCell('b', table([ranged(start, 'c', end), cell('b'), cell('a')], 1) + paragraph('After'));
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
-  expect(payload(arm)!.rows.map((row) => arm.engine.paragraphs(row.cells[0]!.story)[0]!.text.replace('\ufffc', ''))).toEqual(['a', 'b', expect.any(String)]);
+  expect(payload(arm)!.rows.map((row) => arm.engine.paragraphs(row.cells[0]!.story)[0]!.text.replace('\ufffc', ''))).toEqual(['a', 'b', name === 'field' ? '' : 'c']);
 }, TIMEOUT);
 
 test.each(RANGES)('a_%s_around_the_table_does_not_keep_it_from_being_sorted', async (_, start, end) => {

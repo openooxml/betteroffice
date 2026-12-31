@@ -450,6 +450,7 @@ export function applyTableCommand(
         if (target.order?.some((from, to) => from !== to)) {
           engine.reorderTableRows(target.table, target.order);
           if (command.payload.patch.rows === 'all') place(caretInCellStory(engine, keep.story, keep));
+          else engine.setCellSelection(target.range);
         }
         break;
       }

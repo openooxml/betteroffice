@@ -2,6 +2,7 @@ import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from
 import { readCommandSelection } from './residentCommandAnchors';
 import { wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
@@ -121,7 +122,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   const selected = readCellSelection(engine);
   const sameTable = !!selected && selected.anchor.story === focused.story &&
     selected.anchor.tableIndex === focused.tableIndex &&
-    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex;
+    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex &&
+    cellSelectionContainsCaret(engine, selected, story);
   const head = sameTable && selected ? selected.head : focused;
   const payload = engine.tablePayload(focused.story, focused.tableIndex);
   if (!validTablePayload(payload)) return null;
