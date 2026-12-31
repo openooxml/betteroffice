@@ -46,6 +46,7 @@ pub(crate) struct ChangedParagraph {
 pub(crate) struct ComparePostconditions {
     pub original: Vec<u8>,
     pub revised: Option<Vec<u8>>,
+    pub(super) fonts: Option<super::fonts::Expected>,
     pub document_part: String,
     pub author: String,
     pub date: String,
@@ -463,12 +464,18 @@ pub(crate) fn verify_saved_comparison(
         ));
     }
     for (path, bytes) in &original {
-        match output.get(path.as_str()) {
-            None => return Err(mismatch(format!("{path} is missing"), Some(path), None)),
-            Some(saved) if path != part && saved != bytes => {
-                return Err(mismatch(format!("{path} changed"), Some(path), None));
-            }
-            _ => {}
+        let Some(saved) = output.get(path.as_str()) else {
+            return Err(mismatch(format!("{path} is missing"), Some(path), None));
+        };
+        if path == part {
+            continue;
+        }
+        let matches = match &expected.fonts {
+            Some(fonts) if fonts.path() == path => fonts.matches(bytes, saved),
+            _ => saved == bytes,
+        };
+        if !matches {
+            return Err(mismatch(format!("{path} changed"), Some(path), None));
         }
     }
     let original_xml = original

@@ -47,7 +47,7 @@ export const pieces: Piece[] = [
           A payroll agent proposes a raise. See how yearly profit would change, then accept or reject the raise in your editor.
         </p>
         <p>
-          The editor has no tracked changes for XLSX. Pending proposals stay on the page. Only accepted edits go into the file.
+          Pending proposals stay on the page. Only accepted edits go into the file.
         </p>
       </>
     ),
@@ -88,16 +88,11 @@ export const pieces: Piece[] = [
     title: "Live collaboration",
     action: <a className={startStyle} href="#workbook">Try both sides in the café workbook</a>,
     text: (
-      <>
-        <p>
-          Give everyone the same file and starting update. Bring your own connection and sign-in. Two sample relays
-          are in <a href={`${REPO}/tree/main/apps/relay`}>apps/relay</a> and{" "}
-          <a href={`${REPO}/tree/main/examples/node-relay`}>examples/node-relay</a>.
-        </p>
-        <p>
-          While sharing, you can’t insert or delete rows or columns, or move, rename or delete sheets.
-        </p>
-      </>
+      <p>
+        Give everyone the same file and starting update. Bring your own connection and sign-in. Two sample relays
+        are in <a href={`${REPO}/tree/main/apps/relay`}>apps/relay</a> and{" "}
+        <a href={`${REPO}/tree/main/examples/node-relay`}>examples/node-relay</a>.
+      </p>
     ),
     docs: { href: `${DOCS}/docs/collaboration`, label: "Connect a workbook to a relay" },
     wide: true,
