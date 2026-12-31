@@ -14,6 +14,7 @@ import {
   createWorkbookRecoverySession, workbookRecoveryBackend, workbookSessionRecovery,
 } from '../../../xlsx/src/session/clientRecovery';
 import { createPeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
+import { inputConventions } from '../formatLocale';
 import { createXlsxCommandController } from '../commands/createXlsxCommandStore';
 import { createAsyncEditorApi } from './createAsyncEditorApi';
 import { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
@@ -172,6 +173,88 @@ test('public recovery includes a completed held prefill before the read hold rel
       workbookSessionRecovery.get(session)!.retainedCommands).toBe(1);
     expect(await recoveredInputs((await api.recoverySave()).bytes, 'A11')).toEqual(['Q3 Sales DashboardX']);
   } finally { controller.dispose(); coordinator.retire(); opener.mockRestore(); await run.dispose(); }
+});
+
+for (const [state, text, stored] of [
+  ['typed', 'typed', 'typed'], ['a Dutch formula', '=SOM(1,5;2)', '=SUM(1.5,2)'], ['protected', 'typed', ''], ['untouched', null, ''],
+] as const) {
+  test(`a rescue takes open text along where it can: ${state}`, async () => {
+    const protectedSheet = state === 'protected';
+    const zip = await JSZip.loadAsync(await initialPaintBook());
+    const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    if (protectedSheet) zip.file('xl/worksheets/sheet1.xml', xml.replace('</sheetData>', '</sheetData><sheetProtection sheet="1"/>'));
+    const host = crashableHost();
+    const opener = recoveryWorker();
+    const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }), host.wrap,
+      { includeEditState: true, calculation });
+    const { run } = recoveryEditor(session);
+    const target = () => ({ sheetId: session.state.sheets[0].id, range: { kind: 'a1' as const, a1: 'A11' } });
+    const controller = new WorkerDraftController({
+      generation: () => 1, identity: () => 'book', navigation: () => 0,
+      selection: () => ({ anchor: { row: 10, col: 0 }, focus: { row: 10, col: 0 } }), sheet: () => 0, target,
+      resolveSheet: () => 0, editable: () => true, prefill: async () => '', select: () => {}, selectionTarget: () => undefined,
+      dependency: () => null, navigate: () => {}, committed: () => {}, fail: () => {}, report: () => {}, focus: () => {},
+      formatConventions: () => state === 'a Dutch formula' ? inputConventions('nl-NL', 'nl-NL') : undefined,
+    });
+    const coordinator = createPeerlessWorkerInputCoordinator({
+      generation: () => 1, session: () => run.session, isReady: () => run.ready, target,
+      seal: controller.seal, sync: controller.sync, unreadInput: () => controller.unreadInput,
+    });
+    controller.attach(coordinator);
+    run.connectRecoveryInput(coordinator, controller);
+    try {
+      if (text !== null) {
+        controller.open(text[0]);
+        controller.change('cell', text, null);
+      }
+      expect(run.rescuable).toBe(false);
+      await crashAndWait(session, host);
+      expect(session.editState.readOnly).toBe(true);
+      expect(run.rescuable).toBe(text !== null);
+      const { bytes, incomplete } = await run.rescue();
+      expect(incomplete).toBe(protectedSheet);
+      expect(await recoveredInputs(bytes, 'A11')).toEqual([stored]);
+    } finally { controller.dispose(); coordinator.retire(); opener.mockRestore(); await run.dispose(); }
+  });
+}
+
+test('open text the engine cannot store never costs the edits before it', async () => {
+  const host = crashableHost();
+  const opener = recoveryWorker();
+  const session = await createTestWorkbookSession(await initialPaintBook(), host.wrap, { includeEditState: true, calculation });
+  const { run, api } = recoveryEditor(session);
+  const target = { sheetId: session.state.sheets[0].id, range: { kind: 'a1' as const, a1: 'A11' } };
+  run.connectRecoveryInput({ draft: null, pending: false, recoveryCommands: [], unsentInput: { incomplete: false, edits: true, draft: {
+    kind: 'editCell', payload: { args: [0, 10, 0, '="a\uFFFF"'], target } } } }, { compositionId: undefined, subscribe: () => () => {} });
+  try {
+    await run.session.submit(recoveryCommand(session, 1, 11, 'kept'));
+    await crashAndWait(session, host);
+    const { bytes, incomplete } = await run.rescue();
+    expect(incomplete).toBe(true);
+    expect(await recoveredInputs(bytes, 'A11:A12')).toEqual(['', 'kept']);
+    expect(await recoveredInputs((await api.recoverySave()).bytes, 'A11:A12')).toEqual(['', 'kept']);
+    expect(api.failure).toBe(run.failure);
+  } finally { opener.mockRestore(); await run.dispose(); }
+});
+
+test('a workbook with an applied edit is rescuable and a failed rescue leaves its failure alone', async () => {
+  const host = crashableHost();
+  const opener = spyOn(workbookRecoveryBackend, 'open').mockRejectedValue(new Error('Out of memory again'));
+  const session = await createTestWorkbookSession(await initialPaintBook(), host.wrap, { includeEditState: true, calculation });
+  const errors: Error[] = [];
+  const run = new PeerlessWorkbookSession(session, 1, {
+    changed: () => {}, onError: (error) => { errors.push(error); }, onReady: () => {}, isCurrent: () => true,
+  });
+  run.firstPaint();
+  try {
+    await run.session.submit(recoveryCommand(session, 1, 10, 'kept'));
+    await crashAndWait(session, host);
+    expect(run.rescuable).toBe(true);
+    const failure = run.failure;
+    await expect(run.rescue()).rejects.toThrow('Out of memory again');
+    expect(run.failure).toBe(failure);
+    expect(errors).toEqual([failure!]);
+  } finally { opener.mockRestore(); await run.dispose(); }
 });
 
 function recoveryPair() {
@@ -462,6 +545,47 @@ test('public recovery restores sheet identities when undo crosses a checkpoint',
     await run.session.submit(recoveryCommand(session, 66, 11, 'after undo'));
     await crashAndWait(session, host);
     expect(await recoveredInputs((await api.recoverySave()).bytes, 'A11:A12')).toEqual(['63', 'after undo']);
+  } finally { opener.mockRestore(); await run.dispose(); }
+});
+
+test('public recovery keeps a row edit closed after a rename outside the history', async () => {
+  const zip = await JSZip.loadAsync(await initialPaintBook());
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const types = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', types.replace('</Types>',
+    '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>'));
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+  zip.file('xl/worksheets/sheet1.xml', xml
+    .replace('</c></row><row r="20">', '</c><c r="C1" t="inlineStr"><is><t>Amt</t></is></c></row><row r="20">')
+    .replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rIdT"/></tableParts></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdT" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml',
+    '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" displayName="Amounts" ref="C1:C3"><tableColumns count="1"><tableColumn id="1" name="Amt"/></tableColumns></table>');
+  const host = crashableHost();
+  const opener = recoveryWorker();
+  const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }), host.wrap,
+    { includeEditState: true, calculation });
+  const { run, api } = recoveryEditor(session);
+  const submit = (seq: number, kind: 'applyOps' | 'applyEdits' | 'undo', args: unknown[]) => run.session.submit({
+    ...session.commandIdentity, seq, basis: session.confirmedBasis, kind, payload: { args } } as never);
+  const applied = { status: 'applied', committed: true };
+  try {
+    expect(await submit(1, 'applyOps', [[{ type: 'insertRows', sheet: 0, at: 9, count: 1 }]])).toMatchObject(applied);
+    const target = { sheetId: session.state.sheets[0].id, range: { kind: 'a1', a1: 'C1' } };
+    expect(await submit(2, 'applyEdits', [{ expectVersion: session.confirmedBasis.version, history: 'none',
+      steps: [{ op: 'setCellInputs', target, inputs: [['Quiet']] }] }])).toMatchObject(applied);
+    await run.session.submit(recoveryCommand(session, 3, 10, 'typed'));
+    expect(await workbookSessionRecovery.get(session)!.capture(() => true)).toBe(true);
+    expect(await submit(4, 'undo', [])).toMatchObject(applied);
+    expect(await submit(5, 'undo', [])).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+      result: { failure: { cause: 'other' } } });
+    expect(session.failure).toBeUndefined();
+    await run.session.submit(recoveryCommand(session, 6, 11, 'after'));
+    await crashAndWait(session, host);
+    const { bytes } = await api.recoverySave();
+    expect(await recoveredInputs(bytes, 'A11:A12')).toEqual(['', 'after']);
+    expect(await recoveredInputs(bytes, 'C1')).toEqual(['Quiet']);
   } finally { opener.mockRestore(); await run.dispose(); }
 });
 

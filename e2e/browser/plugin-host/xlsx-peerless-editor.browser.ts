@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
@@ -416,6 +417,41 @@ test('peer-less recovery replays edits in a new worker after termination', async
   await edit(page, 'after recovery');
   await expect.poll(() => cells(page)).toEqual([['after recovery']]);
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
+});
+
+test('a stopped workbook is downloaded with its edits and the text not entered yet', async ({ page }, info) => {
+  await open(page);
+  await edit(page, 'kept');
+  await expect.poll(() => cells(page)).toEqual([['kept']]);
+  await selection(page, 1, 0);
+  await page.getByTestId('xlsx-scroll').focus();
+  await page.keyboard.type('left open');
+  await expect(page.getByTestId('xlsx-cell-editor')).toHaveValue('left open');
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  const banner = page.getByTestId('xlsx-error');
+  await expect(banner).toContainText('Download the recovered workbook to keep your changes.');
+  const downloading = page.waitForEvent('download');
+  await banner.getByRole('button', { name: 'Download recovered workbook', exact: true }).click();
+  const recovered = info.outputPath('recovered.xlsx');
+  await (await downloading).saveAs(recovered);
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(await readFile(recovered));
+  const texts = (await Promise.all(Object.values(zip.files).filter(({ name }) => name.endsWith('.xml'))
+    .map((entry) => entry.async('string')))).join('\n');
+  expect(texts).toContain('kept');
+  expect(texts).toContain('left open');
+  await expect(banner).not.toContainText('may be missing');
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
+});
+
+test('a workbook nobody edited stops without a download', async ({ page }) => {
+  await open(page);
+  await page.getByTestId('xlsx-scroll').focus();
+  await page.keyboard.press('ArrowDown');
+  await selection(page, 1, 0);
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  await expect(page.getByTestId('xlsx-error')).toContainText('Reopen the workbook to keep editing.');
+  await expect(page.getByTestId('xlsx-error').getByRole('button')).toHaveCount(0);
 });
 
 test('autosave retries an undelivered workbook when the host restores onSave', async ({ page }) => {

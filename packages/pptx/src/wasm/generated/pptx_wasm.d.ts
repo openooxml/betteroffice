@@ -72,6 +72,7 @@ export class PptxDocument {
      */
     findTextJson(request: string): string;
     formatTextJson(args: string): string;
+    groupShapesJson(args: string): string;
     insertParagraphBreakJson(args: string): string;
     insertSlideJson(args: string): string;
     insertSlideProfiledJson(args: string): string;
@@ -140,6 +141,7 @@ export class PptxDocument {
     setShapeRectJson(args: string): string;
     setShapeRotationJson(args: string): string;
     setShapeStrokeJson(args: string): string;
+    setSlideHiddenJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
     setStoryParagraphsJson(args: string): string;
@@ -156,6 +158,7 @@ export class PptxDocument {
      */
     undoProfiledJson(): string;
     undoReceiptJson(): string;
+    ungroupShapesJson(args: string): string;
     /**
      * Runs every check of `applyEditsJson`, staging included, without changing anything:
      * `{"ok":true,"baseVersion","wouldApply","previews"}`.
@@ -269,11 +272,12 @@ export interface InitOutput {
     readonly pptxdocument_anchorCaretJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyUpdateJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_applyUpdates: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly pptxdocument_bringShapeForwardJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
-    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
@@ -293,6 +297,7 @@ export interface InitOutput {
     readonly pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_groupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertParagraphBreakJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -341,6 +346,7 @@ export interface InitOutput {
     readonly pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setSlideHiddenJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -353,6 +359,7 @@ export interface InitOutput {
     readonly pptxdocument_undoJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoProfiledJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoReceiptJson: (a: number) => [number, number, number, number];
+    readonly pptxdocument_ungroupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];

@@ -86,6 +86,9 @@ pub enum Error {
         height: u32,
         max_pixels: u64,
     },
+    /// The PDF writer refused the export.
+    #[cfg(feature = "pdf")]
+    Pdf(String),
     Raster(String),
 }
 
@@ -186,6 +189,8 @@ impl fmt::Display for Error {
                 f,
                 "requested render is {width}x{height}px, exceeds the {max_pixels}-pixel allocation cap; narrow the range or lower scale"
             ),
+            #[cfg(feature = "pdf")]
+            Self::Pdf(message) => f.write_str(message),
             Self::Raster(error) => f.write_str(error),
         }
     }

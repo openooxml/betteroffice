@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import type { ShortcutIssue } from '../../../../shared/keyboard/resolve';
 import { pickChord, type XlsxCommandController } from './createXlsxCommandStore';
 import { normalizeChord } from './descriptors';
+import { targetFrom } from '../../../../shared/react-toolbar/treeEvents';
 import { pluginEventStore } from './pluginEvents';
 import type { XlsxShortcuts } from './shortcuts';
 import type { XlsxCommandId } from './types';
@@ -17,10 +18,18 @@ export interface XlsxShortcutOptions {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
+/** Marks the empty input that has the sheet's keyboard while no cell is open. */
+export const KEYBOARD_FIELD = 'data-xlsx-keyboard';
+
 export function isTextField(target: EventTarget | null): boolean {
   const element = target instanceof Element ? target : null;
   const field = element?.closest('input, textarea, select, [contenteditable]');
-  return field != null && field.getAttribute('contenteditable') !== 'false';
+  return field != null && field.getAttribute('contenteditable') !== 'false' && !field.hasAttribute(KEYBOARD_FIELD);
+}
+
+/** Whether the keyboard went out of the editor and its chrome: the sheet must not take it back from there. */
+export function leavesEditor(to: EventTarget | null, root: HTMLElement | null, controller: XlsxCommandController): boolean {
+  return to !== null && !(to instanceof Node && root?.contains(to)) && !controller.ownsChrome(to);
 }
 
 function reportIssue(issue: ShortcutIssue): void {
@@ -62,7 +71,8 @@ export function useCommandShortcuts(
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const target = event.target;
+      const target = targetFrom(root.current, event);
+      const inField = isTextField(event.composedPath()[0] ?? event.target);
       const plugin = pluginEventStore(event);
       const owned = plugin
         ? controller.ownsStore(plugin)
@@ -74,12 +84,12 @@ export function useCommandShortcuts(
         const shortcuts = controller.pluginShortcuts();
         const pressed = pickChord(shortcuts.map(({ chord }) => normalizeChord(chord) ?? chord), event);
         const contributed = shortcuts.find(({ chord }) => (normalizeChord(chord) ?? chord) === pressed);
-        if (!contributed || isTextField(target)) return;
+        if (!contributed || inField) return;
         event.preventDefault();
         if (!event.repeat) void controller.store.execute(contributed.id, null);
         return;
       }
-      if (isTextField(target) && !FIELD_COMMANDS.has(binding.id)) return;
+      if (inField && !FIELD_COMMANDS.has(binding.id)) return;
       const state = controller.store.getState(binding.id, binding.args as never);
       if (!state.enabled && state.disabledReason.code === 'unsupported-command') return;
       event.preventDefault();

@@ -18,6 +18,8 @@ pub(crate) struct ResidentLoc {
 pub(crate) struct ResidentRequest {
     pub ranges: Vec<[u64; 2]>,
     pub selection: Option<[ResidentLoc; 2]>,
+    #[serde(rename = "positionUnits")]
+    pub position_units: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -825,6 +827,7 @@ mod tests {
             ] {
                 let request = ResidentRequest {
                     ranges,
+                    position_units: None,
                     selection: Some([
                         ResidentLoc {
                             story: story.into(),
@@ -1054,6 +1057,7 @@ mod tests {
         ResidentRequest {
             ranges: vec![[0, 10_000]],
             selection,
+            position_units: None,
         }
     }
 

@@ -132,14 +132,29 @@ mock.module("@betteroffice/pptx-react", () => ({
   },
 }));
 let providerPendingBytes = 0;
+let providerEnded: "retry" | "reload" | undefined;
+let failProvider: (error: Error) => void = () => {};
 class Provider {
+  get ended() { return providerEnded; }
   get pendingBytes() { return providerPendingBytes; }
   constructor(replica: unknown) { providerReplicas.push(replica); }
   onStatus() { return () => {}; }
-  onError() { return () => {}; }
+  onError(listener: typeof failProvider) { failProvider = listener; return () => {}; }
   connect() {}
   destroy() {}
 }
+
+test.each(["docx", "xlsx", "pptx"] as const)("%s tells an error from the end of the connection", async (format) => {
+  docxReplica = {
+    clientId: 42, encodeStateVector: () => Uint8Array.of(0), encodeStateAsUpdate: () => Uint8Array.of(0, 0),
+    applyUpdate() {}, onUpdate: () => () => {},
+  };
+  const { errors } = await mount(format, true);
+  failProvider(new Error("offline"));
+  providerEnded = "retry";
+  try { failProvider(new Error("offline")); } finally { providerEnded = undefined; }
+  expect(errors).toEqual(["offline", "offline retry"]);
+});
 
 test.each(["docx", "xlsx", "pptx"] as const)("%s save readiness reads the live provider queue", async (format) => {
   docxReplica = {
@@ -240,7 +255,7 @@ async function mount(format: "docx" | "xlsx" | "pptx" = "docx", collaborative = 
         onLocalUpdate={onLocalUpdate}
         onSaveRequest={onSaveRequest}
         {...(remoteFonts ? { remoteFonts } : {})}
-        onError={(error) => errors.push(error.message)}
+        onError={(error, ended) => errors.push(ended ? `${error.message} ${ended}` : error.message)}
         onReady={(api) => {
           if (api) ready.api = api;
         }}

@@ -1,4 +1,5 @@
 import { connectorHit, containsConnector } from '../../../../shared/bentConnectorHit';
+import { lineBreakOffsets, offsetPastLine } from '../../../../shared/pptxLineBreaks';
 import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
@@ -31,6 +32,7 @@ export interface CommandHitGeometryIndex extends NavigationIndex {
 const displayLists = new WeakMap<PresentationCommandFrame, SlideDisplayList>();
 const connectorHits = new WeakMap<CommandHitGeometryIndex['hits'][number], NonNullable<ReturnType<typeof connectorHit>>>();
 const spillHits = new WeakMap<CommandHitGeometryIndex['hits'][number], GeometryBounds>();
+const markerHits = new WeakMap<CaretLine, { left: number; right: number }>();
 
 export function decodeCommandDisplayList(frame: PresentationCommandFrame): SlideDisplayList {
   let list = displayLists.get(frame);
@@ -42,6 +44,24 @@ export function decodeCommandDisplayList(frame: PresentationCommandFrame): Slide
 }
 
 function targetKey(shapeId: string, storyId?: string): string { return JSON.stringify([shapeId, storyId]); }
+
+function hasTextColumns(lines?: readonly CaretLine[]): boolean {
+  return Boolean(lines?.some((line, index) => index > 0 && (line.columnOffset ?? 0) !== (lines[index - 1]!.columnOffset ?? 0)));
+}
+
+/** In text with columns, where a list marker stands: it comes first in its line, apart from the words, and the blank
+ *  between them is not the line's. A transparent one is not drawn. */
+function cacheMarkerHits(lines: readonly CaretLine[], box: TextBoxPrimitive): void {
+  if (!hasTextColumns(lines)) return;
+  box.lines.forEach(({ runs }, at) => {
+    for (const { start, end, x, width, color } of runs) {
+      if (start !== end) return;
+      if (color === '#00000000') continue;
+      const marker = markerHits.get(lines[at]!) ?? { left: x, right: x };
+      markerHits.set(lines[at]!, { left: Math.min(marker.left, x), right: Math.max(marker.right, x + width) });
+    }
+  });
+}
 
 /** Overflowing text stays hittable where its glyphs spill past the frame, as the engine's `hit_rect` does. */
 function cacheSpillHit(entry: CommandHitGeometryIndex['hits'][number], box: SlidePrimitive): void {
@@ -82,6 +102,7 @@ export function indexGeometry(list: SlideDisplayList): CommandGeometryIndex {
         const key = targetKey(primitive.shapeId, primitive.storyId);
         const lines = index.lines.get(key) ?? [];
         for (const line of primitive.lines) lines.push({ box: primitive, line, transforms });
+        cacheMarkerHits(primitive.lines, primitive);
         index.lines.set(key, lines);
       } else if (primitive.kind === 'chart' || primitive.kind === 'table') {
         visit(primitive.primitives, transforms, [...clips, primitive]);
@@ -115,6 +136,7 @@ export function indexHitGeometry(list: SlideDisplayList): CommandHitGeometryInde
         const key = targetKey(source.shapeId, source.storyId);
         const lines = index.lines.get(key) ?? [];
         for (const line of primitive.lines) lines.push({ line });
+        cacheMarkerHits(primitive.lines, source);
         index.lines.set(key, lines);
       } else if (source.kind === 'chart' || source.kind === 'table') {
         visit(source.primitives, transforms, [...clips, primitive]);
@@ -181,8 +203,10 @@ export function selectionGeometry(index: CommandGeometryIndex, selection: Presen
   const selectionRects: CommandRect[] = [];
   const start = Math.min(selection.anchor, selection.focus);
   const end = Math.max(selection.anchor, selection.focus);
-  for (const item of index.lines.get(targetKey(selection.shapeId, selection.storyId)) ?? []) {
-    if (end <= item.line.start || start >= item.line.end) continue;
+  const lines = index.lines.get(targetKey(selection.shapeId, selection.storyId)) ?? [];
+  const breaks = lineBreakOffsets(entry.box.paragraphs);
+  for (const [at, item] of lines.entries()) {
+    if (end <= item.line.start || start >= offsetPastLine(item.line, lines[at + 1]?.line, breaks)) continue;
     const a = stopX(item.line, Math.max(start, item.line.start));
     const b = stopX(item.line, Math.min(end, item.line.end));
     selectionRects.push(transformedRect(item.transforms, {
@@ -224,8 +248,7 @@ export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point:
         !inside ||
         (entry.textLength === 0 && isTextPlaceholderType(primitive.placeholderType)) ||
         entry.clips.some((parent) => 'kind' in parent && parent.kind === 'table');
-      const columns = primitive.lines?.some((line, index, lines) => index > 0 &&
-        (line.columnOffset ?? 0) !== (lines[index - 1].columnOffset ?? 0));
+      const columns = hasTextColumns(primitive.lines);
       let nearestDistance = Number.POSITIVE_INFINITY;
       const line = primitive.lines?.reduce<CaretLine | undefined>((best, candidate) => {
         if (!nearest && (local.y < candidate.y || local.y > candidate.y + candidate.height)) return best;
@@ -236,7 +259,9 @@ export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point:
             left = Math.min(left, stop.x);
             right = Math.max(right, stop.x);
           }
-          const dx = Math.max(left - local.x, local.x - right, 0);
+          let dx = Math.max(left - local.x, local.x - right, 0);
+          const marker = columns ? markerHits.get(value) : undefined;
+          if (marker) dx = Math.min(dx, Math.max(marker.left - local.x, local.x - marker.right, 0));
           const dy = Math.max(value.y - local.y, local.y - value.y - value.height, 0);
           return columns ? dx * dx + dy * dy : dy;
         };

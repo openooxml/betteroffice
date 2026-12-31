@@ -353,7 +353,14 @@
         "left": "Esquerda",
         "center": "Centro",
         "right": "Direita"
-      }
+      },
+      "rowHeight": "Altura da linha",
+      "heightRules": {
+        "atLeast": "Pelo menos",
+        "exact": "Exatamente"
+      },
+      "allowRowBreak": "Permitir quebra de linha entre páginas",
+      "columnWidth": "Largura da coluna"
     },
     "footnoteProperties": {
       "title": "Propriedades de notas de rodapé e fim",
@@ -654,6 +661,8 @@
       "bottom": "Borda inferior",
       "left": "Borda esquerda",
       "right": "Borda direita",
+      "diagonalDown": "Borda diagonal para baixo",
+      "diagonalUp": "Borda diagonal para cima",
       "styleAriaLabel": "Estilo da borda",
       "tooltip": "Bordas"
     },
@@ -685,6 +694,7 @@
     "toggleNoWrap": "Alternar sem quebra",
     "height": "Altura",
     "toggleHeaderRow": "Alternar linha de cabeçalho",
+    "distributeRows": "Distribuir linhas uniformemente",
     "distributeColumns": "Distribuir colunas uniformemente",
     "autoFit": "Ajustar automaticamente ao conteúdo",
     "tableProperties": "Propriedades da tabela...",
@@ -729,6 +739,12 @@
     "resolvedComment": "Comentário resolvido",
     "comment": "Comentário"
   },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
+  },
   "editor": {
     "toggleCommentsSidebar": "Alternar barra lateral de comentários",
     "showDocumentOutline": "Mostrar estrutura do documento",
@@ -742,9 +758,11 @@
     "linkRemoved": "Link removido",
     "linkCopied": "Link copiado para a área de transferência",
     "pasteFailed": "Não foi possível concluir a colagem. Nada foi alterado.",
+    "tableChangeFailed": "Não foi possível concluir a alteração da tabela. Nada foi alterado.",
     "cutRefused": "A seleção contém objetos que não podem ser recortados. Nada foi alterado.",
-    "failedToSave": "Falha ao salvar documento",
+    "failedToSave": "Não foi possível salvar o documento. Suas alterações ainda estão aqui.",
     "documentInput": "Entrada do documento",
+    "leaveDocument": "Para mover o foco para fora do documento, pressione e solte Esc e, depois, pressione Tab, ou Shift e Tab ao mesmo tempo para voltar.",
     "documentPreview": "Visualização do documento",
     "closeNote": "Fechar nota",
     "recoverableText": "Texto recuperável do documento",
@@ -830,6 +848,8 @@
     "removeRepeatingItem": "Remover item"
   },
   "commands": {
+    "insertFootnote": "Inserir nota de rodapé",
+    "deleteFootnote": "Remover nota de rodapé",
     "paragraphStyle": "Estilo de parágrafo",
     "fontFamily": "Fonte",
     "imageWrap": "Quebra de texto",

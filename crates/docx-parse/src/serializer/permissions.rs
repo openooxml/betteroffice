@@ -133,7 +133,7 @@ fn placements(
     for &ordinal in &written {
         let mut ordinals = taken.remove(&ordinal).unwrap_or_default();
         ordinals.push(ordinal);
-        ordinals.sort_unstable();
+        crate::sort::sort(&mut ordinals);
         let paragraphs: Vec<&str> = ordinals.into_iter().filter_map(&xml).collect();
         if paragraphs.iter().any(|paragraph| has_markers(paragraph)) {
             sources.insert(ordinal, paragraphs);

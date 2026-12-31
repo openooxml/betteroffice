@@ -13,6 +13,7 @@ name = "xlsx_engine"
 default = ["raster"]
 raster = ["betteroffice-xlsx/raster"]
 fonts = ["betteroffice-xlsx/fonts"]
+pdf = ["fonts", "raster", "betteroffice-xlsx/pdf"]
 
 [dependencies]
 betteroffice-xlsx = { workspace = true, default-features = false }

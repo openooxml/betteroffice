@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::addr::{CellRange, CellRef, ColId, RowId, SheetId};
 use crate::chart::SheetChart;
+use crate::data_validation::DataValidationEdit;
 use crate::date::DateSystem;
 use crate::styles::Stylesheet;
 use crate::value::CellValue;
@@ -303,6 +304,9 @@ pub struct Sheet {
     pub freeze_pane: Option<FreezePane>,
     pub hyperlinks: Vec<Hyperlink>,
     pub conditional_formats: Vec<ConditionalFormatting>,
+    /// Edits over the validations the file holds, which stay in its worksheet
+    /// part; oldest first.
+    pub data_validation_edits: Vec<DataValidationEdit>,
     pub auto_filter: Option<AutoFilter>,
     pub merges: Vec<CellRange>,
     pub col_widths: BTreeMap<ColId, f64>,
@@ -1049,12 +1053,16 @@ impl Workbook {
             .find(|table| table.name.eq_ignore_ascii_case(name))
     }
 
+    /// the name `sheet` sees under `name`, its own first. `[0]!name` is the
+    /// workbook's.
     pub fn defined_name(&self, sheet: SheetId, name: &str) -> Option<&DefinedName> {
+        let (local, name) = match name.strip_prefix("[0]!") {
+            Some(name) => (None, name),
+            None => (Some(sheet), name),
+        };
         self.defined_names
             .iter()
-            .find(|defined| {
-                defined.local_sheet == Some(sheet) && defined.name.eq_ignore_ascii_case(name)
-            })
+            .find(|defined| defined.local_sheet == local && defined.name.eq_ignore_ascii_case(name))
             .or_else(|| {
                 self.defined_names.iter().find(|defined| {
                     defined.local_sheet.is_none() && defined.name.eq_ignore_ascii_case(name)
@@ -1496,6 +1504,11 @@ mod tests {
         );
         assert_eq!(
             wb.defined_name(SheetId(1), "RATE")
+                .map(|defined| defined.formula.as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            wb.defined_name(SheetId(0), "[0]!RATE")
                 .map(|defined| defined.formula.as_str()),
             Some("1")
         );

@@ -17,10 +17,10 @@ use pptx_edit::{
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
-    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
-    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
-    UpdateEvent, UpdateSubscription, ValidationOutcome,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
+    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt,
+    TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt,
+    UndoCaptureMode, UngroupReceipt, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -633,6 +633,16 @@ impl Presentation {
         Ok(self.session.set_slide_notes(context, slide_id, text)?)
     }
 
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> Result<SlideHiddenReceipt> {
+        Ok(self.session.set_slide_hidden(context, slide_id, hidden)?)
+    }
+
     /// Replaces the slide's background; `None` clears the declaration so the
     /// layout or master background shows.
     pub fn set_slide_background(
@@ -718,6 +728,26 @@ impl Presentation {
         Ok(self
             .session
             .set_shape_adjust(context, slide_id, shape_id, adjustments)?)
+    }
+
+    /// Groups two or more shapes of a slide, on the layer of the topmost one.
+    pub fn group_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_ids: &[String],
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.group_shapes(context, slide_id, shape_ids)?)
+    }
+
+    /// Puts the shapes of a group back on the slide, where the group drew them.
+    pub fn ungroup_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+    ) -> Result<UngroupReceipt> {
+        Ok(self.session.ungroup_shapes(context, slide_id, shape_id)?)
     }
 
     /// Turns a shape around its center to `degrees` clockwise.

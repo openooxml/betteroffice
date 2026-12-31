@@ -7,9 +7,9 @@ inputs:
     required: false
     default: ''
   components:
-    description: Additional Rust components to install.
+    description: Rust components to install. The default is what rust-toolchain.toml asks for; rustup would otherwise fetch it, without a retry, at the first call.
     required: false
-    default: ''
+    default: clippy, rustfmt
   override:
     description: Use the pinned toolchain for the rest of the job, regardless of the checked-out source pin.
     required: false

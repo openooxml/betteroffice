@@ -288,7 +288,7 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     throughSeq: 0, presentedThroughSeq: 0, workerSelection: selection, anchors: null, editState, geometry: null });
   const read = mock(async (request: { kind: string; target?: { id: number }; selection?: unknown; query?: string }) => ({ status: 'ok', version: `native-${version}`, value:
     request.kind === 'readParagraphs' ? { ok: true, version: `native-${version}`, paragraphs: [] } :
-    request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
+    request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id), comments: structuredClone(projected) } :
     request.kind === 'commentSelectionRange' ? anchored :
     request.kind === 'readRevisions' ? sites :
     request.kind === 'clipboardSlice' ? { text: siteText ?? sites.find(entry => entry.kind === 'deletion')?.preview ?? '' } :
@@ -327,6 +327,7 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   controller.attach(binding);
   return { controller, submit, read, events, range, selection, settings, projected: () => projected,
     anchor: (next: typeof range) => { anchored = next; },
+    elsewhere: (change: (comments: Note[]) => Note[] = comments => comments) => { projected = change(projected); version += 1; },
     track: (next: readonly Site[], text?: string, object = false) => { sites = next; siteText = text; holdsObject = object; } };
 }
 
@@ -509,4 +510,172 @@ test('a composer open that turns read-only while it reads the selection opens no
   const pending = controller.beginComment();
   controller.update({ ...settings, readOnly: true });
   expect(await pending).toBeNull();
+});
+
+type Sidebar = ReturnType<typeof sidebarFixture>;
+/** Lets somebody else edit right behind the `after`th command, before the page hears of it. */
+function editAfter({ submit, elsewhere }: Sidebar, after: number, change?: (comments: Note[]) => Note[]) {
+  const apply = submit.getMockImplementation()!;
+  submit.mockImplementation(intent => {
+    if (after === 0 && submit.mock.calls.length === 1) elsewhere(change);
+    const answer = apply(intent);
+    if (after > 0 && submit.mock.calls.length === after) elsewhere(change);
+    return answer;
+  });
+}
+const actions = [{ kind: 'reply', id: 7, text: 'Answer' }, { kind: 'resolve', id: 7 }, { kind: 'delete', id: 7 }] as const;
+const opened = async (options?: Parameters<typeof sidebarFixture>[0]) => {
+  const fixture = sidebarFixture(options);
+  await fixture.controller.query({ kind: 'reviewSnapshot' });
+  return fixture;
+};
+
+test('a comment action refused because somebody typed elsewhere is done once', async () => {
+  for (const action of actions) {
+    const fixture = await opened();
+    editAfter(fixture, 0);
+    expect(await fixture.controller.comment(action)).toEqual({ ok: true, status: 'executed' });
+    expect(fixture.events.filter(([event]) => event === action.kind)).toHaveLength(1);
+    const left = fixture.projected().map(({ id, done }) => [id, !!done]);
+    expect(left).toEqual(action.kind === 'delete' ? [] : action.kind === 'resolve' ? [[7, true], [8, false]] : [[7, false], [8, false], [22, false]]);
+  }
+});
+
+test('a comment action whose first read breaks off is done', async () => {
+  for (const action of actions) {
+    const { controller, read, events } = await opened();
+    read.mockImplementationOnce((async () => { throw new Error('Worker read was superseded'); }) as never);
+    expect(await controller.comment(action)).toEqual({ ok: true, status: 'executed' });
+    expect(events.map(([event]) => event)).toContain(action.kind);
+  }
+});
+
+test.each([
+  ['a reply came in', (comments: Note[]) => [...comments, note(9, 'Wait', { parentId: 7 })]],
+  ['its text changed', (comments: Note[]) => comments.map(comment => comment.id === 7 ? note(7, 'Root, extended') : comment)],
+  ['a reply of it changed', (comments: Note[]) => comments.map(comment => comment.id === 8 ? note(8, 'Child, extended', { parentId: 7 }) : comment)],
+] as const)('resolving or deleting a thread is not tried again once %s', async (_what, change) => {
+  for (const [kind, after] of [['resolve', 0], ['delete', 0], ['delete', 1]] as const) {
+    if (after === 1 && _what === 'a reply of it changed') continue;
+    const fixture = await opened();
+    editAfter(fixture, after, change);
+    expect(await fixture.controller.comment({ kind, id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(fixture.projected().find(({ id }) => id === 7)).toMatchObject({ id: 7 });
+    expect(fixture.projected().some(({ done }) => done)).toBe(false);
+    expect(fixture.events.some(([event]) => event === kind)).toBe(false);
+  }
+});
+
+test('a thread somebody else resolved in the same moment is resolved or deleted all the same', async () => {
+  for (const kind of ['resolve', 'delete'] as const) {
+    const fixture = await opened();
+    editAfter(fixture, 0, comments => comments.map(comment => comment.id === 7 ? { ...comment, done: true } : comment));
+    expect(await fixture.controller.comment({ kind, id: 7 })).toMatchObject({ ok: true });
+    expect(fixture.projected().find(({ id }) => id === 7)?.done).toBe(kind === 'resolve' ? true : undefined);
+  }
+});
+
+test('a thread the page never held is changed at most once, and an answer to a deleted one is refused', async () => {
+  const unseen = sidebarFixture();
+  editAfter(unseen, 0);
+  expect(await unseen.controller.comment({ kind: 'resolve', id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+  expect(unseen.submit).toHaveBeenCalledTimes(1);
+  const gone = await opened();
+  editAfter(gone, 0, () => []);
+  expect(await gone.controller.comment({ kind: 'reply', id: 7, text: 'Answer' })).toMatchObject({ ok: false, failure: { message: 'unknown-comment' } });
+  expect(gone.projected()).toEqual([]);
+});
+
+test('a comment action gives up after five tries', async () => {
+  for (const action of actions) {
+    const { controller, submit, elsewhere, events } = await opened();
+    const apply = submit.getMockImplementation()!;
+    submit.mockImplementation(intent => { elsewhere(); return apply(intent); });
+    expect(await controller.comment(action)).toMatchObject({ ok: false, failure: { message: 'stale-version' } });
+    expect(submit).toHaveBeenCalledTimes(5);
+    expect(events).toEqual([]);
+  }
+});
+
+test('an app that holds the comments itself gets one try of resolve, reopen and delete', async () => {
+  for (const kind of ['resolve', 'reopen', 'delete'] as const) {
+    const fixture = await opened({ hostComments: [note(7, 'Root'), note(8, 'Child', { parentId: 7 })] });
+    editAfter(fixture, 0);
+    expect(await fixture.controller.comment({ kind, id: 7 })).toMatchObject({ ok: false, failure: { message: 'stale-version' } });
+    expect(fixture.submit).toHaveBeenCalledTimes(1);
+  }
+});
+
+const second = note(10, 'Second child', { parentId: 7 });
+test('a reply edited while its thread is being deleted stays, and so does the thread', async () => {
+  const fixture = sidebarFixture();
+  fixture.elsewhere(comments => [...comments, second]);
+  await fixture.controller.query({ kind: 'reviewSnapshot' });
+  editAfter(fixture, 1, comments => comments.map(comment => comment.id === 10 ? note(10, 'Second child, extended', { parentId: 7 }) : comment));
+  expect(await fixture.controller.comment({ kind: 'delete', id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+  expect(fixture.projected().map(({ id }) => id)).toEqual([7, 10]);
+});
+
+const wait = note(11, 'Wait', { parentId: 7 });
+const waitBelow = note(12, 'Wait', { parentId: 8 });
+test.each([
+  ['before the first reply goes', [8], undefined, 0, wait, [7, 8, 11]],
+  ['before the first reply goes, under that reply', [8], undefined, 0, waitBelow, [7, 8, 12]],
+  ['once the first reply is gone', [8], undefined, 1, wait, [7, 11]],
+  ['once the first reply is gone, under that reply', [8], undefined, 1, waitBelow, [7, 12]],
+  ['before the press, beside a reply the page shows', [8], [note(8, 'Child', { parentId: 7 }), wait], -1, undefined, [7, 11]],
+  ['before the press, in the place of the only reply', [8], [wait], -1, undefined, [7, 11]],
+  ['before the press, under the only reply, which is gone', [8], [waitBelow], -1, undefined, [7, 12]],
+  ['on the way of a thread without replies', [], undefined, 0, wait, [7, 11]],
+] as const)('a reply the page never showed is not deleted: it comes %s', async (_when, replies, answered, after, late, left) => {
+  const fixture = sidebarFixture();
+  fixture.elsewhere(comments => comments.filter(({ id }) => id === 7 || (replies as readonly number[]).includes(id)));
+  await fixture.controller.query({ kind: 'reviewSnapshot' });
+  if (answered) fixture.elsewhere(comments => [...comments.filter(({ id }) => id === 7), ...answered]);
+  if (late) editAfter(fixture, after, comments => [...comments, late]);
+  expect(await fixture.controller.comment({ kind: 'delete', id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+  expect(fixture.projected().map(({ id }) => id)).toEqual([...left]);
+  expect(fixture.events.some(([event]) => event === 'delete')).toBe(false);
+});
+
+test('a reply deep in a thread is found in whatever order the comments come', async () => {
+  const fixture = sidebarFixture();
+  fixture.elsewhere(() => [note(7, 'Root'), waitBelow, note(8, 'Child', { parentId: 7 })]);
+  await fixture.controller.query({ kind: 'reviewSnapshot' });
+  editAfter(fixture, 0, comments => [note(13, 'Deeper', { parentId: 12 }), ...comments]);
+  expect(await fixture.controller.comment({ kind: 'delete', id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+  expect(fixture.projected().map(({ id }) => id)).toEqual([13, 7, 12, 8]);
+});
+
+test('a thread is deleted although somebody else deleted one of its replies', async () => {
+  for (const other of [8, 10]) {
+    const fixture = sidebarFixture();
+    fixture.elsewhere(comments => [...comments, second]);
+    await fixture.controller.query({ kind: 'reviewSnapshot' });
+    if (other === 8) fixture.elsewhere(comments => comments.filter(({ id }) => id !== other));
+    else editAfter(fixture, 1, comments => comments.filter(({ id }) => id !== other));
+    expect(await fixture.controller.comment({ kind: 'delete', id: 7 })).toMatchObject({ ok: true });
+    expect(fixture.projected()).toEqual([]);
+  }
+});
+
+test('both texts of an imported comment are compared', async () => {
+  const imported = (first: string, all: string) => (comments: Note[]) => comments.map(comment => comment.id === 7
+    ? Object.assign(note(7, first), { blockContent: note(7, all).content }) : comment);
+  for (const [first, all] of [['Root, extended', 'Root, all of it'], ['Root', 'Root, all of it, extended']] as const) {
+    const fixture = sidebarFixture();
+    fixture.elsewhere(imported('Root', 'Root, all of it'));
+    await fixture.controller.query({ kind: 'reviewSnapshot' });
+    editAfter(fixture, 0, imported(first, all));
+    expect(await fixture.controller.comment({ kind: 'resolve', id: 7 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+  }
+});
+
+test("an answer without a receipt counts as the worker's own answer says, but not for an app that would never hear of it", async () => {
+  for (const [status, ok, hostComments] of [['applied', true, undefined], ['noop', false, undefined], ['applied', false, [note(7, 'Root')]]] as const) {
+    const { controller, submit } = await opened(hostComments && { hostComments: [...hostComments] });
+    submit.mockImplementation((() => ({ status: 'submitted', ticket: { seq: 1, ack: Promise.resolve({ status, seq: 1 }), presented: Promise.resolve('presented') } })) as never);
+    expect(await controller.comment({ kind: 'reply', id: 7, text: 'Answer' })).toMatchObject({ ok });
+    expect(submit).toHaveBeenCalledTimes(1);
+  }
 });

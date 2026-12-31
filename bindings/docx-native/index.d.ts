@@ -122,6 +122,7 @@ export declare class EditSession {
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
   encoded_selection(): string
   end_shared_reads(): void
+  equal_row_heights(tableJson: string, firstRow: number, lastRow: number): string | undefined
   export_markdown_json(options: string, markdownOptions?: string | undefined | null): string
   export_snapshot_with_private_fonts_json(fonts: Uint8Array, fontLengths: Uint32Array, request: string, options: string): string
   export_structured_json(options: string): string
@@ -224,6 +225,8 @@ export declare class EditSession {
   set_cell_shading(rangeJson: string, color?: string | undefined | null): string
   set_cell_text_format(rangeJson: string, patchJson: string): string
   set_column_width(atJson: string, widthTwips: number): string
+  set_column_widths(tableJson: string, widthsJson: string): string
+  set_row_formats(tableJson: string, formatsJson: string): string
   set_row_height(atJson: string, heightTwips: number, rule: string): string
   set_comment_ranges(commentId: string, rangesJson: string): void
   set_content_control_value_at(story: string, paraId: string, offset: number, valueJson: string): void
@@ -250,10 +253,12 @@ export declare class EditSession {
   set_section_margins(section: string, json: string): boolean
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
+  set_table_header_rows(tableJson: string, count: number): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void
   settle_revisions_json(request: string): string
+  shown_column_widths(tableJson: string): string | undefined
   split_cell(atJson: string, rows?: number | undefined | null, columns?: number | undefined | null): string
   split_paragraph(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   /**
@@ -276,6 +281,7 @@ export declare class EditSession {
   paragraph_segments(story: string, paraId: string): string
   /** @internal */
   work_counts(): string
+  style_cant_split(tableJson: string, firstRow: number, lastRow: number): string
   table_payload(story: string, tableIndex: number): string | undefined
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void

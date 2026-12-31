@@ -86,13 +86,34 @@ export function serviceAgreement(): { original: Uint8Array; revised: Uint8Array 
   return { original, revised };
 }
 
+export function paragraphCases(): Array<[Uint8Array, Uint8Array, DocxCompareDiagnosticCode]> {
+  const base = fixture({ body: [text('One'), text('Two'), text('Three')].join('') });
+  const many = fixture({ body: text('Start') + '<w:p/>' + text('One') + text('A') + text('B') + text('Two') + text('Three') });
+  const gap = fixture({ body: Array.from({ length: 65 }, (_, i) => text(`Old ${i}`)).join('') + text('Three') });
+  return [
+    [base, many, 'paragraph-insertion'],
+    [many, base, 'paragraph-deletion'],
+    [gap, base, 'limit-exceeded'],
+    [base, fixture({ body: [text('One'), text('Two'), text('Inserted'), text('Three')].join('') }), 'paragraph-insertion'],
+    [base, fixture({ body: [text('One'), text('Three')].join('') }), 'paragraph-deletion'],
+    [base, fixture({ body: [text('One'), '<w:p/>', text('Two'), text('Three')].join('') }), 'paragraph-insertion'],
+    [base, fixture({ body: text('Two') + text('One') + text('Three') }), 'paragraph-move'],
+    [base, fixture({ body: text('Red') + text('Blue') + text('Three') }), 'ambiguous-alignment'],
+    [base, fixture({ body: p('<w:pPr><w:bidi/></w:pPr>', run('One')) + text('Two') + text('Three') }), 'formatting-change'],
+    [base, fixture({ body: p(run('One'), '<w:r><w:br/></w:r>') + text('Two') + text('Three') }), 'unsupported-content'],
+    [base, fixture({ body: p(run('One', '<w:bdr w:val="single"/>')) + text('Two') + text('Three') }), 'formatting-change'],
+    [fixture({ body: text('A') + table('Cell') + text('B') + text('End') }),
+      fixture({ body: text('New') + text('A') + table('Cell') + text('End') }), 'paragraph-insertion'],
+  ];
+}
+
 /** Pairs every option must refuse with the diagnostic code they must report. */
 export function refusalCases(): Array<[Uint8Array, Uint8Array, DocxCompareDiagnosticCode]> {
   const base = fixture({ body: [text('One'), text('Two'), text('Three')].join('') });
   return [
-    [base, fixture({ body: [text('One'), text('Two'), text('Inserted'), text('Three')].join('') }), 'paragraph-insertion'],
-    [base, fixture({ body: [text('One'), text('Three')].join('') }), 'paragraph-deletion'],
-    [base, fixture({ body: [text('One'), '<w:p/>', text('Two'), text('Three')].join('') }), 'paragraph-insertion'],
+    [fixture({ body: table('Cell') + text('End') }), fixture({ body: text('New') + table('Cell') + text('End') }), 'paragraph-insertion'],
+    [fixture({ body: text('Old') + table('Cell') + text('End') }), fixture({ body: table('Cell') + text('End') }), 'paragraph-deletion'],
+    [base, fixture({ body: p('<w:pPr><w:sectPr/></w:pPr>') + text('One') + text('Two') + text('Three') }), 'formatting-change'],
     [
       fixture({ body: `<w:p><w:ins w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z">${run('One')}</w:ins></w:p>` }),
       base,
@@ -147,6 +168,17 @@ export const BOLD_CHAIN_OPTIONS: DocxCompareOptions = { author: 'QA', date: '202
 
 /** Pairs that compare into a redline. */
 export const redlines = {
+  trailingParagraphs: (): ComparePair => [
+    fixture({ body: text('Keep old') + table('Cell') + text('End😀') }),
+    fixture({
+      body: p('<w:pPr><w:bidi/></w:pPr>', run('Keep', '<w:b/><w:bCs/>'), run(' new')) +
+        text('Extra') + table('Cell') + text('End😀') + '<w:p/>' + text('Last'),
+    }),
+  ],
+  mixedParagraphs: (): ComparePair => [
+    fixture({ body: text('Old') + text('Keep') + text('End') }),
+    fixture({ body: text('New') + p(run('Keep', '<w:b/><w:bCs/>')) + text('Added') + text('End') }),
+  ],
   sharedFormatting: (): ComparePair => [
     fixture({ body: text('the cat sat') }),
     fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),

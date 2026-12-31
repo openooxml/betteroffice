@@ -1,4 +1,4 @@
-#![cfg_attr(not(feature = "wasm"), allow(dead_code))]
+#![cfg_attr(not(feature = "parity"), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 

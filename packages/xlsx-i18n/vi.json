@@ -220,6 +220,12 @@
     "moveSheetLeft": "Di chuyển sang trái",
     "moveSheetRight": "Di chuyển sang phải"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "appLabel": "Trình chỉnh sửa bảng tính",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Tệp có thể bị hỏng, hoặc dùng thứ mà trình chỉnh sửa này chưa đọc được.",
     "stoppedError": "Trình chỉnh sửa gặp sự cố",
     "stoppedErrorDescription": "Hãy mở lại sổ làm việc để tiếp tục chỉnh sửa.",
+    "recoveryDescription": "Không thể chỉnh sửa. Hãy tải xuống sổ làm việc đã khôi phục để giữ thay đổi của bạn.",
+    "downloadRecovery": "Tải xuống sổ làm việc đã khôi phục",
+    "recoveryIncomplete": "Văn bản bạn nhập gần nhất có thể bị thiếu.",
+    "recoveryFailed": "Không thể tải xuống sổ làm việc đã khôi phục. Hãy thử lại.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "failedToSave": "Không thể lưu sổ làm việc. Các thay đổi của bạn vẫn còn ở đây.",
+    "slowSave": "Quá trình lưu đang mất nhiều thời gian hơn bình thường.",
     "reloadPage": "Tải lại trang",
     "showDetails": "Hiển thị chi tiết",
     "openPrompt": "Mở tệp XLSX",

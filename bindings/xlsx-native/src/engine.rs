@@ -4,11 +4,15 @@ use std::time::Instant;
 
 use betteroffice_fonts::{BundledFonts, FontPack, FontSource, set_default_font_source};
 use napi::bindgen_prelude::{
-    ArrayBuffer, Either, Function, JsObjectValue, Uint8Array, Uint8ArraySlice, Undefined,
+    ArrayBuffer, Buffer, Either, Function, JsObjectValue, Null, Uint8Array, Uint8ArraySlice,
+    Undefined,
 };
 use napi::{Env, Error, JsValue, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
-use xlsx_engine::{Document, EngineError, ErrorKind, Host, SnapshotBuilder};
+use xlsx_engine::{
+    Document, EngineError, ErrorKind, Host, PdfOptions, PdfWarningKind, SheetId, SnapshotBuilder,
+    WorkbookError, pdf_warning_kind_name,
+};
 
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DECODED_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -314,6 +318,84 @@ fn map_error(env: Env, error: EngineError) -> Error {
     }
 }
 
+fn pdf_request(options_json: &str) -> std::result::Result<PdfOptions, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(options_json).map_err(|error| error.to_string())?;
+    let serde_json::Value::Object(fields) = value else {
+        return Err("options must be an object".into());
+    };
+    let mut options = PdfOptions::default();
+    for (field, value) in fields {
+        let invalid = |error: serde_json::Error| format!("{field}: {error}");
+        options = match field.as_str() {
+            "sheets" => {
+                let ids = serde_json::from_value::<Vec<u32>>(value).map_err(invalid)?;
+                options.sheets(ids.into_iter().map(SheetId))
+            }
+            "includeHidden" => {
+                options.include_hidden(serde_json::from_value(value).map_err(invalid)?)
+            }
+            "title" => options.title(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "author" => options.author(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "fileName" => {
+                options.file_name(serde_json::from_value::<String>(value).map_err(invalid)?)
+            }
+            "date" => options.date(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "time" => options.time(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "maxBytes" => options.max_bytes(serde_json::from_value(value).map_err(invalid)?),
+            "maxPages" => options.max_pages(serde_json::from_value(value).map_err(invalid)?),
+            _ => return Err(format!("unknown option {field}")),
+        };
+    }
+    Ok(options)
+}
+
+fn throw_pdf_error(env: &Env, error: WorkbookError) -> Error {
+    let prefix = match &error {
+        WorkbookError::InvalidRequest(_) | WorkbookError::SheetOutOfRange(_) => "pdf-invalid",
+        WorkbookError::InvalidOperation(msg) if msg == "no printable pages" => "pdf-invalid",
+        WorkbookError::InvalidOperation(msg) | WorkbookError::Raster(msg)
+            if msg.starts_with("print layout requires")
+                || (msg.starts_with("PDF ") && msg.ends_with(" limit exceeded"))
+                || matches!(
+                    msg.as_str(),
+                    "PDF header or footer too long"
+                        | "PDF paper size exceeds limit"
+                        | "printed page number exceeds u32"
+                ) =>
+        {
+            "pdf-resource-limit"
+        }
+        WorkbookError::DisplayTooLarge { .. } => "pdf-resource-limit",
+        // The writer's own limits begin with its name, its font errors with the font.
+        WorkbookError::Pdf(msg) if msg.starts_with("PDF ") => "pdf-resource-limit",
+        WorkbookError::Pdf(msg) if msg.starts_with("font ") => "pdf-font",
+        WorkbookError::FontSource(_) | WorkbookError::FontUnavailable { .. } => "pdf-font",
+        _ => "pdf-render",
+    };
+    throw_error(env, &format!("{prefix}: {error}"))
+}
+
+#[napi(object)]
+pub struct PdfWarningReport {
+    pub page: Either<u32, Null>,
+    pub kind: String,
+    pub name: Either<String, Null>,
+}
+
+#[napi(object)]
+pub struct PdfPageReport {
+    pub sheet: u32,
+    pub page: u32,
+}
+
+#[napi(object)]
+pub struct PdfExportReport {
+    pub bytes: Buffer,
+    pub warnings: Vec<PdfWarningReport>,
+    pub page_sources: Vec<PdfPageReport>,
+}
+
 /// A face one PNG export paints with.
 #[napi(object)]
 pub struct PngFontFace {
@@ -527,7 +609,10 @@ impl XlsxDocument {
     #[napi(catch_unwind)]
     pub fn encode_state_as_update(&self, env: Env) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
-        byte_result(env, self.document(env)?.encode_state_as_update())
+        self.document(env)?
+            .encode_state_as_update()
+            .map_err(|error| map_error(env, error))
+            .and_then(|bytes| byte_result(env, bytes))
     }
 
     #[napi(catch_unwind)]
@@ -657,6 +742,42 @@ impl XlsxDocument {
         self.document_mut(env)?
             .resize_chart_json(&args)
             .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "exportPdf")]
+    pub fn export_pdf(&self, env: Env, options_json: String) -> Result<PdfExportReport> {
+        let _call = EngineCall::new(env);
+        let document = self.document(env)?;
+        let options = pdf_request(&options_json)
+            .map_err(|message| throw_error(&env, &format!("pdf-invalid: {message}")))?;
+        let output = document
+            .export_pdf(&options)
+            .map_err(|error| throw_pdf_error(&env, error))?;
+        let warnings = output
+            .warnings
+            .into_iter()
+            .map(|warning| PdfWarningReport {
+                page: warning.page.map_or(Either::B(Null), Either::A),
+                kind: pdf_warning_kind_name(&warning.kind).to_owned(),
+                name: match warning.kind {
+                    PdfWarningKind::DestinationMissing { name } => Either::A(name),
+                    _ => Either::B(Null),
+                },
+            })
+            .collect();
+        let page_sources = output
+            .page_sources
+            .into_iter()
+            .map(|(sheet, page)| PdfPageReport {
+                sheet: sheet.0,
+                page: page as u32,
+            })
+            .collect();
+        Ok(PdfExportReport {
+            bytes: Buffer::from(output.bytes),
+            warnings,
+            page_sources,
+        })
     }
 
     #[napi(catch_unwind)]
@@ -838,6 +959,19 @@ impl XlsxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .conditional_formats_json(sheet)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn data_validations_json(
+        &self,
+        env: Env,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .data_validations_json(sheet, range.as_deref())
             .map_err(|error| map_error(env, error))
     }
 
@@ -1235,6 +1369,18 @@ pub fn set_heap_limit(bytes: f64) {
 pub fn display_list_cell_limit(env: Env) -> f64 {
     let _call = EngineCall::new(env);
     xlsx_engine::display_list_cell_limit()
+}
+
+#[napi(catch_unwind, js_name = "localizeFormula")]
+pub fn localize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::localize_formula(&formula, &locale)
+}
+
+#[napi(catch_unwind, js_name = "delocalizeFormula")]
+pub fn delocalize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::delocalize_formula(&formula, &locale)
 }
 
 #[napi(catch_unwind, js_name = "exportXlsxStructuredJson")]

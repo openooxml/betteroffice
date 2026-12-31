@@ -220,6 +220,12 @@
     "moveSheetLeft": "左へ移動",
     "moveSheetRight": "右へ移動"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "appLabel": "スプレッドシート エディター",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "ファイルが破損しているか、このエディターでまだ読み取れないものが使われている可能性があります。",
     "stoppedError": "エディターで問題が発生しました",
     "stoppedErrorDescription": "ブックを再度開いて編集を続けてください。",
+    "recoveryDescription": "編集できません。回復したブックをダウンロードして変更を保持してください。",
+    "downloadRecovery": "回復したブックをダウンロード",
+    "recoveryIncomplete": "最後に入力したテキストが含まれていない可能性があります。",
+    "recoveryFailed": "回復したブックをダウンロードできませんでした。もう一度お試しください。",
     "loadError": "エディターを読み込めませんでした",
     "loadErrorDescription": "接続を確認してから、ページを再読み込みしてください。",
+    "failedToSave": "ブックを保存できませんでした。変更内容はそのまま残っています。",
+    "slowSave": "保存に通常より時間がかかっています。",
     "reloadPage": "ページの再読み込み",
     "showDetails": "詳細を表示",
     "openPrompt": "XLSX ファイルを開く",

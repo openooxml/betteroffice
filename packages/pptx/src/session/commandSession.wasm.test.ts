@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { engineKind } from '../wasm/engine';
 import { sessionWasmFactory, type WasmTestWorker } from '../../../../shared/office-session/testing/wasmWorker';
+import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import type { ClientMessage } from '../../../../shared/office-session/protocol';
 import type { FontPolicy } from '../../../../shared/pptxDefaultFonts';
 import type { PresentationCommandOpenOptions } from './commandProtocol';
@@ -138,12 +140,49 @@ describe.skipIf(engineKind === 'native')('peerless session wasm reuse', () => {
     expect(h.compiles).toBe(4);
   });
 
+  test('silence counts as a failed load only while the engine is awaited, which may take five minutes', async () => {
+    const h = factory();
+    const timer = spyOn(globalThis, 'setTimeout');
+    const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+    /** Lets the limit that was set last run out, and returns it. */
+    const silence = () => {
+      const [end, ms] = timer.mock.calls.filter(([, ms]) => ms === OFFICE_SESSION_SILENCE_MS || ms === ENGINE_SILENCE_MS).pop()!;
+      (end as () => void)();
+      return ms;
+    };
+    try {
+      h.holdCompile();
+      const stalled = h.client.createPptxWorkerSession(new Uint8Array()).ready.then(() => undefined, (error: unknown) => error);
+      await settle();
+      expect(silence()).toBe(ENGINE_SILENCE_MS);
+      const unloaded = await stalled;
+      expect(unloaded).toMatchObject({ code: 'silence' });
+      expect(isEngineLoadError(unloaded)).toBe(true);
+      const unstarted = h.client.createPptxWorkerSession(new Uint8Array()).ready.then(() => undefined, (error: unknown) => error);
+      h.workers[1]!.terminate();
+      await settle();
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      expect(isEngineLoadError(await unstarted)).toBe(true);
+      const opening = h.client.createPptxWorkerSession(new Uint8Array()).ready.then(() => undefined, (error: unknown) => error);
+      const worker = h.workers[2]!;
+      (worker as unknown as Worker).addEventListener('message', ({ data }) => { if (data.kind === 'wasm-module') worker.terminate(); });
+      while (!worker.terminated) await settle();
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      const hung = await opening;
+      expect(hung).toMatchObject({ code: 'silence' });
+      expect(isEngineLoadError(hung)).toBe(false);
+    } finally { timer.mockRestore(); }
+  });
+
   for (const failure of ['compile', 'initialize'] as const) test(`retries after ${failure} fails`, async () => {
     const h = factory();
-    if (failure === 'compile') h.rejectCompile(new Error('Compile failed'));
+    if (failure === 'compile') h.rejectCompile(new WebAssembly.CompileError('Compile failed'));
     else h.rejectInitialize(new Error('Initialize failed'));
     const failed = h.client.createPptxWorkerSession(new Uint8Array());
-    await expect(failed.ready).rejects.toThrow();
+    const error = await failed.ready.then(() => undefined, (error: unknown) => error);
+    expect(error).toMatchObject({ name: 'SessionFailure', code: 'crash',
+      message: failure === 'compile' ? 'Compile failed' : 'Initialize failed' });
+    expect(isEngineLoadError(error)).toBe(true);
     await failed.dispose();
     expect(h.workers[0]!.modules).toEqual([]);
     const retry = h.client.createPptxWorkerSession(new Uint8Array());

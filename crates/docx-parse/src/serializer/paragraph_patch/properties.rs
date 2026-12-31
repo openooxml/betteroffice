@@ -1131,6 +1131,11 @@ fn rank(parent: &str, child: &str) -> Option<usize> {
     table.iter().position(|name| *name == child)
 }
 
+/// The place of `child` in the schema's order of paragraph properties.
+pub(in crate::serializer) fn paragraph_rank(child: &str) -> Option<usize> {
+    rank("pPr", child)
+}
+
 fn boolean(child: &str) -> bool {
     matches!(
         child,
@@ -1267,7 +1272,7 @@ fn write_child(
         } else {
             writer.start_element(qualified);
             let mut attributes: Vec<_> = change.attributes.iter().collect();
-            attributes.sort_by_key(|(attr, _)| attribute_rank(child, attr));
+            crate::sort::sort_by_key(&mut attributes, &|(attr, _)| attribute_rank(child, attr));
             for (attr, value) in attributes {
                 if let Some(value) = value {
                     writer.attribute(attr, value);
@@ -1537,7 +1542,7 @@ fn patch_attributes(
 ) -> Result<String, Failure> {
     let mut edits = Vec::new();
     let mut ordered: Vec<_> = changes.iter().collect();
-    ordered.sort_by_key(|(name, _)| attribute_rank(&node.local, name));
+    crate::sort::sort_by_key(&mut ordered, &|(name, _)| attribute_rank(&node.local, name));
     for (name, value) in ordered {
         let matching: Vec<_> = node
             .attributes

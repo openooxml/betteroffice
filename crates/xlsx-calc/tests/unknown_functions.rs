@@ -469,3 +469,134 @@ fn an_answer_a_later_round_refuses_is_put_back() {
     );
     assert_eq!(value(&wb, "A1"), CellValue::Empty);
 }
+
+fn placeholder(rest: &str) -> String {
+    rest.replace(
+        "SHEETS",
+        "__xludf.DUMMYFUNCTION(\"QUERY(A:B,\"\"select A\"\")\")",
+    )
+}
+
+/// google sheets exports a call excel does not have as an undefined function
+/// with the value beside it, so excel shows that value and calculates with it.
+#[test]
+fn a_google_sheets_placeholder_is_the_constant_beside_it() {
+    let text = |value: &str| CellValue::Text {
+        value: value.into(),
+    };
+    for (formula, shown) in [
+        ("IFERROR(SHEETS,\"Oslo\")", text("Oslo")),
+        ("IFERROR(SHEETS,45000.5)", number(45_000.5)),
+        ("IFERROR(SHEETS,-3)", number(-3.0)),
+        ("IFERROR(SHEETS,TRUE)", CellValue::Bool { value: true }),
+        ("IFERROR(SHEETS,\"\")", text("")),
+        ("IFERROR(__XLUDF.DummyFunction(\"x\"),3)", number(3.0)),
+    ] {
+        let formula = placeholder(formula);
+        let mut wb = book(&[("A1", Some(&formula), number(999.0))]);
+        assert_eq!(listed(&mut wb), [], "{formula}");
+        assert_eq!(value(&wb, "A1"), shown, "{formula}");
+    }
+}
+
+#[test]
+fn any_other_use_of_a_google_sheets_placeholder_keeps_the_saved_value() {
+    for formula in [
+        "SHEETS",
+        "IFNA(SHEETS,1)",
+        "IF(ISERROR(SHEETS),B1,0)",
+        "IFERROR(SHEETS,B1)",
+        "IFERROR(SHEETS,{7;8})",
+        "IFERROR(SHEETS,50%)",
+        "IFERROR(SHEETS,-50%)",
+        "IFERROR(SHEETS,#N/A)",
+        "IFERROR(SHEETS,)",
+        "IFERROR(SHEETS&\"\",1)",
+        "IFERROR(SHEETS,NOPE(1))",
+        "IFERROR([1]!SHEETS,1)",
+        "IFERROR(Sheet1!SHEETS,1)",
+        "IFERROR(SHEETS,10)*B1",
+        "SUM(IFERROR(SHEETS,{7;8}))",
+        "INDEX(IFERROR(SHEETS,{7;8}),2)",
+        "OR(IFERROR(SHEETS,8)={7,8})",
+        "VLOOKUP(2,IFERROR(SHEETS,{1,5;2,6}),2,FALSE)",
+    ] {
+        let formula = placeholder(formula);
+        let mut wb = book(&[
+            ("A1", Some(&formula), number(42.0)),
+            ("B1", None, number(2.0)),
+        ]);
+        assert_eq!(listed(&mut wb).len(), 1, "{formula}");
+        assert_eq!(value(&wb, "A1"), number(42.0), "{formula}");
+    }
+    let mut wb = book(&[("A1", Some("Rate"), number(42.0))]);
+    name(&mut wb, "Rate", &placeholder("IFERROR(SHEETS,10)"));
+    assert_eq!(listed(&mut wb).len(), 1);
+    assert_eq!(value(&wb, "A1"), number(42.0));
+}
+
+#[test]
+fn an_array_formula_repeats_the_value_of_a_google_sheets_placeholder() {
+    let formula = placeholder("IFERROR(SHEETS,10)");
+    let mut wb = book(&[
+        ("B1", Some(&formula), number(10.0)),
+        ("B2", None, number(20.0)),
+    ]);
+    let range = CellRange::parse_a1("B1:B2").unwrap();
+    wb.sheets[0].set_array_formula(range.start, range);
+    assert_eq!(listed(&mut wb), []);
+    assert_eq!(
+        [value(&wb, "B1"), value(&wb, "B2")],
+        [number(10.0), number(10.0)]
+    );
+}
+
+/// without a clock the graph alone decides whether a cell with `TODAY` is held.
+#[test]
+fn a_google_sheets_placeholder_around_a_volatile_call_needs_no_clock() {
+    let formula = "IFERROR(__xludf.DUMMYFUNCTION(\"QUERY(\"&TODAY()&\")\"),10)";
+    let mut wb = book(&[("A1", Some(formula), number(42.0))]);
+    let (_, result) = rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(result.unevaluated_cells, []);
+    assert_eq!(value(&wb, "A1"), number(10.0));
+}
+
+#[test]
+fn an_edit_that_leaves_only_the_placeholder_clears_the_listing() {
+    let (within, alone) = (
+        placeholder("IFERROR(SHEETS,10)*B1"),
+        placeholder("IFERROR(SHEETS,10)"),
+    );
+    let mut wb = book(&[
+        ("A1", Some(&within), number(42.0)),
+        ("B1", None, number(2.0)),
+    ]);
+    let (mut graph, before) = rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(before.unevaluated_cells.len(), 1);
+    let at = CellRef::parse_a1("A1").unwrap();
+    let mut cell = wb.sheets[0].cell(at).unwrap().clone();
+    cell.formula = Some(alone.clone());
+    wb.sheets[0].set_cell(at, cell);
+    graph.set_formula(SheetId(0), at, Some(&alone));
+    let result = recalc_after(&mut wb, &mut graph, &[(SheetId(0), at)], None);
+    assert_eq!(result.unevaluated_cells, []);
+    assert_eq!(value(&wb, "A1"), number(10.0));
+}
+
+#[test]
+fn an_edit_reaches_formulas_that_read_a_google_sheets_placeholder() {
+    let formula = placeholder("IFERROR(SHEETS,10)");
+    let mut wb = book(&[
+        ("A1", Some(&formula), number(10.0)),
+        ("B1", None, number(2.0)),
+        ("C1", Some("A1*B1"), number(20.0)),
+    ]);
+    let (mut graph, _) = rebuild_and_recalc_all(&mut wb, None);
+    let at = CellRef::parse_a1("B1").unwrap();
+    let mut cell = wb.sheets[0].cell(at).unwrap().clone();
+    cell.value = number(3.0);
+    wb.sheets[0].set_cell(at, cell);
+    let result = recalc_after(&mut wb, &mut graph, &[(SheetId(0), at)], None);
+    assert_eq!(result.unevaluated_cells, []);
+    assert_eq!(value(&wb, "C1"), number(30.0));
+}

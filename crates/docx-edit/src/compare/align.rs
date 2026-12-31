@@ -69,6 +69,7 @@ pub(crate) fn align(
     original: &[&str],
     revised: &[&str],
     budget: &mut Budget,
+    compose: bool,
 ) -> Result<Alignment, Exhausted> {
     let keys_a: Vec<String> = original.iter().map(|text| key(text)).collect();
     let keys_b: Vec<String> = revised.iter().map(|text| key(text)).collect();
@@ -116,14 +117,18 @@ pub(crate) fn align(
         let (end_a, end_b) = boundary.unwrap_or((original.len(), revised.len()));
         let gap_a: Vec<usize> = (next_a..end_a).filter(|i| !moved_a[*i]).collect();
         let gap_b: Vec<usize> = (next_b..end_b).filter(|j| !moved_b[*j]).collect();
-        resolve_gap(
+        let result = resolve_gap(
             &gap_a,
             &gap_b,
             (&keys_a, &keys_b),
             (original, revised),
             budget,
             &mut alignment,
-        )?;
+        );
+        match result {
+            Err(Exhausted::Gap) if compose => {}
+            other => other?,
+        }
         if let Some(anchor) = boundary {
             alignment.pairs.push(anchor);
             (next_a, next_b) = (anchor.0 + 1, anchor.1 + 1);
@@ -346,7 +351,7 @@ mod tests {
     }
 
     fn run(original: &[&str], revised: &[&str]) -> Alignment {
-        align(original, revised, &mut budget()).unwrap()
+        align(original, revised, &mut budget(), false).unwrap()
     }
 
     #[test]
@@ -461,8 +466,18 @@ mod tests {
         let original: Vec<&str> = original.iter().map(String::as_str).collect();
         let revised: Vec<&str> = revised.iter().map(String::as_str).collect();
         assert_eq!(
-            align(&original, &revised, &mut budget()),
+            align(&original, &revised, &mut budget(), false),
             Err(Exhausted::Gap)
+        );
+        let mut none = Budget {
+            alignment_cells: 0,
+            diff_cells: 0,
+        };
+        assert!(
+            align(&original, &revised, &mut none, true)
+                .unwrap()
+                .pairs
+                .is_empty()
         );
         let mut tight = Budget {
             alignment_cells: 10,
@@ -472,7 +487,8 @@ mod tests {
             align(
                 &["p", "a b", "c d", "q"],
                 &["p", "a e", "c f", "q"],
-                &mut tight
+                &mut tight,
+                false
             ),
             Err(Exhausted::Alignment)
         );
