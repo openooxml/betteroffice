@@ -104,6 +104,8 @@ import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { EditorLoadError } from '../../DocxEditorHelpers';
 import { isEngineLoadError, markEngineLoadError, withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
+import { useDocumentLayoutEffect } from '@betteroffice/shared/documentEffect';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
 const reloadPage = () => globalThis.location?.reload();
@@ -1128,7 +1130,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   useLayoutEffect(updateReadOnly, [effectiveReadOnly, updateReadOnly]);
   useLayoutEffect(updateRenderEnvironment, [props.theme, props.showHiddenText, revisionAppearance, tableGridlines, reservations, updateRenderEnvironment]);
   useLayoutEffect(updateFontEnvironment, [props.fonts, measurementFontProvider, props.onFontsLoaded, props.preloadFontScripts, updateFontEnvironment]);
-  useLayoutEffect(() => () => {
+  useDocumentLayoutEffect(() => () => {
     active.current?.clipboard?.dispose(); active.current = null; fontAbort.current?.abort(); fontJob.current = null; fontSource.current = null;
     clearTimeout(fontRefresh.current.timer); fontRefresh.current.pending = false;
   }, []);
@@ -1325,7 +1327,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (...paste) => pasteRecorder.current?.(...paste), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus,
     read: controller.read, updatePageNumbers: controller.ref.refreshPageNumbers });
   inputCommand.current = contextMenu.input;
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     active.current?.clipboard?.dispose();
     active.current = null;
     setPreviewJob(null);

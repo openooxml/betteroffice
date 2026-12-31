@@ -80,7 +80,7 @@ record_codec!(RecoveryCheckpoint = 0 {
 record_codec!(RecoveryHeader = 0 {
     edited_since_open, recalculated_since_open, moved_references_since_open, active_sheet,
     rand_seed, version_nonce, committed_changes, last_calculation, calculation_context,
-    client_id, next_sheet_id, formula_locale
+    client_id, next_sheet_id, formula_locale, written
 });
 record_codec!(RecoveryDiagnostics = 0 { cycle_cells, limited_cells, budget_exhausted });
 record_codec!(CalculationOptions = 0 { now_serial } => validate_calculation_options);
@@ -102,6 +102,7 @@ impl Codec for RecoveryPreservedHistory {
         }
         self.closed.write(w);
         self.refused_before.write(w);
+        self.written.write(w);
     }
 
     fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
@@ -128,6 +129,7 @@ impl Codec for RecoveryPreservedHistory {
             },
             closed: Codec::read(r)?,
             refused_before: Codec::read(r)?,
+            written: Codec::read(r)?,
         })
     }
 }

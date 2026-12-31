@@ -37,6 +37,11 @@ export function directMutationCases(slideId: string, storyId: string) {
       missingSlide: ['missing-slide', { rect, rows: 2, columns: 2 }],
     },
     addPicture: { valid: [slideId, picture], invalid: ['missing-slide', picture] },
+    setSlideTransition: {
+      valid: [[slideId], { effect: { type: 'push', direction: 'up' }, durationMs: 1000, advanceAfterMs: 5000 }],
+      invalid: [[slideId], { effect: { type: 'other', name: 'vortex' } }],
+      missingSlide: [['missing-slide'], null],
+    },
     insertText: {
       valid: [storyId, 1, 'Inserted', { bold: true, italic: true, color: '#123456' }],
       invalid: [storyId, 1, 'Invalid style', { fontSizePt: -1 }],

@@ -677,28 +677,29 @@ describe('editable session workbook', () => {
     run.dispose();
   });
 
-  test('peerless StrictMode disposes stale opens and keeps the backend fixed at mount', async () => {
-    const old = session();
-    const next = session();
-    const opener = open(next.value).mockResolvedValueOnce(old.value);
+  test('peerless StrictMode opens the workbook once and keeps the backend fixed at mount', async () => {
+    const { value } = session();
+    const opener = open(value);
     const { hydrate, attach } = resources();
     const ready = mock((_api: XlsxAsyncEditorApi) => {});
     const commands = createXlsxCommandController().store;
-    const { result, rerender } = renderHook((props: { peerless: boolean }) =>
+    const { result, rerender, unmount } = renderHook((props: { peerless: boolean }) =>
       usePeerlessSessionWorkbook({ file, onReady: ready }, commands, bridge(), {
         backend: (props.peerless ? 'peerless' : 'legacy') as 'peerless',
       }), {
       initialProps: { peerless: true }, reactStrictMode: true,
     });
     await waitFor(() => expect(result.current.run).toBeInstanceOf(PeerlessWorkbookSession));
-    expect(old.value.dispose).toHaveBeenCalledTimes(1);
     rerender({ peerless: false });
     expect(result.current.run).toBeInstanceOf(PeerlessWorkbookSession);
     await act(async () => { result.current.run!.firstPaint(); result.current.run!.firstPaint(); });
-    expect(opener).toHaveBeenCalledTimes(2);
+    expect(opener).toHaveBeenCalledTimes(1);
     expect(ready).toHaveBeenCalledTimes(1);
     expect(hydrate).not.toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalled();
+    expect(value.dispose).not.toHaveBeenCalled();
+    unmount();
+    expect(value.dispose).toHaveBeenCalledTimes(1);
   });
 
   test('failed first paint never publishes peerless readiness', async () => {
@@ -1056,21 +1057,22 @@ describe('editable session workbook', () => {
     expect(opener).toHaveBeenCalledTimes(2);
   });
 
-  test('disposes stale StrictMode opens and publishes readiness once', async () => {
-    const old = session();
-    const next = session();
-    const opener = open(next.value).mockResolvedValueOnce(old.value);
+  test('opens the workbook once in StrictMode and publishes readiness once', async () => {
+    const { value } = session();
+    const opener = open(value);
     resources();
     const ready = mock((_api: XlsxWorkerEditorApi) => {});
     const commands = createXlsxCommandController().store;
-    const { result } = renderHook(() => useEditableSessionWorkbook({ file, onReady: ready }, commands, bridge()), {
+    const { result, unmount } = renderHook(() => useEditableSessionWorkbook({ file, onReady: ready }, commands, bridge()), {
       reactStrictMode: true,
     });
-    await waitFor(() => expect(result.current.run?.session).toBe(next.value));
+    await waitFor(() => expect(result.current.run?.session).toBe(value));
     await act(async () => { result.current.run!.firstPaint(); result.current.run!.firstPaint(); });
-    expect(opener).toHaveBeenCalledTimes(2);
-    expect(old.value.dispose).toHaveBeenCalledTimes(1);
+    expect(opener).toHaveBeenCalledTimes(1);
     expect(ready).toHaveBeenCalledTimes(1);
+    expect(value.dispose).not.toHaveBeenCalled();
+    unmount();
+    expect(value.dispose).toHaveBeenCalledTimes(1);
   });
 
   test('disposes every resource when ready cleanup throws', async () => {

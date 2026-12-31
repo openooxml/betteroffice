@@ -624,7 +624,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'moveRange' && (
     /^range move cannot safely preserve .+$/.test(error.message) ||
     /^.+ contains worksheet features a cell move cannot safely preserve$/.test(error.message) ||
-    /^.+ references cells this move would relocate, and it cannot be rewritten$/.test(error.message)
+    /^.+ references cells this move would relocate, and it cannot be rewritten$/.test(error.message) ||
+    error.message === 'Cells with pictures stay where they are.'
   )) return structuralRefusal(error.message);
   if (method === 'fillRange' && /^fill cannot safely preserve .+$/.test(error.message)) {
     return structuralRefusal(error.message);

@@ -9,6 +9,7 @@ import {
   type CellScriptCache, type ScriptFontDisplayList,
 } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import { PngExportError, type DisplayList, type TextCmd, type WorkbookSession, type XlsxFontFace, type XlsxPngFont } from '@betteroffice/xlsx';
+import { asError } from './worker/asError';
 import { FontOptionsError, type FontEnvironment, type FontPack, type FontProvider, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { FontFaceLoader } from '@betteroffice/shared/fontFaceRequest';
@@ -347,7 +348,7 @@ let nextFontRegistration = 0;
 
 async function prepareFonts(
   { faces, source, loading }: FontWorkerOptions, decoder: WorkbookSession['call']['decodeFontFace'] | null, signal: AbortSignal,
-  sessionPaint?: XlsxSessionPaint, onFaceError?: (error: Error) => void,
+  sessionPaint?: XlsxSessionPaint, onFaceError?: (error: Error) => void, onPackError?: (error: Error) => void,
 ) {
   signal.throwIfAborted();
   const fontSet = document.fonts;
@@ -371,13 +372,14 @@ async function prepareFonts(
       { weight: String(weight), style },
       fontSet, owners, undefined, undefined, added, sessionPaint);
     signal.throwIfAborted();
-    if (!registered) throw new FontOptionsError('InvalidFontOptions', `Could not decode font "${label}"`);
+    if (!registered) throw new FontOptionsError('InvalidFontOptions', `Could not decode font ${label}`);
     return alias;
   };
 
   try {
     if (fontSet) adoptFontSet(fontSet);
     for (const { family, bold, italic, key, src, data } of faces) {
+      const label = `"${family}"${bold || italic ? ` (${[bold && 'bold', italic && 'italic'].filter(Boolean).join(' ')})` : ''}`;
       let bytes: ArrayBuffer;
       try {
         signal.throwIfAborted();
@@ -390,14 +392,14 @@ async function prepareFonts(
         }
       } catch (error) {
         signal.throwIfAborted();
-        const failure = new FontOptionsError('InvalidFontOptions', `Could not load font "${family}": ${error instanceof Error ? error.message : String(error)}`);
+        const failure = new FontOptionsError('InvalidFontOptions', `Could not load font ${label}: ${error instanceof Error ? error.message : String(error)}`);
         if (!onFaceError) throw failure;
         onFaceError(failure);
         continue;
       }
       let alias: string;
       try {
-        alias = await register(family, bytes, bold ? 700 : 400, italic ? 'italic' : 'normal');
+        alias = await register(label, bytes, bold ? 700 : 400, italic ? 'italic' : 'normal');
       } catch (error) {
         signal.throwIfAborted();
         if (!onFaceError) throw error;
@@ -408,10 +410,15 @@ async function prepareFonts(
     }
 
     if (source.kind === 'bundled' && loading === 'preload' && source.packs.length) {
-      const packs = await xlsxDefaultFontManager.load();
       const { baseUrl } = source;
-      const provider = baseUrl === undefined ? undefined : versionedBundledProvider(packs, baseUrl, decoder, true);
-      for (const face of packs.BUNDLED_FONTS) {
+      const packs = await xlsxDefaultFontManager.load().catch((error: unknown) => {
+        signal.throwIfAborted();
+        // without the module nothing can say whether an address of the app's own is valid
+        if (!onPackError || baseUrl !== undefined) throw error;
+        onPackError(asError(error));
+      });
+      const provider = baseUrl === undefined || !packs ? undefined : versionedBundledProvider(packs, baseUrl, decoder, true);
+      if (packs) for (const face of packs.BUNDLED_FONTS) {
         if (!inPacks(face, source.packs)) continue;
         signal.throwIfAborted();
         try {
@@ -423,13 +430,16 @@ async function prepareFonts(
           }
         } catch (error) {
           signal.throwIfAborted();
-          if (baseUrl !== undefined && isMissingFontPack(error)) throw error;
-          if (packs.isMissingFontAddon(error)) continue;
-          if (isImplicitFontCdnError(error)) {
+          const missing = baseUrl !== undefined && isMissingFontPack(error) ? error : undefined;
+          if (!missing && packs.isMissingFontAddon(error)) continue;
+          if (!missing && isImplicitFontCdnError(error)) {
             reportImplicitCdnFailure(error);
             if (error.diagnostic.pack !== 'latin') continue;
           }
-          throw new FontOptionsError('InvalidFontOptions', `Could not load bundled font "${face.family}": ${error instanceof Error ? error.message : String(error)}`);
+          const failure = missing ?? new FontOptionsError('InvalidFontOptions', `Could not load bundled font "${face.family}": ${error instanceof Error ? error.message : String(error)}`);
+          if (!onPackError) throw failure;
+          onPackError(failure);
+          break;
         }
       }
     }

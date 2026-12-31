@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { AwarenessPeer, CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { createRef, Profiler, startTransition, StrictMode, Suspense } from 'react';
+import { createRef, Profiler, startTransition, StrictMode, Suspense, use } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
@@ -1470,16 +1470,19 @@ describe('worker editor font props', () => {
       const props = failure === 'validation'
         ? { fontSource: 'backstop', fonts: [{ family: regular.family, src: './invalid.ttf' }] } as const
         : { fonts: [{ family: regular.family, src: './offline.ttf' }] };
+      const opens = failure === 'fetch' ? 1 : 0;
       const view = render(host.asyncEditor({ ...props, onError, onReady }));
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
       expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
-      expect(painted).toHaveLength(0);
+      // a font that cannot load leaves the workbook open; invalid options still keep it shut
+      if (opens) await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); });
+      else expect(painted).toHaveLength(0);
       view.rerender(host.asyncEditor({ fontSource: 'backstop', onError, onReady }));
       await advance();
-      expect(onReady).not.toHaveBeenCalled();
-      expect(host.open).toHaveBeenCalledTimes(failure === 'fetch' ? 1 : 0);
+      expect(onReady).toHaveBeenCalledTimes(opens);
+      expect(host.open).toHaveBeenCalledTimes(opens);
       view.rerender(host.asyncEditor({ file: new Uint8Array([4]), fontSource: 'backstop', onError, onReady }));
-      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); });
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(opens + 1); });
       expect(host.open).toHaveBeenCalledTimes(failure === 'fetch' ? 2 : 1);
       expect(browser.fetch).toHaveBeenCalledTimes(failure === 'fetch' ? 1 : 0);
       expect(view.queryByTestId('xlsx-error')).toBeNull();
@@ -1590,7 +1593,7 @@ describe('worker editor font props', () => {
     } finally { gate.resolve(); }
   });
 
-  it('reports a missing versioned font pack through onError and does not finish opening', async () => {
+  it('reports a missing versioned font pack once and opens the workbook, whose text then asks for its faces', async () => {
     const host = peerlessHarness();
     const browser = fakeFontBrowser();
     workbookFonts(host);
@@ -1598,18 +1601,15 @@ describe('worker editor font props', () => {
     const baseUrl = 'https://missing-xlsx.example/packs/';
     const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, BUNDLED_FONTS: [face] });
     restorers.push(() => module.mockRestore());
-    browser.fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    const onError = mock((_error: Error) => {});
-    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
-    render(host.asyncEditor({ fontLoading: 'preload', fontSource: { bundled: { packs: ['latin'], baseUrl } }, onError, onReady }));
+    browser.fetch.mockImplementation(Object.assign(async () => new Response(null, { status: 404 }), { preconnect: () => {} }));
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    await readyEditor(host, { fontLoading: 'preload', fontSource: { bundled: { packs: ['latin'], baseUrl } }, onError });
 
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-    expect(onError.mock.calls[0]).toHaveLength(1);
-    expect(onError.mock.lastCall?.[0]).toMatchObject({ code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }) });
+    // a missing pack costs the text its face, not the reader the workbook, as in the presentation editor
+    await waitFor(() => expect(browser.fetch.mock.calls.length).toBeGreaterThan(1));
+    expect(onError.mock.calls).toMatchObject([[{ code: 'MissingFontPack', cause: { status: 404 } }, { recoverable: true }]]);
     expect(fontAssets.isMissingFontAddon(onError.mock.lastCall?.[0])).toBe(false);
-    expect(browser.fetch.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}latin/${latinPackVersion}/${face.file}`]);
-    expect(onReady).not.toHaveBeenCalled();
-    expect(painted).toHaveLength(0);
+    expect(new Set(browser.fetch.mock.calls.map(([url]) => String(url)))).toEqual(new Set([`${baseUrl}latin/${latinPackVersion}/${face.file}`]));
   });
 
   for (const mode of ['prop', 'configured', 'installed', 'server error'] as const) {
@@ -1821,18 +1821,102 @@ describe('worker editor font props', () => {
   }
 
   for (const failure of ['fetch', 'decode'] as const) {
-    it(`reports an app face ${failure} failure through onError`, async () => {
-      const browser = fakeFontBrowser(async () => { throw new Error('bad font'); });
-      if (failure === 'decode') browser.fetch.mockResolvedValue(new Response(bytes));
+    it(`reports each app face with a ${failure} failure, by its style, and opens the workbook with the other fonts`, async () => {
+      const damaged = Uint8Array.of(77);
+      const browser = fakeFontBrowser(async ({ bytes: contents }: { bytes: ArrayBuffer }) => {
+        if (new Uint8Array(contents)[0] === 77) throw new Error('bad font');
+      });
+      if (failure === 'decode') browser.fetch.mockImplementation(Object.assign(async () => new Response(damaged), { preconnect: () => {} }));
+      bundledFonts();
       const host = peerlessHarness();
-      const onError = mock((_error: Error) => {});
-      render(host.asyncEditor({ onError, fonts: [{ family: 'Calibri', src: './face.ttf' }] }));
-      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
-      expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
-      expect(painted).toHaveLength(0);
+      const { renderPng } = workbookFonts(host, [regular, { ...regular, family: 'App Sans' }]);
+      const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+      const api = await readyEditor(host, { onError, fonts: [
+        { family: 'Calibri', src: './face.ttf' }, { family: 'Calibri', weight: 700, src: './bold.ttf' }, { family: 'App Sans', data: bytes },
+      ] });
+      expect(onError.mock.calls.map(([error, info]) => [(error as FontOptionsError).code, error.message.split(':')[0], info])).toEqual([
+        ['InvalidFontOptions', `Could not ${failure === 'fetch' ? 'load' : 'decode'} font "Calibri"`, { recoverable: true }],
+        ['InvalidFontOptions', `Could not ${failure === 'fetch' ? 'load' : 'decode'} font "Calibri" (bold)`, { recoverable: true }],
+      ]);
+      await api.renderPng(pngTarget);
+      expect(renderPng.mock.calls[0]?.[1]?.fonts?.map(({ family }) => family).sort()).toEqual(['App Sans', 'Calibri']);
     });
   }
+
+  it('reports packs that fail to preload and opens the workbook with its app fonts', async () => {
+    const browser = fakeFontBrowser();
+    const source = bundledFonts();
+    source.preload.mockImplementation(async () => { throw new Error('HTTP 404'); });
+    const host = peerlessHarness();
+    workbookFonts(host, [regular]);
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    await readyEditor(host, { onError, fontLoading: 'preload', fonts: [{ family: regular.family, data: bytes }] });
+    expect(onError.mock.calls.map(([error, info]) => [error.message.startsWith('Could not load bundled font'), info])).toEqual([[true, { recoverable: true }]]);
+    expect((lastPaint().commands[0] as { cssFontFamily?: string }).cssFontFamily).toContain([...browser.installed].pop()!.family);
+  });
+
+  it('keeps an app font that loaded when a pack is missing, and asks for its address once', async () => {
+    const face = { family: 'Carlito', weight: 400, style: 'normal', file: 'Carlito-Regular.ttf.zst', byteLength: 3 } as const;
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, BUNDLED_FONTS: [face] });
+    restorers.push(() => module.mockRestore());
+    const browser = fakeFontBrowser();
+    const served: string[] = [];
+    browser.fetch.mockImplementation(Object.assign(async (url: unknown) => {
+      served.push(String(url));
+      if (!String(url).includes('once.ttf')) return new Response(null, { status: 404 });
+      return served.filter((entry) => entry.includes('once.ttf')).length === 1 ? new Response(bytes) : new Response(null, { status: 403 });
+    }, { preconnect: () => {} }));
+    const host = peerlessHarness();
+    const { renderPng } = workbookFonts(host, [{ ...regular, family: 'App Sans' }]);
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    const api = await readyEditor(host, { onError, fontLoading: 'preload', fonts: [{ family: 'App Sans', src: './once.ttf' }],
+      fontSource: { bundled: { packs: ['latin'], baseUrl: 'https://missing-xlsx-app.example/packs/' } } });
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts?.map(({ family }) => family)).toEqual(['App Sans']);
+    expect(served.filter((url) => url.includes('once.ttf'))).toHaveLength(1);
+    expect(onError.mock.calls).toMatchObject([[{ code: 'MissingFontPack' }, { recoverable: true }]]);
+  });
+
+  for (const gone of [false, true]) it(`keeps the workbook shut with a pack address that has a query${gone ? ', also when the module of the packs cannot load' : ''}`, async () => {
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(fontAssets);
+    if (gone) module.mockRejectedValue(new Error('chunk is gone'));
+    restorers.push(() => module.mockRestore());
+    const browser = fakeFontBrowser();
+    const host = peerlessHarness();
+    workbookFonts(host, [regular]);
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    render(host.asyncEditor({ onError, onReady, fontLoading: 'preload', fontSource: { bundled: { packs: ['latin'], baseUrl: 'https://packs-xlsx.example/packs/?v=1' } } }));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    await advance();
+    expect(onError.mock.calls).toEqual([[expect.objectContaining(gone ? { message: 'chunk is gone' } : { code: 'InvalidFontOptions', message: expect.stringContaining('query') })]]);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(browser.fetch).not.toHaveBeenCalled();
+  });
+
+  it('opens the workbook when the module of the packs cannot load, and reports it once', async () => {
+    fakeFontBrowser();
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockRejectedValue(new Error('chunk is gone'));
+    restorers.push(() => module.mockRestore());
+    const host = peerlessHarness();
+    const { renderPng } = workbookFonts(host, [regular]);
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    const api = await readyEditor(host, { onError, fontLoading: 'preload', fonts: [{ family: regular.family, data: bytes }] });
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts?.map(({ family }) => family)).toEqual([regular.family]);
+    expect(onError.mock.calls).toMatchObject([[{ message: 'chunk is gone' }, { recoverable: true }]]);
+  });
+
+  it('reports once that the font painter cannot load', async () => {
+    const module = spyOn(defaultFontPainterModule, 'load').mockRejectedValue(new Error('chunk is gone'));
+    restorers.push(() => module.mockRestore());
+    const host = peerlessHarness();
+    const onError = mock((..._report: [Error, { recoverable: boolean }?]) => {});
+    render(host.asyncEditor({ onError, fontLoading: 'preload', fontSource: 'bundled' }));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    await advance();
+    expect(onError.mock.calls).toEqual([[expect.objectContaining({ message: 'chunk is gone' })]]);
+  });
 });
 
 for (const [key, reverse, address] of [
@@ -2870,6 +2954,33 @@ for (const cached of [true, false]) describe(`peerless F2 prefill keyboard repla
     expect(host.sent.filter((command) => command.kind === 'editCell')[0]).toMatchObject({ payload: { args: [0, 250, 0, 'a@'] } });
     await act(async () => geometry.resolve({ sheet: 0, version: 'v1', rect: { x: 0, y: 6000, w: 96, h: 24 }, scrollPosition: { x: 0, y: 6000 } }));
   });
+});
+
+it('keeps a running autosave from an onSave the host has taken away', async () => {
+  const host = peerlessHarness();
+  const delivered = mock((_bytes: Uint8Array) => {});
+  const ready = mock((_api: XlsxAsyncEditorApi) => {});
+  const view = render(host.asyncEditor({ onReady: ready, onSave: delivered, autosave: { idleMs: 500 } }));
+  await opened();
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const clock = selectionClock();
+  const bytes = Promise.withResolvers<Uint8Array>();
+  const save = spyOn(host.session, 'save').mockImplementation(() => bytes.promise);
+  restorers.push(clock.restore, () => save.mockRestore());
+  let acked = 0;
+  const settle = async (ms = 0) => {
+    await act(async () => { await clock.tick(ms); });
+    await act(async () => { while (acked < host.sent.length) host.ack(host.sent[acked++]!, { paint: true }); });
+  };
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'a' }); });
+  fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
+  await settle();
+  await settle(501);
+  expect(save).toHaveBeenCalledTimes(1);
+  view.rerender(host.asyncEditor({ onReady: ready }));
+  await act(async () => { bytes.resolve(Uint8Array.of(7)); });
+  await settle();
+  expect(delivered).not.toHaveBeenCalled();
 });
 
 it('autosaves committed cells without submitting the next draft, even after retries run out', async () => {
@@ -3934,6 +4045,29 @@ describe('XlsxEditor async API', () => {
     expect(api.commands.getState('bold').enabled).toBe(true);
     api.focus();
     expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
+  });
+
+  it('hands a running save to the last committed onSave, not to that of a dropped render', async () => {
+    const host = peerlessHarness();
+    const bytes = Promise.withResolvers<Uint8Array>();
+    const save = spyOn(host.session, 'save').mockImplementation(() => bytes.promise);
+    restorers.push(() => save.mockRestore());
+    const kept = mock((_bytes: Uint8Array) => {});
+    const dropped = mock((_bytes: Uint8Array) => {});
+    const ready = mock((_api: XlsxAsyncEditorApi) => {});
+    const never = new Promise<never>(() => {});
+    function Loading() { use(never); return null; }
+    const page = (onSave: typeof kept, loading = false) => <Suspense fallback={null}>
+      {host.asyncEditor({ onReady: ready, onSave })}{loading && <Loading />}
+    </Suspense>;
+    const view = render(page(kept));
+    await opened();
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const saving = ready.mock.calls[0]![0].save();
+    await act(async () => { view.rerender(page(dropped, true)); });
+    await act(async () => { bytes.resolve(Uint8Array.of(7)); await saving; });
+    expect(kept.mock.calls).toEqual([[Uint8Array.of(7)]]);
+    expect(dropped).not.toHaveBeenCalled();
   });
 
   it('cleans up replaced and unmounted workbooks and refuses stale APIs', async () => {

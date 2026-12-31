@@ -859,6 +859,7 @@ fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
             active_sheet: None,
             closed: index % 2 == 1,
             refused_before: index % 3 == 1,
+            written: vec![(0, index as u32, 1); index % 3],
         })
         .collect()
 }

@@ -175,6 +175,7 @@ impl DeckSession {
                     | ProposalEdit::SetSlideLayout { .. }
                     | ProposalEdit::SetSlideBackground { .. }
                     | ProposalEdit::SetSlideHidden { .. }
+                    | ProposalEdit::SetSlideTransition { .. }
                     | ProposalEdit::InsertTableRow { .. }
                     | ProposalEdit::DeleteTableRow { .. }
                     | ProposalEdit::InsertTableColumn { .. }
@@ -404,6 +405,7 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
         ProposalEdit::ReplaceText { story_id, .. }
         | ProposalEdit::FormatText { story_id, .. }
         | ProposalEdit::SetStoryParagraphs { story_id, .. }
+        | ProposalEdit::SetParagraphBullet { story_id, .. }
         | ProposalEdit::SetParagraphAlignment { story_id, .. } => story_owner(txn, story_id)?
             .map(|(slide_id, shape_id)| (slide_id, Some(shape_id)))
             .ok_or_else(|| EditError::StoryNotFound(story_id.clone())),
@@ -440,6 +442,7 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
         ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideHidden { slide_id, .. }
+        | ProposalEdit::SetSlideTransition { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
         _ => Err(EditError::InvalidState(
             "structural edit requires proposal resolution".into(),
@@ -598,6 +601,7 @@ struct ParagraphKey {
     alignment: Option<String>,
     level: u32,
     bullet_json: Option<String>,
+    margins: (Option<i64>, Option<i64>),
     bigrams: BTreeSet<(char, char)>,
 }
 
@@ -614,6 +618,7 @@ impl ParagraphKey {
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet_json: paragraph.bullet_json.clone(),
+            margins: (paragraph.margin_left, paragraph.indent),
             bigrams,
         }
     }

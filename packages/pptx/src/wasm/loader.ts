@@ -68,6 +68,7 @@ import type {
   HitTestResult,
   LineDraft,
   ParagraphAlignment,
+  ParagraphBullet,
   PictureDraft,
   TableDraft,
   PresetShapeDraft,
@@ -91,6 +92,8 @@ import type {
   SlideHiddenReceipt,
   SlideReceipt,
   SlideSizeReceipt,
+  SlideTransition,
+  SlideTransitionReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -248,6 +251,13 @@ export interface PresentationHandle extends CollaborationReplica {
     end: number,
     alignment: ParagraphAlignment | null
   ): TextReceipt;
+  /** Numbers or bullets every paragraph the range touches and keeps its text, where `setStoryParagraphs` replaces it; `null` restores the inherited bullet. */
+  setParagraphBullet(
+    storyId: string,
+    start: number,
+    end: number,
+    bullet: ParagraphBullet | null
+  ): TextReceipt;
   insertTableRow(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[]): TableReceipt;
   deleteTableRow(slideId: string, shapeId: string, index: number): TableReceipt;
   insertTableColumn(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): TableReceipt;
@@ -276,6 +286,8 @@ export interface PresentationHandle extends CollaborationReplica {
   setSlideNotes(slideId: string, text: string): void;
   /** Leaves a slide out of the slide show, or puts it back in. */
   setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
+  /** Gives every listed slide the same transition, as one undo step; `null` removes it. */
+  setSlideTransition(slideIds: readonly string[], transition: SlideTransition | null): SlideTransitionReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
@@ -373,10 +385,10 @@ export class PresentationPeerError extends Error {
 }
 
 const replayMethods = [
-  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
+  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-  'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+  'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -1114,6 +1126,12 @@ function openPresentationInternal(
         true
       );
     },
+    setParagraphBullet(storyId, start, end, bullet): TextReceipt {
+      return jsonWasmCall(
+        () => doc.setParagraphBulletJson(JSON.stringify({ storyId, start, end, bullet })),
+        true
+      );
+    },
     insertTableRow(slideId, shapeId, index, position, cells): TableReceipt {
       return jsonWasmCall(() => doc.insertTableRowJson(JSON.stringify({ slideId, shapeId, index, position, cells })), true);
     },
@@ -1186,6 +1204,9 @@ function openPresentationInternal(
     },
     setSlideHidden(slideId, hidden): SlideHiddenReceipt {
       return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
+    },
+    setSlideTransition(slideIds, transition): SlideTransitionReceipt {
+      return jsonWasmCall(() => doc.setSlideTransitionJson(JSON.stringify({ slideIds, transition })), true);
     },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(

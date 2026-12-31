@@ -3479,6 +3479,7 @@ describe('workbook commands', () => {
       ['moveRange', 'range move cannot safely preserve merged cells', 'other'],
       ['moveRange', 'xl/pivotTables/pivotTable1.xml references cells this move would relocate, and it cannot be rewritten', 'pivot'],
       ['moveRange', 'xl/worksheets/sheet1.xml contains worksheet features a cell move cannot safely preserve', 'other'],
+      ['moveRange', 'Cells with pictures stay where they are.', 'other'],
     ] as const) {
       expect(structuralRefusalCause(message)).toBe(cause);
       expect(classifyRefusal(new Error(message), method)).toMatchObject({

@@ -13,6 +13,7 @@ import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import type { FontFaceLoading } from '@betteroffice/shared/pptxDefaultFonts';
 import { missingFontPackReporter } from '@betteroffice/shared/pptxMissingFontPack';
+import { useDocumentLayoutEffect } from '@betteroffice/shared/documentEffect';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
@@ -151,7 +152,7 @@ export function usePeerlessPresentation(
     requestMode.current?.(mode.current);
   }, [props.readOnly]);
 
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setPresentation(null);
     setPending(null);
     setFailure(null);

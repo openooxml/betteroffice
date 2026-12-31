@@ -62,6 +62,8 @@ fn text_edit(source_index: usize, target: TextTarget, text: &str) -> ShapeWrite 
             alignment: None,
             level: 0,
             bullet: None,
+            margin_left: None,
+            indent: None,
             runs: vec![RunWrite {
                 text: text.to_owned(),
                 properties: RunProperties::default(),
@@ -98,6 +100,7 @@ fn slide_edit(shapes: Vec<ShapeWrite>) -> DeckWrite {
             background: None,
             layout_part_path: None,
             hidden: None,
+            transition: None,
         }],
         comments: None,
         notes: None,

@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '@betteroffice/shared/host-contracts/edits';
 import type {
-  ParagraphAlignment,
+  ParagraphAlignment, ParagraphBullet,
   ShapeFill,
   ShapeOutline,
   ShapeRect,
@@ -23,6 +23,7 @@ import type {
   SlideSize,
   SlideSnapshot,
   TableDraft,
+  SlideTransition,
   TextStylePatch,
 } from './types';
 
@@ -94,6 +95,13 @@ export type PptxEditStep =
       alignment: ParagraphAlignment | null;
       expect?: PptxTextGuard;
     }
+  | {
+      op: 'setParagraphBullet';
+      target: PptxTextTarget;
+      /** `null` restores the inherited bullet. */
+      bullet: ParagraphBullet | null;
+      expect?: PptxTextGuard;
+    }
   | { op: 'setSlideNotes'; target: PptxSlideTarget; text: string; expect?: PptxTextGuard }
   | {
       op: 'setSlideBackground';
@@ -107,6 +115,8 @@ export type PptxEditStep =
   | { op: 'setSlideSize'; size: SlideSize }
   /** Leaves the slide out of the slide show, or puts it back in. */
   | { op: 'setSlideHidden'; target: PptxSlideTarget; hidden: boolean }
+  /** `null` removes the slide's transition. */
+  | { op: 'setSlideTransition'; target: PptxSlideTarget; transition: SlideTransition | null }
   | { op: 'setShapeRect'; target: PptxShapeTarget; rect: ShapeRect; expect?: { rect: ShapeRect } }
   | { op: 'setShapeAdjust'; target: PptxShapeTarget; adjustments: Record<string, number> }
   /** Adds a table on top of the slide's shapes; its receipt targets the new shape. */

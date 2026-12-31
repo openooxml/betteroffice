@@ -69,7 +69,7 @@ import type {
 } from '@betteroffice/xlsx';
 import type { AwarenessPeer, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
-import { CellClipboard, clipboardMarker, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { CellClipboard, clipboardMarker, holdsPicture, parseCellClipboardText, readCellClipboard } from './clipboard';
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type SelectedChart } from './worker/chartResize';
 import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
@@ -2084,7 +2084,13 @@ export function XlsxEditorContent({
     const decide = (): { cleared: CellInputEdit[]; text: string } | null => {
       try {
         const cleared = current() ? gatedClear(target, 'cut') : null;
-        return cleared && { cleared, text: toTsv(copiedCells(target).cells) };
+        if (!cleared) return null;
+        const { cells } = copiedCells(target);
+        if (holdsPicture(cells)) {
+          setRefusal({ message: t('commands.reasons.editUnsupportedCellPicture') });
+          return null;
+        }
+        return { cleared, text: toTsv(cells) };
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         return null;
@@ -2145,7 +2151,7 @@ export function XlsxEditorContent({
       if (write) resolve(new Blob([decided.text], { type: 'text/plain' }));
       return clear(write ?? writeText(decided.text), decided.cleared);
     });
-  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure]);
+  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure, t]);
 
   const pasteSelection = useCallback((plain = false) => {
     const handle = handleRef.current;

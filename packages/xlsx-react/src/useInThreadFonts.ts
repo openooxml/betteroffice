@@ -2,7 +2,7 @@ import type { XlsxFontFace, XlsxPngFont, XlsxPngTarget } from '@betteroffice/xls
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { XlsxAsyncSessionProps } from './XlsxEditor.types';
 import { asError } from './worker/asError';
-import { fontPreparation, openFontEnvironment, prepareWorkerFonts, type FontPreparation } from './fontEnvironment';
+import { fontPreparation, openFontEnvironment, prepareFonts, type FontPreparation } from './fontEnvironment';
 import { editorExportFaces, type WorkerFonts } from './useDefaultFonts';
 
 /** The fonts of a workbook open in the page: `current` once they are prepared, `ready()` for work that has to wait for them. */
@@ -42,31 +42,17 @@ export function useInThreadFonts(props: XlsxAsyncSessionProps): InThreadFonts | 
     const { preparation, error } = opened;
     if (!file || !preparation) return;
     const controller = new AbortController();
+    const reported = new Set<string>();
     const report = (value: Error) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || reported.has(value.message)) return;
+      reported.add(value.message);
       try { onError.current?.(value, { recoverable: true }); } catch {}
     };
     if (error) report(error);
-    let reportedMissing = false;
-    const onMissing = (value: Error) => {
-      if (reportedMissing) return;
-      reportedMissing = true;
-      report(value);
-    };
-    const reportedFaces = new Set<string>();
-    const onFaceError = (value: Error) => {
-      if (reportedFaces.has(value.message)) return;
-      reportedFaces.add(value.message);
-      report(value);
-    };
-    const fonts = prepareWorkerFonts(preparation, null, controller.signal, onMissing, { onFaceError })
+    const fonts = prepareFonts(preparation, null, controller.signal, report)
       .catch((value: unknown) => {
-        controller.signal.throwIfAborted();
-        const failure = asError(value);
-        if ('code' in failure && failure.code === 'MissingFontPack') onMissing(failure);
-        else report(failure);
-        return prepareWorkerFonts({ ...preparation, options: { ...preparation.options, loading: 'on-demand' } },
-          null, controller.signal, onMissing, { onFaceError });
+        report(asError(value));
+        return prepareFonts({ ...preparation, options: { ...preparation.options, loading: 'on-demand' } }, null, controller.signal, report);
       })
       .catch(() => undefined);
     pending.current = { opened, fonts };

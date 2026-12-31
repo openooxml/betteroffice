@@ -590,6 +590,20 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             *id = count + (*id - wb.styles.dxfs.len() as u32);
         }
     }
+    // All pictures in cells have the same value, so where one was written over another the cells
+    // alone do not tell of a change.
+    let writes_an_error = |origin: usize| {
+        let sheet = package.original_workbook.sheets.get(origin);
+        sheet.zip(written).is_some_and(|(sheet, written)| {
+            let mut written = written.range((origin, 0, 0)..(origin + 1, 0, 0));
+            written.any(|&(_, row, col)| {
+                let cell = sheet.cell(CellRef::new(row, col));
+                cell.is_some_and(|cell| {
+                    cell.formula.is_none() && matches!(cell.value, CellValue::Error { .. })
+                })
+            })
+        })
+    };
     let cf_only = edited && cf_only_delta(wb, &package.original_workbook);
     let edited = edited && !cf_only;
     let have_sst = !wb.shared_strings.is_empty();
@@ -771,6 +785,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         let output = match source {
             Some(source) if source.is_worksheet() => {
                 if shared_strings_stable
+                    && !plan.origin.is_some_and(&writes_an_error)
                     && original.is_some_and(|original| {
                         package.part_bytes(&source.path).is_some_and(|bytes| {
                             sheet_body_matches(
