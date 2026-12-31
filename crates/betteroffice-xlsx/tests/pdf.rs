@@ -102,8 +102,194 @@ fn text(pdf: &str, content: &str) -> String {
         .lines()
         .filter(|line| line.ends_with("] TJ"))
         .flat_map(|line| line.split('<').skip(1))
-        .map(|code| cmap[&code[..4]])
+        .filter_map(|code| cmap.get(&code[..4]).copied())
         .collect()
+}
+
+const TITLE: &str = "ABCDEFGHIJKLMNOPQRST";
+
+fn spill_book() -> Workbook {
+    spill_book_with_rows("", "", LAST_SHEET)
+}
+
+const LAST_SHEET: &str =
+    r#"<worksheet><sheetData><row r="1"><c r="A1"><v>9</v></c></row></sheetData></worksheet>"#;
+
+fn spill_book_with_rows(rows: &str, settings: &str, last_sheet: &str) -> Workbook {
+    let parts = [
+        (
+            "xl/workbook.xml".into(),
+            br#"<workbook><sheets>
+                <sheet name="Data" sheetId="1" r:id="r1"/>
+                <sheet name="Last" sheetId="2" r:id="r2"/>
+            </sheets></workbook>"#.to_vec(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".into(),
+            br#"<Relationships>
+                <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+            </Relationships>"#.to_vec(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml".into(),
+            format!(
+                r#"<worksheet><cols><col min="1" max="2" width="5" customWidth="1"/></cols>
+                <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{TITLE}</t></is></c></row>{rows}</sheetData>
+                {settings}
+                <colBreaks><brk id="1" man="1"/><brk id="2" man="1"/></colBreaks></worksheet>"#
+            )
+            .into_bytes(),
+        ),
+        (
+            "xl/worksheets/sheet2.xml".into(),
+            last_sheet.as_bytes().to_vec(),
+        ),
+    ];
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn each_page_copies_only_its_part_of_the_spill() {
+    let export = spill_book()
+        .export_pdf(&PdfOptions::default().sheets([SheetId(0)]))
+        .unwrap();
+    assert_eq!(export.page_sources.len(), 3);
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    let mut bytes = export.bytes.as_slice();
+    let mut joined = String::new();
+    for _ in &export.page_sources {
+        let part = text(&pdf, &page_stream(&mut bytes));
+        assert!(part.len() > 1 && part.len() < TITLE.len(), "{part}");
+        joined.push_str(&part);
+    }
+    assert_eq!(joined, TITLE);
+}
+
+#[test]
+fn clipping_keeps_blocked_text_left_overflow_and_repeated_titles() {
+    let parts = [
+        (
+            "xl/workbook.xml".into(),
+            br#"<workbook><sheets><sheet name="Data" sheetId="1" r:id="r1"/></sheets>
+              <definedNames>
+                <definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1:$D$4</definedName>
+                <definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$A</definedName>
+              </definedNames></workbook>"#.to_vec(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".into(),
+            br#"<Relationships>
+              <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+              <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+            </Relationships>"#.to_vec(),
+        ),
+        (
+            "xl/styles.xml".into(),
+            br#"<styleSheet><cellXfs count="2"><xf/>
+              <xf applyAlignment="1"><alignment horizontal="right"/></xf>
+            </cellXfs></styleSheet>"#.to_vec(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml".into(),
+            br#"<worksheet><cols><col min="1" max="4" width="3" customWidth="1"/></cols>
+              <sheetData>
+                <row r="1"><c r="A1" t="inlineStr"><is><t>REPEATEDTITLE</t></is></c></row>
+                <row r="2"><c r="C2" t="inlineStr"><is><t>ACCOUNT123456789</t></is></c><c r="D2"><v>7</v></c></row>
+                <row r="3"><c r="A3" s="1" t="inlineStr"><is><t>RIGHTALIGNED</t></is></c></row>
+                <row r="4"><c r="C4" t="inlineStr"><is><t>abcdefghijklmnop</t></is></c></row>
+              </sheetData>
+              <printOptions headings="1"/><pageSetup blackAndWhite="1"/>
+              <colBreaks><brk id="3" man="1"/></colBreaks></worksheet>"#.to_vec(),
+        ),
+    ];
+    let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let export = workbook.export_pdf(&PdfOptions::default()).unwrap();
+    assert_eq!(export.page_sources.len(), 2);
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    let mut bytes = export.bytes.as_slice();
+    let first = text(&pdf, &page_stream(&mut bytes));
+    let second = text(&pdf, &page_stream(&mut bytes));
+    assert!(first.contains("ACCOUNT123456789"), "{first}");
+    for page in [&first, &second] {
+        assert_eq!(page.matches("REPEATEDTITLE").count(), 1, "{page}");
+        assert_eq!(page.matches("RIGHTALIGNED").count(), 1, "{page}");
+        assert!(page.contains(|c: char| c.is_ascii_lowercase()), "{page}");
+    }
+    let body: String = first
+        .chars()
+        .chain(second.chars())
+        .filter(char::is_ascii_lowercase)
+        .collect();
+    assert_eq!(body, "abcdefghijklmnop");
+}
+
+#[test]
+fn spill_and_footer_use_the_shorter_page_count_before_the_workbook_limit() {
+    let workbook = spill_book_with_rows(
+        r#"<row r="2"><c r="A2"><v>8</v></c></row>"#,
+        r#"<headerFooter><oddFooter>&amp;C&amp;P/&amp;N</oddFooter></headerFooter>
+            <rowBreaks><brk id="1" man="1"/></rowBreaks>"#,
+        LAST_SHEET,
+    );
+    let options = PdfOptions::default().max_pages(6);
+    let export = workbook.export_pdf(&options).unwrap();
+    assert_eq!(
+        export.page_sources,
+        [
+            (SheetId(0), 0),
+            (SheetId(0), 1),
+            (SheetId(0), 2),
+            (SheetId(0), 3),
+            (SheetId(0), 4),
+            (SheetId(1), 0),
+        ]
+    );
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    let mut bytes = export.bytes.as_slice();
+    for page in 1..=5 {
+        let decoded = text(&pdf, &page_stream(&mut bytes));
+        assert!(decoded.contains(&format!("{page}/6")), "{decoded}");
+        if page == 5 {
+            assert!(decoded.contains('T'), "{decoded}");
+        }
+    }
+    assert_eq!(text(&pdf, &page_stream(&mut bytes)), "9");
+}
+
+#[test]
+fn a_shorter_spill_can_use_the_space_left_by_a_longer_one() {
+    let workbook = spill_book_with_rows(
+        "",
+        "",
+        &format!(
+            r#"<worksheet><cols><col min="1" max="1" width="5" customWidth="1"/></cols>
+                <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{TITLE}</t></is></c></row></sheetData>
+                <colBreaks><brk id="1" man="1"/></colBreaks></worksheet>"#
+        ),
+    );
+    let export = workbook
+        .export_pdf(&PdfOptions::default().max_pages(3))
+        .unwrap();
+    assert_eq!(
+        export.page_sources,
+        [(SheetId(0), 0), (SheetId(1), 0), (SheetId(1), 1)]
+    );
+}
+
+#[test]
+fn spill_pages_cannot_displace_a_later_worksheet() {
+    let workbook = spill_book();
+    let options = PdfOptions::default();
+    assert_eq!(workbook.export_pdf(&options).unwrap().page_sources.len(), 4);
+    let limited = workbook.export_pdf(&options.clone().max_pages(3)).unwrap();
+    assert_eq!(limited.page_sources, [(SheetId(0), 0), (SheetId(1), 0)]);
+    let pdf = String::from_utf8_lossy(&limited.bytes);
+    let mut bytes = limited.bytes.as_slice();
+    let first = text(&pdf, &page_stream(&mut bytes));
+    assert_eq!(first, TITLE);
+    assert_eq!(text(&pdf, &page_stream(&mut bytes)), "9");
+    assert!(workbook.export_pdf(&options.max_pages(1)).is_err());
 }
 
 #[test]

@@ -1,13 +1,18 @@
+use std::ops::Range;
+
 use betteroffice_fonts::{FontPolicy, resolve_digit_advance};
 use ooxml_text::{FontStore, shape};
-use xlsx_parse::{SheetPageSetup, SheetVisibility, SourceSheetKind, parse_header_footer};
+use xlsx_parse::{
+    SheetPageSetup, SheetPrintRanges, SheetVisibility, SourceSheetKind, parse_header_footer,
+};
 use xlsx_raster::RasterFonts;
 use xlsx_render::geometry::print_metrics_for_sheet;
+use xlsx_render::print_spill::{self, Spill};
 use xlsx_render::{
-    FieldContext, Margins, PaperSize, PrintHeadings, PrintPage, PrintPageBands,
-    PrintPageHeaderFooter, compose_print_page_with_settings, paper_size_pixels, printed_range,
-    render_print_header_footer, track_sizes_pt, with_print_layout_input,
-    worksheet_print_ranges_from_a1,
+    Align, DrawCmd, FieldContext, Margins, PaginateError, PaperSize, PrintHeadings, PrintPage,
+    PrintPageBands, PrintPageHeaderFooter, compose_print_page_with_settings, paper_size_pixels,
+    render_print_header_footer, track_sizes_pt, visit_print_drawings, visit_printed_cells,
+    visit_styled_tracks, with_print_layout_input, worksheet_print_ranges_from_a1,
 };
 
 use super::PrintSheet;
@@ -20,6 +25,11 @@ use crate::{
 const MAX_BAND_CELLS: u64 = 50_000;
 const MAX_BAND_TEXT_BYTES: usize = 2_000_000;
 
+#[cfg(test)]
+thread_local! {
+    static SPILL_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct PrintFrame {
     pub sheet: SheetId,
     pub index: usize,
@@ -27,8 +37,11 @@ pub(crate) struct PrintFrame {
     pub frame: DisplayList,
     pub(crate) links: Vec<Option<Rect>>,
     pub(crate) header_footer: usize,
+    pub(crate) spill_edges: print_spill::Cuts,
     pub(crate) headings_omitted: bool,
 }
+
+type Page = (PrintPage, (f64, f64));
 
 struct Plan {
     sheet: SheetId,
@@ -38,7 +51,147 @@ struct Plan {
     header_footer: Option<SheetHeaderFooter>,
     headings: Option<(f64, f64)>,
     margins: Margins,
-    pages: Vec<(PrintPage, (f64, f64))>,
+    pages: Vec<Page>,
+    ranges: SheetPrintRanges,
+    alternate: Option<(u32, Content)>,
+    spills: Vec<Spill>,
+}
+
+#[derive(Default)]
+struct Content {
+    last_rows: Vec<Option<u32>>,
+}
+
+impl Content {
+    fn include(&mut self, at: CellRef) {
+        let col = at.col as usize;
+        if self.last_rows.len() <= col {
+            self.last_rows.resize(col + 1, None);
+        }
+        self.last_rows[col] = self.last_rows[col].max(Some(at.row));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.last_rows.is_empty()
+    }
+
+    fn extent(&self) -> CellRange {
+        let row = self.last_rows.iter().flatten().copied().max().unwrap_or(0);
+        let col = self.last_rows.len().saturating_sub(1) as u32;
+        CellRange::new(CellRef::new(0, 0), CellRef::new(row, col))
+    }
+
+    fn page_count(&self, pages: &[PrintPage], order: xlsx_render::PageOrder) -> usize {
+        let last_col = pages.last().unwrap().cols.1;
+        self.last_rows
+            .iter()
+            .take(last_col as usize + 1)
+            .enumerate()
+            .filter_map(|(col, &row)| Some((col as u32, row?)))
+            .map(|(col, row)| {
+                pages.partition_point(|page| match order {
+                    xlsx_render::PageOrder::DownThenOver => {
+                        page.cols.1 < col || (page.cols.0 <= col && page.rows.1 < row)
+                    }
+                    xlsx_render::PageOrder::OverThenDown => {
+                        page.rows.1 < row || (page.rows.0 <= row && page.cols.1 < col)
+                    }
+                }) + 1
+            })
+            .max()
+            .unwrap_or(1)
+    }
+}
+
+/// Segment tree over page edges. Each node keeps its spills in sheet row order.
+struct Continuations<'a> {
+    edges: Vec<u32>,
+    nodes: Vec<Vec<&'a Spill>>,
+    last_cols: std::collections::BTreeMap<(usize, u32), u32>,
+}
+
+impl<'a> Continuations<'a> {
+    fn new(pages: &[Page], spills: &'a [Spill], title_cols: Option<(u32, u32)>) -> Self {
+        let mut edges = Vec::new();
+        let mut last_cols = std::collections::BTreeMap::new();
+        if !spills.is_empty() {
+            for (page, _) in pages {
+                edges.extend([page.cols.0, page.cols.1 + 1]);
+                last_cols.insert((page.area_index, page.rows.0), page.cols.1);
+            }
+            edges.sort_unstable();
+            edges.dedup();
+        }
+        let mut nodes = vec![Vec::new(); 2 * edges.len()];
+        for spill in spills {
+            if title_cols.is_some_and(|(a, b)| (a..=b).contains(&spill.at.col)) {
+                continue;
+            }
+            let mut first = edges.len() + edges.partition_point(|&col| col <= spill.first);
+            let mut past = edges.len() + edges.partition_point(|&col| col <= spill.last);
+            while first < past {
+                if first % 2 == 1 {
+                    nodes[first].push(spill);
+                    first += 1;
+                }
+                if past % 2 == 1 {
+                    past -= 1;
+                    nodes[past].push(spill);
+                }
+                first /= 2;
+                past /= 2;
+            }
+        }
+        Self {
+            edges,
+            nodes,
+            last_cols,
+        }
+    }
+
+    fn band(
+        &self,
+        range: CellRange,
+        page: &PrintPage,
+        area: CellRange,
+        geometry: &xlsx_render::GridGeometry,
+    ) -> print_spill::Band<'a> {
+        let mut band = print_spill::Band::default();
+        if self.edges.is_empty() || (range.start.col, range.end.col) != page.cols {
+            return band;
+        }
+        let last_col = self.last_cols[&(page.area_index, page.rows.0)];
+        let mut edges = std::collections::HashMap::new();
+        for (side, edge) in [page.cols.0, page.cols.1 + 1].into_iter().enumerate() {
+            if edge <= area.start.col || edge > last_col {
+                continue;
+            }
+            let mut node = self.edges.len() + self.edges.partition_point(|&col| col < edge);
+            while node > 0 {
+                let entries = &self.nodes[node];
+                let first = entries.partition_point(|s| s.at.row < range.start.row);
+                let past = entries.partition_point(|s| s.at.row <= range.end.row);
+                for &spill in &entries[first..past] {
+                    if !(area.start.col..=last_col).contains(&spill.at.col) {
+                        continue;
+                    }
+                    let cuts = edges.entry(spill.at).or_insert_with(|| {
+                        if !(page.cols.0..=page.cols.1).contains(&spill.at.col) {
+                            band.continuations.push(spill);
+                        }
+                        [f32::NEG_INFINITY, f32::INFINITY]
+                    });
+                    cuts[side] = spill.boundary(geometry, edge);
+                }
+                node /= 2;
+            }
+        }
+        band.edges = edges.into_iter().collect();
+        band.edges.sort_unstable_by_key(|(at, _)| (at.row, at.col));
+        band.continuations
+            .sort_unstable_by_key(|s| (s.at.row, s.at.col));
+        band
+    }
 }
 
 impl Workbook {
@@ -72,24 +225,62 @@ impl Workbook {
                 return Err(Error::InvalidRequest("empty PDF sheet selection".into()));
             };
             self.sheet(id)?;
+            if let Some(slot) = &self.source_package {
+                let facts = slot.facts();
+                for id in sheets {
+                    if let Some(Some(index)) = self.preserved.origins.get(id.0 as usize)
+                        && facts.source_sheet_kind(*index) != Some(SourceSheetKind::Worksheet)
+                    {
+                        return Err(Error::InvalidRequest(
+                            "selected sheet is not a worksheet".into(),
+                        ));
+                    }
+                }
+            }
         }
         let mut fonts = self.print_fonts()?;
         let mut plans = Vec::new();
+        let mut extended = Vec::new();
+        let limit = options.page_limit();
         let mut count = 0;
         for i in 0..self.model.sheets.len() {
             let id = SheetId(i as u32);
             if options.sheets.as_ref().is_some_and(|s| !s.contains(&id)) {
                 continue;
             }
-            let limit = options.page_limit() - count;
-            let Some(plan) = self.print_plan(id, options, limit, &mut fonts)? else {
+            let Some(plan) = self.print_plan(id, options, &mut fonts)? else {
                 continue;
             };
+            if plan.alternate.is_some() {
+                extended.push(plans.len());
+            }
             count += plan.pages.len();
             plans.push(plan);
+            while count > limit {
+                let Some(index) = extended.pop() else {
+                    return Err(Error::InvalidOperation(format!(
+                        "print layout requires {count} pages (workbook limit {limit} pages)"
+                    )));
+                };
+                let plan = &mut plans[index];
+                let reserved = count - plan.pages.len();
+                plan.try_alternate_width(plan.pages.len() - 1)?;
+                count = reserved + plan.pages.len();
+            }
         }
         if count == 0 {
             return Err(Error::InvalidOperation("no printable pages".into()));
+        }
+        for plan in &mut plans {
+            if let Some((col, _)) = &plan.alternate
+                && *col > plan.ranges.print_area[0].end.col
+                && count < limit
+            {
+                let reserved = count - plan.pages.len();
+                plan.try_alternate_width(limit - reserved)?;
+                count = reserved + plan.pages.len();
+            }
+            plan.alternate = None;
         }
         let mut fields = FieldContext {
             page_number: 1,
@@ -111,7 +302,9 @@ impl Workbook {
                 next = Some(plan.setup.first_page_number.unwrap_or(1));
             }
             let geometry = &plan.prepared.geometry;
-            let render_band = |rows, cols| -> Result<Option<DisplayList>> {
+            let continuations =
+                Continuations::new(&plan.pages, &plan.spills, plan.ranges.title_cols);
+            let render_band = |page: &PrintPage, rows, cols, cuts: &mut print_spill::Cuts| {
                 let (Some((top, bottom)), Some((left, right))) = (rows, cols) else {
                     return Ok(None);
                 };
@@ -122,14 +315,18 @@ impl Workbook {
                 }
                 let range = CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right));
                 check_band(sheet, range)?;
-                self.print_range(
+                let area = plan.ranges.print_area[page.area_index];
+                let mut band = continuations.band(range, page, area, geometry);
+                let list = self.print_range(
                     plan.sheet,
                     range,
                     &plan.metrics,
                     plan.setup.grid_lines,
                     Some((&plan.prepared, &plan.setup)),
-                )
-                .map(Some)
+                    &mut band,
+                )?;
+                *cuts = band.cuts;
+                Ok::<_, Error>(Some(list))
             };
             for (index, (page, repeated_size_pt)) in plan.pages.into_iter().enumerate() {
                 fields.page_number = next.ok_or_else(page_overflow)?;
@@ -158,11 +355,13 @@ impl Workbook {
                     .0
                 });
                 let header_footer_count = header_footer.len();
+                let mut cuts: [print_spill::Cuts; 4] = Default::default();
+                let [corner, rows, cols, body] = &mut cuts;
                 let bands = PrintPageBands {
-                    corner: render_band(page.repeated_rows, page.repeated_cols)?,
-                    title_rows: render_band(page.repeated_rows, Some(page.cols))?,
-                    title_cols: render_band(Some(page.rows), page.repeated_cols)?,
-                    body: render_band(Some(page.rows), Some(page.cols))?,
+                    corner: render_band(&page, page.repeated_rows, page.repeated_cols, corner)?,
+                    title_rows: render_band(&page, page.repeated_rows, Some(page.cols), rows)?,
+                    title_cols: render_band(&page, Some(page.rows), page.repeated_cols, cols)?,
+                    body: render_band(&page, Some(page.rows), Some(page.cols), body)?,
                     repeated_size_pt,
                     header_footer,
                 };
@@ -172,7 +371,7 @@ impl Workbook {
                     metrics: &plan.metrics,
                     styles: &self.model.styles,
                 });
-                let (frame, links) = compose_print_page_with_settings(
+                let (frame, links, edges) = compose_print_page_with_settings(
                     &page,
                     pixels,
                     dpi,
@@ -180,6 +379,7 @@ impl Workbook {
                     bands,
                     plan.setup.black_and_white,
                     headings,
+                    cuts,
                 );
                 self.resolve_frame_fonts(&mut fonts, &frame, FontPolicy::Fallback)?;
                 paint(
@@ -190,6 +390,7 @@ impl Workbook {
                         frame,
                         links,
                         header_footer: header_footer_count,
+                        spill_edges: edges,
                         headings_omitted: plan.setup.headings && plan.headings.is_none(),
                     },
                     &fonts,
@@ -204,7 +405,6 @@ impl Workbook {
         &self,
         id: SheetId,
         options: &PdfOptions,
-        limit: usize,
         fonts: &mut FontRegistry,
     ) -> Result<Option<Plan>> {
         let sheet = self.sheet(id)?;
@@ -229,32 +429,22 @@ impl Workbook {
             }
             _ => None,
         };
-        let ranges = xlsx_parse::parse_print_ranges(&self.model.defined_names, id, &sheet.name);
-        let shown = if ranges.print_area.is_empty()
+        let mut ranges = xlsx_parse::parse_print_ranges(&self.model.defined_names, id, &sheet.name);
+        let automatic = ranges.print_area.is_empty();
+        let mut shown = Content::default();
+        if automatic
             || ranges.print_area.iter().any(|area| {
                 area.end.row == crate::MAX_ROWS - 1 || area.end.col == crate::MAX_COLS - 1
-            }) {
-            printed_range(&self.model, id, |range| {
-                let rows = range.start.row..range.end.row + 1;
-                let cols = range.start.col..range.end.col + 1;
-                self.print_formats(
-                    id,
-                    sheet,
-                    std::slice::from_ref(&rows),
-                    std::slice::from_ref(&cols),
-                    true,
-                )
             })
-        } else {
-            None
-        };
-        let pictures = self.sheet_pictures(id);
-        if options.sheets.is_none()
-            && shown.is_none()
-            && ranges.print_area.is_empty()
-            && sheet.charts.is_empty()
-            && pictures.is_empty()
         {
+            let formats = |rows: &[Range<u32>], cols: &[Range<u32>]| {
+                self.print_formats(id, sheet, rows, cols, &[], true)
+            };
+            visit_printed_cells(&self.model, id, formats, |at| shown.include(at));
+        }
+        let pictures = self.sheet_pictures(id);
+        let blank = options.sheets.is_none() && automatic && shown.is_empty();
+        if blank && sheet.charts.is_empty() && pictures.is_empty() {
             return Ok(None);
         }
         let (setup, header_footer) = match source {
@@ -272,6 +462,9 @@ impl Workbook {
             }
             None => (SheetPageSetup::default(), None),
         };
+        if blank && setup.draft {
+            return Ok(None);
+        }
         let metrics = print_metrics_for_sheet(
             sheet,
             &self.model.styles,
@@ -291,17 +484,279 @@ impl Workbook {
         }
         let prepared = self.prepare_print_sheet(id, sheet, &metrics, pictures);
         let geometry = &prepared.geometry;
-        if setup.draft
-            && options.sheets.is_none()
-            && shown.is_none()
-            && ranges.print_area.is_empty()
-        {
-            return Ok(None);
+        let mut content = None;
+        if automatic {
+            if !setup.draft {
+                let pictures = &prepared.pictures;
+                visit_print_drawings(source, sheet, geometry, pictures, |at| shown.include(at))
+                    .map_err(Error::InvalidOperation)?;
+            }
+            ranges.print_area.push(shown.extent());
+            content = Some(shown);
+        } else {
+            let used = (!shown.is_empty()).then(|| shown.extent());
+            let pictures = (!setup.draft).then(|| prepared.pictures.as_slice());
+            ranges =
+                worksheet_print_ranges_from_a1(source, sheet, geometry, used, ranges, pictures)
+                    .map_err(Error::InvalidOperation)?;
         }
-        let pictures = (!setup.draft).then(|| prepared.pictures.as_slice());
-        let ranges =
-            worksheet_print_ranges_from_a1(source, sheet, geometry, shown, ranges, pictures)
-                .map_err(Error::InvalidOperation)?;
+        let limit = options.page_limit();
+        let layout = |ranges: &SheetPrintRanges, shown: Option<&Content>| {
+            Layout::new(&prepared, &metrics, &setup, ranges, shown, limit)
+        };
+        let layout_error = |error| {
+            Error::InvalidOperation(format!(
+                "{error} (sheet {}, workbook limit {limit} pages)",
+                sheet.name
+            ))
+        };
+        if let Some(shown) = &mut content {
+            visit_styled_tracks(sheet, &self.model.styles, ranges.print_area[0], |at| {
+                shown.include(at);
+            });
+        }
+        let base = layout(&ranges, content.as_ref()).map_err(layout_error)?;
+        let mut measuring = None;
+        let custom_fonts = fonts.has_application_fonts();
+        let mut across_pages = SheetPrintRanges {
+            title_rows: ranges.title_rows,
+            ..Default::default()
+        };
+        if content.is_none() {
+            for (page, _) in &base.pages {
+                let area = ranges.print_area[page.area_index];
+                if page.rows.0 == area.start.row
+                    && page.cols.0 == area.start.col
+                    && page.cols.1 < area.end.col
+                {
+                    across_pages.print_area.push(area);
+                }
+            }
+        }
+        let spills = print_spill::collect(
+            &self.model,
+            id,
+            geometry,
+            &metrics,
+            content.is_none().then_some(&across_pages),
+            ranges.title_cols,
+            self.text_runs_lookup(&|at| self.painted_text_runs(id, at)),
+            |at| {
+                self.print_formats(
+                    id,
+                    sheet,
+                    std::slice::from_ref(&(at.row..at.row + 1)),
+                    std::slice::from_ref(&(at.col..at.col + 1)),
+                    &[],
+                    true,
+                )
+                .remove(&(at.row, at.col))
+            },
+            |command, width| self.spill_bounds(&mut measuring, custom_fonts, command, width),
+        )?;
+        let base_col = ranges.print_area[0].end.col;
+        let layout = if let Some(shown) = &mut content
+            && (spills.iter().any(|spill| spill.last > base_col)
+                || (!spills.is_empty() && base.pages.iter().any(|(page, _)| page.cols.0 > 0)))
+        {
+            for spill in &spills {
+                if spill.last > base_col {
+                    shown.include(CellRef::new(spill.at.row, base_col));
+                }
+                shown.include(CellRef::new(spill.at.row, spill.last));
+            }
+            ranges.print_area[0] = shown.extent();
+            let wider = ranges.print_area[0].end.col > base_col;
+            if wider {
+                visit_styled_tracks(sheet, &self.model.styles, ranges.print_area[0], |at| {
+                    shown.include(at);
+                });
+            }
+            match layout(&ranges, Some(shown)) {
+                Err(PaginateError::TooManyPages { .. }) if wider => {
+                    ranges.print_area[0].end.col = base_col;
+                    layout(&ranges, Some(shown))
+                }
+                result => result,
+            }
+            .map_err(layout_error)?
+        } else {
+            base
+        };
+        let alternate = content
+            .filter(|_| ranges.print_area[0].end.col > base_col && layout.pages.len() > 1)
+            .map(|shown| (base_col, shown));
+        Ok(Some(Plan {
+            sheet: id,
+            prepared,
+            metrics,
+            setup,
+            header_footer,
+            headings: layout.headings,
+            margins: layout.margins,
+            pages: layout.pages,
+            ranges,
+            alternate,
+            spills,
+        }))
+    }
+
+    fn spill_bounds(
+        &self,
+        registry: &mut Option<FontRegistry>,
+        custom_fonts: bool,
+        command: &DrawCmd,
+        max_width: f32,
+    ) -> Result<(f32, f32)> {
+        #[cfg(test)]
+        SPILL_MEASUREMENTS.set(SPILL_MEASUREMENTS.get() + 1);
+        let DrawCmd::Text {
+            x,
+            align,
+            text,
+            clip,
+            font_family,
+            font_size,
+            bold,
+            italic,
+            number_format,
+            runs,
+            ..
+        } = command
+        else {
+            unreachable!()
+        };
+        let bounds = |width: f32| match align {
+            Align::Left => (*x, x + width),
+            Align::Center => (x - width / 2.0, x + width / 2.0),
+            Align::Right => (x - width, *x),
+        };
+        let largest = runs
+            .iter()
+            .filter_map(|run| run.font_size)
+            .fold(*font_size, f32::max);
+        let (left, right) = bounds(text.len() as f32 * largest * (2.0 * 96.0 / 72.0));
+        if !custom_fonts && number_format.is_none() && left >= 0.0 && right <= clip.w {
+            return Ok((left, right));
+        }
+        let fonts = match registry {
+            Some(fonts) => fonts,
+            None => registry.insert(self.print_fonts()?),
+        };
+        let mut resolve = |family: &str, bold, italic, text: &str| {
+            self.resolve_font_run(
+                fonts,
+                (family, bold, italic, text),
+                FontPolicy::Fallback,
+                false,
+            )
+        };
+        if let Some(pieces) = xlsx_render::run_pieces(command) {
+            for piece in &pieces {
+                resolve(
+                    piece.font_family.as_deref().unwrap_or("Calibri"),
+                    piece.bold,
+                    piece.italic,
+                    &text[piece.range.clone()],
+                )?;
+            }
+            let mut width = 0.0;
+            for piece in pieces {
+                let part = &text[piece.range];
+                width += print_spill::bounded_width(
+                    part,
+                    max_width - width,
+                    piece.font_size,
+                    |prefix| {
+                        fonts.fonts().measure(
+                            piece.font_family.as_deref().unwrap_or("Calibri"),
+                            piece.bold,
+                            piece.italic,
+                            prefix,
+                            piece.font_size,
+                        )
+                    },
+                );
+                if width >= max_width {
+                    break;
+                }
+            }
+            return Ok(bounds(width));
+        }
+        let family = font_family.as_deref().unwrap_or("Calibri");
+        resolve(family, *bold, *italic, text)?;
+        let width = |part: &str| {
+            print_spill::bounded_width(part, max_width, *font_size, |prefix| {
+                fonts
+                    .fonts()
+                    .measure(family, *bold, *italic, prefix, *font_size)
+            })
+        };
+        if let Some(layout) = number_format {
+            let mut start = clip.w;
+            let mut end = 0.0_f32;
+            xlsx_render::number_format::paint_number_format_with_limit(
+                text,
+                layout,
+                *align,
+                None,
+                32_767,
+                width,
+                |part, x| {
+                    start = start.min(x);
+                    end = end.max(x + width(part));
+                },
+            );
+            return Ok((start, end));
+        }
+        Ok(bounds(width(text)))
+    }
+}
+
+impl Plan {
+    fn try_alternate_width(&mut self, limit: usize) -> Result<()> {
+        let Some((col, content)) = self.alternate.take() else {
+            return Ok(());
+        };
+        let mut ranges = self.ranges.clone();
+        ranges.print_area[0].end.col = col;
+        match Layout::new(
+            &self.prepared,
+            &self.metrics,
+            &self.setup,
+            &ranges,
+            Some(&content),
+            limit,
+        ) {
+            Ok(layout) => {
+                self.alternate = Some((self.ranges.print_area[0].end.col, content));
+                self.pages = layout.pages;
+                self.headings = layout.headings;
+                self.ranges = ranges;
+            }
+            Err(PaginateError::TooManyPages { .. }) => {}
+            Err(error) => return Err(Error::InvalidOperation(error.to_string())),
+        }
+        Ok(())
+    }
+}
+
+struct Layout {
+    pages: Vec<Page>,
+    headings: Option<(f64, f64)>,
+    margins: Margins,
+}
+
+impl Layout {
+    fn new(
+        prepared: &PrintSheet,
+        metrics: &PrintMetrics,
+        setup: &SheetPageSetup,
+        ranges: &SheetPrintRanges,
+        content: Option<&Content>,
+        limit: usize,
+    ) -> std::result::Result<Self, PaginateError> {
+        let geometry = &prepared.geometry;
         let last_row = ranges
             .print_area
             .iter()
@@ -316,11 +771,15 @@ impl Workbook {
             .chain(ranges.title_cols.map(|(_, last)| last))
             .max()
             .unwrap_or(0);
-        super::validate_cell_ref(CellRef::new(last_row, last_col))?;
+        if super::validate_cell_ref(CellRef::new(last_row, last_col)).is_err() {
+            return Err(PaginateError::TracksTooShort);
+        }
         let rows = track_sizes_pt((0..=last_row + 1).map(|row| geometry.row_y(row)));
         let cols = track_sizes_pt((0..=last_col + 1).map(|col| geometry.col_x(col)));
-        let (pages, margins, headings) =
-            with_print_layout_input(&setup, &ranges, &rows, &cols, limit, |mut input| {
+        // Content reaches both axes' last bands, so fewer than half the pages can trail it.
+        let bound = if content.is_some() { 2 * limit } else { limit };
+        let (pages, margins, headings, order) =
+            with_print_layout_input(setup, ranges, &rows, &cols, bound, |mut input| {
                 if let Some((width, height)) = &mut input.headings {
                     let digits = (last_row + 1).ilog10() + 1;
                     let label = f64::from(metrics.max_digit_width) * f64::from(digits);
@@ -328,15 +787,30 @@ impl Workbook {
                     *width = width.max(label + 5.0);
                     *height = height.max(line + 2.0);
                 }
-                (input.paginate_for_pdf(), input.margins, input.headings)
+                (
+                    input.paginate_for_pdf(),
+                    input.margins,
+                    input.headings,
+                    input.page_order,
+                )
             });
-        let pages = pages.map_err(|error| {
-            Error::InvalidOperation(format!(
-                "{error} (sheet {}, workbook limit {} pages)",
-                sheet.name,
-                options.page_limit()
-            ))
+        let limit = limit as u64;
+        let mut pages = pages.map_err(|error| match error {
+            PaginateError::TooManyPages { pages, .. } => {
+                PaginateError::TooManyPages { pages, limit }
+            }
+            error => error,
         })?;
+        if let Some(content) = content {
+            pages.truncate(content.page_count(&pages, order));
+            let count = pages.len() as u64;
+            if count > limit {
+                return Err(PaginateError::TooManyPages {
+                    pages: count,
+                    limit,
+                });
+            }
+        }
         let pages = pages
             .into_iter()
             .map(|page| {
@@ -347,16 +821,11 @@ impl Workbook {
                 (page, repeated)
             })
             .collect();
-        Ok(Some(Plan {
-            sheet: id,
-            prepared,
-            metrics,
-            setup,
-            header_footer,
+        Ok(Self {
             headings,
             margins,
             pages,
-        }))
+        })
     }
 }
 
@@ -478,7 +947,7 @@ fn large_print_band_is_rejected_before_rendering() {
 fn plan_for(model: crate::WorkbookModel) -> Plan {
     let book = Workbook::from_model(model).unwrap();
     let mut fonts = book.print_fonts().unwrap();
-    book.print_plan(SheetId(0), &PdfOptions::default(), 10, &mut fonts)
+    book.print_plan(SheetId(0), &PdfOptions::default().max_pages(10), &mut fonts)
         .unwrap()
         .unwrap()
 }
@@ -652,7 +1121,7 @@ fn shared_print_geometry_matches_standalone_ranges_with_titles_and_merges() {
 
     let mut fonts = workbook.print_fonts().unwrap();
     let plan = workbook
-        .print_plan(sheet, &options, 10, &mut fonts)
+        .print_plan(sheet, &options, &mut fonts)
         .unwrap()
         .unwrap();
     assert_eq!(plan.pages.len(), frames.len());
@@ -689,10 +1158,13 @@ fn shared_print_geometry_matches_standalone_ranges_with_titles_and_merges() {
 #[cfg(test)]
 mod settings {
     use super::*;
-    use crate::{Align, DrawCmd};
 
     fn book(sheet: &str, names: &str) -> Workbook {
-        let parts = [
+        book_with_parts(sheet, names, Vec::new())
+    }
+
+    fn book_with_parts(sheet: &str, names: &str, mut parts: Vec<(String, Vec<u8>)>) -> Workbook {
+        parts.extend([
             (
                 "xl/workbook.xml".into(),
                 format!(
@@ -711,13 +1183,24 @@ mod settings {
             (
                 "xl/styles.xml".into(),
                 br#"<styleSheet>
+                    <numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts>
                     <fonts count="2"><font><name val="Arial"/><sz val="10"/></font>
                         <font><color rgb="FFFF0000"/></font></fonts>
                     <fills count="2"><fill><patternFill patternType="none"/></fill>
                         <fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></fills>
                     <borders count="2"><border/><border><bottom style="thin"><color rgb="FF0000FF"/></bottom></border></borders>
-                    <cellXfs count="2"><xf fontId="0"/><xf fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/></cellXfs>
-                    <dxfs count="1"><dxf>
+                    <cellXfs count="11"><xf fontId="0"/><xf fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/>
+                        <xf fontId="0" applyAlignment="1"><alignment horizontal="center"/></xf>
+                        <xf fontId="0" applyAlignment="1"><alignment horizontal="right"/></xf>
+                        <xf fontId="0" applyAlignment="1"><alignment wrapText="1"/></xf>
+                        <xf fontId="0" applyAlignment="1"><alignment shrinkToFit="1"/></xf>
+                        <xf fontId="0" applyAlignment="1"><alignment textRotation="45"/></xf>
+                        <xf fontId="0" applyAlignment="1"><alignment textRotation="255"/></xf>
+                        <xf numFmtId="164" applyNumberFormat="1"/>
+                        <xf borderId="1" applyBorder="1"/>
+                        <xf fillId="1" applyFill="1"/>
+                    </cellXfs>
+                    <dxfs count="2"><dxf><font><b/><color rgb="FFFF0000"/></font></dxf><dxf>
                         <font><b/><i/><color rgb="FFFF0000"/></font>
                         <fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill>
                     </dxf></dxfs>
@@ -727,7 +1210,7 @@ mod settings {
                 "xl/worksheets/sheet1.xml".into(),
                 format!("<worksheet>{sheet}</worksheet>").into_bytes(),
             ),
-        ];
+        ]);
         Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
     }
 
@@ -750,6 +1233,422 @@ mod settings {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn trailing_pages_follow_print_order_and_ignore_titles_headings_and_gridlines() {
+        let names = r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$1:$1,Data!$A:$A</definedName>"#;
+        for (order, count, last) in [("downThenOver", 4, "77"), ("overThenDown", 5, "33")] {
+            let workbook = book(
+                &format!(
+                    r#"<sheetData>
+                        <row r="1"><c r="A1"><v>11</v></c><c r="G1"><v>77</v></c></row>
+                        <row r="2"><c r="A2"><v>22</v></c></row>
+                        <row r="3"><c r="A3"><v>33</v></c></row>
+                    </sheetData>
+                    <printOptions headings="1" gridLines="1"/>
+                    <pageSetup pageOrder="{order}"/>
+                    <rowBreaks><brk id="1" man="1"/><brk id="2" man="1"/></rowBreaks>
+                    <colBreaks><brk id="6" man="1"/></colBreaks>"#
+                ),
+                names,
+            );
+            let pages = frames(&workbook);
+            assert_eq!(pages.len(), count);
+            assert!(texts(pages.last().unwrap()).contains(&last));
+            let options = PdfOptions::default().max_pages(count);
+            assert_eq!(
+                workbook.export_pdf(&options).unwrap().page_sources.len(),
+                count
+            );
+            assert!(workbook.export_pdf(&options.max_pages(count - 1)).is_err());
+        }
+    }
+
+    #[test]
+    fn over_limit_sheet_never_measures_its_shared_long_label() {
+        let mut workbook = book("<sheetData/>", "");
+        workbook.model.styles.num_fmts = vec![(164, format!(";;;\"{}\"", "W".repeat(32_767)))];
+        let cell = xlsx_model::Cell {
+            value: crate::CellValue::Text { value: "x".into() },
+            style: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            xlsx_render::display_text(&workbook.model.styles, workbook.model.date_system, &cell)
+                .len(),
+            32_767
+        );
+        for row in 0..50_000 {
+            workbook.model.sheets[0].set_cell(CellRef::new(row, 0), cell.clone());
+        }
+        SPILL_MEASUREMENTS.set(0);
+        assert!(matches!(
+            workbook.export_pdf(&PdfOptions::default().max_pages(1)),
+            Err(Error::InvalidOperation(message)) if message.starts_with("print layout requires")
+        ));
+        assert_eq!(SPILL_MEASUREMENTS.get(), 0);
+    }
+
+    #[test]
+    fn a_single_cell_area_never_measures_neighbouring_text() {
+        let long = "W".repeat(32_767);
+        let workbook = book(
+            &format!(
+                r#"<sheetData>
+                    <row r="1"><c r="A1"><v>7</v></c><c r="B1" t="inlineStr"><is><t>{long}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{long}</t></is></c></row>
+                </sheetData>"#
+            ),
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1:$A$1</definedName>"#,
+        );
+        SPILL_MEASUREMENTS.set(0);
+        assert_eq!(frames(&workbook).len(), 1);
+        assert_eq!(SPILL_MEASUREMENTS.get(), 0);
+    }
+
+    #[test]
+    fn narrow_layout_ignores_styled_columns_outside_its_width() {
+        let workbook = book(
+            &format!(
+                r#"<cols><col min="10" max="10" width="9" style="9"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{}</t></is></c></row>
+                    <row r="2"><c r="B2"><v>7</v></c></row>
+                    <row r="6"><c r="A6"><v>9</v></c></row>
+                </sheetData>
+                <rowBreaks><brk id="2" man="1"/><brk id="3" man="1"/>
+                    <brk id="4" man="1"/><brk id="5" man="1"/></rowBreaks>
+                <colBreaks><brk id="1" man="1"/><brk id="2" man="1"/></colBreaks>"#,
+                "W".repeat(160)
+            ),
+            "",
+        );
+        let pdf = workbook
+            .export_pdf(&PdfOptions::default().max_pages(6))
+            .unwrap();
+        assert_eq!(pdf.page_sources.len(), 6);
+    }
+
+    #[test]
+    fn a_hidden_value_at_m85_keeps_all_four_pages() {
+        let pages = frames(&book(
+            r#"<sheetFormatPr defaultRowHeight="12"/>
+                <cols><col min="1" max="13" width="6" customWidth="1"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1"><v>1</v></c></row>
+                    <row r="85"><c r="M85" s="8"><v>5</v></c></row>
+                </sheetData>
+                <rowBreaks><brk id="42" man="1"/></rowBreaks>
+                <colBreaks><brk id="7" man="1"/></colBreaks>"#,
+            "",
+        ));
+        assert_eq!(pages.len(), 4);
+        assert_eq!(texts(&pages[0]), ["1"]);
+        assert!(pages[1..].iter().all(|page| texts(page).is_empty()));
+    }
+
+    #[test]
+    fn explicitly_selected_empty_sheet_keeps_one_page() {
+        let workbook = book(
+            r#"<sheetData/><rowBreaks><brk id="1" man="1"/></rowBreaks>"#,
+            "",
+        );
+        let options = PdfOptions::default().sheets([SheetId(0)]).max_pages(1);
+        assert_eq!(
+            workbook.export_pdf(&options).unwrap().page_sources,
+            [(SheetId(0), 0)]
+        );
+    }
+
+    #[test]
+    fn explicit_area_keeps_blank_pages_at_the_end() {
+        let pages = frames(&book(
+            r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>
+                <rowBreaks><brk id="1" man="1"/></rowBreaks>
+                <colBreaks><brk id="1" man="1"/></colBreaks>"#,
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1:$B$2</definedName>"#,
+        ));
+        assert_eq!(pages.len(), 4);
+        assert!(pages[1..].iter().all(|page| texts(page).is_empty()));
+    }
+
+    #[test]
+    fn formatted_cells_merges_and_links_can_end_the_printout() {
+        for (cell, extra, count) in [
+            (r#"<c r="C2" s="9"/>"#, "", 5),
+            (r#"<c r="C2" s="10"/>"#, "", 5),
+            // The first rule changes only the font, which an empty cell does not show.
+            (
+                r#"<c r="C2" s="2"/>"#,
+                r#"<conditionalFormatting sqref="C2"><cfRule type="expression" dxfId="0" priority="1"><formula>1=1</formula></cfRule></conditionalFormatting>"#,
+                4,
+            ),
+            (
+                r#"<c r="C2" s="2"/>"#,
+                r#"<conditionalFormatting sqref="C2"><cfRule type="expression" dxfId="1" priority="1"><formula>1=1</formula></cfRule></conditionalFormatting>"#,
+                5,
+            ),
+            (
+                r#"<c r="B2"><v>5</v></c>"#,
+                r#"<mergeCells><mergeCell ref="B2:C2"/></mergeCells>"#,
+                5,
+            ),
+            (
+                "",
+                r#"<hyperlinks><hyperlink ref="C2" location="Data!A1"/></hyperlinks>"#,
+                5,
+            ),
+        ] {
+            let pages = frames(&book(
+                &format!(
+                    r#"<sheetData>
+                        <row r="1"><c r="C1"><v>1</v></c></row>
+                        <row r="2">{cell}</row>
+                        <row r="3"><c r="A3"><v>3</v></c><c r="C3" s="2"/></row>
+                    </sheetData>{extra}
+                    <rowBreaks><brk id="1" man="1"/><brk id="2" man="1"/></rowBreaks>
+                    <colBreaks><brk id="2" man="1"/></colBreaks>"#
+                ),
+                "",
+            ));
+            assert_eq!(pages.len(), count, "{cell} {extra}");
+        }
+    }
+
+    #[test]
+    fn a_formatted_column_or_row_keeps_the_pages_it_shows_on() {
+        for (cols, row, count) in [
+            ("", "", 4),
+            (
+                r#"<cols><col min="3" max="3" width="9" style="9"/></cols>"#,
+                "",
+                6,
+            ),
+            (
+                r#"<cols><col min="3" max="3" width="9" style="2"/></cols>"#,
+                "",
+                4,
+            ),
+            (
+                r#"<cols><col min="4" max="9" width="9" style="9"/></cols>"#,
+                "",
+                4,
+            ),
+            (
+                r#"<cols><col min="3" max="3" width="9" style="9"/>
+                    <col min="3" max="3" width="9" style="2"/></cols>"#,
+                "",
+                4,
+            ),
+            ("", r#" s="10" customFormat="1""#, 5),
+        ] {
+            let pages = frames(&book(
+                &format!(
+                    r#"{cols}<sheetData>
+                        <row r="1"><c r="A1"><v>1</v></c><c r="C1"><v>3</v></c></row>
+                        <row r="2"{row}/>
+                        <row r="3"><c r="A3"><v>5</v></c></row>
+                    </sheetData>
+                    <rowBreaks><brk id="1" man="1"/><brk id="2" man="1"/></rowBreaks>
+                    <colBreaks><brk id="2" man="1"/></colBreaks>"#
+                ),
+                "",
+            ));
+            assert_eq!(pages.len(), count, "{cols}{row}");
+        }
+    }
+
+    #[test]
+    fn drawings_keep_the_last_page_they_overlap() {
+        for object in [
+            r#"<xdr:pic><xdr:blipFill><a:blip r:embed="img"/></xdr:blipFill></xdr:pic>"#,
+            r#"<xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id="chart"/></a:graphicData></a:graphic></xdr:graphicFrame>"#,
+            "<xdr:sp/>",
+        ] {
+            let drawing = format!(
+                r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                    xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                    <xdr:twoCellAnchor>
+                        <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                        <xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+                        {object}<xdr:clientData/>
+                    </xdr:twoCellAnchor>
+                </xdr:wsDr>"#
+            );
+            let workbook = book_with_parts(
+                r#"<sheetData><row r="3"><c r="A3"><v>3</v></c></row></sheetData>
+                    <rowBreaks><brk id="1" man="1"/><brk id="2" man="1"/></rowBreaks>
+                    <colBreaks><brk id="2" man="1"/></colBreaks>
+                    <drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="draw"/>"#,
+                "",
+                vec![
+                    (
+                        "xl/worksheets/_rels/sheet1.xml.rels".into(),
+                        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                            <Relationship Id="draw" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+                        </Relationships>"#.to_vec(),
+                    ),
+                    ("xl/drawings/drawing1.xml".into(), drawing.into_bytes()),
+                    (
+                        "xl/drawings/_rels/drawing1.xml.rels".into(),
+                        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                            <Relationship Id="img" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
+                            <Relationship Id="chart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+                        </Relationships>"#.to_vec(),
+                    ),
+                    (
+                        "xl/charts/chart1.xml".into(),
+                        br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>"#.to_vec(),
+                    ),
+                ],
+            );
+            let mut fonts = workbook.print_fonts().unwrap();
+            let plan = workbook
+                .print_plan(SheetId(0), &PdfOptions::default().max_pages(6), &mut fonts)
+                .unwrap()
+                .unwrap();
+            assert_eq!(plan.pages.len(), 5, "{object}");
+            assert_eq!(plan.pages[4].0.rows, (1, 1));
+            assert_eq!(plan.pages[4].0.cols, (2, 2));
+        }
+    }
+
+    #[test]
+    fn spills_extend_the_last_column_and_cross_breaks_in_both_directions() {
+        let pages = frames(&book(
+            r#"<cols><col min="1" max="4" width="2" customWidth="1"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>LEFTWWWWWWWW</t></is></c></row>
+                    <row r="2"><c r="B2" s="2" t="inlineStr"><is><t>CENTREWWWWWWWW</t></is></c></row>
+                    <row r="3"><c r="C3" s="3" t="inlineStr"><is><t>RIGHTWWWWWWWW</t></is></c></row>
+                </sheetData>
+                <colBreaks><brk id="1" man="1"/><brk id="2" man="1"/><brk id="3" man="1"/></colBreaks>"#,
+            "",
+        ));
+        assert_eq!(pages.len(), 4);
+        for (page, frame) in pages.iter().enumerate() {
+            let mut labels = texts(frame);
+            labels.sort_unstable();
+            let mut expected = vec!["CENTREWWWWWWWW", "LEFTWWWWWWWW"];
+            if page < 3 {
+                expected.push("RIGHTWWWWWWWW");
+            }
+            assert_eq!(labels, expected);
+            for command in &frame.commands {
+                if let DrawCmd::Text { x, clip, align, .. } = command {
+                    match align {
+                        Align::Left if page > 0 => assert!(*x < clip.x),
+                        Align::Right if page < 2 => assert!(*x > clip.x + clip.w),
+                        Align::Center if page == 0 => assert!(*x > clip.x + clip.w),
+                        Align::Center if page > 1 => assert!(*x < clip.x),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spills_cross_hidden_columns_but_stop_before_labels_values_and_merges() {
+        let pages = frames(&book(
+            r#"<cols><col min="1" max="1" width="2" customWidth="1"/>
+                <col min="2" max="2" hidden="1"/><col min="3" max="5" width="2" customWidth="1"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>VALUEWWWW</t></is></c><c r="D1"><v>7</v></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>LINKWWWW</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>MERGEWWWW</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>OPENWWWW</t></is></c></row>
+                    <row r="5"><c r="A5" s="4" t="inlineStr"><is><t>WRAPPED</t></is></c></row>
+                    <row r="6"><c r="A6" s="5" t="inlineStr"><is><t>SHRINK</t></is></c></row>
+                    <row r="7"><c r="A7" s="6" t="inlineStr"><is><t>ROTATE</t></is></c></row>
+                    <row r="8"><c r="A8" s="7" t="inlineStr"><is><t>STACKED</t></is></c></row>
+                    <row r="9"><c r="A9"><v>123456789</v></c></row>
+                    <row r="10"><c r="A10" t="e"><v>#DIV/0!</v></c></row>
+                </sheetData>
+                <mergeCells><mergeCell ref="D3:E3"/></mergeCells>
+                <hyperlinks><hyperlink ref="D2" location="Data!A1" display="X"/></hyperlinks>
+                <colBreaks><brk id="2" man="1"/><brk id="3" man="1"/></colBreaks>"#,
+            "",
+        ));
+        assert_eq!(pages.len(), 3);
+        assert_eq!(
+            texts(&pages[1]),
+            ["VALUEWWWW", "LINKWWWW", "MERGEWWWW", "OPENWWWW"]
+        );
+        let mut last = texts(&pages[2]);
+        last.sort_unstable();
+        assert_eq!(last, ["7", "OPENWWWW", "X"]);
+    }
+
+    #[test]
+    fn a_long_title_in_a_repeated_column_adds_no_page() {
+        let pages = |names| {
+            let book = book(
+                r#"<cols><col min="1" max="4" width="2" customWidth="1"/></cols>
+                    <sheetData>
+                        <row r="1"><c r="A1" t="inlineStr"><is><t>TITLEWWWWWWWW</t></is></c></row>
+                        <row r="2"><c r="A2"><v>1</v></c></row>
+                    </sheetData>
+                    <colBreaks><brk id="1" man="1"/><brk id="2" man="1"/></colBreaks>"#,
+                names,
+            );
+            frames(&book).len()
+        };
+        assert_eq!(pages(""), 3);
+        let titles =
+            r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$A</definedName>"#;
+        assert_eq!(pages(titles), 1);
+    }
+
+    #[test]
+    fn explicit_area_contains_spills_and_repeated_columns_keep_their_own_text() {
+        let pages = frames(&book(
+            r#"<cols><col min="1" max="5" width="2" customWidth="1"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>TITLEWWWW</t></is></c></row>
+                    <row r="2"><c r="C2" t="inlineStr"><is><t>BODYWWWW</t></is></c></row>
+                    <row r="3"><c r="E3" s="3" t="inlineStr"><is><t>OUTSIDE</t></is></c></row>
+                </sheetData>
+                <conditionalFormatting sqref="C2">
+                    <cfRule type="expression" dxfId="0" priority="1"><formula>1=1</formula></cfRule>
+                </conditionalFormatting>
+                <hyperlinks><hyperlink ref="C2" location="Data!A1"/></hyperlinks>
+                <colBreaks><brk id="3" man="1"/><brk id="4" man="1"/></colBreaks>"#,
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1:$D$3</definedName>
+               <definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$A</definedName>"#,
+        ));
+        assert_eq!(pages.len(), 2);
+        assert_eq!(texts(&pages[1]), ["TITLEWWWW", "BODYWWWW"]);
+        assert_eq!(pages[0].hyperlinks.len(), 1);
+        assert!(pages[1].hyperlinks.is_empty());
+        for page in &pages {
+            assert!(page.commands.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, bold: true, color, .. }
+                    if &**text == "BODYWWWW" && color.eq_ignore_ascii_case("#ff0000")
+            )));
+        }
+    }
+
+    #[test]
+    fn rich_text_uses_the_run_size_for_its_printed_width() {
+        let pages = frames(&book(
+            r#"<cols><col min="1" max="1" width="6" customWidth="1"/></cols>
+                <sheetData><row r="1" ht="60" customHeight="1">
+                    <c r="A1" t="inlineStr"><is><r><rPr><sz val="30"/><u/></rPr><t>WW</t></r><r><t>i</t></r></is></c>
+                </row></sheetData>
+                <colBreaks><brk id="1" man="1"/></colBreaks>"#,
+            "",
+        ));
+        assert_eq!(pages.len(), 2);
+        for page in &pages {
+            assert!(page.commands.iter().any(|command| matches!(
+                command, DrawCmd::Text { text, runs, .. }
+                    if &**text == "WWi" && runs.iter().any(|run| run.underline == Some(true))
+            )));
+        }
     }
 
     #[test]
@@ -867,7 +1766,7 @@ mod settings {
                 &format!(
                     r#"<sheetData><row r="1"><c r="A1"><v>9</v></c></row></sheetData>
                     <conditionalFormatting sqref="A1">
-                        <cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
+                        <cfRule type="cellIs" dxfId="1" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
                     </conditionalFormatting><pageSetup {setup}/>"#
                 ),
                 "",
@@ -887,7 +1786,7 @@ mod settings {
             assert_eq!(&frames(&workbook)[0], frame);
             let mut fonts = workbook.print_fonts().unwrap();
             let plan = workbook
-                .print_plan(SheetId(0), &PdfOptions::default(), 1, &mut fonts)
+                .print_plan(SheetId(0), &PdfOptions::default().max_pages(1), &mut fonts)
                 .unwrap()
                 .unwrap();
             let range = CellRange::parse_a1("A1").unwrap();
@@ -971,7 +1870,7 @@ mod settings {
         assert!(!has_line(rough));
         let mut fonts = plain.print_fonts().unwrap();
         let plan = plain
-            .print_plan(SheetId(0), &PdfOptions::default(), 1, &mut fonts)
+            .print_plan(SheetId(0), &PdfOptions::default().max_pages(1), &mut fonts)
             .unwrap()
             .unwrap();
         let standalone = |workbook: &Workbook| {

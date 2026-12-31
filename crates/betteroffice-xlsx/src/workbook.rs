@@ -78,7 +78,7 @@ use xlsx_ops::{
 };
 use xlsx_parse::{
     ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
-    formula_from_locale, formula_to_locale, saves_as,
+    formula_from_locale, formula_to_locale, formula_with_own_names, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -87,10 +87,9 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     CellFormats, ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics,
-    RenderError, Viewport, build_display_list_with_geometry_and_formats,
-    build_print_range_with_setup, chart_at_point, display_text, display_viewport_with_geometry,
-    moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
-    visible_merged_ranges_with_geometry,
+    RenderError, Viewport, build_display_list_with_geometry_and_formats, chart_at_point,
+    display_text, display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor,
+    resolve_chart_anchor, visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -4467,7 +4466,14 @@ impl Workbook {
         metrics: &PrintMetrics,
         gridlines: bool,
     ) -> Result<DisplayList> {
-        self.print_range(sheet, range, metrics, gridlines, None)
+        self.print_range(
+            sheet,
+            range,
+            metrics,
+            gridlines,
+            None,
+            &mut Default::default(),
+        )
     }
 
     fn print_range(
@@ -4477,6 +4483,7 @@ impl Workbook {
         metrics: &PrintMetrics,
         gridlines: bool,
         plan: Option<(&PrintSheet, &xlsx_parse::SheetPageSetup)>,
+        band: &mut xlsx_render::print_spill::Band<'_>,
     ) -> Result<DisplayList> {
         validate_cell_ref(range.start)?;
         validate_cell_ref(range.end)?;
@@ -4521,7 +4528,7 @@ impl Workbook {
             (result, _) => (&prepared.geometry, result?),
         };
         let include_hidden_spans = plan.is_none();
-        let mut frame = build_print_range_with_setup(
+        let mut frame = xlsx_render::print_spill::build_range(
             &self.model,
             sheet,
             &viewport,
@@ -4532,8 +4539,18 @@ impl Workbook {
             plan.map(|(_, setup)| setup),
             &prepared.pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            band,
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),
-            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols, plan.is_some()),
+            |rows, cols| {
+                self.print_formats(
+                    sheet,
+                    sheet_ref,
+                    rows,
+                    cols,
+                    &sheet_ref.merges,
+                    plan.is_some(),
+                )
+            },
         )
         .map_err(Error::from)?;
         if gridlines {
@@ -4549,6 +4566,7 @@ impl Workbook {
         sheet_ref: &Sheet,
         rows: &[Range<u32>],
         cols: &[Range<u32>],
+        merges: &[CellRange],
         pdf: bool,
     ) -> CellFormats {
         if sheet_ref.conditional_formats.is_empty() {
@@ -4584,7 +4602,7 @@ impl Workbook {
                 .map(|run| run.start.max(start))
                 .filter(|&first| first <= end)
         };
-        for merge in &sheet_ref.merges {
+        for merge in merges {
             let at = merge.start;
             if let Some(row) = first_visible(rows, at.row, merge.end.row)
                 && let Some(col) = first_visible(cols, at.col, merge.end.col)
@@ -8768,20 +8786,17 @@ fn edit_cell_state_with_separators(
         },
         None => match parsed {
             xlsx_ops::ParsedInput::Formula(text) => {
-                if xlsx_ops::is_formula_source(&text)
-                    || xlsx_calc::parser::parse_formula_for_cell(&text, workbook, sheet).is_ok()
-                {
-                    CellState {
-                        formula: Some(text),
+                match typed_formula(workbook, sheet, &text, visible) {
+                    Some(formula) => CellState {
+                        formula: Some(formula.into_owned()),
                         ..CellState::default()
-                    }
-                } else {
-                    CellState {
+                    },
+                    None => CellState {
                         value: CellValue::Text {
                             value: input.to_owned(),
                         },
                         ..CellState::default()
-                    }
+                    },
                 }
             }
             parsed => match typed_error(input).filter(|_| !holds_text) {
@@ -9280,9 +9295,24 @@ fn typed_formula_fails(
     matches!(
         xlsx_ops::parse_input_with_context(input, number_format, workbook.date_system, None).0,
         xlsx_ops::ParsedInput::Formula(source)
-            if !xlsx_ops::is_formula_source(&source)
-                && xlsx_calc::parser::parse_formula_for_cell(&source, workbook, sheet).is_err()
+            if typed_formula(workbook, sheet, &source, FormulaNames::default()).is_none()
     )
+}
+
+/// The formula a cell of `sheet` keeps for `text` typed without its `=`, or
+/// `None` when it is none.
+fn typed_formula<'a>(
+    workbook: &WorkbookModel,
+    sheet: SheetId,
+    text: &'a str,
+    names: FormulaNames<'_>,
+) -> Option<Cow<'a, str>> {
+    if xlsx_ops::is_formula_source(text)
+        || xlsx_calc::parser::parse_formula_for_cell(text, workbook, sheet).is_ok()
+    {
+        return Some(Cow::Borrowed(text));
+    }
+    formula_with_own_names(text, names).map(Cow::Owned)
 }
 
 /// The largest unscaled extent within `extent` whose scaled, rounded-up pixel size stays within `cap`.

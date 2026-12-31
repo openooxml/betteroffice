@@ -51,6 +51,8 @@ pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
     pub package_depth: usize,
+    /// Whether this is a header that still has the picture watermark its source shows.
+    pub keeps_picture: bool,
 }
 
 impl PatchContext {
@@ -60,6 +62,7 @@ impl PatchContext {
             part: "word/document.xml".to_owned(),
             namespaces: BTreeMap::from([("w".to_owned(), lower::WORD.to_owned())]),
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 }
@@ -127,6 +130,7 @@ impl NamespaceScopes {
             part: part.to_owned(),
             namespaces,
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 

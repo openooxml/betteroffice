@@ -44,11 +44,14 @@ impl ApplicationFont {
 pub(crate) struct FontRegistry {
     fonts: RasterFonts,
     application: Vec<ApplicationFont>,
-    source: HashMap<(String, bool, bool), Arc<[u8]>>,
+    source: HashMap<SourceKey, Arc<[u8]>>,
     resolved: HashSet<(String, bool, bool, Vec<String>)>,
     stand_ins: HashMap<RunKey, StandIn>,
     runs: BTreeMap<RunKey, u32>,
 }
+
+/// A loaded font: its family, the family it stands for, which tells the weights apart, and its style.
+type SourceKey = (String, Option<String>, bool, bool);
 
 /// A requested family, its style and the scripts its text needs.
 type RunKey = (String, bool, bool, Vec<String>);
@@ -263,7 +266,12 @@ impl Workbook {
             if registry.fonts.registration_count() >= MAX_FONT_REGISTRATIONS {
                 break;
             }
-            let cache_key = (face.family.clone(), face.bold, face.italic);
+            let cache_key = (
+                face.family.clone(),
+                face.measure_as.clone(),
+                face.bold,
+                face.italic,
+            );
             let data = if let Some(data) = registry.source.get(&cache_key) {
                 Arc::clone(data)
             } else {
@@ -432,6 +440,11 @@ pub(crate) fn supplied_report(
 }
 
 impl FontRegistry {
+    #[cfg(feature = "pdf")]
+    pub(crate) fn has_application_fonts(&self) -> bool {
+        !self.application.is_empty()
+    }
+
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
     }
@@ -707,6 +720,34 @@ mod tests {
             fonts.fonts.font_data("Calibri", false, false),
             Some(&regular[..])
         );
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn weights_of_one_family_keep_their_own_fonts() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let mut fonts = workbook.fonts.lock().unwrap();
+        let families = [
+            "Segoe UI Semilight",
+            "Segoe UI",
+            "Segoe UI Semibold",
+            "Segoe UI Light",
+        ];
+        for family in families {
+            let run = (family, false, false, "Total");
+            workbook
+                .resolve_font_run(&mut fonts, run, FontPolicy::Fallback, false)
+                .unwrap();
+        }
+        for family in families {
+            let own = BundledFonts::default()
+                .resolve_family(family, false, false)
+                .unwrap()
+                .load()
+                .unwrap();
+            let used = fonts.fonts.font_data(family, false, false);
+            assert!(used == Some(&own[..]), "{family} has another font");
+        }
     }
 
     #[test]

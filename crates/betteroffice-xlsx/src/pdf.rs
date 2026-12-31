@@ -107,6 +107,7 @@ impl Workbook {
         let mut painter = SheetPdfPainter::default();
         let mut page_sources = Vec::new();
         self.print_frames(72, options, |page, fonts, setup| {
+            painter.set_spill_edges(page.spill_edges);
             if page.index == 0 {
                 warn_setup(&mut painter, setup);
                 if page.headings_omitted {

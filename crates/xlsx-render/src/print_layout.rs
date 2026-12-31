@@ -1,9 +1,9 @@
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use hashbrown::{HashMap, HashSet};
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, Fill, MAX_COLS, MAX_ROWS, Sheet, SheetId, SheetPicture,
-    Workbook,
+    Cell, CellRange, CellRef, CellValue, ChartAnchor, Fill, MAX_COLS, MAX_ROWS, Sheet, SheetId,
+    SheetPicture, Stylesheet, Workbook,
 };
 use xlsx_parse::{
     InspectionBudget, PageOrder as SourcePageOrder, PageOrientation, PreservedPackage,
@@ -66,6 +66,18 @@ pub fn worksheet_print_ranges_from_a1(
     Ok(print_ranges(shown, drawn, ranges, true))
 }
 
+fn visible_runs(hidden: &[(u32, u32)], tracks: Range<u32>) -> Vec<Range<u32>> {
+    let mut next = tracks.start;
+    let mut runs = Vec::new();
+    for &(first, last) in hidden {
+        runs.push(next..first);
+        next = last + 1;
+    }
+    runs.push(next..tracks.end);
+    runs.retain(|run| run.start < run.end);
+    runs
+}
+
 fn colored(format: &xlsx_model::DifferentialFormat) -> bool {
     let color = format.fill.as_ref();
     color.is_some_and(|color| !color.eq_ignore_ascii_case("#ffffff"))
@@ -120,17 +132,10 @@ fn visible_end(sheet: &Sheet, range: CellRange) -> Option<CellRef> {
     range.contains(end).then_some(end)
 }
 
-/// From A1 to the last visible cell with printable content.
-#[doc(hidden)]
-pub fn printed_range(
-    model: &Workbook,
-    id: SheetId,
-    mut formats: impl FnMut(CellRange) -> crate::CellFormats,
-) -> Option<CellRange> {
-    let sheet = model.sheet(id)?;
-    let styles = &model.styles;
+/// Whether an empty cell of a style shows a border or a fill that is not white.
+fn shown_styles(styles: &Stylesheet) -> impl FnMut(Option<u32>) -> bool {
     let mut visible = HashMap::new();
-    let mut shows = |style: Option<u32>| {
+    move |style| {
         style.is_some_and(|style| {
             *visible.entry(style).or_insert_with(|| {
                 let filled = styles.fill_for(style).is_some_and(|fill| match fill {
@@ -148,46 +153,117 @@ pub fn printed_range(
                 filled || edged
             })
         })
+    }
+}
+
+/// Calls `visit` with the last cell in `range` of every column and row whose own style shows
+/// there without a cell.
+#[doc(hidden)]
+pub fn visit_styled_tracks(
+    sheet: &Sheet,
+    styles: &Stylesheet,
+    range: CellRange,
+    mut visit: impl FnMut(CellRef),
+) {
+    let mut shows = shown_styles(styles);
+    let CellRef { row, col, .. } = range.end;
+    for run in sheet.col_style_runs() {
+        if run.first <= col && shows(Some(run.xf)) {
+            (run.first..=run.last.min(col))
+                .filter(|&at| !sheet.col_hidden(at))
+                .for_each(|at| visit(CellRef::new(row, at)));
+        }
+    }
+    for (&at, &style) in sheet.row_styles.range(..=row) {
+        if shows(Some(style)) && !sheet.row_hidden(at) {
+            visit(CellRef::new(at, col));
+        }
+    }
+}
+
+/// Calls `visit` with the last cell of everything but drawings that shows something: values,
+/// formulas, visible formats, links, tables with a fill and cells a condition fills.
+#[doc(hidden)]
+pub fn visit_printed_cells(
+    model: &Workbook,
+    id: SheetId,
+    mut formats: impl FnMut(&[Range<u32>], &[Range<u32>]) -> crate::CellFormats,
+    mut visit: impl FnMut(CellRef),
+) {
+    let Some(sheet) = model.sheet(id) else {
+        return;
     };
+    // One past the last row that each column or one to its right reaches.
+    let mut reach = Vec::new();
+    let mut include = |at: CellRef| {
+        let col = at.col as usize;
+        if reach.len() <= col {
+            reach.resize(col + 1, 0);
+        }
+        reach[col] = reach[col].max(at.row + 1);
+        visit(at);
+    };
+    let mut shows = shown_styles(&model.styles);
     let mut shown = |cell: &Cell| {
         !matches!(cell.value, CellValue::Empty) || cell.formula.is_some() || shows(cell.style)
     };
-    let cells = sheet
-        .iter_cells()
-        .filter(|&(at, cell)| shown(cell) && !sheet.row_hidden(at.row) && !sheet.col_hidden(at.col))
-        .map(|(at, _)| at);
-    let farthest = |a: CellRef, b: CellRef| CellRef::new(a.row.max(b.row), a.col.max(b.col));
-    let stored = cells.reduce(farthest);
+    for (at, cell) in sheet.iter_cells() {
+        if shown(cell) && !sheet.row_hidden(at.row) && !sheet.col_hidden(at.col) {
+            include(at);
+        }
+    }
     let links = sheet.hyperlinks.iter().map(|link| link.range);
-    let merges = sheet
-        .merges
-        .iter()
-        .copied()
-        .filter(|merge| sheet.cell(merge.start).is_some_and(&mut shown));
+    let merges = sheet.merges.iter().copied();
+    let merges = merges.filter(|merge| sheet.cell(merge.start).is_some_and(&mut shown));
     let tables = model.tables.iter().filter_map(|table| {
         (table.sheet == id && table.style.iter().any(|element| colored(&element.format)))
             .then_some(table.range)
     });
-    let mut end = links
+    links
         .chain(merges)
         .chain(tables)
         .filter_map(|range| visible_end(sheet, range))
-        .chain(stored)
-        .reduce(farthest);
+        .for_each(&mut include);
+    for col in (1..reach.len()).rev() {
+        reach[col - 1] = reach[col - 1].max(reach[col]);
+    }
+    let reached = |at: CellRef| {
+        reach
+            .get(at.col as usize)
+            .is_some_and(|&past| past > at.row)
+    };
+    // A filled empty cell that anchors one of these shows beyond what is reached.
+    let wide = sheet.merges.iter().filter(|merge| !reached(merge.end));
+    let wide: Vec<_> = wide.map(|merge| merge.start).collect();
     let mut merge_index = None;
     for range in filling_ranges(sheet) {
-        if sheet.merges.is_empty()
-            && end.is_some_and(|at| at.row >= range.end.row && at.col >= range.end.col)
-        {
+        let mut open = range;
+        let mut hidden = (Vec::new(), Vec::new());
+        if !wide.iter().any(|&start| range.contains(start)) {
+            // Cells above and left of what is reached cannot extend the print.
+            let col = reach.partition_point(|&past| past > range.end.row) as u32;
+            let row = reach.get(range.end.col as usize).copied().unwrap_or(0);
+            open.start.col = open.start.col.max(col);
+            open.start.row = open.start.row.max(row);
+            if open.start.col > open.end.col || open.start.row > open.end.row {
+                continue;
+            }
+            let (start, end) = (open.start, open.end);
+            hidden.0.extend(sheet.hidden_row_spans(start.row..=end.row));
+            hidden.1.extend(sheet.hidden_col_spans(start.col..=end.col));
+        }
+        let rows = visible_runs(&hidden.0, open.start.row..open.end.row + 1);
+        let cols = visible_runs(&hidden.1, open.start.col..open.end.col + 1);
+        if rows.is_empty() || cols.is_empty() {
             continue;
         }
-        let effects = formats(range);
+        let effects = formats(&rows, &cols);
         if effects.is_empty() {
             continue;
         }
         for ((row, col), format) in effects {
             let at = CellRef::new(row, col);
-            if !range.contains(at) || !colored(&format) {
+            if !open.contains(at) || !colored(&format) {
                 continue;
             }
             let merges = merge_index
@@ -198,20 +274,18 @@ pub fn printed_range(
                 None => (!sheet.row_hidden(row) && !sheet.col_hidden(col)).then_some(at),
             };
             if let Some(last) = last {
-                end = Some(end.map_or(last, |at| farthest(at, last)));
+                visit(last);
             }
         }
     }
-    end.map(|end| CellRange::new(CellRef::new(0, 0), end))
 }
 
 /// The places of the charts and of `pictures`, or without these of every drawing in the file.
-fn drawing_range(
+fn print_drawings(
     source: Option<(&PreservedPackage, usize)>,
     sheet: &Sheet,
-    geometry: &GridGeometry,
     pictures: Option<&[SheetPicture]>,
-) -> Result<Option<CellRange>, String> {
+) -> Result<impl Iterator<Item = ChartAnchor>, String> {
     let live = pictures.unwrap_or_default().iter();
     let mut drawings: Vec<_> = live.map(|picture| picture.anchor).collect();
     let mut hidden_anchors = HashMap::<String, HashSet<usize>>::new();
@@ -246,16 +320,50 @@ fn drawing_range(
     if let Some(part) = limit {
         return Err(format!("drawing inspection limit exceeded in {part}"));
     }
-    let mut viewport = None;
-    let charts = sheet.charts.iter().filter(|chart| {
+    let charts = sheet.charts.iter().filter(move |chart| {
         !hidden_anchors
             .get(&chart.drawing)
             .is_some_and(|anchors| anchors.contains(&chart.anchor_index))
     });
+    Ok(charts.map(|chart| chart.anchor).chain(drawings))
+}
+
+/// Calls `visit` with the last cell of every chart of a sheet and of `pictures`, which lie where the
+/// sheet shows them now, not where its file left them.
+#[doc(hidden)]
+pub fn visit_print_drawings(
+    source: Option<(&PreservedPackage, usize)>,
+    sheet: &Sheet,
+    geometry: &GridGeometry,
+    pictures: &[SheetPicture],
+    mut visit: impl FnMut(CellRef),
+) -> Result<(), String> {
+    let drawing = |anchor| {
+        if let Ok(anchor) = crate::resolve_chart_anchor(anchor, geometry, 0, 0) {
+            let rect = anchor.rect;
+            let bottom = ((rect.y + rect.h) as f32).next_down();
+            let right = ((rect.x + rect.w) as f32).next_down();
+            visit(CellRef::new(
+                geometry.row_at_y(bottom).min(MAX_ROWS - 1),
+                geometry.col_at_x(right).min(MAX_COLS - 1),
+            ));
+        }
+    };
+    print_drawings(source, sheet, Some(pictures))?.for_each(drawing);
+    Ok(())
+}
+
+fn drawing_range(
+    source: Option<(&PreservedPackage, usize)>,
+    sheet: &Sheet,
+    geometry: &GridGeometry,
+    pictures: Option<&[SheetPicture]>,
+) -> Result<Option<CellRange>, String> {
+    let mut viewport = None;
     grow_to_drawings(
         &mut viewport,
         geometry,
-        charts.map(|chart| chart.anchor).chain(drawings),
+        print_drawings(source, sheet, pictures)?,
         (0, 0),
         |_| true,
     );
@@ -395,7 +503,7 @@ pub fn with_print_layout_input<T>(
 
 #[cfg(test)]
 mod tests {
-    use xlsx_model::{Border, BorderEdge, BorderStyle, Color, ConditionalFormatting, Stylesheet};
+    use xlsx_model::{Border, BorderEdge, BorderStyle, Color, ConditionalFormatting};
 
     use super::*;
 
@@ -430,8 +538,18 @@ mod tests {
                 styles: styles.clone(),
                 ..Workbook::default()
             };
-            printed_range(&model, SheetId(0), |_| crate::CellFormats::new())
-                .map(|range| range.to_a1())
+            let mut end: Option<CellRef> = None;
+            visit_printed_cells(
+                &model,
+                SheetId(0),
+                |_, _| crate::CellFormats::new(),
+                |at| {
+                    end = Some(end.map_or(at, |end| {
+                        CellRef::new(end.row.max(at.row), end.col.max(at.col))
+                    }));
+                },
+            );
+            end.map(|end| CellRange::new(CellRef::new(0, 0), end).to_a1())
         };
         sheet.set_cell(CellRef::new(5_000, 40), empty(bold));
         assert_eq!(range(&sheet), None);
@@ -487,14 +605,15 @@ mod tests {
             };
             crate::MERGE_INDEXES.set(0);
             let mut asked = 0;
-            let range = printed_range(&model, SheetId(0), |range| {
+            let mut end = None;
+            let formats = |rows: &[Range<u32>], cols: &[Range<u32>]| {
                 asked += 1;
-                fill(
-                    range.start.row..range.end.row + 1,
-                    range.start.col..range.end.col + 1,
-                )
+                fill(rows[0].clone(), cols[0].clone())
+            };
+            visit_printed_cells(&model, SheetId(0), formats, |at| {
+                end = end.max(Some((at.row, at.col)));
             });
-            let end = range.map(|range| range.end);
+            let end = end.map(|(row, col)| CellRef::new(row, col));
             (asked, crate::MERGE_INDEXES.get(), end)
         };
         let mut sheet = Sheet::new("Data");
