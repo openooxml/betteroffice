@@ -1213,7 +1213,7 @@ fn numbers(start_at: u32) -> Bullet {
     }
 }
 
-fn slide_xml(session: &DeckSession) -> String {
+fn first_slide_xml(session: &DeckSession) -> String {
     String::from_utf8(parts(&session.save().unwrap())["ppt/slides/slide1.xml"].clone()).unwrap()
 }
 
@@ -1233,7 +1233,7 @@ fn a_numbered_list_gets_room_for_its_markers_and_survives_reopen() {
     assert!(room > 0);
     assert_eq!(story.paragraphs[0].indent, Some(-room));
 
-    let xml = slide_xml(&session);
+    let xml = first_slide_xml(&session);
     let properties = format!(
         "indent=\"-{room}\" marL=\"{room}\"><a:buFont typeface=\"+mj-lt\"/><a:buAutoNum type=\"arabicPeriod\"/></a:pPr>"
     );
@@ -1277,7 +1277,7 @@ fn enter_continues_a_list_and_undo_takes_it_away() {
         story.paragraphs[0].margin_left,
         story.paragraphs[1].margin_left
     );
-    let xml = slide_xml(&session);
+    let xml = first_slide_xml(&session);
     assert_eq!(
         xml.matches("<a:buAutoNum startAt=\"3\" type=\"arabicPeriod\"/>")
             .count(),
@@ -1295,7 +1295,7 @@ fn enter_continues_a_list_and_undo_takes_it_away() {
 fn removing_a_list_restores_the_paragraph() {
     let session = open_fixture();
     let (_, story_id) = text_box(&session, "One\nTwo");
-    let before = slide_xml(&session);
+    let before = first_slide_xml(&session);
     for bullet in [None, Some(&Bullet::None)] {
         session
             .set_paragraph_bullet(&context(), &story_id, 0, 7, Some(&numbers(1)))
@@ -1305,7 +1305,7 @@ fn removing_a_list_restores_the_paragraph() {
             .unwrap();
         let paragraph = &session.story(&story_id).unwrap().paragraphs[0];
         assert_eq!((paragraph.margin_left, paragraph.indent), (None, None));
-        let xml = slide_xml(&session);
+        let xml = first_slide_xml(&session);
         assert!(!xml.contains("buAutoNum"));
         assert_eq!(bullet.is_none(), xml == before);
     }
@@ -1380,7 +1380,7 @@ fn a_new_sign_leaves_the_symbol_font_of_the_old_one() {
         for edit in edits {
             edit(&session, &story, &sign(bullet));
         }
-        let xml = slide_xml(&session);
+        let xml = first_slide_xml(&session);
         let found = (xml.matches(OLD).count(), xml.matches(NEW).count());
         assert_eq!(found, expected, "{xml}");
         assert_eq!(xml.matches("<a:buFont").count(), found.0 + found.1, "{xml}");
@@ -1399,7 +1399,7 @@ fn a_marker_never_costs_a_field() {
         let numbered = session.set_paragraph_bullet(&context(), &story, 0, 1, Some(&numbers(1)));
         assert_eq!(numbered.is_ok(), kept, "{numbered:?}");
         assert_eq!(session.version() == version, !kept);
-        let xml = slide_xml(&session);
+        let xml = first_slide_xml(&session);
         assert_eq!(xml.matches(r#"type="slidenum""#).count(), 1, "{xml}");
         assert_eq!(xml.contains("buAutoNum"), kept, "{xml}");
     }
@@ -1424,7 +1424,7 @@ fn a_marker_taken_back_takes_its_font_colour_and_size_along() {
         session
             .set_paragraph_bullet(&context(), &story, 0, 0, bullet.as_ref())
             .unwrap();
-        let xml = slide_xml(&session);
+        let xml = first_slide_xml(&session);
         let expected =
             format!(r#"<a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc>{expected}</a:pPr>"#);
         assert!(xml.contains(&expected), "{xml}");

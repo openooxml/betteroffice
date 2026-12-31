@@ -2298,10 +2298,16 @@ impl EditSession {
     }
 
     #[napi(catch_unwind, js_name = "delete_table")]
-    pub fn delete_table(&self, env: Env, table_json: String) -> Result<String> {
+    pub fn delete_table(
+        &self,
+        env: Env,
+        table_json: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .delete_table(&table_json)
+            .delete_table(&table_json, author_name, author_date)
             .map_err(|error| map_error(env, error))
     }
 

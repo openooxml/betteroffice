@@ -103,7 +103,8 @@ pub enum BackgroundWrite {
     Clear,
 }
 
-/// A slide transition write: `Set` replaces the slide's transition, `Clear` removes it.
+/// A slide transition write: `Set` replaces the slide's transition, `Clear` removes it. An effect
+/// that is not modeled can only be set where the slide has it already, and stays as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransitionWrite {
     Set(Box<SlideTransition>),
@@ -111,12 +112,28 @@ pub enum TransitionWrite {
 }
 
 impl TransitionWrite {
-    fn apply(&self, root: &mut XmlElement) {
+    fn apply(&self, root: &mut XmlElement, part_path: &str) -> Result<(), PptxError> {
         let transition = match self {
             Self::Set(transition) => Some(transition.as_ref()),
             Self::Clear => None,
         };
+        if transition.is_some() && crate::transition::parse_transition(root).as_ref() == transition
+        {
+            return Ok(());
+        }
+        known_effect(transition, part_path)?;
         crate::transition::write_transition(root, transition);
+        Ok(())
+    }
+}
+
+fn known_effect(transition: Option<&SlideTransition>, part_path: &str) -> Result<(), PptxError> {
+    match transition.map(|transition| &transition.effect) {
+        Some(crate::TransitionEffect::Other { name }) => Err(write_error(
+            part_path,
+            format!("the transition effect {name:?} can only be kept, not written"),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -441,7 +458,7 @@ fn write_deck(
                     set_slide_hidden(&mut root, *hidden);
                 }
                 if let Some(transition) = transition {
-                    transition.apply(&mut root);
+                    transition.apply(&mut root, part_path)?;
                 }
                 if root != original_root {
                     let xml = if layout_part_path.is_some() || has_placeholder_patch(shapes) {
@@ -570,7 +587,7 @@ fn write_deck(
                                 set_slide_hidden(&mut root, *hidden);
                             }
                             if let Some(transition) = transition {
-                                transition.apply(&mut root);
+                                transition.apply(&mut root, &part_path)?;
                             }
                             sink.store(&part_path, serialize_xml(&root));
                         }
@@ -5680,6 +5697,7 @@ fn table_shape_element(
     Ok(frame)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slide_xml(
     name: Option<&str>,
     shapes: &[ShapeWrite],
@@ -5757,6 +5775,7 @@ fn slide_xml(
             .with_child(XmlElement::new(prefixes.drawing("masterClrMapping"))),
     );
     if transition.is_some() {
+        known_effect(transition, part)?;
         crate::transition::write_transition(&mut root, transition);
     }
     Ok(serialize_xml(&root))

@@ -1,0 +1,715 @@
+use std::collections::{BTreeMap, HashMap};
+
+use betteroffice_xlsx::{CellRead, CellRef, CellValue, ReadRequest, SheetId, Workbook};
+use docx_parse::relationships::{
+    RelationshipMap, RelationshipTarget, office_document_path, parse_relationships,
+    resolve_relationship_target,
+};
+use docx_parse::serializer::s13::element_span;
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+use serde_json::json;
+use xlsx_parse::SheetAxes;
+
+use super::XlsxAgentWorkbook;
+use super::proposals::target;
+use crate::attribution::{changed, cut};
+use crate::proposals::AcceptResult;
+use crate::{DocumentToolError, Result};
+
+/// What an accepted proposal did to a cell, for the comment on it.
+#[derive(Clone)]
+pub(super) struct Note {
+    place: Place,
+    holds: Content,
+    /// The number of the structure when the proposal was accepted.
+    structure: i64,
+    author: String,
+    date: String,
+    text: String,
+}
+
+#[derive(Clone)]
+enum Place {
+    /// In the opened file, by the index of its sheet there.
+    Opened(usize, CellRef),
+    /// In a row, column or sheet made since, for as long as the structure stays the same.
+    Made(SheetId, CellRef),
+}
+
+/// Where the cells of the opened file are now.
+struct Places<'a> {
+    origins: &'a [Option<usize>],
+    axes: &'a [Option<SheetAxes>],
+    structure: i64,
+}
+
+impl<'a> Places<'a> {
+    fn of(book: &'a Workbook) -> Result<Self> {
+        let (origins, axes, structure) = book.opened_places()?;
+        Ok(Self {
+            origins,
+            axes,
+            structure,
+        })
+    }
+
+    fn opened(&self, sheet: SheetId, cell: CellRef) -> Option<Place> {
+        let index = sheet.0 as usize;
+        let origin = (*self.origins.get(index)?)?;
+        let axes = self.axes.get(index)?.as_ref()?;
+        let row = axes.rows.source(cell.row)?;
+        let cell = CellRef::new(row, axes.cols.source(cell.col)?);
+        Some(Place::Opened(origin, cell))
+    }
+
+    fn now(&self, note: &Note) -> Option<(SheetId, CellRef)> {
+        let (origin, cell) = match note.place {
+            Place::Opened(origin, cell) => (origin, cell),
+            Place::Made(sheet, cell) => {
+                return (note.structure == self.structure).then_some((sheet, cell));
+            }
+        };
+        let index = self.origins.iter().position(|one| *one == Some(origin))?;
+        let axes = self.axes.get(index)?.as_ref()?;
+        let row = axes.rows.current(cell.row)?;
+        let cell = CellRef::new(row, axes.cols.current(cell.col)?);
+        Some((SheetId(index as u32), cell))
+    }
+
+    /// Whether a cell with `content` still holds what `note` tells of. A new structure rewrites
+    /// formulas, and then nothing tells the one of the proposal from another.
+    fn stands(&self, note: &Note, content: &Content) -> bool {
+        *content == note.holds && (content.0.is_none() || note.structure == self.structure)
+    }
+}
+
+/// The formula of a cell, or its value where it has none.
+type Content = (Option<String>, CellValue);
+
+fn content(book: &Workbook, sheet: SheetId, cell: CellRef) -> Content {
+    let held = book.sheet(sheet).ok().and_then(|sheet| sheet.cell(cell));
+    held.map_or_else(Default::default, |held| match &held.formula {
+        Some(formula) => (Some(formula.clone()), CellValue::Empty),
+        None => (None, held.value.clone()),
+    })
+}
+
+impl XlsxAgentWorkbook {
+    /// Accepts a proposal and leaves a comment of its author on every cell it changed, in the
+    /// files [`Self::export`] writes. A comment stands as long as its cell holds what the proposal
+    /// typed there, moves with it, and joins the thread it has already. On a formula, and in a row,
+    /// column or sheet made since the workbook was opened, it stands until rows, columns, sheets,
+    /// merged cells, links, filters or names change.
+    /// A cell with a plain note is refused, because Excel keeps either a note or comments. `date`
+    /// has an offset, such as `2024-01-31T09:30:00Z`, and is written in UTC.
+    pub fn accept_attributed(&mut self, id: &str, date: &str) -> Result<AcceptResult> {
+        let date = docx_edit::compare::normalize_date(date)
+            .map_err(|message| DocumentToolError::new("INVALID_ARGUMENT", message))?;
+        if self.workbook.is_collaborative() {
+            return Err(DocumentToolError::new(
+                "SHARED_FILE",
+                "Comments are not available while other people edit the file: only this copy \
+                 would get them.",
+            ));
+        }
+        let proposal = self.review(id)?.fresh()?;
+        let keys = self.workbook.sheet_ids();
+        let known = Places::of(&self.workbook)?;
+        let (mut notes, mut places) = (Vec::new(), Vec::new());
+        for change in &proposal.changes {
+            let (sheet, _) = self.catalog().resolve(&change.sheet)?;
+            let cell = CellRef::parse_a1(&change.a1).map_err(DocumentToolError::engine)?;
+            places.push((sheet, cell));
+            notes.push(Note {
+                place: known
+                    .opened(sheet, cell)
+                    .unwrap_or(Place::Made(sheet, cell)),
+                holds: content(&self.workbook, sheet, cell),
+                structure: known.structure,
+                author: proposal.author.clone(),
+                date: date.clone(),
+                text: String::new(),
+            });
+        }
+        // A file that cannot take the comments is refused before anything changes.
+        commented(&self.workbook, &notes)?;
+        let mut result = self.accept(id)?;
+        let ranges = places
+            .iter()
+            .map(|&(sheet, cell)| target(&keys, sheet, cell));
+        let read = self.workbook.read_cells(&ReadRequest {
+            ranges: ranges.collect(),
+            include: Vec::new(),
+        })??;
+        let after = read.ranges.iter().flat_map(|range| &range.cells).flatten();
+        let mut fixed = Vec::new();
+        let told_of = places.into_iter().zip(&proposal.changes).zip(after);
+        for (mut note, (((sheet, cell), change), after)) in notes.into_iter().zip(told_of) {
+            let holds = content(&self.workbook, sheet, cell);
+            if holds != note.holds {
+                if holds.0.is_some() || matches!(note.place, Place::Made(..)) {
+                    fixed.push(change.reference.as_str());
+                }
+                note.text = told(&change.before, after);
+                note.holds = holds;
+                self.notes.push(note);
+            }
+        }
+        if !fixed.is_empty() {
+            result.hint = Some(format!(
+                "The comments on {} stand until rows, columns, sheets, merged cells, links, filters or \
+                 names change.",
+                fixed.join(", ")
+            ));
+        }
+        Ok(result)
+    }
+}
+
+/// The notes of a sheet by row and column.
+type Noted<'a> = BTreeMap<(u32, u32), (CellRef, &'a Note)>;
+
+/// Saves `book` with those of `notes` whose cell still holds what they tell of, one for each cell.
+pub(super) fn commented(book: &Workbook, notes: &[Note]) -> Result<Vec<u8>> {
+    let bytes = book.save()?;
+    if notes.is_empty() {
+        return Ok(bytes);
+    }
+    let places = Places::of(book)?;
+    let mut sheets: BTreeMap<u32, Noted<'_>> = BTreeMap::new();
+    for note in notes {
+        if let Some((sheet, cell)) = places.now(note)
+            && places.stands(note, &content(book, sheet, cell))
+        {
+            let cells = sheets.entry(sheet.0).or_default();
+            cells.insert((cell.row, cell.col), (cell, note));
+        }
+    }
+    if sheets.is_empty() {
+        return Ok(bytes);
+    }
+    let parts = ooxml_opc::unzip_parts(&bytes).map_err(DocumentToolError::engine)?;
+    let mut package = Package { parts };
+    let main = office_document_path(
+        &package.parts,
+        &mut ParseBudget::new(&ParseLimits::default()),
+    )
+    .map_err(DocumentToolError::engine)?;
+    for (sheet, notes) in sheets {
+        let name = &book.model().sheets[sheet as usize].name;
+        let notes: Vec<_> = notes.into_values().collect();
+        package.comment(&main, (sheet, name), &notes)?;
+    }
+    ooxml_opc::rezip_parts_preserving(&package.parts, &bytes).map_err(DocumentToolError::engine)
+}
+
+fn told(before: &CellRead, after: &CellRead) -> String {
+    let empty = |read: &CellRead| read.formula.is_none() && read.value == CellValue::Empty;
+    let formula = |read: &CellRead| read.formula.as_ref().map(|formula| format!("={formula}"));
+    let shown = |read: &CellRead| formula(read).unwrap_or_else(|| read.display_text.clone());
+    let said = |old: &str, new: &str| match (empty(before), empty(after)) {
+        (true, false) => format!("Added \"{}\"", cut(new, 0)),
+        (false, true) => format!("Removed \"{}\"", cut(old, 0)),
+        _ => changed(old, new),
+    };
+    let (old, new) = (shown(before), shown(after));
+    let hidden = |read: &CellRead, shown: &str| shown.is_empty() && !empty(read);
+    if old != new && !hidden(before, &old) && !hidden(after, &new) {
+        return said(&old, &new);
+    }
+    // A number format can show two values alike, or nothing.
+    let stored = |read: &CellRead| {
+        formula(read).unwrap_or_else(|| match &read.value {
+            CellValue::Empty => String::new(),
+            CellValue::Number { value } => value.to_string(),
+            CellValue::Text { value } => value.clone(),
+            CellValue::Bool { value } => value.to_string().to_uppercase(),
+            CellValue::Error { value } => value.as_str().to_owned(),
+        })
+    };
+    said(&stored(before), &stored(after))
+}
+
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const DOC: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const THREADS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+const THREADED: &str = "http://schemas.microsoft.com/office/2017/10/relationships";
+const REVISION: &str = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision";
+const VML: [(&str, &str); 3] = [
+    ("v", "urn:schemas-microsoft-com:vml"),
+    ("o", "urn:schemas-microsoft-com:office:office"),
+    ("x", "urn:schemas-microsoft-com:office:excel"),
+];
+const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+/// What stands behind `legacyDrawing` in a worksheet.
+const BEHIND: [&str; 9] = [
+    "legacyDrawingHF",
+    "drawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+    "AlternateContent",
+];
+/// What Excel writes for versions that know notes only.
+const OLDER: &str = "[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\nComment:\n    ";
+
+struct Package {
+    parts: Vec<(String, Vec<u8>)>,
+}
+
+impl Package {
+    fn text(&self, path: &str) -> Result<Option<&str>> {
+        let part = self.parts.iter().find(|(name, _)| name == path);
+        part.map(|(_, bytes)| std::str::from_utf8(bytes).map_err(|_| unreadable(path)))
+            .transpose()
+    }
+
+    fn set(&mut self, path: &str, xml: String) {
+        match self.parts.iter_mut().find(|(name, _)| name == path) {
+            Some((_, bytes)) => *bytes = xml.into_bytes(),
+            None => self.parts.push((path.to_owned(), xml.into_bytes())),
+        }
+    }
+
+    /// Adds `add` at the end of the last `list` element of the part at `path`. `add` gets the
+    /// prefix that the element has.
+    fn append(&mut self, path: &str, list: &str, add: impl FnOnce(&str) -> String) -> Result<()> {
+        let xml = self.text(path)?.ok_or_else(|| unreadable(path))?;
+        let whole = appended(xml, list, add).ok_or_else(|| unreadable(path))?;
+        self.set(path, whole);
+        Ok(())
+    }
+
+    fn free(&self, stem: &str, end: &str) -> String {
+        let taken = |path: &String| self.parts.iter().any(|(name, _)| name == path);
+        let mut paths = (1..).map(|number| format!("{stem}{number}{end}"));
+        paths.find(|path| !taken(path)).unwrap_or_default()
+    }
+
+    fn relations(&self, part: &str) -> Result<RelationshipMap> {
+        let path = xlsx_parse::relationship_part_of(part);
+        let xml = self.text(&path)?.unwrap_or_default();
+        parse_relationships(
+            xml.as_bytes(),
+            &path,
+            &mut ParseBudget::new(&ParseLimits::default()),
+        )
+        .map_err(DocumentToolError::engine)
+    }
+
+    fn relate(&mut self, part: &str, kind: &str, target: &str) -> Result<String> {
+        let known = self.relations(part)?;
+        let mut ids = (1..).map(|number| format!("rId{number}"));
+        let id = ids.find(|id| !known.contains_key(id)).unwrap_or_default();
+        let path = xlsx_parse::relationship_part_of(part);
+        if self.text(&path)?.is_none_or(|xml| xml.trim().is_empty()) {
+            let root = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#;
+            self.set(&path, format!("{DECLARATION}{root}"));
+        }
+        self.append(&path, "Relationships", |prefix| {
+            format!(r#"<{prefix}Relationship Id="{id}" Type="{kind}" Target="/{target}"/>"#)
+        })?;
+        Ok(id)
+    }
+
+    fn declare(&mut self, path: &str, kind: &str) -> Result<()> {
+        self.append("[Content_Types].xml", "Types", |prefix| {
+            format!(r#"<{prefix}Override PartName="/{path}" ContentType="{kind}"/>"#)
+        })
+    }
+
+    fn comment(
+        &mut self,
+        main: &str,
+        sheet: (u32, &str),
+        notes: &[(CellRef, &Note)],
+    ) -> Result<()> {
+        let part = self.sheet_part(main, sheet.1)?;
+        let relations = self.relations(&part)?;
+        let related = |kind: &str| {
+            let found = (relations.values()).find(|one| one.relationship_type.ends_with(kind))?;
+            inside(&part, found)
+        };
+        let (threads, plain) = (related("/threadedComment"), related("/comments"));
+        let open = self.threads(threads.as_deref())?;
+        let held = self.noted(plain.as_deref())?;
+        let blocked: Vec<_> = (notes.iter().map(|(cell, _)| cell.to_a1()))
+            .filter(|cell| held.contains(cell) && !open.contains_key(cell))
+            .collect();
+        if !blocked.is_empty() {
+            return Err(DocumentToolError {
+                details: Some(json!({ "sheet": sheet.1, "cells": blocked })),
+                ..DocumentToolError::new(
+                    "NOTE_IN_CELL",
+                    format!(
+                        "{} already has a note, and Excel keeps either a note or comments. Accept \
+                         without comments, or remove the note first.",
+                        blocked.join(", ")
+                    ),
+                )
+            });
+        }
+        let known = match &threads {
+            Some(path) => self.text(path)?.unwrap_or_default().to_owned(),
+            None => String::new(),
+        };
+        let (mut threaded, mut first) = (String::new(), Vec::new());
+        for &(at, note) in notes {
+            let (cell, person) = (at.to_a1(), self.person(main, &note.author)?);
+            let mut ids = (0..).map(|again: u32| {
+                identifier(&[
+                    &part,
+                    &cell,
+                    &note.author,
+                    &note.date,
+                    &note.text,
+                    &again.to_string(),
+                ])
+            });
+            let id = ids.find(|id| !known.contains(id)).unwrap_or_default();
+            let parent = open.get(&cell);
+            let under = parent.map_or_else(String::new, |id| format!(r#" parentId="{id}""#));
+            threaded += &format!(
+                r#"<threadedComment ref="{cell}" dT="{}" personId="{person}" id="{id}"{under}><text>{}</text></threadedComment>"#,
+                note.date.trim_end_matches('Z'),
+                escaped(&note.text)
+            );
+            if parent.is_none() {
+                first.push((at, note, id));
+            }
+        }
+        match &threads {
+            Some(path) => {
+                let binds = format!(r#"xmlns="{THREADS}""#);
+                self.append(path, "ThreadedComments", |prefix| match prefix {
+                    "" => threaded,
+                    _ => {
+                        threaded.replace("<threadedComment ", &format!("<threadedComment {binds} "))
+                    }
+                })?;
+            }
+            None => {
+                let path = self.free("xl/threadedComments/threadedComment", ".xml");
+                let xml =
+                    format!(r#"<ThreadedComments xmlns="{THREADS}">{threaded}</ThreadedComments>"#);
+                self.set(&path, format!("{DECLARATION}{xml}"));
+                self.declare(&path, "application/vnd.ms-excel.threadedcomments+xml")?;
+                self.relate(&part, &format!("{THREADED}/threadedComment"), &path)?;
+            }
+        }
+        if first.is_empty() {
+            return Ok(());
+        }
+        self.notes(&part, plain, &first)?;
+        self.shapes(&part, sheet.0, &first)
+    }
+
+    fn sheet_part(&self, main: &str, name: &str) -> Result<String> {
+        let book = self.root(main)?;
+        let sheets = book.child_by_local_name("sheets");
+        let sheet = sheets
+            .into_iter()
+            .flat_map(|sheets| sheets.children_by_local_name("sheet"))
+            .find(|sheet| sheet.attribute(None, "name") == Some(name));
+        let id = sheet.and_then(relation_id);
+        let relations = self.relations(main)?;
+        let target = id.and_then(|id| inside(main, relations.get(id)?));
+        target.ok_or_else(|| unreadable(main))
+    }
+
+    fn root(&self, path: &str) -> Result<XmlElement> {
+        let xml = self.text(path)?.ok_or_else(|| unreadable(path))?;
+        let parsed = parse_xml(
+            xml.as_bytes(),
+            path,
+            &mut ParseBudget::new(&ParseLimits::default()),
+        )
+        .map_err(DocumentToolError::engine)?;
+        parsed
+            .roots
+            .into_iter()
+            .next()
+            .ok_or_else(|| unreadable(path))
+    }
+
+    /// The cells with a thread, each with the id of its first comment.
+    fn threads(&self, path: Option<&str>) -> Result<HashMap<String, String>> {
+        let Some(path) = path else {
+            return Ok(HashMap::new());
+        };
+        let root = self.root(path)?;
+        let comments = root.children_by_local_name("threadedComment");
+        Ok(comments
+            .filter(|comment| comment.attribute(None, "parentId").is_none())
+            .filter_map(|comment| {
+                let text = |name| comment.attribute(None, name).map(str::to_owned);
+                Some((text("ref")?, text("id")?))
+            })
+            .collect())
+    }
+
+    /// The cells with a note, those that stand for a thread too.
+    fn noted(&self, path: Option<&str>) -> Result<Vec<String>> {
+        let Some(path) = path else {
+            return Ok(Vec::new());
+        };
+        let root = self.root(path)?;
+        let list = root.child_by_local_name("commentList");
+        let comments = list
+            .into_iter()
+            .flat_map(|list| list.children_by_local_name("comment"));
+        Ok(comments
+            .filter_map(|comment| comment.attribute(None, "ref").map(str::to_owned))
+            .collect())
+    }
+
+    /// The id of `author` among the people of the workbook, who are added to them.
+    fn person(&mut self, main: &str, author: &str) -> Result<String> {
+        let id = identifier(&["person", author]);
+        let relations = self.relations(main)?;
+        let people = (relations.values()).find(|one| one.relationship_type.ends_with("/person"));
+        let path = match people.and_then(|people| inside(main, people)) {
+            Some(path) => path,
+            None => {
+                let path = self.free("xl/persons/person", ".xml");
+                self.set(
+                    &path,
+                    format!(r#"{DECLARATION}<personList xmlns="{THREADS}"/>"#),
+                );
+                self.declare(&path, "application/vnd.ms-excel.person+xml")?;
+                self.relate(main, &format!("{THREADED}/person"), &path)?;
+                path
+            }
+        };
+        if !self.text(&path)?.unwrap_or_default().contains(&id) {
+            let name = escaped(author);
+            self.append(&path, "personList", |prefix| {
+                format!(
+                    r#"<{prefix}person displayName="{name}" id="{id}" userId="{name}" providerId="None"/>"#
+                )
+            })?;
+        }
+        Ok(id)
+    }
+
+    /// The notes that stand for the threads in versions without them.
+    fn notes(
+        &mut self,
+        part: &str,
+        path: Option<String>,
+        first: &[(CellRef, &Note, String)],
+    ) -> Result<()> {
+        let path = match path {
+            Some(path) => path,
+            None => {
+                let path = self.free("xl/comments", ".xml");
+                let xml = format!(
+                    r#"<comments xmlns="{MAIN}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="xr" xmlns:xr="{REVISION}"><authors/><commentList/></comments>"#
+                );
+                self.set(&path, format!("{DECLARATION}{xml}"));
+                let kind =
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
+                self.declare(&path, kind)?;
+                self.relate(part, &format!("{DOC}/comments"), &path)?;
+                path
+            }
+        };
+        let root = self.root(&path)?;
+        let binds = match root.attribute(None, "xmlns:xr") {
+            Some(_) => String::new(),
+            None => format!(r#" xmlns:xr="{REVISION}""#),
+        };
+        let authors = root.child_by_local_name("authors");
+        let before = authors.map_or(0, |list| list.child_elements().count());
+        self.append(&path, "authors", |p| {
+            (first.iter())
+                .map(|(.., id)| format!("<{p}author>tc={id}</{p}author>"))
+                .collect()
+        })?;
+        self.append(&path, "commentList", |p| {
+            let comment = |(index, (cell, note, id)): (usize, &(CellRef, &Note, String))| {
+                format!(
+                    r#"<{p}comment ref="{}" authorId="{}" shapeId="0"{binds} xr:uid="{id}"><{p}text><{p}t xml:space="preserve">{OLDER}{}</{p}t></{p}text></{p}comment>"#,
+                    cell.to_a1(),
+                    before + index,
+                    escaped(&note.text)
+                )
+            };
+            first.iter().enumerate().map(comment).collect()
+        })
+    }
+
+    /// The boxes of the notes, without which Excel does not show them.
+    fn shapes(&mut self, part: &str, sheet: u32, first: &[(CellRef, &Note, String)]) -> Result<()> {
+        let xml = self.text(part)?.ok_or_else(|| unreadable(part))?;
+        let place = behind_cells(xml).ok_or_else(|| unreadable(part))?;
+        let path = match place {
+            Boxes::Named(id) => {
+                let relations = self.relations(part)?;
+                let target = relations.get(&id).and_then(|one| inside(part, one));
+                target.ok_or_else(|| unreadable(part))?
+            }
+            Boxes::Free(at) => {
+                let path = self.free("xl/drawings/vmlDrawing", ".vml");
+                let id = self.relate(part, &format!("{DOC}/vmlDrawing"), &path)?;
+                let xml = self.text(part)?.unwrap_or_default();
+                let (_, prefix) = last_tag(xml, "worksheet").ok_or_else(|| unreadable(part))?;
+                let drawing = format!(r#"<{prefix}legacyDrawing xmlns:r="{DOC}" r:id="{id}"/>"#);
+                let whole = [&xml[..at], &drawing, &xml[at..]].concat();
+                self.set(part, whole);
+                let block = sheet + 1;
+                self.set(&path, format!(
+                    r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="{block}"/></o:shapelayout></xml>"#
+                ));
+                let types = self.text("[Content_Types].xml")?.unwrap_or_default();
+                if !types.contains(r#"Extension="vml""#) {
+                    self.append("[Content_Types].xml", "Types", |prefix| {
+                        format!(r#"<{prefix}Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>"#)
+                    })?;
+                }
+                path
+            }
+        };
+        let xml = self.text(&path)?.ok_or_else(|| unreadable(&path))?;
+        let numbers = xml.split("_x0000_s").skip(1).filter_map(|rest| {
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            rest[..digits].parse::<u32>().ok()
+        });
+        let last = numbers.max().unwrap_or((sheet + 1) * 1024);
+        // Some writers bind the prefixes on each shape and not on the root.
+        let root = xml
+            .split_once("<xml")
+            .and_then(|(_, rest)| rest.split_once('>'));
+        let root = root.map_or("", |(tag, _)| tag);
+        let binds: String = VML
+            .iter()
+            .filter(|(prefix, _)| !root.contains(&format!("xmlns:{prefix}=")))
+            .map(|(prefix, name)| format!(r#" xmlns:{prefix}="{name}""#))
+            .collect();
+        let mut shapes = String::new();
+        if !xml.contains(r#"id="_x0000_t202""#) {
+            shapes += &format!(
+                r#"<v:shapetype{binds} id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"#
+            );
+        }
+        for (number, (cell, ..)) in (last + 1..).zip(first) {
+            let CellRef { row, col, .. } = *cell;
+            let (top, offset) = (row.saturating_sub(1), if row == 0 { 2 } else { 10 });
+            shapes += &format!(
+                r##"<v:shape{binds} id="_x0000_s{number}" type="#_x0000_t202" style="position:absolute;margin-left:60pt;margin-top:1.5pt;width:108pt;height:60pt;z-index:1;visibility:hidden" fillcolor="infoBackground [80]" strokecolor="none [81]" o:insetmode="auto"><v:fill color2="infoBackground [80]"/><v:shadow color="none [81]" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{}, 15, {top}, {offset}, {}, 15, {}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row}</x:Row><x:Column>{col}</x:Column></x:ClientData></v:shape>"##,
+                (col + 1).min(xlsx_model::MAX_COLS - 1),
+                (col + 3).min(xlsx_model::MAX_COLS - 1),
+                (top + 3).min(xlsx_model::MAX_ROWS - 1),
+            );
+        }
+        self.append(&path, "xml", |_| shapes)
+    }
+}
+
+fn unreadable(part: &str) -> DocumentToolError {
+    DocumentToolError::engine(format!("{part} cannot take a comment"))
+}
+
+fn inside(part: &str, relation: &docx_parse::relationships::Relationship) -> Option<String> {
+    match resolve_relationship_target(part, relation) {
+        Ok(RelationshipTarget::Internal(path)) => Some(path),
+        _ => None,
+    }
+}
+
+fn relation_id(element: &XmlElement) -> Option<&str> {
+    let mut named = element
+        .attributes
+        .iter()
+        .filter(|(name, _)| name.ends_with(":id"));
+    named.next().map(|(_, id)| id.as_str())
+}
+
+/// Where the name in the last tag of the element `name` in `xml` stands, and its prefix with the
+/// colon.
+fn last_tag<'a>(xml: &'a str, name: &str) -> Option<(usize, &'a str)> {
+    let ends = |at: usize| xml[at + name.len()..].starts_with(['>', '/', ' ', '\t', '\r', '\n']);
+    let mut found = xml.rmatch_indices(name).filter(|(at, _)| ends(*at));
+    found.find_map(|(at, _)| {
+        let (_, prefix) = xml[..at].rsplit_once('<')?;
+        let prefix = prefix.strip_prefix('/').unwrap_or(prefix);
+        let named = prefix.strip_suffix(':').unwrap_or(prefix);
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+        let is_tag = prefix.is_empty() || prefix != named && named.chars().all(plain);
+        is_tag.then_some((at, prefix))
+    })
+}
+
+fn appended(xml: &str, list: &str, add: impl FnOnce(&str) -> String) -> Option<String> {
+    let (_, prefix) = last_tag(xml, list)?;
+    let (name, add) = (format!("{prefix}{list}"), add(prefix));
+    if let Some(at) = xml.rfind(&format!("</{name}")) {
+        return Some([&xml[..at], &add, &xml[at..]].concat());
+    }
+    let at = xml.rfind(&format!("<{name}"))?;
+    let end = at + xml[at..].find("/>")?;
+    Some([&xml[..end], ">", &add, "</", &name, ">", &xml[end + 2..]].concat())
+}
+
+enum Boxes {
+    Named(String),
+    Free(usize),
+}
+
+/// Where a worksheet names the drawing of its notes, or where that name goes.
+fn behind_cells(xml: &str) -> Option<Boxes> {
+    let (at, _) = last_tag(xml, "sheetData")?;
+    let start = at + xml[at..].find('>')? + 1;
+    let tail = format!("<r>{}", &xml[start..]);
+    let mut place = start;
+    for index in 0.. {
+        let Some(span) = element_span(&tail, &[index]) else {
+            break;
+        };
+        let element = &tail[span.clone()];
+        let tag = &element[1..element.find('>')?];
+        let name = tag.split([' ', '\t', '\r', '\n', '/']).next()?;
+        let name = name.rsplit(':').next()?;
+        if name == "legacyDrawing" {
+            let (_, id) = tag.split_once(":id=")?;
+            let quote = id.chars().next()?;
+            return Some(Boxes::Named(id[1..].split(quote).next()?.to_owned()));
+        }
+        if !BEHIND.contains(&name) {
+            place = start + span.end - "<r>".len();
+        }
+    }
+    Some(Boxes::Free(place))
+}
+
+fn escaped(text: &str) -> String {
+    let mut whole = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => whole.push_str("&amp;"),
+            '<' => whole.push_str("&lt;"),
+            '>' => whole.push_str("&gt;"),
+            '"' => whole.push_str("&quot;"),
+            '\n' | '\t' => whole.push(c),
+            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => whole.push(' '),
+            c => whole.push(c),
+        }
+    }
+    whole
+}
+
+/// A GUID that says nothing but which `parts` it was made from, so equal files stay equal.
+fn identifier(parts: &[&str]) -> String {
+    let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
+    for byte in parts.iter().flat_map(|part| part.bytes().chain([0xff])) {
+        hash = (hash ^ u128::from(byte)).wrapping_mul((1 << 88) + 0x13b);
+    }
+    let text = format!("{hash:032X}");
+    let [a, b, c, d, e] = [0..8, 8..12, 12..16, 16..20, 20..32].map(|at| &text[at]);
+    format!("{{{a}-{b}-{c}-{d}-{e}}}")
+}

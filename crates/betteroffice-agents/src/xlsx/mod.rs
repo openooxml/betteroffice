@@ -8,6 +8,7 @@ use crate::checkpoint::Checkpoints;
 use crate::{DocumentToolError, Result};
 
 mod anchor;
+mod attribution;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
@@ -36,6 +37,7 @@ pub use render_around::{Margin, RenderAround, RenderedArea};
 pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,
     checkpoints: Checkpoints<checkpoint::State>,
+    notes: Vec<attribution::Note>,
     proposals: proposals::Store,
     workbook: Workbook,
 }
@@ -48,6 +50,7 @@ pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
     XlsxAgentWorkbook {
         catalog: Mutex::new(SheetCatalog::new(&workbook)),
         checkpoints: Default::default(),
+        notes: Vec::new(),
         proposals: Default::default(),
         workbook,
     }

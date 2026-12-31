@@ -224,6 +224,7 @@ const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',

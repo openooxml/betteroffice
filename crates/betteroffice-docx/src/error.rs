@@ -78,7 +78,8 @@ impl fmt::Display for Error {
             Self::UnsupportedParagraphEdit(id) => {
                 write!(
                     formatter,
-                    "paragraph {id:?} is not a plain single-run paragraph"
+                    "paragraph {id:?} is not a plain single-run paragraph; edit its text with \
+                     apply_edits: a ReplaceText step on a Range or Search target"
                 )
             }
             Self::SuggestingEditUnsupported => formatter.write_str(SUGGESTING_EDIT_UNSUPPORTED),

@@ -1883,6 +1883,10 @@ test('one transition reaches every slide, reopens, and is undone in one step', a
     expect(() => source.setSlideTransition(ids, undefined as never)).toThrow();
     expect(() => source.setSlideTransition([ids[0]!, 'missing'], null)).toThrow();
     expect(() => source.setSlideTransition(ids, { effect: { type: 'other', name: 'vortex' } })).toThrow('can only be kept');
+    for (const time of [NaN, Infinity, -1, 1.5]) {
+      expect(() => source.setSlideTransition(ids, { effect: { type: 'fade' }, advanceOnClick: false, advanceAfterMs: time })).toThrow();
+      expect(() => source.setSlideTransition(ids, { effect: { type: 'fade' }, durationMs: time })).toThrow();
+    }
     expect(source.snapshot()).toEqual(before);
   } finally { source.dispose(); }
 });

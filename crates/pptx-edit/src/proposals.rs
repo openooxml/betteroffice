@@ -568,7 +568,13 @@ impl DeckSession {
 
     pub fn proposal_preview_session(&self, id: &str) -> ProposalResult<DeckSession> {
         let proposal = self.preview_proposal(id)?.proposal;
-        Ok(self.preview_edits(&proposal.edits, true)?.session)
+        let mut session = self.preview_edits(&proposal.edits, true)?.session;
+        // no session adopts it, so it has to ask for this release itself
+        session.staged = false;
+        if session.newer.get() {
+            session.raise_version()?;
+        }
+        Ok(session)
     }
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> ProposalResult<ProposalAcceptance> {
@@ -1527,6 +1533,12 @@ fn changes_for(
         let earlier: Option<&ProposalChange> = changes.get(&(slide_id.clone(), shape_id.clone()));
         let slide_content =
             earlier.is_some_and(|change| change.kind == Some(ProposalChangeKind::Content));
+        let transition = |deck: &DeckSnapshot| {
+            let slide = deck.slides.iter().find(|slide| slide.id == slide_id);
+            slide.and_then(|slide| slide.transition.clone())
+        };
+        let other_transition = matches!(edit, ProposalEdit::SetSlideTransition { .. })
+            && transition(before) != transition(after);
         // the notes are the text of a slide, and hiding it leaves them alone
         let (old_text, new_text) = match edit {
             ProposalEdit::SetSlideHidden { .. } if earlier.is_none() => Default::default(),
@@ -1539,12 +1551,12 @@ fn changes_for(
                     (None, Some(_), Some(_)) => Some(ProposalChangeKind::Inserted),
                     (Some(_), None, Some(_)) => Some(ProposalChangeKind::Deleted),
                     _ if slide_content
+                        || other_transition
                         || matches!(
                             edit,
                             ProposalEdit::SetSlideLayout { .. }
                                 | ProposalEdit::SetSlideBackground { .. }
                                 | ProposalEdit::SetSlideHidden { .. }
-                                | ProposalEdit::SetSlideTransition { .. }
                                 | ProposalEdit::InsertTableRow { .. }
                                 | ProposalEdit::DeleteTableRow { .. }
                                 | ProposalEdit::InsertTableColumn { .. }

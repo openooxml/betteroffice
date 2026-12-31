@@ -85,6 +85,7 @@ const SUGGESTING_TABLE_ACTIONS = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
