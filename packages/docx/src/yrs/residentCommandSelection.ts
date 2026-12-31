@@ -8,7 +8,7 @@ import { DisplayPositionIndex } from './displayPositionIndex';
 import { residentCaretQueries, residentDisplayListQueries } from './residentDisplayListQueries';
 import { displayPositionToYrsLoc } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
-import { cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { cellSelectionHeadPosition, multiCellRange, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
 import { leadingBlockCount } from './sectionBreak';
 import type { YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import type { YrsPositionProjection } from './yrsPositionProjection';
@@ -540,6 +540,7 @@ export function resolveDocxSelectionIntent(
         } else {
           focus = base.focus;
           clamped = true;
+          cells = multiCellRange(engine, focus) ?? undefined;
         }
       }
     } else {

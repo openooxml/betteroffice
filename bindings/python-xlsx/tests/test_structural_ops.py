@@ -215,6 +215,14 @@ def test_collaborative_workbooks_refuse_structural_ops(sample_bytes):
     assert str(raised.value) == "structural operations are unavailable in collaborative mode"
     with pytest.raises(bo.CollaborativeStructureError):
         workbook.edit_charts([{"sheet": 0, "chart": 0, "action": "set_chart_title", "title": "x"}])
+    cells = {"start": {"row": 0, "col": 0}, "end": {"row": 2, "col": 0}}
+    rule = {"type": "list", "values": ["a", "b"]}
+    for op in (
+        {"type": "addDataValidation", "sheet": 0, "range": cells, "rule": rule},
+        {"type": "removeDataValidation", "sheet": 0, "range": cells},
+    ):
+        with pytest.raises(bo.CollaborativeStructureError):
+            workbook.apply_ops([op])
     assert workbook.can_undo is False
 
 

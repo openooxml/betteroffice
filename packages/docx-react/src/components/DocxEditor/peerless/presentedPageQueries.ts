@@ -1,10 +1,16 @@
 import {
   createDisplayListQueries, displayPageRevision, displayPageNoteAnchorRevision,
-  loadedRustDisplayListQueryEngine, type DisplayPage, type DisplayListQueries, type RustDisplayListQueryEngine,
+  loadedRustDisplayListQueryEngine, type DisplayListRect, type DisplayPage, type DisplayListQueries, type RustDisplayListQueryEngine,
 } from '@betteroffice/docx/layout/render';
 
 export function createPresentedPageQueries() {
-  type PageQueries = Pick<DisplayListQueries, 'hitTestRegions' | 'caretRect'>;
+  type PageQueries = Pick<DisplayListQueries, 'hitTestRegions' | 'caretRect'> & {
+    /**
+     * The body text nearest to page-local `x`, `y` when one of its lines is level with that point: its caret, or the
+     * nearest point of its letters where the caret is not known or not across the line, as in text that runs another way.
+     */
+    lineAt(x: number, y: number): { x: number; y: number; height: number } | null;
+  };
   let presented: DisplayPage[] = [];
   let cached: {
     revisions: number[]; anchors: number[]; engine: RustDisplayListQueryEngine;
@@ -27,10 +33,11 @@ export function createPresentedPageQueries() {
     const rtlRanges = page.primitives.filter((primitive) =>
       ('rtl' in primitive && primitive.rtl) || (primitive.bidiLevel !== undefined && primitive.bidiLevel % 2 === 1))
       .map((primitive) => [primitive.fragmentDocStart ?? primitive.docStart, primitive.fragmentDocEnd ?? primitive.docEnd]);
+    const covers = ([start, end]: (number | undefined)[], pos: number) => (start === undefined || pos >= start) && (end === undefined || pos <= end);
     const local: PageQueries = {
       hitTestRegions: (_pageIndex, x, y) => queries.hitTestRegions(index, x, y),
       caretRect(pos) {
-        if (rtlRanges.some(([start, end]) => (start === undefined || pos >= start) && (end === undefined || pos <= end))) return null;
+        if (rtlRanges.some((range) => covers(range, pos))) return null;
         if (presented.length === 1) return queries.caretRect(pos);
         const forward = queries.rangeRectsOnPages!(pos, pos + 1, index, index);
         const first = forward[0];
@@ -39,6 +46,18 @@ export function createPresentedPageQueries() {
         const backward = queries.rangeRectsOnPages!(pos - 1, pos, index, index);
         const last = backward[backward.length - 1];
         return last ? { ...last, pageIndex: 0, x: last.x + last.width, width: 0 } : null;
+      },
+      lineAt(x, y) {
+        const hit = queries.hitTestRegions(index, x, y);
+        if (hit?.region !== 'body' || hit.pos === null) return null;
+        const { pos } = hit;
+        const caret = local.caretRect(pos);
+        const level = (rect: DisplayListRect) => rect.pageIndex === 0 && rect.height > 0 && y >= rect.y && y < rect.y + rect.height;
+        if (caret && level(caret)) return { x: caret.x, y: caret.y, height: caret.height };
+        const [start = pos - 1, end = pos + 1] = rtlRanges.find((range) => covers(range, pos)) ?? [];
+        const letters = queries.rangeRectsOnPages!(Math.max(0, start), end, index, index).map((rect) => ({ ...rect, pageIndex: 0 })).filter(level)
+          .map((rect) => ({ x: Math.min(Math.max(x, rect.x), rect.x + rect.width), y: rect.y, height: rect.height }));
+        return letters.sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x))[0] ?? null;
       },
     };
     cached.pages.set(page, local);

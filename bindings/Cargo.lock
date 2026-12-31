@@ -340,6 +340,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
+ "betteroffice-ooxml-pdf",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
@@ -384,8 +385,10 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-ooxml-font-preflight",
+ "betteroffice-pptx",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-engine",
+ "betteroffice-pptx-raster",
  "getrandom 0.3.4",
  "mimalloc",
  "napi",
@@ -439,6 +442,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
