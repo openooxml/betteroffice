@@ -66,6 +66,9 @@ version. An unknown sheet returns `ok: false` and an empty `rules` array. `readD
 returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
 zero-based sheet index for local names.
 
+`readDataValidations({ sheetId, range? })` returns a sheet's data validation rules, or only those on an A1
+`range`, each with the `ranges` it covers and the `rule` that `addDataValidation` takes.
+
 `readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
 commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
 `"2:5"` or `"7"`; an omitted span returns an empty array. Each index gets `{ index, width, hidden }` or
@@ -1320,10 +1323,12 @@ support appending sheets.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
 
-### XLSX conditional format and defined name edits
+### XLSX conditional format, data validation and defined name edits
 
 - `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.
 - `removeConditionalFormat` removes an editable rule by `sheetId` and `ruleId`.
+- `addDataValidation` puts `rule` on `target`; a rule already on some of those cells keeps the others. `rule.type` is `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom` or `any`. A list takes `values` (at most 255 characters together) or a range in `formula1`; the comparing types take an `operator` and `formula1`, plus `formula2` for `between` and `notBetween`. Set `promptTitle` and `prompt`, or `errorStyle`, `errorTitle` and `error`, for the messages.
+- `removeDataValidation` leaves the cells of `target` without a rule. Both data validation edits are for workbooks outside a collaborative session and are refused in one; there a workbook reads and keeps its rules.
 - `setDefinedName` creates or updates `name` with `refersTo` and optional `hidden`. Pass a sheet ID as `scope`, or omit it or pass `null` for workbook scope.
 - `deleteDefinedName` removes `name` at the given `scope`. An absent name succeeds with `changed: false`.
 
@@ -1331,7 +1336,7 @@ A request can include one conditional-format step per sheet alongside cell and
 layout steps. Two conditional-format steps on the same sheet return
 `overlapping-steps`. A structure or defined-name edit must be the sole step in
 its request. Combining either with any other step returns `invalid-step`.
-Structure, table, conditional-format and defined-name edits refuse `history: 'none'`.
+Structure, table, conditional-format, data-validation and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 
@@ -1557,7 +1562,7 @@ exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
 ## Compare DOCX files into tracked changes
 
-`compareDocx` compares body paragraph text and supported run formatting in two
+`compareDocx` compares body paragraphs, text and supported run formatting in two
 DOCX files and returns the original with tracked changes attributed to the
 author and date you pass. Everything else in the
 package keeps the original's bytes.
@@ -1577,12 +1582,20 @@ if (result.ok) {
 }
 ```
 
-Only body paragraphs of unchanged structure are compared. `changes` lists text
-edits only and can be empty. In a successful
-result, each formatting change on shared text appears in `diagnostics` as a
-`formatting-change` entry with severity `info`.
-Whole-paragraph additions, removals and moves, table and content-control
-changes, paragraph formatting or style definition changes, field, hyperlink and object changes,
+`changes` lists text edits and whole paragraphs. Each added or removed paragraph
+also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
+Moves and most paragraph formatting changes appear as deletions and insertions.
+When paragraphs are added or removed at the end of a group, a change to the
+preceding paragraph's properties has a `formatting-change` info diagnostic.
+The empty span points to the start of the next retained paragraph in the other file.
+At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
+Run formatting changes on shared text appear in `formatting-change` info
+diagnostics, so `changes` can be empty.
+
+Each group of consecutive body paragraphs must keep its last paragraph mark
+and its properties. Its text can change. Whole paragraphs can contain text
+runs, tabs, special hyphens and line breaks. Changes to tables, content controls,
+style definitions, fields, hyperlinks and objects,
 edits in paragraphs holding such content, and existing tracked changes return
 `{ ok: false, diagnostics }` and never a partial redline. Differences outside
 the body also block comparison, with a few exceptions for settings that do

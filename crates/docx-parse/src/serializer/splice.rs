@@ -318,6 +318,16 @@ fn source_with_gained_breaks<'s>(
     Some((Cow::Owned(written), true))
 }
 
+/// Whether the paragraph `xml` holds marks that [`Marks::admit`] compares one by one. The model may
+/// write such a mark twice or leave it out, and the paragraph is written anew then.
+#[doc(hidden)]
+pub fn holds_counted_marks(xml: &str) -> bool {
+    marks(xml).is_none_or(|marks| {
+        !(marks.comments.is_empty() && marks.permissions.is_empty() && marks.ids.is_empty())
+            || marks.footnote_refs + marks.endnote_refs > 0
+    })
+}
+
 fn marks(xml: &str) -> Option<Marks> {
     let mut marks = Marks::default();
     let mut offset = 0;
@@ -3077,7 +3087,8 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 struct SpliceOptions<'a> {
     sections: bool,
     /// Whether a paragraph written from the model may hold fields with data in its source, and a
-    /// removed one whole fields.
+    /// removed one whole fields without `w:fldData`: with it, a kept paragraph that reads like it
+    /// may be the one that went.
     field_data: bool,
     replace_reasons: &'a mut Vec<String>,
     comments: SavedComments<'a>,
@@ -3232,10 +3243,10 @@ fn placed_objects(xml: &str) -> Option<BTreeMap<(&str, String), usize>> {
 }
 
 /// [`splice_story_part`] where every changed paragraph is written from the model: those of
-/// `part`'s legacy paragraphs, and the removed ones, may hold fields, with data too, that begin
-/// and end in them. `None` also where the result holds other marks than `serialized` or holds
-/// them elsewhere, as the source of an unchanged paragraph can hold a break that the model keeps
-/// with the next one, and where it holds fewer objects.
+/// `part`'s legacy paragraphs may hold fields, with data too, that begin and end in them, and the
+/// removed ones such fields without `w:fldData`. `None` also where the result holds other marks
+/// than `serialized` or holds them elsewhere, as the source of an unchanged paragraph can hold a
+/// break that the model keeps with the next one, and where it holds fewer objects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_modeled_story_part(
     source: &str,
@@ -3560,7 +3571,8 @@ fn splice_story_part_inner(
                         &without_field_characters(paragraph, false, false)?,
                         &without_field_characters(xml, false, false)?,
                     )?
-                } else if legacy {
+                } else if legacy || options.sections && patched.contains_key(ordinal) {
+                    // Beside a section change no other way is left to write a patched line alone.
                     keeps_local_field_ranges(paragraph, xml, options.field_data)?
                 } else {
                     keeps_ranges(paragraph, xml)?
@@ -3570,7 +3582,8 @@ fn splice_story_part_inner(
                 simple(&without_field_characters(paragraph, false, false)?)?
             }
             None if options.field_data => {
-                simple(&without_field_characters(paragraph, true, true)?)?
+                let data = !paragraph.contains("fldData");
+                simple(&without_field_characters(paragraph, true, data)?)?
             }
             None => simple(paragraph)?,
         };
