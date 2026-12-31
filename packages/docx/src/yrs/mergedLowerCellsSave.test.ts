@@ -54,14 +54,19 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     expect(lower(xml).map(unshaded)).toEqual(cells(LOWER + LAST).map(unshaded));
   });
 
-  test('keep their own lines when a diagonal is drawn on the merged cell or taken away', async () => {
-    const drawn = { style: 'single', size: 8, color: { rgb: '0000FF' } };
-    const red = line('bottom', 'FF0000');
-    for (const [before, tl2br, kept] of [['', drawn, true], [line('tl2br', '00FF00'), { style: 'none' }, false]] as const) {
-      const source = docx(`<w:tcBorders>${line('top', '0000FF')}${before}</w:tcBorders>`);
-      const xml = documentXml(await save(path, source, (engine) => void (engine as YrsSession).setCellBorders(merged, { tl2br })));
-      expect(lower(xml)[1]).toContain(red);
-      expect(/<w:tl2br w:val="single"/.test(cells(xml)[0]!)).toBe(kept);
+  test('keep the bottom line they have in the file when only the diagonals of the merged cell change', async () => {
+    const drawn = { tl2br: { style: 'single', size: 8, color: { rgb: '0000FF' } } };
+    const grid = `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => line(side, '000000')).join('')}</w:tblBorders>`;
+    const crossing = LAST.replace('</w:tcBorders>', `${line('tr2bl', '00FF00')}</w:tcBorders>`);
+    for (const [before, borders, diagonals] of [['', drawn, ['tl2br']], [line('tl2br', '00FF00'), { tl2br: null, tr2bl: null }, []]] as const) {
+      const rows = [row(upper(before && `<w:tcBorders>${before}</w:tcBorders>`), cell(paragraph(2, 'a'))), row(LOWER, cell(paragraph(4, 'b'))),
+        row(before ? crossing : LAST, cell(paragraph(7, 'c')))];
+      const xml = documentXml(await save(path, docx('', rows, grid), (engine) => void (engine as YrsSession).setCellBorders(merged, borders)));
+      const [middle, last] = lower(xml);
+      expect(middle).not.toContain('<w:bottom ');
+      expect(last).toContain(line('bottom', 'FF0000').slice(0, '<w:bottom w:val="single" w:sz="12"'.length));
+      expect(last).toContain('FF0000');
+      for (const source of [cells(xml)[0]!, middle!, last!]) expect(source.match(/tl2br|tr2bl/g) ?? []).toEqual([...diagonals]);
     }
   });
 
@@ -256,11 +261,13 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     const wide = '<w:gridSpan w:val="2"/>';
     const whole = [row(cell(paragraph(1, 'merged'), `${wide}<w:vMerge w:val="restart"/>`)), row(cell(paragraph(3), `${wide}<w:vMerge/>`))];
     const grid = `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => line(side, '000000')).join('')}</w:tblBorders>`;
-    const top = { top: { style: 'single', size: 8, color: { rgb: '00AA00' } } };
-    const xml = documentXml(await save(path, docx('', whole, grid), (engine) => void (engine as YrsSession).setCellBorders(merged, top)));
-    const [first, second] = cells(xml).map((source) => source.match(/<w:tcBorders>.*<\/w:tcBorders>/)?.[0]);
-    expect(first).toContain('00AA00');
-    expect(second).toBe(first);
+    for (const side of ['top', 'tl2br']) {
+      const borders = { [side]: { style: 'single', size: 8, color: { rgb: '00AA00' } } };
+      const xml = documentXml(await save(path, docx('', whole, grid), (engine) => void (engine as YrsSession).setCellBorders(merged, borders)));
+      const [first, second] = cells(xml).map((source) => source.match(/<w:tcBorders>.*<\/w:tcBorders>/)?.[0]);
+      expect(first).toContain('00AA00');
+      expect(second).toBe(first);
+    }
   });
 
   test('of a row that is only now covered whole look like the merged cell, so that they stay merged', async () => {
