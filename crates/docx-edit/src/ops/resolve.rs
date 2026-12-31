@@ -231,9 +231,14 @@ fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, An
 /// Rewinds a pilcrow to the `previousFormatting` a `pPrChange` captured:
 /// properties the change introduced are removed, then the previous values are
 /// written back. Introducing `numPr` also clears the derived list attributes.
-/// Schema-managed keys are never touched, nor is a section the change only
-/// recorded: Enter may have left it with the other half since.
-fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, change: &Any) {
+/// Schema-managed keys are never touched, nor, where [`EditingDoc::keeps_section_ends`], is a
+/// section the change only recorded: Enter may have left it with the other half since.
+fn restore_paragraph_properties(
+    doc: &EditingDoc,
+    txn: &mut TransactionMut<'_>,
+    map: &MapRef,
+    change: &Any,
+) {
     let previous = property_map(change, "previousFormatting");
     let current = property_map(change, "currentFormatting");
     if let Some(current) = current {
@@ -261,10 +266,10 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
             }
         }
     }
-    let alters_section = super::alters_section(change);
+    let restores_section = !doc.keeps_section_ends() || super::alters_section(change);
     if let Some(previous) = previous {
         for (key, value) in previous {
-            if (alters_section || !super::SECTION_KEYS.contains(&key.as_str()))
+            if (restores_section || !super::SECTION_KEYS.contains(&key.as_str()))
                 && !crate::is_identity_key(key)
                 && !matches!(key.as_str(), PPR_INS | PPR_DEL | PPR_CHANGE)
             {
@@ -285,6 +290,7 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
 /// consumed — rejecting restores their captured properties, accepting only
 /// drops them — and non-matching records stay for a later resolve.
 fn resolve_paragraph_property_changes(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     mode: ResolveMode,
@@ -301,7 +307,7 @@ fn resolve_paragraph_property_changes(
         if active_stamp(Some(change.clone()), filter).is_some() {
             record(resolved, Some(&change));
             if mode == ResolveMode::Reject {
-                restore_paragraph_properties(txn, map, &change);
+                restore_paragraph_properties(doc, txn, map, &change);
             }
         } else {
             remaining.push(change);
@@ -640,13 +646,12 @@ fn remove_breaks_beside(
 /// Returns the number of units physically removed inside `span`.
 #[allow(clippy::too_many_arguments)]
 fn resolve_story(
+    (doc, provenance): (&EditingDoc, Option<&Provenance>),
     txn: &mut TransactionMut<'_>,
-    story_id: &str,
-    story: &TextRef,
+    (story_id, story): (&str, &TextRef),
     mode: ResolveMode,
     span: Option<(u32, u32)>,
     filter: Option<&str>,
-    provenance: Option<&Provenance>,
     resolved: &mut Vec<String>,
 ) -> u32 {
     let (span_start, span_end) = span.unwrap_or((0, u32::MAX));
@@ -712,7 +717,7 @@ fn resolve_story(
         }
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
-                resolve_paragraph_property_changes(txn, map, mode, filter, resolved);
+                resolve_paragraph_property_changes(doc, txn, map, mode, filter, resolved);
                 // A suggested split/merge stamps BOTH the pilcrow unit's text attr and the
                 // pPr marker; either signal (matching the filter) selects the mark.
                 let ppr_ins = active_stamp(map_stamp(map, txn, PPR_INS), filter);
@@ -919,13 +924,12 @@ impl EditingDoc {
                 });
                 let (start, end) = (range.start - before, end - before);
                 let removed = resolve_story(
+                    (self, provenance),
                     &mut txn,
-                    &range.story,
-                    &story,
+                    (&range.story, &story),
                     mode,
                     Some((start, end)),
                     None,
-                    provenance,
                     &mut resolved,
                 );
                 let loc_range = loc_range_in_txn(&range.story, &story, &txn, start, end - removed)?;
@@ -978,13 +982,12 @@ impl EditingDoc {
                         &mut resolved,
                     )?;
                     resolve_story(
+                        (self, provenance),
                         &mut txn,
-                        story_id,
-                        story,
+                        (story_id, story),
                         mode,
                         None,
                         Some(resolve_id),
-                        provenance,
                         &mut resolved,
                     );
                 }

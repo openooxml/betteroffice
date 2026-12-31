@@ -423,8 +423,8 @@ impl EditingDoc {
     /// A paragraph that closes a section swaps the identities: its mark, now on
     /// the second half, keeps the section and both IDs, and the first half is
     /// the new paragraph. While a suggested change of the section is pending, `at`
-    /// at the end leaves all of it with the first half. A file with marks that say
-    /// who may edit, and a session without its file, do not swap them.
+    /// at the end leaves all of it with the first half. Only a document that one person
+    /// has open swaps them, see [`EditingDoc::keeps_section_ends`].
     ///
     /// Paragraph borders are cleared in every case, because Word never
     /// propagates `w:pBdr` across a split. Suggesting mode stamps the inserted
@@ -488,7 +488,7 @@ impl EditingDoc {
         });
         let section = super::has_section_mark(&orig_map, txn)
             && !(second_half_empty && section_changes)
-            && !self.may_mark_editors();
+            && self.keeps_section_ends();
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
             format!("{original}~{fresh}")

@@ -170,9 +170,10 @@ pub struct Receipt {
 /// The receipt of [`crate::EditingDoc::split_paragraph`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitReceipt {
-    /// The first half keeps the original ID unless the paragraph closes a section.
+    /// The first half keeps the original ID, unless one person has the document open and the
+    /// paragraph closes a section.
     pub first_para_id: ParagraphId,
-    /// The second half keeps the original ID when the paragraph closes a section.
+    /// The second half keeps the original ID where the first does not.
     pub second_para_id: ParagraphId,
     /// Revision IDs stamped by this op (suggesting mode).
     pub revision_ids: Vec<RevisionId>,

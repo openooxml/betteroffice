@@ -891,18 +891,17 @@ fn alters_section(change: &Any) -> bool {
 }
 
 impl crate::EditingDoc {
-    /// Whether the file may hold a mark that says who may edit. No story holds one, so a section's
-    /// end that moves to another paragraph could move it to text it does not belong to: such a
-    /// file, and a session without its file, split and join there without moving it.
-    pub(crate) fn may_mark_editors(&self) -> bool {
+    /// See [`SourceIndex::keeps_section_ends`](crate::identity::SourceIndex::keeps_section_ends);
+    /// a session without its file does not.
+    pub(crate) fn keeps_section_ends(&self) -> bool {
         self.source_index()
-            .is_none_or(|source| source.marks_editors())
+            .is_some_and(|source| source.keeps_section_ends())
     }
 }
 
 /// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a
-/// survivor that closes a section keeps both the section and its own identity, unless
-/// [`EditingDoc::may_mark_editors`](crate::EditingDoc::may_mark_editors).
+/// survivor that closes a section keeps both the section and its own identity, where
+/// [`EditingDoc::keeps_section_ends`](crate::EditingDoc::keeps_section_ends).
 pub(crate) fn adopt_pilcrow(
     doc: &crate::EditingDoc,
     txn: &mut TransactionMut<'_>,
@@ -912,7 +911,7 @@ pub(crate) fn adopt_pilcrow(
     preserve: &[&str],
 ) {
     let keeps = has_section_mark(survivor, txn)
-        && !doc.may_mark_editors()
+        && doc.keeps_section_ends()
         && !donor_props
             .iter()
             .any(|(key, value)| SECTION_KEYS.contains(&key.as_str()) && *value != Any::Null);

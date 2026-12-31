@@ -1070,14 +1070,18 @@ impl SourceIndex {
             .contains(&ordinal)
     }
 
-    /// Whether the file may hold a mark that says who may edit, which no story keeps.
-    pub(crate) fn marks_editors(&self) -> bool {
-        *self.editor_marks.get_or_init(|| {
-            self.parts.iter().any(|part| {
-                self.part_xml(part)
-                    .is_none_or(|xml| xml.contains("permStart") || xml.contains("permEnd"))
+    /// Whether a section's end stays with the last part of its paragraph when that is split, and
+    /// with it when another is joined to it: where one person has the document open and the file
+    /// holds no mark that says who may edit. No story holds such a mark, and an earlier version
+    /// that shares the document gives both parts the section's end.
+    pub(crate) fn keeps_section_ends(&self) -> bool {
+        self.fields_in_changes
+            && !*self.editor_marks.get_or_init(|| {
+                self.parts.iter().any(|part| {
+                    self.part_xml(part)
+                        .is_none_or(|xml| xml.contains("permStart") || xml.contains("permEnd"))
+                })
             })
-        })
     }
 
     fn simple_table_paragraphs(part: &SourcePart, xml: &str) -> Option<BTreeSet<u32>> {
@@ -6508,7 +6512,7 @@ fn spliced_part<'a>(
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
                 if is.single_leading_block
                     && was.block_content.is_empty()
-                    && (!(was.closes_section || is.closes_section) || source.marks_editors())
+                    && (!(was.closes_section || is.closes_section) || !source.keeps_section_ends())
                     && *story == "body"
                 {
                     (seed.root == now.root && seed.comments == now.comments).then_some(())?;
@@ -6518,7 +6522,7 @@ fn spliced_part<'a>(
                 // Joined with the paragraph before it, one that closes a section has its blocks.
                 if (blocks_went_ahead(&seed.units, &now.units, was, is)
                     || blocks_went_ahead(&now.units, &seed.units, is, was))
-                    && !source.marks_editors()
+                    && source.keeps_section_ends()
                 {
                     continue;
                 }
@@ -6627,7 +6631,7 @@ fn spliced_part<'a>(
                 let old = is.key.as_deref().and_then(|key| was_keys.get(key));
                 is.blocks == was.blocks
                     && old.is_some_and(|old| blocks_went_ahead(is_units, was_units, is, old))
-            }) && !source.marks_editors()
+            }) && source.keeps_section_ends()
         };
         for was in was_units {
             let key = was.key.as_deref()?;
@@ -6703,7 +6707,8 @@ fn spliced_part<'a>(
                 });
                 if is.has_blocks()
                     && !rest.is_some_and(|(rest, was)| {
-                        blocks_went_ahead(was_units, is_units, was, rest) && !source.marks_editors()
+                        blocks_went_ahead(was_units, is_units, was, rest)
+                            && source.keeps_section_ends()
                     })
                 {
                     return None;

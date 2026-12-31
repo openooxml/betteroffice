@@ -684,8 +684,13 @@ fn split_first_half_keeps_original_para_id_and_full_ppr() {
     assert_eq!(paragraphs[1].properties, properties);
 }
 
-/// Gives `doc` a file without marks that say who may edit.
+/// Opens a file without marks that say who may edit for one person, and gives it to `doc`.
 fn with_file(doc: EditingDoc) -> EditingDoc {
+    docx_parse::xml::read_fields_in_changes(true);
+    with_package(doc)
+}
+
+fn with_package(doc: EditingDoc) -> EditingDoc {
     let part = |name: &str, xml: &str| (name.to_owned(), xml.as_bytes().to_vec());
     let package = ooxml_opc::rezip_parts(&[
         part(
@@ -959,33 +964,19 @@ fn taking_back_a_suggested_split_keeps_the_section_end_and_its_revision() {
 }
 
 #[test]
-fn concurrent_splits_and_joins_before_a_section_end_keep_one_boundary() {
-    for join in [false, true] {
-        let (a, ids) = section_story();
-        let b = with_file(EditingDoc::new(8));
-        b.apply_update_v1(&a.encode_state_as_update_v1()).unwrap();
-        let original = identities(&a)[1].clone();
-        a.split_paragraph(&ctx(), Position::new("body", 5), None)
-            .unwrap();
-        if join {
-            b.merge_paragraphs(&ctx(), &ids[0], MergeDirection::Forward)
-                .unwrap();
-            assert_eq!(identities(&b)[0], original);
-        } else {
-            b.split_paragraph(&ctx(), Position::new("body", 5), None)
-                .unwrap();
-        }
-        let from_a = a.encode_state_as_update_v1();
-        a.apply_update_v1(&b.encode_state_as_update_v1()).unwrap();
-        b.apply_update_v1(&from_a).unwrap();
-        let paragraphs = a.paragraphs("body").unwrap();
-        assert_eq!(paragraphs, b.paragraphs("body").unwrap());
-        assert_eq!(identities(&a), identities(&b));
-        assert_eq!(identities(&a)[paragraphs.len() - 2], original);
-        for p in paragraphs {
-            assert_eq!(active(&p.properties, "sectPr"), p.para_id == ids[1]);
-        }
-    }
+fn a_document_not_opened_for_one_person_gives_both_parts_the_section_end() {
+    let (alone, ids) = section_story();
+    docx_parse::xml::read_fields_in_changes(false);
+    let doc = with_package(EditingDoc::new(8));
+    doc.apply_update_v1(&alone.encode_state_as_update_v1())
+        .unwrap();
+    let split = doc
+        .split_paragraph(&ctx(), Position::new("body", 5), None)
+        .unwrap();
+    assert_eq!(split.first_para_id, ids[1]);
+    let closing = doc.paragraphs("body").unwrap();
+    let closing = closing.iter().map(|p| active(&p.properties, "sectPr"));
+    assert_eq!(closing.collect::<Vec<_>>(), [false, true, true, false]);
 }
 
 #[test]
