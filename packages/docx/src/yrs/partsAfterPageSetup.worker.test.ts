@@ -351,7 +351,7 @@ test('a_header_nobody_touches_stays_whatever_its_relationship_is_called_after_pa
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
-for (const [name, properties, holds] of [['width', { pageWidth: 15000 }, 'w:w="15000"'], ['margin', { marginLeft: 2880 }, 'w:left="2880"'], ['landscape_page', { orientation: 'landscape', pageWidth: 15840, pageHeight: 12240 }, 'w:orient="landscape"']] as const)
+for (const [name, properties, holds] of [['width', { pageWidth: 15000 }, 'w:w="15000"'], ['margin', { margins: { left: 2880 } }, 'w:left="2880"'], ['landscape_page', { orientation: 'landscape', pageWidth: 15840, pageHeight: 12240 }, 'w:orient="landscape"']] as const)
   for (const between of ['nothing', 'a_header', 'a_header_and_another_program'] as const) test(`the_${name}_a_program_gave_the_first_section_stays_when_the_dialog_sets_the_last_one_with_${between}_in_between`, async () => {
     const page = await open(documentBytes({ sections: 2 }));
     try {
