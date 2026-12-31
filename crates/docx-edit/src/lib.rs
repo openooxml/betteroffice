@@ -2802,6 +2802,16 @@ impl EditingDoc {
         self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
     }
 
+    /// Whether the document holds an edit that another client made. What opening a file writes has
+    /// client ids of its own and is nobody's edit.
+    pub(crate) fn holds_edits_of_others(&self) -> bool {
+        let state = self.doc.transact().state_vector();
+        state.iter().any(|(client, clock)| {
+            let client = client.get();
+            *clock != 0 && client != 1 && client < SEED_CLIENT_START && client != self.client_id
+        })
+    }
+
     /// Applies an update, then repairs any paragraph identities it duplicated.
     pub(crate) fn integrate_update(&self, update: Update, origin: UpdateOrigin) -> EditResult<()> {
         self.integrate_updates(vec![update], origin)

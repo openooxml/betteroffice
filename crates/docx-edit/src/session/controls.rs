@@ -267,9 +267,13 @@ impl EditSessionCore {
         let refuse = |reason: &str| EngineError::message(format!("invalid shape: {reason}"));
         let mut source = None;
         // A shape that was read from a file has an ID and a name; a new one has neither yet.
-        if shape.pointer("/drawingModel/shapeSource").is_none()
-            && (shape["id"].is_string() || shape["name"].is_string())
-        {
+        let from_file = shape["id"].is_string() || shape["name"].is_string();
+        if from_file && doc.holds_edits_of_others() {
+            return Err(refuse(
+                "one that came with the file can be changed in a document you edit alone",
+            ));
+        }
+        if from_file && shape["drawingModel"]["shapeSource"].is_null() {
             let index = doc
                 .source_index()
                 .ok_or_else(|| refuse("the file it came from is not available"))?;
