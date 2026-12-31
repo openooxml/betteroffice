@@ -153,6 +153,8 @@ export function createPeerlessShellController(initial: Options) {
   let fontRevision = 0;
   let fontFamilies: string[] = [];
   let metadata: { binding: PeerlessEditSessionBinding; version: number; value: DocxDocumentReadValues['toolbarMetadata'] } | null = null;
+  // Kept while an edit has the metadata read again.
+  let defaultText: DocxDocumentReadValues['toolbarMetadata']['defaultText'];
   let firstPainted = false;
   let readyAnnouncement: { cleanup?: () => void } | null = null;
   let workerMemory: WasmModuleMemory[] | null = null;
@@ -205,7 +207,7 @@ export function createPeerlessShellController(initial: Options) {
   const reset = (status: typeof snapshot.status, error: Error | null = null, recoveryFailed = false) => {
     const selected = snapshot.view?.workerSelection;
     clearRevisionRead();
-    fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; workerMemory = null;
+    fontRevision = 0; fontFamilies = []; metadata = null; defaultText = undefined; revisions = null; firstPainted = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
     batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null;
@@ -250,7 +252,8 @@ export function createPeerlessShellController(initial: Options) {
     const toolbar = view?.editState?.toolbar;
     const choices = normalizeFontFamilies(options.fontFamilies) ?? DEFAULT_FONTS;
     // A paragraph of an inserted table, or of a file without styles, names no font of its own.
-    const inherited = metadata?.binding === binding ? metadata?.value.defaultText : undefined;
+    // Several fonts selected, in text or in cells, read as none too, so only a caret shows it.
+    const caret = !toolbar?.hasSelection && !view?.editState?.tableContext?.hasMultiCellSelection;
     const paragraphText = toolbar?.paragraphProperties.defaultTextFormatting as { fontFamily?: unknown } | null | undefined;
     return {
       status: snapshot.status === 'failed' ? 'unavailable' : snapshot.status === 'opening' ? 'loading' : snapshot.status,
@@ -266,9 +269,9 @@ export function createPeerlessShellController(initial: Options) {
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
         'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
-      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? view?.editState?.effectiveFormatting?.fontFamily
-          ?? (paragraphText?.fontFamily ? null : inherited?.fontFamily) ?? null,
-        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? inherited?.fontSizePt ?? null } : null,
+      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? (caret ? view?.editState?.effectiveFormatting?.fontFamily
+          ?? (paragraphText?.fontFamily ? null : defaultText?.fontFamily) : null) ?? null,
+        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? (caret ? defaultText?.fontSizePt : null) ?? null } : null,
       table: view?.editState?.tableContext ? { isInTable: true, ...view.editState.tableContext,
         table: { attrs: { justification: view.editState.tableContext.justification } } } : null,
       image: options.image !== undefined ? options.image : options.imagePropertiesAvailable ? { wrap: null } : null, ...revisionEnvironment(view),
@@ -1712,6 +1715,7 @@ export function createPeerlessShellController(initial: Options) {
       if (!result) metadata = null;
       else if (origin && origin.binding === binding && view && sameIdentity(origin.identity, view.identity) && origin.version === view.version) {
         metadata = { binding: origin.binding, version: origin.version, value: result.value };
+        defaultText = result.value.defaultText;
       }
       commands.refresh();
     },

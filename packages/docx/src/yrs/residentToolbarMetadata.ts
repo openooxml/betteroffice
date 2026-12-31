@@ -12,7 +12,10 @@ export interface DocxToolbarMetadata {
   defaultText?: { fontFamily: string; fontSizePt: number };
 }
 
-function defaultText(styles: StyleDefinitions | undefined, theme: Theme | undefined): NonNullable<DocxToolbarMetadata['defaultText']> {
+function defaultText(styles: StyleDefinitions | undefined, theme: Theme | undefined): DocxToolbarMetadata['defaultText'] {
+  // A table style's font goes before the document's.
+  const tables = (styles?.styles ?? []).filter(style => style.type === 'table').flatMap(style => [style, ...(style.tblStylePr ?? [])]);
+  if (tables.some(({ rPr }) => rPr?.fontFamily != null || rPr?.fontSize != null)) return undefined;
   const run = createStyleResolver(styles).resolveParagraphStyle(null).runFormatting;
   const fonts = run?.fontFamily;
   const reference = fonts?.asciiTheme ?? fonts?.hAnsiTheme;

@@ -198,11 +198,13 @@ export function projectDocxEditState(
     ? state.storedMarks : null;
   const toolbar = withStoredMarks(context ?? engine.selectionContext(range), stored);
   const defaults = toolbar.paragraphProperties.defaultTextFormatting as
-    { fontSize?: number | { size?: number }; fontFamily?: { ascii?: string | null; hAnsi?: string | null } | null } | undefined;
+    { fontSize?: number | { size?: number }; fontFamily?: Partial<Record<'ascii' | 'hAnsi' | 'asciiTheme' | 'hAnsiTheme', string | null>> | null } | undefined;
   const defaultSize = typeof defaults?.fontSize === 'number' ? defaults.fontSize : defaults?.fontSize?.size;
   const fontSize = toolbar.fontSize ?? (typeof defaultSize === 'number' && Number.isFinite(defaultSize) ? defaultSize : null);
-  // Text of several fonts reads as null too, so only a caret takes the font of its paragraph.
-  const fontFamily = toolbar.fontFamily ?? (collapsed ? defaults?.fontFamily?.ascii ?? defaults?.fontFamily?.hAnsi ?? null : null);
+  // Text of several fonts reads as null too, so only a caret takes the font of its paragraph. A
+  // theme font goes before the one named beside it, and its name is not known here.
+  const own = defaults?.fontFamily;
+  const fontFamily = toolbar.fontFamily ?? (collapsed && !own?.asciiTheme && !own?.hAnsiTheme ? own?.ascii ?? own?.hAnsi ?? null : null);
   result.toolbar = toolbar;
   result.storedMarks = stored ? structuredClone(stored) : null;
   result.effectiveFormatting = {

@@ -24,4 +24,8 @@ test('toolbar_metadata_names_the_font_of_a_paragraph_without_a_style', () => {
   expect(read({ docDefaults: { rPr: { fontSize: 22, fontFamily: { asciiTheme: 'minorHAnsi' } } }, styles: [] },
     { fontScheme: { minorFont: { latin: 'Aptos' } } })).toEqual({ fontFamily: 'Aptos', fontSizePt: 11 });
   expect(read(undefined)).toEqual({ fontFamily: 'Calibri', fontSizePt: 11 });
+  const table = (style: object) => read({ docDefaults, styles: [{ styleId: 'Table', type: 'table', ...style }] });
+  expect(table({ rPr: { bold: true } })).toEqual({ fontFamily: 'Cambria', fontSizePt: 13 });
+  expect(table({ rPr: { fontSize: 20 } })).toBeUndefined();
+  expect(table({ tblStylePr: [{ type: 'firstRow', rPr: { fontFamily: { ascii: 'Arial' } } }] })).toBeUndefined();
 });
