@@ -1452,7 +1452,8 @@ test('a new header of an earlier section and a new footnote are saved together a
     await act('removePart', part());
     expect(await saved()).toEqual(Array(2).fill([[['Section one', 0]], 1, 0, 1]));
     await act('ensurePart', part());
-    await act('deleteFootnote', at('fn:1', engine.paragraphs('fn:1')[0]!.paraId, 0));
+    const note = engine.geometryReader.storyIds().find(story => story.startsWith('fn:'))!;
+    await act('deleteFootnote', at(note, engine.paragraphs(note)[0]!.paraId, 0));
     expect(await saved()).toEqual(Array(2).fill([[['Section one', 1]], 0, 1, 0]));
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

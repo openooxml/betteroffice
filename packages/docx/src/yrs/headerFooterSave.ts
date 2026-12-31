@@ -11,7 +11,8 @@ export type SectionReferences = Required<Pick<SectionProperties, 'headerReferenc
 /** The headers and footers of a package by relationship id; unknown when absent. @internal */
 export type HeadersFooters = { [kind in 'headers' | 'footers']?: ReadonlyMap<string, unknown> };
 
-interface XmlElement {
+/** @internal */
+export interface XmlElement {
   name: string;
   /** With its colon, empty without one. */
   prefix: string;
