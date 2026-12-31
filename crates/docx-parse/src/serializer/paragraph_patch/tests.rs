@@ -589,6 +589,48 @@ fn paragraph_patch_keeps_note_hyperlink_and_div_id() {
 }
 
 #[test]
+fn paragraph_patch_keeps_a_change_inside_a_link_that_the_text_leaves_out() {
+    let link = json!({"hyperlink": {"href": "#a", "anchor": "a"}});
+    let run = |value: &str| format!(r#"<w:r><w:t xml:space="preserve">{value}</w:t></w:r>"#);
+    let change = |name: &str| {
+        let text = run("new").replace("w:t", if name == "del" { "w:delText" } else { "w:t" });
+        format!(r#"<w:{name} w:id="1" w:author="Ada">{text}</w:{name}>"#)
+    };
+    for name in ["ins", "del", "moveFrom", "moveTo"] {
+        for read in ["", "known "] {
+            let label = if read.is_empty() {
+                String::new()
+            } else {
+                run(read)
+            };
+            let source = format!(
+                r#"<w:p>{}<w:hyperlink w:anchor="a">{label}{}</w:hyperlink>{}</w:p>"#,
+                run("Head "),
+                change(name),
+                run(" tail")
+            );
+            let units = |head: &str| {
+                let mut units = vec![text(head, json!({}))];
+                if !read.is_empty() {
+                    units.push(text(read, link.clone()));
+                }
+                units.push(text(" tail", json!({})));
+                units
+            };
+            let mut plan = patch(units("Head "), units("Heads "));
+            replace(&mut plan, 4, 4, "s", json!({}));
+            assert_eq!(
+                write(&source, &plan).unwrap(),
+                source.replace("Head ", "Heads "),
+                "{name} {read}"
+            );
+            let alone = crate::xml::with_fields_in_changes(true, || write(&source, &plan));
+            assert!(alone.is_err(), "{name} {read}");
+        }
+    }
+}
+
+#[test]
 fn paragraph_patch_splits_run_and_inserts_bold_in_schema_order() {
     let source = r#"<w:p><w:r w:rsidR="12345678"><w:rPr><w:rFonts w:ascii="A"/><w:noProof/></w:rPr><w:t>abc</w:t></w:r></w:p>"#;
     let font = json!({"fontFamily": {

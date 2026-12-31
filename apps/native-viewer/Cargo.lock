@@ -267,6 +267,7 @@ dependencies = [
  "indexmap",
  "libm",
  "serde",
+ "serde_json",
  "tiff",
  "weezl",
 ]

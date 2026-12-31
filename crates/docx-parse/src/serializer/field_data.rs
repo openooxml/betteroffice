@@ -437,12 +437,12 @@ pub(super) fn restore<'a>(
             open.push(at);
         }
     }
-    inserted.sort_unstable_by_key(|(mark, _)| mark.tag.start);
+    crate::sort::sort_by_key(&mut inserted, &|(mark, _)| mark.tag.start);
 
     // The data that is still there belongs to a paragraph nobody edited before any other.
-    open.sort_by_key(|at| edited(before[*at].ordinal));
+    crate::sort::sort_by_key(&mut open, &|at| edited(before[*at].ordinal));
     let mut lost = lost(&was, &now, &stands, &placed, &open);
-    lost.sort_unstable();
+    crate::sort::sort(&mut lost);
     let lost = lost.into_iter().map(|(at, bare)| {
         let paragraph = &before[at];
         let text = super::splice::paragraph_span(source, paragraph)
@@ -574,7 +574,7 @@ fn lost(
             left.truncate(known);
         }
     }
-    left.sort_by_key(|(place, ..)| lost[*place].0);
+    crate::sort::sort_by_key(&mut left, &|(place, ..)| lost[*place].0);
     // They stand in the paragraphs beside it, as after Enter or in one it was joined to.
     for (place, code, count) in &mut left {
         let (at, bare) = &mut lost[*place];

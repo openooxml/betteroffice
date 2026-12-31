@@ -435,7 +435,9 @@ function touchedInWritten(
   touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot
 ): TouchedParts {
   const files = unzipContainer(new Uint8Array(written));
-  return touched.map((entry) => {
+  // What was edited since the opening says nothing of what was edited since that file.
+  return touched.map(({ part, touched }) => {
+    const entry = { part, touched };
     if (entry.touched.length === 0) return entry;
     const edited = new Set(entry.touched), same = new Set<string>();
     for (const { source, ooxmlParaId } of paragraphs) {
@@ -781,7 +783,7 @@ async function writeSessionSaveInternal(
       ...(spliced.length === 0
         ? {}
         : {
-            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly }) => {
+            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly, stayed }) => {
               const kept = <T>(entries: T[], ordinal: (entry: T) => number) =>
                 sectionEdits && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
               return {
@@ -795,6 +797,7 @@ async function writeSessionSaveInternal(
                 ...(paragraphPatches === undefined ? {} : { paragraphPatches: kept(paragraphPatches, patch => patch.ordinal) }),
                 ...(legacyParagraphs === undefined ? {} : { legacyParagraphs: kept(legacyParagraphs, legacy => legacy.ordinal) }),
                 ...(tablePatches === undefined ? {} : { tablePatches }),
+                ...(stayed?.length ? { stayed } : {}),
                 ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal) } : {}),
               };
             }),

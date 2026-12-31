@@ -134,7 +134,8 @@ pub struct PdfSlide<'a> {
 /// that issued it.
 type FontKey = (u64, u64, u32);
 
-/// Turns slides into pages of one PDF document.
+/// Turns slides of one deck into pages of one PDF document. Pictures are known by their asset name
+/// in that deck.
 pub struct PdfBuilder {
     document: Document,
     fonts: HashMap<FontKey, Option<PdfFontId>>,

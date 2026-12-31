@@ -34,6 +34,7 @@ fn translate(
         return formula.to_owned();
     };
     match formula.strip_prefix('=') {
+        Some(body) if body.starts_with('=') => formula.to_owned(),
         Some(body) => format!("={}", translate(body, locale)),
         None => translate(formula, locale),
     }

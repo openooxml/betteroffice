@@ -412,6 +412,381 @@ fn replace_xml(parts: &mut BTreeMap<String, Vec<u8>>, path: &str, from: &str, to
     *bytes = xml.replace(from, to).into_bytes();
 }
 
+const FONT_TABLE: &str = "word/fontTable.xml";
+const ARIAL: &str = r#"<w:font w:name="Arial"/>"#;
+const CALIBRI: &str = r#"<w:font w:name="Calibri"/>"#;
+const TIMES: &str = r#"<w:font w:name="Times"/>"#;
+
+fn font_table(entries: &str) -> String {
+    format!(r#"<w:fonts xmlns:w="{W}">{entries}</w:fonts>"#)
+}
+
+fn font_parts(body: &str, table: &str) -> BTreeMap<String, Vec<u8>> {
+    let mut parts = parts(body);
+    replace_xml(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        &format!(
+            r#"<Override PartName="/{FONT_TABLE}" ContentType="{OFFICE}.wordprocessingml.fontTable+xml"/></Types>"#
+        ),
+    );
+    replace_xml(
+        &mut parts,
+        "word/_rels/document.xml.rels",
+        "</Relationships>",
+        &format!(
+            r#"<Relationship Id="rIdFonts" Type="{REL}/fontTable" Target="fontTable.xml"/></Relationships>"#
+        ),
+    );
+    parts.insert(FONT_TABLE.into(), table.as_bytes().to_vec());
+    parts
+}
+
+fn font_redline(original: &[u8], revised: &[u8], merge: bool) -> Vec<u8> {
+    let result = compare_docx(original, revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared {
+        docx, diagnostics, ..
+    } = result
+    else {
+        panic!("refused: {result:?}");
+    };
+    let message = if merge {
+        "lists other fonts; the redline lists the fonts of both files"
+    } else {
+        "differs; the original's list is kept"
+    };
+    let metadata: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == CompareDiagnosticCode::MetadataDifference)
+        .collect();
+    assert_eq!(metadata.len(), 1);
+    let info = metadata[0];
+    assert_eq!(info.severity, Severity::Info);
+    assert_eq!(info.message, format!("{FONT_TABLE} {message}"));
+    assert_eq!(
+        info.locations,
+        [location(CompareInput::Revised, Some(FONT_TABLE), None)]
+    );
+    let main = "word/document.xml";
+    let (mut output, mut before, after) = (unzip(&docx), unzip(original), unzip(revised));
+    assert!(resolve::matches(
+        &output[main],
+        &before[main],
+        &after[main],
+        main
+    ));
+    output.remove(main);
+    before.remove(main);
+    if merge {
+        output.remove(FONT_TABLE);
+        before.remove(FONT_TABLE);
+    }
+    assert_eq!(output, before);
+    docx
+}
+
+#[test]
+fn font_additions_follow_the_original_entries_in_revised_order() {
+    let prefix =
+        format!("<?xml version='1.0'?>\n<w:fonts xmlns:w='{W}'>\n  <w:font w:name='Calibri' />");
+    let suffix = "\n<!-- end --></w:fonts>\n<!-- after -->";
+    let original = zip(&font_parts(&p("old"), &format!("{prefix}{suffix}")));
+    for (entries, additions) in [
+        (format!("{CALIBRI}{ARIAL}"), ARIAL.to_owned()),
+        (
+            format!("{TIMES}{CALIBRI}{ARIAL}"),
+            format!("{TIMES}{ARIAL}"),
+        ),
+        (ARIAL.to_owned(), ARIAL.to_owned()),
+    ] {
+        let revised = zip(&font_parts(&p("new"), &font_table(&entries)));
+        let (_, live) = compare(&original, &revised, &options(""));
+        assert_eq!(refused(&live), [CompareDiagnosticCode::FormattingChange]);
+        assert!(matches!(live, CompareOutcome::Refused(d) if d.needs_composer));
+        let saved = font_redline(&original, &revised, true);
+        assert_eq!(
+            unzip(&saved)[FONT_TABLE],
+            format!("{prefix}{additions}{suffix}").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn font_removals_and_reordering_keep_the_equal_table_save_path() {
+    let table = font_table(&format!("{ARIAL}{CALIBRI}"));
+    let original = zip(&font_parts(&p("old"), &table));
+    let equal = zip(&font_parts(&p("new"), &table));
+    let (baseline, _, _) = checked_redline(&original, &equal, &CompareOptions::new(AUTHOR, DATE));
+    for entries in [CALIBRI.to_owned(), format!("{CALIBRI}{ARIAL}")] {
+        let revised = zip(&font_parts(&p("new"), &font_table(&entries)));
+        let (_, live) = compare(&original, &revised, &options(""));
+        assert!(matches!(live, CompareOutcome::Applied(_)));
+        assert_eq!(font_redline(&original, &revised, false), baseline);
+    }
+    let fewer = zip(&font_parts(&p("new"), &font_table(CALIBRI)));
+    let reverse = font_redline(&fewer, &original, true);
+    assert_eq!(
+        unzip(&reverse)[FONT_TABLE],
+        font_table(&format!("{CALIBRI}{ARIAL}")).as_bytes()
+    );
+}
+
+#[test]
+fn fonts_alone_leave_both_routes_unchanged() {
+    let a = zip(&font_parts(&p("same"), &font_table(ARIAL)));
+    let b = zip(&font_parts(&p("same"), &font_table(CALIBRI)));
+    for (original, revised) in [(&a, &b), (&b, &a)] {
+        let (_, live) = compare(original, revised, &options(""));
+        assert!(matches!(live, CompareOutcome::Unchanged(_)));
+        assert_eq!(&font_redline(original, revised, false), original);
+    }
+}
+
+#[test]
+fn font_additions_accompany_run_and_whole_paragraph_changes() {
+    let body = p("End");
+    let original = zip(&font_parts(&body, &font_table(CALIBRI)));
+    let table = font_table(&format!("{CALIBRI}{ARIAL}"));
+    for (changed, marker) in [
+        (
+            format!("<w:p>{}</w:p>", formatted("End", "<w:b/>")),
+            "w:rPrChange",
+        ),
+        (format!("{}{body}", p("Added")), "w:ins"),
+    ] {
+        let revised = zip(&font_parts(&changed, &table));
+        let (_, live) = compare(&original, &revised, &options(""));
+        assert!(matches!(live, CompareOutcome::Refused(d) if d.needs_composer));
+        let output = unzip(&font_redline(&original, &revised, true));
+        assert_eq!(output[FONT_TABLE], table.as_bytes());
+        assert!(
+            std::str::from_utf8(&output["word/document.xml"])
+                .unwrap()
+                .contains(marker)
+        );
+        let reverse = unzip(&font_redline(&revised, &original, false));
+        assert_eq!(reverse[FONT_TABLE], table.as_bytes());
+    }
+}
+
+#[test]
+fn empty_font_tables_keep_the_root_and_bind_copied_prefixes() {
+    let table = format!(
+        r#"<x:fonts xmlns:x="{W}"><x:font x:name="Arial"><x:family x:val="swiss"/></x:font></x:fonts>"#
+    );
+    let revised = zip(&font_parts(&p("new"), &table));
+    let open = format!("<w:fonts xmlns:w='{W}' xmlns:x='urn:old'");
+    for root in [format!("{open}/>"), format!("{open}></w:fonts>")] {
+        let original = zip(&font_parts(&p("old"), &format!("{root}\n<!-- end -->")));
+        let saved = unzip(&font_redline(&original, &revised, true));
+        let xml = std::str::from_utf8(&saved[FONT_TABLE]).unwrap();
+        assert!(xml.starts_with(&format!("{open}><x:font ")));
+        assert!(xml.ends_with("</x:font></w:fonts>\n<!-- end -->"));
+        assert!(xml.contains(&format!(r#"xmlns:x="{W}""#)));
+    }
+}
+
+#[test]
+fn shared_fonts_match_by_namespace_and_exact_name() {
+    let left = format!(
+        r#"<w:fonts xmlns:w="{W}" w:flag="1"><w:font w:name="Arial"><w:family w:val="swiss"/></w:font></w:fonts>"#
+    );
+    let right = format!(
+        r#"<fonts xmlns="{W}" xmlns:q="{W}" q:flag="1"><font q:name="Arial"><family q:val="swiss"/></font><font q:name="arial"/></fonts>"#
+    );
+    let original = zip(&font_parts(&p("old"), &left));
+    let revised = zip(&font_parts(&p("new"), &right));
+    let saved = unzip(&font_redline(&original, &revised, true));
+    let xml = std::str::from_utf8(&saved[FONT_TABLE]).unwrap();
+    assert!(xml.starts_with(left.strip_suffix("</w:fonts>").unwrap()));
+    assert!(xml.contains(r#"<font q:name="arial""#));
+    assert!(xml.contains(&format!(r#"xmlns="{W}""#)));
+    assert!(xml.contains(&format!(r#"xmlns:q="{W}""#)));
+}
+
+#[test]
+fn incompatible_or_missing_font_tables_keep_their_refusals() {
+    let original = font_parts(&p("old"), &font_table(ARIAL));
+    let refuse = |left: &BTreeMap<String, Vec<u8>>, right: &BTreeMap<String, Vec<u8>>| {
+        let (a, b) = (zip(left), zip(right));
+        for policy in [UnsupportedPolicy::Fail, UnsupportedPolicy::Report] {
+            let mut settings = options("");
+            settings.unsupported = policy;
+            let (_, live) = compare(&a, &b, &settings);
+            let CompareOutcome::Refused(live) = live else {
+                panic!("expected a live refusal");
+            };
+            assert!(!live.needs_composer);
+            let mut opts = CompareOptions::new(AUTHOR, DATE);
+            opts.unsupported = policy;
+            let result = compare_docx(&a, &b, &opts).unwrap();
+            let CompareResult::Refused { diagnostics } = result else {
+                panic!("expected a refusal");
+            };
+            assert_eq!(live.items[0], diagnostics[0]);
+            assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
+            assert!(
+                diagnostics[0]
+                    .message
+                    .ends_with("shared formatting definitions differ")
+            );
+        }
+    };
+    for entries in [
+        r#"<w:font w:name="Arial"><w:family w:val="swiss"/></w:font>"#.to_owned(),
+        r#"<w:font w:name="New"><w:embedRegular/></w:font>"#.to_owned(),
+        format!(r#"<w:font w:name="New"><w:family xmlns:q="{REL}" q:other="rId1"/></w:font>"#),
+        r#"<w:font w:name="New" xmlns:q="urn:other" q:id="1"/>"#.into(),
+        r#"<w:font w:name="New"><q:extra xmlns:q="urn:other"/></w:font>"#.into(),
+        format!("{ARIAL}{ARIAL}"),
+        "<w:font/>".into(),
+        "<w:font w:name=''/>".into(),
+        "<w:other/>".into(),
+    ] {
+        refuse(&original, &font_parts(&p("new"), &font_table(&entries)));
+    }
+    for table in [
+        format!("<w:fonts xmlns:w='{W}' flag='1'>{ARIAL}</w:fonts>"),
+        format!("<w:other xmlns:w='{W}'/>"),
+        font_table(&format!("{CALIBRI}{CALIBRI}")),
+    ] {
+        let other = font_parts(&p("new"), &table);
+        refuse(&original, &other);
+        refuse(&other, &original);
+    }
+    for (encoding, taken) in [("ISO-8859-1", false), ("us-ascii", false), ("utf-8", true)] {
+        let table = format!(
+            "<?xml version='1.0' encoding='{encoding}'?>{}",
+            font_table(CALIBRI)
+        );
+        let declared = font_parts(&p("new"), &table);
+        if taken {
+            font_redline(&zip(&declared), &zip(&original), true);
+        } else {
+            refuse(&declared, &original);
+        }
+    }
+    let mut missing = original.clone();
+    missing.remove(FONT_TABLE);
+    refuse(&original, &missing);
+    refuse(&missing, &original);
+}
+
+#[test]
+fn a_report_lists_only_real_blockers_beside_font_additions() {
+    let with = |text: &str, entries: &str, field: &str| {
+        let field = format!(
+            "<w:p><w:fldSimple w:instr=\"{field}\">{}</w:fldSimple></w:p>",
+            plain("1")
+        );
+        zip(&font_parts(
+            &format!("{}{field}", p(text)),
+            &font_table(entries),
+        ))
+    };
+    let original = with("old", CALIBRI, "PAGE");
+    let revised = with("new", ARIAL, "NUMPAGES");
+    let (_, live) = compare(&original, &revised, &options(r#","unsupported":"report""#));
+    let CompareOutcome::Refused(live) = live else {
+        panic!("expected a live refusal");
+    };
+    assert!(!live.needs_composer);
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    options.unsupported = UnsupportedPolicy::Report;
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal: {result:?}");
+    };
+    assert_eq!(live.items, diagnostics);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| (d.code, d.severity))
+            .collect::<Vec<_>>(),
+        [
+            (CompareDiagnosticCode::FieldChange, Severity::Error),
+            (CompareDiagnosticCode::MetadataDifference, Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn merged_font_tables_count_toward_the_output_limits() {
+    let original = font_parts(&p("old"), &font_table(CALIBRI));
+    let revised = font_parts(&p("new"), &font_table(ARIAL));
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    let (a, b) = (zip(&original), zip(&revised));
+    let saved = font_redline(&a, &b, true);
+    let mut expanded = options.clone();
+    expanded.limits.max_expanded_bytes = unzip(&saved).values().map(Vec::len).sum::<usize>() - 1;
+    options.limits.max_output_bytes = saved.len() - 1;
+    for limits in [expanded, options] {
+        let result = compare_docx(&a, &b, &limits).unwrap();
+        let CompareResult::Refused { diagnostics } = result else {
+            panic!("expected an oversized comparison");
+        };
+        assert_eq!(
+            diagnostics.last().unwrap().code,
+            CompareDiagnosticCode::LimitExceeded
+        );
+    }
+}
+
+#[test]
+fn verification_requires_the_exact_font_table_splice() {
+    let original = zip(&font_parts(&p("old"), &font_table(CALIBRI)));
+    let revised = zip(&font_parts(&p("new"), &font_table(ARIAL)));
+    let saved = font_redline(&original, &revised, true);
+    let settings = options("");
+    let revised_doc = EditingDoc::new(2);
+    let mut diagnostics = Diagnostics::new(256, UnsupportedPolicy::Fail);
+    let inspection = inspect_comparison(
+        (&EditingDoc::new(1), &original),
+        (&revised_doc, &revised),
+        &settings,
+        true,
+        &mut diagnostics,
+    )
+    .unwrap_or_else(|_| panic!("inspection refused: {:?}", diagnostics.items));
+    let plan = plan_comparison(&inspection, &revised_doc, &settings);
+    let mut table = unzip(&original).remove(FONT_TABLE).unwrap();
+    let fonts = inspection
+        .fonts
+        .unwrap()
+        .write(&mut table, settings.limits.max_expanded_bytes);
+    let expected = ComparePostconditions {
+        original,
+        revised: None,
+        fonts,
+        document_part: "word/document.xml".into(),
+        author: AUTHOR.into(),
+        date: UTC.into(),
+        paragraphs: plan.paragraphs,
+        change_ids: vec![RevisionNumbers {
+            deletion: Some(1),
+            insertion: Some(2),
+        }],
+    };
+    verify_saved_comparison(&saved, &expected, &settings.limits).unwrap();
+    let doubled = ARIAL.repeat(2);
+    for (from, to) in [
+        (ARIAL, ""),
+        ("Arial", "Other"),
+        (ARIAL, doubled.as_str()),
+        ("Calibri", "Other"),
+        ("Calibri\"", "Calibri\" "),
+        ("</w:fonts>", " </w:fonts>"),
+    ] {
+        let mut damaged = unzip(&saved);
+        replace_xml(&mut damaged, FONT_TABLE, from, to);
+        let errors =
+            verify_saved_comparison(&zip(&damaged), &expected, &settings.limits).unwrap_err();
+        assert_eq!(errors[0].code, CompareDiagnosticCode::RoundtripMismatch);
+        assert_eq!(errors[0].locations[0].part.as_deref(), Some(FONT_TABLE));
+    }
+}
+
 fn metadata_parts(body: &str) -> BTreeMap<String, Vec<u8>> {
     let mut parts = parts(body);
     replace_xml(
@@ -2769,6 +3144,7 @@ fn a_trailing_mark_must_be_on_the_planned_paragraph_with_the_planned_text() {
         let expected = ComparePostconditions {
             original: original.clone(),
             revised: Some(revised.clone()),
+            fonts: None,
             document_part: part.into(),
             author: AUTHOR.into(),
             date: UTC.into(),
@@ -2894,6 +3270,7 @@ fn resolver_and_verifier_reject_broken_whole_paragraphs() {
     let expected = ComparePostconditions {
         original: original.clone(),
         revised: Some(revised.clone()),
+        fonts: None,
         document_part: part.into(),
         author: AUTHOR.into(),
         date: UTC.into(),
