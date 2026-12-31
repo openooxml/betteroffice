@@ -607,8 +607,10 @@ test('every change gives the deck as it is through random edits', async () => {
           deleteSlide: () => now.slides.length > 1 ? invoke('deleteSlide', slide!.id) : undefined,
           moveSlide: () => slide && invoke('moveSlide', slide.id, random(now.slides.length)),
           hideSlide: () => slide && invoke('setSlideHidden', slide.id, random(2) === 0),
-          group: () => slide && slide.shapes.length > 1
-            ? invoke('groupShapes', slide.id, slide.shapes.slice(-2).map((item) => item.id)) : undefined,
+          group: () => {
+            const members = slide?.shapes.filter((item) => !item.graphic).slice(-2) ?? [];
+            return members.length > 1 ? invoke('groupShapes', slide!.id, members.map((item) => item.id)) : undefined;
+          },
           ungroup: () => {
             const group = slide?.shapes.find((item) => item.kind === 'group');
             return group && invoke('ungroupShapes', slide!.id, group.id);
