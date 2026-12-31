@@ -10,8 +10,7 @@ use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
 use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, UnusualSpots, count_asides, holds_foreign_content, paragraph_occurrences,
-    patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::paragraph_patch::{
     Attrs, InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1,
@@ -3795,9 +3794,7 @@ fn keeps_body_source(
                     let after = &saved[saved_paragraph.tag.start..];
                     let before = &before[element_span(before, &[])?];
                     let after = &after[element_span(after, &[])?];
-                    if count_asides(after) < count_asides(before)
-                        || s13::drops_markup(before, after)
-                    {
+                    if !spots.edit_keeps(ordinal, before, Some(after)) {
                         return Some(false);
                     }
                 }
@@ -3835,9 +3832,8 @@ fn keeps_body_source(
                 ids.insert(ordinal, saved_paragraph.para_id.clone()?);
             }
         } else if spots.holds(ordinal) {
-            // Its text may have joined another paragraph, which the content would not follow.
             let removed = &original[paragraph.tag.start..];
-            if holds_foreign_content(&removed[element_span(removed, &[])?]) {
+            if !spots.edit_keeps(ordinal, &removed[element_span(removed, &[])?], None) {
                 return Some(false);
             }
         }

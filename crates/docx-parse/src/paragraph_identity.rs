@@ -618,6 +618,22 @@ impl UnusualSpots {
         self.inside.contains(&ordinal)
     }
 
+    /// Whether an edit of paragraph `ordinal` keeps what its spots hold. `source` is the paragraph
+    /// element before the edit and `written` after it, or `None` when the edit removes it.
+    pub fn edit_keeps(&self, ordinal: u32, source: &str, written: Option<&str>) -> bool {
+        if !self.holds(ordinal) {
+            return true;
+        }
+        match written {
+            Some(written) => {
+                count_asides(written) >= count_asides(source)
+                    && !crate::serializer::splice::drops_markup(source, written)
+            }
+            // Its text may have joined another paragraph, which the content would not follow.
+            None => !holds_foreign_content(source),
+        }
+    }
+
     /// Whether a save that removes the paragraphs `moved` or inserts others next to them, and
     /// patches tables if `tables`, leaves the surroundings of every spot between paragraphs alone.
     pub fn admits(&self, moved: impl IntoIterator<Item = u32>, tables: bool) -> bool {
@@ -630,12 +646,12 @@ impl UnusualSpots {
 
 /// How many comments, processing instructions and CDATA sections `xml` holds, where
 /// [`UnusualSpots::find`] accepts it: none of them holds a `<` then.
-pub fn count_asides(xml: &str) -> usize {
+fn count_asides(xml: &str) -> usize {
     xml.matches("<!").count() + xml.matches("<?").count()
 }
 
 /// Whether `xml` holds one of [`count_asides`] or an element outside the `w` prefix.
-pub fn holds_foreign_content(xml: &str) -> bool {
+fn holds_foreign_content(xml: &str) -> bool {
     count_asides(xml) > 0
         || tags(xml).is_none_or(|tags| tags.iter().any(|tag| !tag.name.starts_with("w:")))
 }

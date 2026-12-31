@@ -19,7 +19,7 @@ use docx_parse::document::DocumentBody;
 use docx_parse::inline::{Hyperlink, InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::relationships::{
     RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
@@ -1570,7 +1570,8 @@ fn keep_source_blocks(
     projected
 }
 
-/// Maps source ordinals to written ordinals after checking all unedited bytes.
+/// Maps source ordinals to written ordinals after checking all unedited bytes, and that no edited
+/// paragraph loses what its unusual XML holds.
 fn preserved_body_splices<'a>(
     original: &[u8],
     saved: &'a [u8],
@@ -1606,6 +1607,7 @@ fn preserved_body_splices<'a>(
     let mut edited_saved = BTreeSet::new();
     let mut splices = BTreeMap::new();
     let mut ids = BTreeMap::new();
+    let spots = UnusualSpots::find(original).unwrap_or_default();
     for paragraph in &original_paragraphs {
         let ordinal = paragraph.ordinal;
         while anchors
@@ -1619,6 +1621,15 @@ fn preserved_body_splices<'a>(
             let edited = edited_original.contains(&ordinal);
             if edited {
                 edited_saved.insert(written.ordinal);
+                if spots.holds(ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[written.tag.start..];
+                    let before = &before[element_span(before, &[])?];
+                    let after = &after[element_span(after, &[])?];
+                    if !spots.edit_keeps(ordinal, before, Some(after)) {
+                        return None;
+                    }
+                }
             } else if paragraph.para_id != written.para_id {
                 ids.insert(ordinal, written.para_id.clone()?);
             }
@@ -1635,6 +1646,11 @@ fn preserved_body_splices<'a>(
                         tail,
                     },
                 );
+            }
+        } else if spots.holds(ordinal) {
+            let before = &original[paragraph.tag.start..];
+            if !spots.edit_keeps(ordinal, &before[element_span(before, &[])?], None) {
+                return None;
             }
         }
         while anchors

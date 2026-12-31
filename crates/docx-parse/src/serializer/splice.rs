@@ -1055,7 +1055,7 @@ pub(crate) fn dropped_from_paragraph<'n>(
         .collect()
 }
 
-/// See [`super::s13::drops_markup`].
+/// Whether `written` holds fewer of any element than `source`, runs and their text aside.
 pub(crate) fn drops_markup(source: &str, written: &str) -> bool {
     let (before, after) = (story_counts(source).1, story_counts(written).1);
     before.into_iter().any(|(name, (all, _))| {
