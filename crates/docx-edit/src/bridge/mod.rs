@@ -7443,6 +7443,9 @@ fn apply_shade(hex: &str, shade: f64) -> String {
 }
 
 fn hex_rgb(hex: &str) -> (u8, u8, u8) {
+    if !hex.is_ascii() {
+        return (0, 0, 0);
+    }
     let normalized = format!("{hex:0>6}");
     let normalized = &normalized[..normalized.len().min(6)];
     (
@@ -7623,6 +7626,13 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_color_outside_ascii_is_tinted_and_shaded_as_black() {
+        for change in [super::apply_tint, super::apply_shade] {
+            assert_eq!(change("A\u{e9}BCD", 0.5), change("000000", 0.5));
+        }
+    }
+
     #[test]
     fn math_size_reads_xml_attributes() {
         assert_eq!(
