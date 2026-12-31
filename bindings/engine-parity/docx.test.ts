@@ -1478,6 +1478,7 @@ const rows: Row<Docx>[] = [
   },
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
+  { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
   {
     method: 'EditSession.set_table_properties',

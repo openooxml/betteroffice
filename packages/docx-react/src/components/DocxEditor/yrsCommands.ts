@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -72,6 +72,7 @@ export type YrsEditorCommand =
         justification?: 'left' | 'center' | 'right' | null;
       };
     }
+  | { type: 'tableToggleHeaderRow' }
   | { type: 'tableSetBorders'; borders: YrsCellBorders }
   | {
       type: 'tableColumnWidths';
@@ -430,6 +431,13 @@ function cellBorderColor(tcPr: Record<string, unknown> | undefined): TableContex
   return undefined;
 }
 
+/** The header row count that turns repeating on or off for the selected rows. */
+export function toggledHeaderRows(context: Pick<TableContextInfo, 'rowIndex' | 'headerRows' | 'selectedRows'>): number {
+  const row = context.rowIndex ?? 0;
+  const { first, last } = context.selectedRows ?? { first: row, last: row };
+  return last < (context.headerRows ?? 0) ? first : last + 1;
+}
+
 /** Build the toolbar/context-menu table state from the authoritative yrs payload. */
 export function currentYrsTableContext(session: YrsSession): TableContextInfo | null {
   const resolved = resolveYrsTableTarget(session);
@@ -466,6 +474,8 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
       target.range.anchor.row !== target.range.head.row ||
       target.range.anchor.column !== target.range.head.column,
     canSplitCell: true,
+    headerRows: leadingHeaderRows(payload),
+    selectedRows: selectedTableRows(anchors, target.range),
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,

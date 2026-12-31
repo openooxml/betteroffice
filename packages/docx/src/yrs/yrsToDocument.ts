@@ -3405,6 +3405,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   }> = [];
   let totalColumns = 0;
   const untouched = new Set<string>();
+  const crossed = new Set<string>();
 
   rowPayloads.forEach((row, rowIndex) => {
     let column = tableRowGrid(row.trPr).before;
@@ -3422,6 +3423,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
         story: asString(cellPayload.story),
       });
       if (rowspan > 1 && cellPayload.story && context.keepsBorders(cellPayload)) untouched.add(cellPayload.story);
+      else if (rowspan > 1 && cellPayload.story && context.keepsSides(cellPayload)) crossed.add(cellPayload.story);
       for (let r = rowIndex; r < rowIndex + rowspan; r += 1) {
         occupied[r] ??= [];
         for (let c = column; c < column + colspan; c += 1) occupied[r][c] = true;
@@ -3505,7 +3507,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     const opened = projectedBlocks.get(origin.source)?.openedTable ?? origin.source;
     context.openedTables.set(payload, opened);
     const covered = opened === origin.source ? origin : matchSourceCells(context, cellStories, prefixHint, opened);
-    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched);
+    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed);
   }
   normalizeVMergeRuns(rows);
   const grid = Array.isArray(payload.grid)
@@ -3534,6 +3536,18 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   if (origin) restoreTableBookmarks(table, origin);
   projectedTableCells.set(table, cellStories);
   return table;
+}
+
+/** The source cell's borders without the diagonals that a cell added beside it does not have. */
+function withoutLostDiagonals(
+  source: TableCellSaveAttrs['borders'],
+  current: TableCellSaveAttrs['borders']
+): TableCellSaveAttrs['borders'] {
+  if (!source) return source;
+  const kept = { ...source };
+  if (!current?.tl2br) delete kept.tl2br;
+  if (!current?.tr2bl) delete kept.tr2bl;
+  return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
 /** A projected cell's source: its own story, or the anchor story and row offset of the vertical merge it continues. */
@@ -3697,6 +3711,16 @@ function changedKeys<T extends object>(before: T | undefined, after: T | undefin
 
 const trackedChanges = ({ propertyChanges, structuralChange }: TableCell) => ({ propertyChanges, structuralChange });
 
+type CellBorders = NonNullable<TableCell['formatting']>['borders'];
+
+/** The sides of `own` with the diagonals of `current`. */
+function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
+  const { tl2br: _tl2br, tr2bl: _tr2bl, ...sides } = own ?? {};
+  const { tl2br, tr2bl } = current ?? {};
+  const borders = { ...sides, ...(tl2br && { tl2br }), ...(tr2bl && { tr2bl }) };
+  return Object.keys(borders).length > 0 ? borders : undefined;
+}
+
 /** Whether a cell holds nothing but empty paragraphs without a tracked change. */
 const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
   block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
@@ -3718,12 +3742,14 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
  * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
  * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
+ * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
  */
 function restoreCoveredCells(
   rows: readonly TableRow[],
   cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
   origin: SourceCells,
-  untouched: ReadonlySet<string>
+  untouched: ReadonlySet<string>,
+  crossed: ReadonlySet<string>
 ): void {
   const { source, located, cells } = origin;
   const columns = rows.map(gridStarts);
@@ -3733,6 +3759,12 @@ function restoreCoveredCells(
   }
   const isAsOpened = rows.length === source.rows.length && cells.every((row, rowIndex) =>
     row.length === source.rows[rowIndex]!.cells.length && row.every((at, cellIndex) => at?.row === rowIndex && at.cell === cellIndex));
+  if (isAsOpened) cellStories.forEach((row, rowIndex) => row.forEach((entry, cellIndex) => {
+    if (typeof entry !== 'string' || !crossed.has(entry)) return;
+    const cell = rows[rowIndex]!.cells[cellIndex]!;
+    const borders = withDiagonalsOf(cell.formatting?.borders, source.rows[rowIndex]!.cells[cellIndex]!.formatting?.borders);
+    rows[rowIndex]!.cells[cellIndex] = { ...cell, formatting: { ...cell.formatting, borders } };
+  }));
   const isNew = (rowIndex: number, cellIndex: number) =>
     typeof cellStories[rowIndex]![cellIndex] === 'string' && !cells[rowIndex]![cellIndex];
   const hasSourceCell = cellStories.map((row, rowIndex) =>
@@ -3758,7 +3790,9 @@ function restoreCoveredCells(
         rows[rowIndex]!.cells[cellIndex] = { ...merged, propertyChanges: undefined, structuralChange: undefined, ...changed };
         return;
       }
-      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders : merged.formatting?.borders;
+      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders
+        : isAsOpened && crossed.has(entry.covering) ? withDiagonalsOf(merged.formatting?.borders, own.formatting?.borders)
+        : merged.formatting?.borders;
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
         leadingBookmarks: merged.leadingBookmarks,
@@ -5448,6 +5482,14 @@ class SaveContext {
     return sameValue(borders ?? null, _originalResolvedBorders ?? null);
   }
 
+  /** Whether a cell still has the borders it was opened with, diagonals aside. */
+  keepsSides(payload: TableCellPayload): boolean {
+    const attrs = this.cellAttrs(payload);
+    const sides = (of: TableCellSaveAttrs['borders'] | null) => ({ ...of, tl2br: undefined, tr2bl: undefined });
+    return '_originalResolvedBorders' in attrs &&
+      Object.keys(changedKeys(sides(attrs._originalResolvedBorders), sides(attrs.borders))).length === 0;
+  }
+
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
     const attrs = {
       ...TABLE_CELL_ATTR_DEFAULTS,
@@ -5465,6 +5507,13 @@ class SaveContext {
         delete formatting.gridSpan;
         delete formatting.vMerge;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
+      }
+      if (origin) {
+        attrs._originalResolvedBorders = withoutLostDiagonals(attrs._originalResolvedBorders, attrs.borders);
+        const authored = attrs._originalFormatting;
+        if (authored?.borders) {
+          attrs._originalFormatting = { ...authored, borders: withoutLostDiagonals(authored.borders, attrs.borders) };
+        }
       }
     }
     return attrs;

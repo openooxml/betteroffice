@@ -886,6 +886,12 @@ pub struct CellBorders {
     pub bottom: Option<CellBorderSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<CellBorderSpec>,
+    /// `w:tl2br`: the diagonal from the top left to the bottom right corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tl2br: Option<CellBorderSpec>,
+    /// `w:tr2bl`: the diagonal from the top right to the bottom left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tr2bl: Option<CellBorderSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

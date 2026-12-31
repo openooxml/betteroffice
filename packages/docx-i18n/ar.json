@@ -654,6 +654,8 @@
       "bottom": "الحد السفلي",
       "left": "الحد الأيسر",
       "right": "الحد الأيمن",
+      "diagonalDown": "حد قطري للأسفل",
+      "diagonalUp": "حد قطري للأعلى",
       "styleAriaLabel": "نمط الحد",
       "tooltip": "حدود"
     },

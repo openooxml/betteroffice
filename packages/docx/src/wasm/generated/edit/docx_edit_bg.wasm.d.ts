@@ -241,6 +241,7 @@ export const editsession_set_row_height: (a: number, b: number, c: number, d: nu
 export const editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const editsession_set_style_language: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+export const editsession_set_table_header_rows: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_set_table_properties: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_set_table_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_set_undo_capture_mode: (a: number, b: number, c: number) => [number, number];
