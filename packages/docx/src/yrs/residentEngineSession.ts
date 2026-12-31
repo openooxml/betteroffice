@@ -53,7 +53,7 @@ import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
-import { endsInSectionBreak, lackingReferences, listedSections, mainDocument, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, listedSections, mainDocument, missingHeadersFooters, namedReferences, removedHeadersFooters, withLivingHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
 import type { SectionInfo } from './sections';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
@@ -540,7 +540,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     // Of the opened document, because who joins later finds sections that others have split or joined since.
     const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
-    const removed = !endsInBreak ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
+    const removed = !endsInBreak ? removedHeadersFooters(partBase.package, withLivingHeadersFooters(current, partBase.package, id => hasStory(storyOf(id))), () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
     const gone = [...savedParts].filter(id => !hasStory(storyOf(id)));
     // One that went when its text was in the file already stays in that file whole, with the settings that belong to it, if a section names it.
     const kept = endsInBreak ? new Set<string>() : writtenHeadersFooters(saved, gone.filter(id => added.has(id)), main);

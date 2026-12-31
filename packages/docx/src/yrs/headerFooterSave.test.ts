@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { endsInSectionBreak, lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withLivingHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
@@ -196,6 +196,14 @@ test('the sections of the body say which headers they name themselves', () => {
     paragraph('Two', section()), section(reference('rId1', 'even'), reference('rId3', 'first').replace('<w:headerReference w:type', `<x:headerReference xmlns:x="${W.slice(9, W.indexOf('" '))}" x:type`), '<e:headerReference xmlns:e="urn:e" e:id="rId9"/>')) });
   expect(namedReferences(file)).toEqual([{ headerReferences: [{ type: 'default', rId: 'rId1' }], footerReferences: [{ type: 'default', rId: 'rId2' }] }, none,
     { headerReferences: [{ type: 'even', rId: 'rId1' }, { type: 'first', rId: 'rId3' }], footerReferences: [] }]);
+});
+
+test('of a kind the list says nothing about, the headers and footers whose text is there are listed', () => {
+  const parts = (...ids: string[]) => new Map(ids.map(id => [id, null])), opened = { headers: parts('one', 'gone'), footers: parts('foot', 'lost') };
+  const living = (listed: Parameters<typeof withLivingHeadersFooters>[0]) => Object.fromEntries(Object.entries(withLivingHeadersFooters(listed, opened, id => ['one', 'foot'].includes(id))).map(([kind, ids]) => [kind, [...ids?.keys() ?? []]]));
+  expect(living({})).toEqual({ headers: ['one'], footers: ['foot'] });
+  expect(living({ headers: parts('gone', 'new') })).toEqual({ headers: ['gone', 'new'], footers: ['foot'] });
+  expect(withLivingHeadersFooters({}, {}, () => true)).toEqual({ headers: undefined, footers: undefined });
 });
 
 test('the settings of the opened sections are only read for a header the list lacks', () => {

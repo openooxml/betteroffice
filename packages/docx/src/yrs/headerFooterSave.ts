@@ -192,6 +192,15 @@ export function correctedHeadersFooters(
 export const withoutMissingHeadersFooters = (...input: Parameters<typeof correctedHeadersFooters>): ArrayBuffer => correctedHeadersFooters(...input).file;
 
 /**
+ * `listed` with the headers and footers of `opened` whose text is there, of a kind it says nothing about: a program that sets up the page of the
+ * last section, or puts a section break in, stores that section alone.
+ */
+export function withLivingHeadersFooters(listed: HeadersFooters, opened: HeadersFooters, hasStory: (rId: string) => boolean): HeadersFooters {
+  const living = (kind: 'headers' | 'footers') => listed[kind] ?? (opened[kind] && new Map([...opened[kind]].filter(([rId]) => hasStory(rId))));
+  return { headers: living('headers'), footers: living('footers') };
+}
+
+/**
  * The headers and footers of `opened` that `listed` lacks and whose text is gone. One that several of the opened `sections` name themselves
  * stays, because it was taken away in one of them only.
  */

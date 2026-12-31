@@ -1458,6 +1458,26 @@ test('a new header of an earlier section and a new footnote are saved together a
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+for (const [removes, sets] of [[9291, 9292], [9292, 9291]] as const) test(`a header that somebody removes while a program sets the page is in no file: ${removes < sets ? 'the page setup' : 'the removal'} goes last`, async () => {
+  const bytes = documentBytes('Header'), opener = await open(9294, undefined, undefined, bytes), state = opener.engine.encodeState().slice();
+  opener.session.dispose();
+  const person = await open(removes, state, undefined, bytes), program = await open(sets, state, undefined, bytes), server = await createYrsSession({ clientId: 9293 });
+  try {
+    server.openDocx(bytes.slice(), false);
+    server.loadState(state.slice());
+    const version = ({ engine }: typeof person) => engine.proposalEngine.version(), story = person.engine.partStory('rIdH1');
+    expect((await person.session.submit('removePart' as 'insertText', { kind: 'header', section: 'final', page: 0, expectVersion: version(person) } as never).ack).status).toBe('applied');
+    expect((await program.session.submit('applyEdits' as 'insertText', { request: { expectVersion: version(program), steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } } as never).ack).status).toBe('applied');
+    for (const [to, from] of [[person, program], [program, person]] as const) to.engine.applyUpdate(from.engine.encodeStateAsUpdate(to.engine.encodeStateVector()).slice());
+    server.applyUpdate(person.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    expect([person, program].map(({ engine }) => engine.geometryReader.hasStory(story))).toEqual([false, false]);
+    for (const file of [(await person.client.save({ comments: [] })).bytes, (await program.client.save({ comments: [] })).bytes, (await saveYrsDocx(server)).bytes]) {
+      const files = unzipContainer(new Uint8Array(file)), xml = new TextDecoder().decode(files['word/document.xml']);
+      expect([xml.includes('<w:headerReference'), Object.keys(files).filter(name => /^word\/header/.test(name)), /\/header"/.test(new TextDecoder().decode(files['word/_rels/document.xml.rels']))]).toEqual([false, [], false]);
+    }
+  } finally { person.session.dispose(); program.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
 test('a new header that goes while the server saves takes its part along', async () => {
   const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
   const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
