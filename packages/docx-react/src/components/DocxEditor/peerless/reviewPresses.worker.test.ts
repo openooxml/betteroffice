@@ -381,6 +381,27 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     }
   }, 30_000);
 
+  test('previous pressed while the editor goes on by itself leads to the change before', async () => {
+    for (const wait of [0, 2, 5, 15, 60]) {
+      const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' and ') + added(3, 'three')), () => {});
+      const { commands } = review.controller;
+      const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+      try {
+        walks(review);
+        for (const at of ['1', '2']) {
+          await commands.store.execute('reviewNext', null);
+          expect(review.controller.markedRevision()).toBe(at);
+        }
+        expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        commands.goOnReview();
+        if (wait) await pause(wait);
+        expect(await commands.store.execute('reviewPrevious', null)).toEqual({ ok: true, status: 'executed' });
+        await pause(100);
+        expect([wait, review.controller.markedRevision()]).toEqual([wait, '1']);
+      } finally { await review.close(); }
+    }
+  }, 30_000);
+
   test('after a decision the way passes over a change that somebody else decided meanwhile, and ends when none is left', async () => {
     const review = await openReview(line(added(1, 'one') + added(2, 'two', 'Bob') + added(3, 'three', 'Cid')), () => {});
     const { commands } = review.controller;

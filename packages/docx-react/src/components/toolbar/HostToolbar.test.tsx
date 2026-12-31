@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -244,7 +244,13 @@ describe('host-composed toolbar', () => {
   });
 
   test('a press on Accept or Reject decides one change and goes on to the next', async () => {
-    const later = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 320)));
+    const now = performance.now.bind(performance);
+    let ahead = 0;
+    const clock = spyOn(performance, 'now').mockImplementation(() => now() + ahead);
+    const after = (ms: number) => act(() => new Promise<void>((resolve) => {
+      ahead += ms;
+      setTimeout(resolve, 10);
+    }));
     for (const [name, id] of [['Accept change', 'reviewAccept'], ['Reject change', 'reviewReject']] as const) {
       const { harness, controller } = editor();
       const goOnReview = mock(() => {});
@@ -256,21 +262,29 @@ describe('host-composed toolbar', () => {
       );
       const button = screen().getByRole('button', { name });
       const pressed = () => [harness.calls.map((call) => call.id), goOnReview.mock.calls.length];
-      fireEvent.doubleClick(button);
-      for (let click = 0; click < 2; click += 1) fireEvent.click(button);
-      await later();
+      fireEvent.click(button, { detail: 1 });
+      await after(180);
+      fireEvent.click(button, { detail: 2 });
+      await after(180);
       expect(pressed()).toEqual([[id], 1]);
-      fireEvent.click(button);
-      await later();
+      fireEvent.click(button, { detail: 3 });
+      await after(0);
       expect(pressed()).toEqual([[id, id], 2]);
+      // A click after one elsewhere, and the keyboard.
+      for (const detail of [1, 0]) {
+        fireEvent.click(button, { detail });
+        await after(0);
+      }
+      expect(pressed()).toEqual([[id, id, id, id], 4]);
       harness.state.result = () => ({ ok: false, failure: { code: 'command-failed', message: 'Refused' } });
       fireEvent.click(button);
-      await later();
-      expect(pressed()).toEqual([[id, id, id], 2]);
+      await after(0);
+      expect(pressed()).toEqual([[id, id, id, id, id], 4]);
       // The browser clicks the button again for every repeat it may handle.
       expect([false, true].map((repeat) => fireEvent.keyDown(button, { key: 'Enter', repeat }))).toEqual([true, false]);
       cleanup();
     }
+    clock.mockRestore();
   });
 
   test('a button that names its change decides at every press and stays', async () => {

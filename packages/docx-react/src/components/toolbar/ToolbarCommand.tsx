@@ -757,12 +757,13 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
   const args = (props as { args?: unknown }).args;
   const command = useDocxCommand(id as DocxCommandId, args as never);
   const prepareSave = useEditorChrome()?.prepareSave;
-  const pressedAt = useRef(-SAME_PRESS_MS);
+  const decidedAt = useRef(-SAME_PRESS_MS);
   if (isPluginCommandId(id) && command.descriptor === null) return null;
-  const press = () => {
-    const last = pressedAt.current;
-    pressedAt.current = performance.now();
-    if (decidesReview(id) && args == null && pressedAt.current - last < SAME_PRESS_MS) return;
+  const press = (event?: { detail?: number }) => {
+    // `detail` counts the clicks at one place: a key, or a click after one elsewhere, starts anew.
+    const again = (event?.detail ?? 0) > 1 && performance.now() - decidedAt.current < SAME_PRESS_MS;
+    if (decidesReview(id) && args == null && again) return;
+    decidedAt.current = performance.now();
     afterReviewPress(store, t, id, args, command.execute());
   };
   const icon = isPluginCommandId(id) ? undefined : iconFor(id, args);
@@ -787,7 +788,7 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
   if (decidesReview(id)) {
     // A key held down is one press.
     const once = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
-    return <span onKeyDown={once} style={{ display: 'contents' }}>{button}</span>;
+    return <span onKeyDown={once} className="inline-flex flex-shrink-0">{button}</span>;
   }
   return isPluginCommandId(id) ? (
     <span data-plugin-activation={docxCommandController(store)?.pluginActivation(id)} style={{ display: 'contents' }}>
