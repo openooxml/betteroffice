@@ -4,7 +4,7 @@ import { useState } from "react";
 
 const SHOWN = 12;
 
-export function FunctionFinder({ known, missing }: { known: string[]; missing: string[] }) {
+export function FunctionFinder({ known, stored }: { known: string[]; stored: string[] }) {
   const [query, setQuery] = useState("");
   const wanted = query.trim().toUpperCase().replace(/^=/, "").replace(/\(.*$/, "");
   const near = wanted ? known.filter((name) => name.includes(wanted) && name !== wanted) : [];
@@ -27,7 +27,7 @@ export function FunctionFinder({ known, missing }: { known: string[]; missing: s
         {wanted && (
           <>
             <strong className="text-fg">
-              {known.includes(wanted) ? `Yes, ${wanted} is calculated. ` : missing.includes(wanted) ? `No, ${wanted} is not calculated yet. ` : near.length ? "" : `${wanted} is on neither list. `}
+              {known.includes(wanted) ? `Yes, ${wanted} is calculated. ` : stored.includes(wanted) ? `${wanted} keeps the result that Excel stored. Typed new, it shows #NAME? or an empty cell. ` : near.length ? "" : `${wanted} is on neither list. `}
             </strong>
             {near.length > 0 && (
               <span className="font-mono text-[0.8125rem]">
