@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "insertShape": "Şekil ekle",

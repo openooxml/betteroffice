@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
     "insertShape": "Inserisci forma",

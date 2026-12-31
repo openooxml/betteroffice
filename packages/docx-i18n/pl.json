@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Usuń element"
   },
   "commands": {
+    "insertFootnote": "Wstaw przypis dolny",
+    "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
     "insertShape": "Wstaw kształt",

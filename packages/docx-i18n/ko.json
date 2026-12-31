@@ -839,6 +839,8 @@
     "removeRepeatingItem": "항목 제거"
   },
   "commands": {
+    "insertFootnote": "각주 삽입",
+    "deleteFootnote": "각주 제거",
     "paragraphStyle": "단락 스타일",
     "fontFamily": "글꼴",
     "insertShape": "도형 삽입",

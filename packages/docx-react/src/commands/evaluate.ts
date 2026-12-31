@@ -67,6 +67,8 @@ export interface DocxCommandEnvironment {
   styles: readonly DocxCommandOption<'paragraphStyle'>[];
   fonts: readonly DocxCommandOption<'fontFamily'>[];
   translate(key: TranslationKey): string;
+  /** Footnotes can be added and removed by command. */
+  footnotes?: boolean;
 }
 
 const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
@@ -623,6 +625,15 @@ function evaluate<K extends DocxCommandId>(
       const byId = (args as DocxCommandArgs['setShape'] | undefined)?.id !== undefined;
       return { gate: (byId ? writeGate(env) : textGate(env)) ?? suggestingGate(env) };
     }
+    case 'insertFootnote':
+    case 'deleteFootnote':
+      return {
+        gate:
+          writeGate(env) ??
+          (env.footnotes ? null : 'unsupported-command') ??
+          (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
+          suggestingGate(env),
+      };
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':

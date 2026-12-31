@@ -24,6 +24,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
+import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
@@ -346,7 +347,7 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
+  insertImage: { keys: ['image'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
@@ -1092,6 +1093,21 @@ export function preflightDocxCommand(
         sectionBreakProperties: properties } };
     }
   }
+  if (command.kind === 'insertFootnote' || command.kind === 'deleteFootnote') {
+    if (command.payload.suggesting !== undefined) return refuse('unsupported-suggesting');
+    const { story, end } = resolved.range;
+    const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, { story, ...end }) : null;
+    if (command.kind === 'insertFootnote' ? rootOf(story) !== 'body' : !footnote) {
+      return refuse(command.kind === 'insertFootnote' ? 'unsupported-story' : 'invalid-selection');
+    }
+    if (!footnote && hasUnreadFootnotes(engine.partDocument())) return refuse('unsupported-command');
+    const { story: changed, paraId } = footnote?.reference ?? { story, ...end };
+    // The start of the paragraph: an offset here also counts deleted text, which the accepted view does not have.
+    const start = { paraId, offset: 0 };
+    const checked = engine.proposalEngine.validateEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'deleteText', target: { kind: 'range', story: changed, view: 'accepted', start, end: start } }], history: 'none' });
+    if (!checked.ok && checked.failure.code === 'locked-target') return refuse('locked-target');
+  }
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {
     command: structuredClone(command), selection: resolved.selection, range: resolved.range, ...(cellRanges ? { cellRanges } : {}),
@@ -1575,6 +1591,7 @@ function applyPreparedDocxCommand(
     const beforeHead = engine.selection()?.head ?? null;
     const tables = beforeHead ? liveTableAncestors(engine, beforeHead.story) : [];
     const nearby = tables.map((table) => nearTable(engine, table)).filter((at): at is YrsLoc => !!at);
+    const note = state.activePart?.kind === 'footnote' ? footnoteAt(engine, { story: state.activePart.story, paraId: '', offset: 0 })?.reference ?? null : null;
     engine.addUndoBoundary();
     const changed = command.kind === 'redo' ? engine.redo() : engine.undo();
     if (!changed) return result('noop');
@@ -1584,7 +1601,7 @@ function applyPreparedDocxCommand(
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];
       if (paragraph) {
-        const at = { story: 'body', paraId: paragraph.paraId, offset: 0 };
+        const at = note && commandSelectionRange(engine, { anchor: note, focus: note }) ? note : { story: 'body', paraId: paragraph.paraId, offset: 0 };
         engine.setSelection(at, at);
         state.selection = mintCommandSelection(engine, state, { anchor: at, focus: at });
       }
@@ -1819,6 +1836,26 @@ function applyPreparedDocxCommand(
       if (!receipt.range) throw new Error('Shape receipt lacks range');
       state.storedMarks = null;
       caret({ story: receipt.range.story, ...receipt.range.end });
+      break;
+    }
+    case 'insertFootnote': case 'deleteFootnote': {
+      const at = { story: range.story, ...range.end };
+      const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, at)! : null;
+      if (footnote && hasOwnMark(engine, footnote.id)) return { ...result('noop'), status: 'refused', reason: 'unsupported-object' };
+      state.storedMarks = null;
+      engine.beginUndoCapture();
+      engine.addUndoBoundary();
+      if (!footnote) {
+        const added = insertFootnote(engine, pastLeadingBlocks(engine, at) ?? at, environment?.collaboration === true);
+        caret(added.caret);
+        state.activePart = added.target;
+      } else {
+        const { reference } = footnote;
+        const { story, ...start } = reference;
+        engine.deleteRange({ story, start, end: { ...start, offset: start.offset + 1 } });
+        caret(reference);
+      }
+      engine.addUndoBoundary();
       break;
     }
     case 'insertImage': case 'insertTable': case 'insertPageBreak': case 'insertSectionBreak': {

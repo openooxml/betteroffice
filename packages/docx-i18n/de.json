@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Element entfernen"
   },
   "commands": {
+    "insertFootnote": "Fußnote einfügen",
+    "deleteFootnote": "Fußnote entfernen",
     "paragraphStyle": "Absatzformatvorlage",
     "fontFamily": "Schriftart",
     "insertShape": "Form einfügen",

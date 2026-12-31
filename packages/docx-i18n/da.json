@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Fjern element"
   },
   "commands": {
+    "insertFootnote": "Indsæt fodnote",
+    "deleteFootnote": "Fjern fodnote",
     "paragraphStyle": "Afsnitstypografi",
     "fontFamily": "Skrifttype",
     "insertShape": "Indsæt figur",

@@ -380,6 +380,10 @@ export interface DocxCommandPayloads {
   insertShape: DocxSelectionIntent & { shape: ShapeDraft };
   /** Changes the selected shape, or the one with a drawing ID. */
   setShape: { selection?: DocxCommandSelection; id?: string; change: DocxShapeChange };
+  /** Adds an empty footnote at the end of the selection and puts the caret in it. */
+  insertFootnote: DocxSelectionIntent;
+  /** Removes the footnote the caret is in, or whose reference it touches. */
+  deleteFootnote: DocxSelectionIntent;
   insertTable: DocxSelectionIntent & { rows: number; columns: number };
   insertTableRow: DocxSelectionIntent & { side: 'above' | 'below' };
   insertTableColumn: DocxSelectionIntent & { side: 'left' | 'right' };

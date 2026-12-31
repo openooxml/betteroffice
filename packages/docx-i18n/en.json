@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Remove item"
   },
   "commands": {
+    "insertFootnote": "Insert footnote",
+    "deleteFootnote": "Remove footnote",
     "paragraphStyle": "Paragraph style",
     "fontFamily": "Font",
     "insertShape": "Insert shape",

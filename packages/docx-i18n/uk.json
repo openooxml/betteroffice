@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Видалити елемент"
   },
   "commands": {
+    "insertFootnote": "Вставити виноску",
+    "deleteFootnote": "Видалити виноску",
     "paragraphStyle": "Стиль абзацу",
     "fontFamily": "Шрифт",
     "insertShape": "Вставити фігуру",

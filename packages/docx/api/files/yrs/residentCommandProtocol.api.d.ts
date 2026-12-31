@@ -434,6 +434,10 @@ export interface DocxCommandPayloads {
         id?: string;
         change: DocxShapeChange;
     };
+    /** Adds an empty footnote at the end of the selection and puts the caret in it. */
+    insertFootnote: DocxSelectionIntent;
+    /** Removes the footnote the caret is in, or whose reference it touches. */
+    deleteFootnote: DocxSelectionIntent;
     insertTable: DocxSelectionIntent & {
         rows: number;
         columns: number;

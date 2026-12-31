@@ -839,6 +839,8 @@
     "removeRepeatingItem": "項目を削除"
   },
   "commands": {
+    "insertFootnote": "脚注を挿入",
+    "deleteFootnote": "脚注を削除",
     "paragraphStyle": "段落スタイル",
     "fontFamily": "フォント",
     "insertShape": "図形の挿入",

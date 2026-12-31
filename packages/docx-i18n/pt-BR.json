@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Remover item"
   },
   "commands": {
+    "insertFootnote": "Inserir nota de rodapé",
+    "deleteFootnote": "Remover nota de rodapé",
     "paragraphStyle": "Estilo de parágrafo",
     "fontFamily": "Fonte",
     "insertShape": "Inserir forma",
