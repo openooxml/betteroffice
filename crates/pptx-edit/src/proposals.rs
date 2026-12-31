@@ -1528,12 +1528,14 @@ fn changes_for(
                 shape_id: None,
                 before: None,
                 after: None,
-                old_text: capture(before, &slide_id, None).unwrap_or_default().1,
-                new_text: capture(after, &slide_id, None).unwrap_or_default().1,
+                old_text: String::new(),
+                new_text: String::new(),
                 kind: None,
                 before_index: None,
                 after_index: None,
             });
+            change.old_text = capture(before, &slide_id, None).unwrap_or_default().1;
+            change.new_text = capture(after, &slide_id, None).unwrap_or_default().1;
             change.kind = Some(kind);
             change.before_index = Some(before_index);
             change.after_index = Some(after_index);

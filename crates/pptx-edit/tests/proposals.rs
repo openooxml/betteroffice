@@ -1,4 +1,7 @@
-use pptx_edit::{DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, ShapeRect};
+use pptx_edit::{
+    DeckSession, EditCtx, ProposalChangeKind, ProposalEdit, ProposalError, ProposalRequest,
+    ShapeRect,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -2062,6 +2065,43 @@ fn a_visibility_proposal_goes_stale_on_visibility_alone() {
         session.accept_proposal(&proposal.id, false),
         Err(ProposalError::Stale(targets)) if targets == [slide]
     ));
+}
+
+#[test]
+fn a_hidden_slide_shows_its_notes_only_where_it_comes_or_goes() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 554).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    session
+        .set_slide_notes(&EditCtx::local("human"), &slide, "Spoken")
+        .unwrap();
+    let hide = |slide: &str| slide_property_edit("setSlideHidden", slide, "");
+    let copy = ProposalEdit::DuplicateSlide {
+        reference: Some("copy".into()),
+        slide_id: slide.clone(),
+        after_slide_id: None,
+    };
+    let delete = ProposalEdit::DeleteSlide {
+        slide_id: slide.clone(),
+    };
+    for (edits, kind, texts) in [
+        (vec![hide(&slide)], ProposalChangeKind::Content, ["", ""]),
+        (
+            vec![copy, hide("@copy")],
+            ProposalChangeKind::Inserted,
+            ["", "Spoken"],
+        ),
+        (
+            vec![hide(&slide), delete],
+            ProposalChangeKind::Deleted,
+            ["Spoken", ""],
+        ),
+    ] {
+        let changes = session.propose(request(edits)).unwrap().changes;
+        let change = changes.iter().find(|change| change.shape_id.is_none());
+        let change = change.unwrap();
+        assert_eq!(change.kind, Some(kind));
+        assert_eq!([&change.old_text, &change.new_text], texts);
+    }
 }
 
 #[test]
