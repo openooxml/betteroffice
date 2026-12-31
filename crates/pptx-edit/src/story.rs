@@ -1663,8 +1663,12 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         let text = text_in_range(&story, &txn, start, end);
-        let every = paragraph_projections(&story, &txn, story_id);
-        for pilcrow in selected_pilcrows(&story, &txn, story_id, start, end) {
+        let selected = selected_pilcrows(&story, &txn, story_id, start, end);
+        let first = paragraph_projections(&story, &txn, story_id)
+            .iter()
+            .position(|(_, pilcrow, _)| selected.first() == Some(pilcrow))
+            .unwrap_or_default();
+        for (pilcrow, margins) in selected.iter().zip(margins.into_iter().skip(first)) {
             match &json {
                 Some(json) => {
                     pilcrow.insert(&mut txn, "bulletJson", json.as_str());
@@ -1673,11 +1677,7 @@ impl DeckSession {
                     pilcrow.remove(&mut txn, "bulletJson");
                 }
             }
-            let margins = every
-                .iter()
-                .position(|(_, candidate, _)| *candidate == pilcrow)
-                .and_then(|index| margins.get(index).copied().flatten());
-            set_margins(&pilcrow, &mut txn, margins);
+            set_margins(pilcrow, &mut txn, margins);
         }
         drop(txn);
         self.drop_history_when_shared();
