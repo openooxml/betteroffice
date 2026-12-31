@@ -253,6 +253,31 @@ for (const [name, [inner, before = '']] of Object.entries({ ...HELD, ...PLACED }
   } finally { session.destroy(); }
 });
 
+const SILENT = ['caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'rtl', 'cs'].map(name => `<w:${name} w:val="0"/>`)
+  .concat('<w:color w:val="auto"/>', '<w:highlight w:val="none"/>', '<w:u w:val="none"/>', '<w:shd w:val="clear" w:fill="auto"/>', '<w:vertAlign w:val="baseline"/>', '<w:em w:val="none"/>', '<w:effect w:val="none"/>');
+for (const setting of SILENT) test(`Enter behind a closing line with ${setting} leaves that line as the file has it`, async () => {
+  const held = `<w:p w14:paraId="10000005"><w:pPr>${section(1500, 'rId7', 5)}</w:pPr>${run(`<w:rPr>${setting}</w:rPr><w:t>Clo</w:t><w:tab/><w:t>sing</w:t>`)}</w:p>`;
+  for (const [offset, sections] of [[8, 3], [0, 3]] as const) {
+    const session = await alone();
+    try {
+      session.seedFromDocx(await source('', held));
+      session.splitParagraph(at(offset, '10000005'));
+      expect(await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string')).toContain(held);
+      expect(session.listSections()).toHaveLength(sections);
+    } finally { session.destroy(); }
+  }
+});
+
+test('Enter in an empty closing line leaves a tab stop without a leader as the file has it', async () => {
+  const tabs = '<w:tabs><w:tab w:val="left" w:leader="none" w:pos="7248"/></w:tabs>';
+  const session = await alone();
+  try {
+    session.seedFromDocx(await source('', `<w:p w14:paraId="10000005"><w:pPr>${tabs}${section(1500, 'rId7', 5)}</w:pPr></w:p>`));
+    session.splitParagraph(at(0, '10000005'));
+    expect(await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string')).toContain(tabs);
+  } finally { session.destroy(); }
+});
+
 const START = '<w:bookmarkStart w:id="9" w:name="block"/>', END = '<w:bookmarkEnd w:id="9"/>';
 for (const [place, before, open] of [['behind', `${START}<w:p w14:paraId="10000008">${run('<w:rPr><w14:textOutline w14:w="9525"/></w:rPr><w:t>Eighth</w:t>')}</w:p>${END}`, ''], ['inside', '<w:p w14:paraId="10000008"/>', START]] as const)
   for (const [act, change] of Object.entries({

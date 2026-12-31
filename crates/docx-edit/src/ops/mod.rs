@@ -900,9 +900,9 @@ impl crate::EditingDoc {
 
     /// Whether the paragraph `key`, whose `mark` stands at `end`, can be split at `at` in front of
     /// the section's end it holds. Its text and the paragraph keep their source where nothing but
-    /// tables and content controls stands before `at`. The save writes a first part with text anew,
-    /// so the paragraph may hold only text then, in the file as well as now, and no comment,
-    /// bookmark or kept element may touch it.
+    /// tables and content controls stands before `at` and something behind it. The save writes a
+    /// first part with text, or an empty line, anew: the file must hold only text there then, with
+    /// settings the save writes back, and no comment, bookmark or kept element may touch the text.
     pub(crate) fn splits_section_end<T: ReadTxn>(
         &self,
         txn: &T,
@@ -945,12 +945,15 @@ impl crate::EditingDoc {
         let untouched = !bookmarked
             && !comments.any(|&(from, to)| from <= end && to > start)
             && !kept.any(|kept| kept.story == story_id && (start..=end).contains(&kept.offset));
-        front
-            || (text
-                && untouched
-                && self
-                    .source_index()
-                    .is_some_and(|source| source.holds_only_text(key)))
+        let known = || {
+            self.source_index()
+                .is_some_and(|source| source.holds_only_text(key))
+        };
+        if front {
+            at < end || known()
+        } else {
+            text && untouched && known()
+        }
     }
 }
 
