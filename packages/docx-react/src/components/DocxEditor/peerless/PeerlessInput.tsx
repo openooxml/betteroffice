@@ -10,7 +10,7 @@ import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFrag
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, decidedLast, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
+import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, decidedLast, submitFormattingIntent, watchRefusal, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
 import { normalizeInputEvent, pasteTextIntents, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { useTranslation } from '../../../i18n';
@@ -389,9 +389,12 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         pasteOptionsRef.current.dismiss();
       }
       if (normalized.preventDefault) native.preventDefault();
-      admitInputIntents(admission, normalized.intents, {
+      const admitted = admitInputIntents(admission, normalized.intents, {
         inputTime: event.inputTime, fence: normalized.fence,
         source: event.source === 'paste' ? 'paste' : 'typing',
+      });
+      if (normalized.intents.some(intent => intent.kind === 'paragraphBreak')) for (const result of admitted) watchRefusal(result, reason => {
+        if (reason === 'unsupported-section-end') callbacks.current.onPasteRefused?.(t('commands.reasons.unsupportedCommand'));
       });
       const ticket = selectsAll(event) ? admission.getSnapshot().tail : undefined;
       const hold: { seq?: number } | null = ticket ? {} : null;

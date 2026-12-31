@@ -1,0 +1,112 @@
+import { afterEach, beforeAll, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT, type CommandArm } from './residentCommandTestSupport';
+import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
+
+let start: Awaited<ReturnType<typeof residentWorkerFactory>>;
+beforeAll(async () => {
+  await openCommandEngine();
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'))));
+  start = await residentWorkerFactory({ transferBuffers: true });
+}, 30_000);
+afterEach(closeCommandEngines);
+
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
+const NAMES = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="${REL}"`;
+const run = (content: string) => `<w:r>${content}</w:r>`, words = (text: string) => run(`<w:t xml:space="preserve">${text}</w:t>`);
+const line = (id: number, content: string, settings = '') => `<w:p w14:paraId="0E00000${id}">${settings}${content}</w:p>`;
+const character = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
+const BOX = run(`<w:pict><v:shape id="box" type="#_x0000_t202" style="width:120pt;height:40pt"><v:textbox><w:txbxContent>${line(8, words('In the box'))}${line(9, words('Below'))}</w:txbxContent></v:textbox></v:shape></w:pict>`);
+const HELD = {
+  'a text box': BOX,
+  'a field': character('begin') + run('<w:instrText> DATE </w:instrText>') + character('separate') + words('May') + character('end'),
+  'an equation': '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>',
+  'a content control': `<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`,
+};
+const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line(5, words('Cell'))}</w:tc></w:tr></w:tbl>`;
+
+/** Three lines, the second ending a section with `closing`; the first holds a text box unless `box` is empty. */
+async function openPage(closing: string, { box = BOX, before = '' } = {}) {
+  const section = '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1300"/></w:sectPr></w:pPr>';
+  const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([
+    ['[Content_Types].xml', toBytes(`<Types xmlns="${PACKAGE}/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/></Types>`)],
+    ['_rels/.rels', toBytes(`<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="r1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`)],
+    ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${line(2, closing, section)}${line(3, words('Last'))}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
+  ])));
+  const worker = start(9701), client = new DocxSourceWorkerClient(worker);
+  await client.openSource({ bytes: bytes.slice(), collaboration: { clientId: 9701 } });
+  const engine = worker.sessions[0]! as unknown as CommandArm['engine'];
+  const arm = { engine, state: { readOnly: false, selection: null, storedMarks: null, stickyPositions: new Map() }, version: 0, seq: 0 } as unknown as CommandArm;
+  const saved = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({})).bytes))['word/document.xml']!);
+  return { client, engine, saved,
+    length: () => { const span = engine.geometryReader.paragraphSpans('body')[1]!; return span.end - span.start; },
+    enter(anchor: number, focus = anchor, suggesting?: { name: string; date: string }) {
+      const paraId = engine.geometryReader.paragraphSpans('body')[1]!.paraId;
+      arm.state.selection = selection(paraId, anchor, focus);
+      return execute(arm, command(arm, 'paragraphBreak', suggesting ? { suggesting } : {}));
+    } };
+}
+
+for (const [name, held] of Object.entries(HELD)) {
+  for (const [place, closing, at] of [['in front of', held, 0], ['in the words before', words('Closing ') + held, 3], ['right before', words('Closing ') + held + words(' line'), 8]] as const)
+    test(`Enter ${place} ${name} in the line that ends a section leaves a document that saves`, async () => {
+      const page = await openPage(closing);
+      try {
+        const before = await page.saved();
+        expect(page.enter(at)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+        expect(await page.saved()).toBe(before);
+        const paraId = page.engine.geometryReader.paragraphSpans('body')[1]!.paraId;
+        page.engine.splitParagraph({ story: 'body', paraId, offset: at });
+        await expect(page.saved()).rejects.toThrow('section');
+      } finally { page.client.destroy(); }
+    }, TIMEOUT);
+
+  test(`Enter behind ${name} that ends a section adds a line`, async () => {
+    const page = await openPage(words('Closing ') + held);
+    try {
+      expect(page.enter(page.length())).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('Closing ');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+
+  test(`Enter before ${name} that ends a section adds a line in a document without a text box`, async () => {
+    const page = await openPage(words('Closing ') + held, { box: '' });
+    try {
+      if (name === 'a text box') return expect(page.enter(3)).toMatchObject({ status: 'refused' });
+      expect(page.enter(3)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('sing ');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+}
+
+for (const [name, closing, at] of [['words', words('Closing line'), 3], ['words, in front', words('Closing line'), 0], ['nothing', '', 0]] as const)
+  test(`Enter in a line with ${name} that ends a section adds a line`, async () => {
+    const page = await openPage(closing);
+    try {
+      expect(page.enter(at)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('<w:sectPr');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+
+test('Enter in front of the table before such a line adds a line', async () => {
+  const page = await openPage(HELD['a field'], { before: TABLE });
+  try {
+    expect(page.enter(0)).toMatchObject({ status: 'applied' });
+    expect(await page.saved()).toContain('Cell');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('Enter over selected words before a field and as a suggestion leaves a document that saves', async () => {
+  const page = await openPage(words('Closing ') + HELD['a field']);
+  try {
+    const before = await page.saved();
+    for (const result of [page.enter(1, 4), page.enter(3, 3, { name: 'Reader', date: '2026-01-01T00:00:00Z' })]) expect(result).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
