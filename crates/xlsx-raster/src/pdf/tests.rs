@@ -145,6 +145,65 @@ fn a_pdf_number_uses_the_cell_padding_before_it_turns_into_hashes() {
 }
 
 #[test]
+fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
+    let width = crate::measure_text("é", 12.0);
+    let label: DrawCmd = serde_json::from_value(serde_json::json!({
+        "op": "text", "text": "éééé", "fontSize": 12.0,
+        "color": "#000000", "x": 0.0, "y": 28.0, "align": "left",
+        "clip": { "x": width, "y": 0.0, "w": 2.0 * width, "h": 60.0 }
+    }))
+    .unwrap();
+    let paint_between = |edges| {
+        let mut painter = SheetPdfPainter::default();
+        painter.set_spill_edges([(0, edges)].into());
+        painter
+            .paint_print_page(
+                &frame(vec![label.clone()]),
+                PAGE,
+                &[],
+                0,
+                &RasterFonts::default(),
+                &ImageMap::new(),
+            )
+            .unwrap();
+        painter.finish().0
+    };
+    let cut_by_neighbours = paint_between([f32::NEG_INFINITY, f32::INFINITY]);
+    let Op::GlyphRun(run) = &cut_by_neighbours.pages[0].ops[2] else {
+        panic!("missing glyph run")
+    };
+    assert_eq!(run.text, "éééé");
+    let doc = paint_between([width, 3.0 * width]);
+    let Op::GlyphRun(run) = &doc.pages[0].ops[2] else {
+        panic!("missing glyph run")
+    };
+    assert_eq!(run.text, "éé");
+    assert_eq!(run.clusters[0].text, 0..2);
+    assert_eq!(run.clusters[1].text, 2..4);
+    assert_eq!(run.glyphs[0].x, width);
+    ooxml_pdf::write(&doc, &Default::default()).unwrap();
+
+    let split = 1.5 * width;
+    let mut copied = String::new();
+    for edges in [[f32::NEG_INFINITY, split], [split, f32::INFINITY]] {
+        let doc = paint_between(edges);
+        let ops = &doc.pages[0].ops;
+        let run = ops.iter().find_map(|op| match op {
+            Op::GlyphRun(run) => Some(run),
+            _ => None,
+        });
+        let run = run.expect("missing glyph run");
+        let outlines = ops.iter().filter(|op| matches!(op, Op::FillPath { .. }));
+        let owned = run.glyphs.iter().any(|g| g.x == width);
+        assert_eq!(outlines.count(), usize::from(!owned));
+        assert!(run.clusters.iter().all(|cluster| !cluster.text.is_empty()));
+        copied.push_str(&run.text);
+        ooxml_pdf::write(&doc, &Default::default()).unwrap();
+    }
+    assert_eq!(copied, "éééé");
+}
+
+#[test]
 fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
     let frame = frame(vec![number()]);
     let doc = paint(&frame);
@@ -586,6 +645,6 @@ fn oversized_text_and_number_format_fills_are_refused() {
             character: '-',
         });
     }
-    let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS).unwrap_err();
+    let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
     assert!(error.contains("glyph limit"));
 }
