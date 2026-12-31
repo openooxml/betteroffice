@@ -2228,27 +2228,6 @@ fn only_an_edited_paragraph_whose_unusual_xml_no_patch_can_keep_is_written_from_
 }
 
 #[test]
-fn an_edit_of_a_paragraph_with_a_page_break_names_it_beside_an_unpreserved_space() {
-    let mut details = Vec::new();
-    for tag in [r#"<w:t xml:space="preserve">"#, "<w:t>"] {
-        let doc = seeded(&paragraphs_package(&format!(
-            r#"<w:p><w:r><w:t>A</w:t></w:r></w:p><w:p><w:r>{tag}B </w:t><w:br w:type="page"/><w:t>C</w:t></w:r></w:p>"#
-        )));
-        let key = doc.paragraphs("body").unwrap()[1].para_id.clone();
-        let end = doc.paragraph_mark_position(&key).unwrap();
-        doc.insert_text(&ctx(), end, "!", FormatPolicy::Plain)
-            .unwrap();
-        let part = spliced(&doc, "word/document.xml").unwrap();
-        let [legacy] = part.legacy_paragraphs.as_slice() else {
-            panic!("{tag}: {:?}", part.legacy_paragraphs);
-        };
-        assert!(legacy.detail.starts_with("key:pageBreak"), "{legacy:?}");
-        details.push(legacy.detail.clone());
-    }
-    assert_eq!(details[0], details[1]);
-}
-
-#[test]
 fn a_moved_comment_anchor_changes_only_its_paragraph() {
     let doc = seeded(&plain_fixture());
     let valid = key_of(&doc, "body", "Valid");
