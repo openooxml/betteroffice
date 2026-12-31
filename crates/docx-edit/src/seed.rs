@@ -16104,20 +16104,6 @@ mod shape_style_seed_tests {
                 &format!("<w:hdr {}>{drawing}{vml}</w:hdr>", fixture::NS)).bytes()
     }
 
-    #[test]
-    fn what_opening_or_loading_brings_is_nobodys_edit() {
-        let doc = EditingDoc::new(1);
-        super::seed_from_docx(&doc, &package()).unwrap();
-        assert!(!doc.others_edited());
-        let state = doc.encode_state_as_update_v1();
-        let loaded = EditingDoc::new(2);
-        loaded.load_state_v1(&state).unwrap();
-        assert!(!loaded.others_edited());
-        let joined = EditingDoc::new(3);
-        joined.apply_update_v1(&state).unwrap();
-        assert!(joined.others_edited());
-    }
-
     fn payloads(doc: &EditingDoc) -> Vec<(String, String)> {
         let mut result = Vec::new();
         for story in doc.list_stories().stories {

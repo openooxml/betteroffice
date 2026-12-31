@@ -787,31 +787,32 @@ fn a_shape_whose_source_cannot_be_read_back_is_refused() {
 }
 
 #[test]
-fn a_shape_from_the_file_changes_only_while_nobody_else_edited() {
+fn a_shape_without_a_number_is_found_by_the_id_it_reads() {
+    let source = package(&body().replace(r#"id="7" name="Box""#, r#"name="Box""#));
+    let session = open(&source);
+    let beta = key(&session, "body", "Beta");
+    let read = session.shape_properties_at("body", &beta, 18).unwrap();
+    assert!(read.contains(r#""id":"""#), "{read}");
+    assert_eq!(session.shape_properties("").unwrap(), read);
+}
+
+#[test]
+fn a_shape_from_the_file_changes_after_the_edit_of_another_replica() {
     let source = package(&body());
     let session = open(&source);
     let host = Host::new(Arc::new(|| 0), Arc::new(|| 9), Arc::new(|| 0.0));
     let peer = EditSessionCore::new(9, host);
     peer.open_docx(&source, false, None, None).unwrap();
     peer.load(&session.encode_state()).unwrap();
+    let beta = key(&peer, "body", "Beta");
+    peer.insert_text("body", &beta, 0, "typed ", None, None)
+        .unwrap();
+    session.apply_update(&peer.encode_state()).unwrap();
+    session.set_shape("7", r#"{"width":1828800}"#).unwrap();
+    peer.apply_update(&session.encode_state()).unwrap();
     for replica in [&session, &peer] {
-        replica.set_shape("7", r#"{"width":1371600}"#).unwrap();
-        let beta = key(replica, "body", "Beta");
-        replica
-            .insert_text("body", &beta, 0, "typed ", None, None)
-            .unwrap();
-    }
-    for (from, to) in [(&session, &peer), (&peer, &session)] {
-        to.apply_update(&from.encode_state()).unwrap();
-        let error = to.set_shape("7", r#"{"width":1828800}"#).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid shape: one that came with the file can be changed in a document you edit alone"
-        );
-        insert_shape(to, "Epsilon", 7, 7, RECTANGLE, None).unwrap();
-        let epsilon = key(to, "body", "Epsilon");
-        to.set_shape_at("body", &epsilon, 7, r#"{"width":1371600}"#)
-            .unwrap();
+        let read = replica.shape_properties("7").unwrap();
+        assert!(read.contains(r#""width":1828800"#), "{read}");
     }
 }
 

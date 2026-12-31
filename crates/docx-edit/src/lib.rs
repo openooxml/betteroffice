@@ -1068,10 +1068,6 @@ pub struct EditingDoc {
     /// The retained source while what it noted at opening holds here: one person has the document
     /// open, and nothing was merged into it since.
     own_layout: RefCell<Option<Arc<seed::SourceMetadata>>>,
-    /// Whether an update of somebody else changed the document since it was opened, or since a
-    /// whole state was loaded: a state says nothing of whose it is, and one person's own worker
-    /// hands one over too.
-    others_edited: Cell<bool>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
@@ -1218,7 +1214,6 @@ impl EditingDoc {
             seeded_epoch: AtomicU64::new(u64::MAX),
             metadata: Mutex::new(None),
             own_layout: RefCell::default(),
-            others_edited: Cell::new(false),
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
@@ -2804,13 +2799,7 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.save_story_states.lock().unwrap().clear();
         self.clear_edit_provenance();
-        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)?;
-        self.others_edited.set(false);
-        Ok(())
-    }
-
-    pub(crate) fn others_edited(&self) -> bool {
-        self.others_edited.get()
+        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
     }
 
     /// Applies an update, then repairs any paragraph identities it duplicated.
@@ -2834,8 +2823,6 @@ impl EditingDoc {
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
         // Nobody can tell from an update whose edits it holds.
         self.set_own_layout(None);
-        let before = (matches!(origin, UpdateOrigin::Remote) && !self.others_edited.get())
-            .then(|| self.doc.transact().snapshot());
         let watch = identity::IdentityWatch::new(self.yrs_doc());
         let reanchored = comment_references::CommentWatch::new(self);
         let own_clock = self.own_clock();
@@ -2859,9 +2846,6 @@ impl EditingDoc {
             }
         };
         result.map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
-        if before.is_some_and(|before| before != self.doc.transact().snapshot()) {
-            self.others_edited.set(true);
-        }
         if self.own_clock() > own_clock {
             self.ids.refloor();
         }
@@ -2927,7 +2911,6 @@ impl EditingDoc {
             fork.retain_source(identity::SourcePackage::Ready(index));
         }
         fork.set_own_layout(self.own_layout());
-        fork.others_edited.set(self.others_edited.get());
         {
             let (txn, forked) = (self.doc.transact(), fork.doc.transact());
             self.with_seen(&txn, |seen| {

@@ -270,11 +270,6 @@ impl EditSessionCore {
         let mut source = None;
         // A shape that was read from a file has an ID and a name; a new one has neither yet.
         let from_file = shape["id"].is_string() || shape["name"].is_string();
-        if from_file && doc.others_edited() {
-            return Err(refuse(
-                "one that came with the file can be changed in a document you edit alone",
-            ));
-        }
         if from_file && shape["drawingModel"]["shapeSource"].is_null() {
             let index = doc
                 .source_index()
@@ -319,7 +314,10 @@ impl EditSessionCore {
         let depth = doc.package_depth.get();
         let mut found = doc.shapes().into_iter().filter(|(_, json)| {
             docx_parse::json::reparse_scanned_model::<Value>(json, depth)
-                .is_ok_and(|shape| shape["id"] == shape_id)
+                .is_ok_and(|shape| match shape["id"].as_str() {
+                    Some(id) => id == shape_id,
+                    None => shape_id.is_empty() && shape["name"].is_string(),
+                })
         });
         match (found.next(), found.next()) {
             (Some((at, _)), None) => Ok(at),

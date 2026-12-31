@@ -16,6 +16,7 @@ import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { partEditStory, type PartEdit } from './partEdit';
 import { PagedEditor, type PagedEditorRef } from './PagedEditor';
 import type { PagedEditorCommandBridge } from './hooks/usePagedEditorRefApi';
+import type { DocxEditorCollaborationOptions } from './types';
 import { useYrsCoreSession, type YrsCoreSession } from './hooks/useYrsCoreSession';
 
 const { act, cleanup, render } = await import('@testing-library/react');
@@ -91,15 +92,17 @@ function Harness({
   bridgeRef,
   coreRef,
   partEdit,
+  collaboration,
 }: {
   bytes: Uint8Array;
   editorRef: RefObject<PagedEditorRef | null>;
   bridgeRef: { current: PagedEditorCommandBridge | null };
   coreRef: { current: YrsCoreSession | null };
   partEdit?: PartEdit;
+  collaboration?: DocxEditorCollaborationOptions;
 }) {
   const [host, setHost] = useState<Document | null>(null);
-  const core = useYrsCoreSession(true, host, null, bytes, 0, undefined, {
+  const core = useYrsCoreSession(true, host, null, bytes, 0, collaboration, {
     onHostDocument: (next) => setHost(next.document),
   });
   coreRef.current = host ? core : null;
@@ -110,6 +113,7 @@ function Harness({
       yrsCore={core}
       commandBridgeRef={bridgeRef}
       partEdit={partEdit}
+      collaboration={collaboration}
       measurementFontProvider={{ resolve: () => () => Promise.resolve(fontBytes) }}
     />
   );
@@ -240,6 +244,20 @@ test('the in-page editor saves a header shape changed by its id with the caret i
   expect(await width()).toBe('1828800');
   act(() => { expect(editorRef.current!.undo()).toBe(true); });
   expect(await width()).toBe('914400');
+});
+
+test('the in-page editor leaves a shape from the file as it is in a shared document', async () => {
+  const editorRef = createRef<PagedEditorRef>();
+  const bridgeRef: { current: PagedEditorCommandBridge | null } = { current: null };
+  const coreRef: { current: YrsCoreSession | null } = { current: null };
+  render(<Harness bytes={fixture(false, HEADER_SHAPE)} editorRef={editorRef} bridgeRef={bridgeRef} coreRef={coreRef} collaboration={{ clientId: 41 }} />);
+  await until(() => !!coreRef.current?.session && !!editorRef.current?.getYrsSession() && !!bridgeRef.current);
+  const session = coreRef.current!.session!;
+  const version = session.version();
+  expect(() => bridgeRef.current!.command({ type: 'setShape', id: '41', change: { width: 1828800 } }))
+    .toThrow('one that came with the file can be changed in a document you edit alone');
+  expect(session.version()).toBe(version);
+  expect(session.shapeProperties({ id: '41' }).width).toBe(914400);
 });
 
 for (const story of ['body', 'hf:rIdHeader']) {
