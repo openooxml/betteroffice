@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Handover, Section } from "@/components/Parts";
-import { DOCS, NOTICES, REPO, type Site } from "@/lib/sites";
+import { DOCS, REPO, type Site } from "@/lib/sites";
 
 const SEEN = { iso: "2026-12-26", text: "26 December 2026" };
 
@@ -153,12 +153,6 @@ export function Compare({ site }: { site: Site }) {
         <div className="grid gap-5">
           <p className="prose">
             Prices and plans change. If a line is out of date, <a href={`${REPO}/issues`}>tell us on GitHub</a> and we correct it.
-            {site.key === "docx" && (
-              <>
-                {" "}
-                Parts of our DOCX packages derive from EigenPal&rsquo;s Apache-2.0 editor; the <a href={NOTICES}>notices</a> name them.
-              </>
-            )}
           </p>
           <Handover site={site} />
         </div>

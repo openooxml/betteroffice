@@ -1080,6 +1080,7 @@ enum Effect {
     MoveRange {
         ops: Vec<Op>,
         answers: Vec<MovedAnswer>,
+        destination: CellRange,
     },
     Layout(Vec<Op>),
 }
@@ -1921,7 +1922,11 @@ impl Workbook {
             resolved: requested,
             target: requested.target(keys),
             claims: Claims::of(&step.operation),
-            effect: Effect::MoveRange { ops, answers },
+            effect: Effect::MoveRange {
+                ops,
+                answers,
+                destination,
+            },
             replace: None,
         }))
     }
@@ -3536,6 +3541,16 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
+        for step in steps
+            .iter()
+            .filter(|step| step.claims.content && step.replace.is_none())
+        {
+            let range = match step.effect {
+                Effect::MoveRange { destination, .. } => destination,
+                _ => step.resolved.range,
+            };
+            self.end_overwritten_pictures(step.resolved.sheet, range, step.claims.fill_source);
+        }
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };
