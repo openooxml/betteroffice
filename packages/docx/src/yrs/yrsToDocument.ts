@@ -2245,6 +2245,9 @@ function withControlBreak(
   const now = (at: number) => mapRecordedOffset(at, text, live, alignment);
   const at = now(offset);
   const next = holders.findIndex((holder) => holder.type === 'control');
+  // A shared story still holds a break whose change was resolved with all its text.
+  if (!fieldsInChanges && holders.slice(0, next < 0 ? undefined : next).some((holder) =>
+    holder.type === 'change' && holder.from < holder.to && now(holder.from) >= now(holder.to))) return null;
   return withBreakAt(content, at, type, holders.filter((holder, index) => {
     if (holder.type !== 'change' || (next >= 0 && index > next) || holder.from === holder.to) return true;
     const [from, to] = [now(holder.from), now(holder.to)];
