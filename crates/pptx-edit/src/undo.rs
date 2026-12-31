@@ -1,3 +1,4 @@
+use std::cell::Cell;
 #[cfg(any(feature = "engine", test))]
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -130,6 +131,8 @@ pub struct DeckUndoManager {
     inner: Steps,
     kept: Arc<AtomicBool>,
     noted: Arc<Mutex<HashSet<String>>>,
+    /// Whether a step here ever regrouped shapes: without one, undo has nothing to look for.
+    regrouped: Cell<bool>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
@@ -404,6 +407,7 @@ impl DeckUndoManager {
             clock,
             kept,
             noted,
+            regrouped: Cell::new(false),
             client_id,
             tables: HashMap::new(),
             replaced: None,
@@ -419,6 +423,7 @@ impl DeckUndoManager {
         self.clock.set_mode(from.capture_mode());
         self.kept.store(from.ever_kept(), Ordering::Relaxed);
         self.tables = from.tables.clone();
+        self.regrouped = from.regrouped.clone();
         let copied = |items: &[Step]| -> Vec<_> {
             let items = items.iter();
             items
@@ -478,6 +483,8 @@ impl DeckUndoManager {
 
     /// The shapes that the step being made regroups; none once it is made.
     pub(crate) fn note(&self, shapes: HashSet<String>) {
+        self.regrouped
+            .set(self.regrouped.get() || !shapes.is_empty());
         *self.noted.lock().unwrap() = shapes;
     }
 
@@ -626,16 +633,16 @@ impl DeckUndoManager {
         applied
     }
 
-    /// The shapes each step of one stack regrouped, or nothing where none did.
+    /// The shapes each step of one stack regrouped, or nothing where none ever did.
     fn regrouped_steps(&self, redo: bool) -> Vec<HashSet<String>> {
+        if !self.regrouped.get() {
+            return Vec::new();
+        }
         let steps = match redo {
             true => self.inner.redo_stack(),
             false => self.inner.undo_stack(),
         };
-        match steps.iter().any(|step| !step.meta().is_empty()) {
-            true => steps.iter().map(|step| step.meta().clone()).collect(),
-            false => Vec::new(),
-        }
+        steps.iter().map(|step| step.meta().clone()).collect()
     }
 
     /// Notes the shapes a step regrouped in the way back that its undo or redo has just left.
@@ -795,6 +802,7 @@ impl DeckUndoManager {
         self.inner.clear_all();
         self.inner.reset();
         self.tables.clear();
+        self.regrouped.set(false);
         self.replaced = None;
     }
 
@@ -900,6 +908,51 @@ mod tests {
         package.presentation.height_emu = 6858000;
         DeckSession::from_package_with_fingerprint(package, "history-receipts".to_owned(), 7)
             .unwrap()
+    }
+
+    #[test]
+    fn undo_looks_for_regroupings_only_where_there_was_one() {
+        let session = session();
+        let context = crate::EditCtx::local("test");
+        let slide = session.insert_slide(&context, 0, None).unwrap().slide_id;
+        let looked_at = |session: &crate::DeckSession| {
+            let undo = session.undo.borrow();
+            (
+                undo.regrouped_steps(false).len(),
+                undo.inner.undo_stack().len(),
+            )
+        };
+        let shape = |name: &str| crate::PresetShapeDraft {
+            name: name.to_owned(),
+            geometry: "rect".to_owned(),
+            rect: crate::ShapeRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            fill: None,
+            text: None,
+            style: None,
+            text_anchor: None,
+        };
+        let add = |name: &str| {
+            let made = session.add_shape(&context, &slide, &shape(name));
+            made.unwrap().shape_id
+        };
+        let ids = [add("one"), add("two")];
+        session.add_undo_barrier();
+        assert!(session.undo() && session.redo());
+        let (looked, steps) = looked_at(&session);
+        assert!(looked == 0 && steps > 0, "{looked} of {steps}");
+        session.group_shapes(&context, &slide, &ids).unwrap();
+        let (looked, steps) = looked_at(&session);
+        assert_eq!(looked, steps);
+        let (looked, steps) = looked_at(&session.fork().unwrap());
+        assert!(looked == steps && steps > 0, "{looked} of {steps}");
+        session.clear_undo_history();
+        add("three");
+        assert_eq!(looked_at(&session).0, 0);
     }
 
     #[test]
