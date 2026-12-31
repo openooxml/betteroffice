@@ -1138,11 +1138,13 @@ pub enum Bullet {
     None,
 }
 
-/// The font `bullet` brings to a paragraph that is `numbered` or not; `None` keeps the font.
-pub fn changed_marker_font(numbered: bool, bullet: &Bullet) -> Option<&'static str> {
-    match bullet {
-        Bullet::AutoNumber { .. } if !numbered => Some("+mj-lt"),
-        Bullet::Character { .. } if numbered => Some("Arial"),
+/// The font `bullet` brings to a paragraph whose own marker is `own`; `None` keeps the font. A new
+/// sign brings one too, as a symbol font would draw another in its place.
+pub fn changed_marker_font(own: Option<&Bullet>, bullet: &Bullet) -> Option<&'static str> {
+    match (own, bullet) {
+        (Some(Bullet::AutoNumber { .. }), Bullet::AutoNumber { .. }) => None,
+        (_, Bullet::AutoNumber { .. }) => Some("+mj-lt"),
+        (_, Bullet::Character { .. }) if own != Some(bullet) => Some("Arial"),
         _ => None,
     }
 }

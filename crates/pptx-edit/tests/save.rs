@@ -1342,6 +1342,51 @@ fn a_numbered_line_keeps_the_indent_it_has_in_the_file() {
 }
 
 #[test]
+fn a_new_sign_leaves_the_symbol_font_of_the_old_one() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr marL="457200" indent="-457200"><a:buFont typeface="Wingdings"/><a:buChar char="§"/></a:pPr><a:r><a:t>Point</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    const OLD: &str = r#"<a:buFont typeface="Wingdings"/><a:buChar char="§"/>"#;
+    const NEW: &str = r#"<a:buFont typeface="Arial"/><a:buChar char="-"/>"#;
+    let sign = |value: &str| Bullet::Character {
+        value: value.to_owned(),
+    };
+    type Edit = fn(&DeckSession, &str, &Bullet);
+    let mark: Edit = |session, story, bullet| {
+        session
+            .set_paragraph_bullet(&context(), story, 0, 0, Some(bullet))
+            .unwrap();
+    };
+    let split: Edit = |session, story, _| {
+        session
+            .insert_paragraph_break(&context(), story, 5)
+            .unwrap();
+    };
+    let center: Edit = |session, story, _| {
+        session
+            .set_paragraph_alignment(&context(), story, 0, 0, Some("ctr"))
+            .unwrap();
+    };
+    for (edits, bullet, expected) in [
+        (&[center][..], "-", (1, 0)),
+        (&[split], "-", (2, 0)),
+        (&[mark], "§", (1, 0)),
+        (&[mark], "-", (0, 1)),
+        (&[mark, split], "-", (0, 2)),
+    ] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        for edit in edits {
+            edit(&session, &story, &sign(bullet));
+        }
+        let xml = slide_xml(&session);
+        let found = (xml.matches(OLD).count(), xml.matches(NEW).count());
+        assert_eq!(found, expected, "{xml}");
+        assert_eq!(xml.matches("<a:buFont").count(), found.0 + found.1, "{xml}");
+    }
+}
+
+#[test]
 fn an_invalid_bullet_is_rejected() {
     let session = open_fixture();
     let (_, _, story_id) = first_story(&session.snapshot().unwrap());

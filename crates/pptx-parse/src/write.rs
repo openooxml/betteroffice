@@ -13,7 +13,9 @@ use ooxml_drawingml::{
 
 use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
-use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
+use crate::drawing::{
+    MAX_SAFE_EMU, numeric_attribute, parse_paragraph_properties, parse_run_properties,
+};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties, TextAutofit,
     changed_marker_font,
@@ -4978,11 +4980,11 @@ fn apply_paragraph_properties(
             properties.set_attribute(name, value.to_string());
         }
     }
-    let numbered = properties.child("buAutoNum").is_some();
+    let own = parse_paragraph_properties(Some(&*properties)).bullet;
     let font = write
         .bullet
         .as_ref()
-        .and_then(|bullet| changed_marker_font(numbered, bullet));
+        .and_then(|bullet| changed_marker_font(own.as_ref(), bullet));
     if font.is_some() {
         properties.children.retain(|child| {
             !matches!(

@@ -242,7 +242,7 @@ fn own_properties(
     (own, source_index)
 }
 
-/// The font saving gives a marker that became a number or stopped being one.
+/// The font saving gives a new marker.
 pub fn marker_font(
     body: Option<&TextBody>,
     story_id: &str,
@@ -250,8 +250,8 @@ pub fn marker_font(
 ) -> Option<BulletFont> {
     let bullet = serde_json::from_str(paragraph.bullet_json.as_deref()?).ok()?;
     let own = own_properties(body, story_id, paragraph).0;
-    let numbered = own.is_some_and(|own| matches!(own.bullet, Some(Bullet::AutoNumber { .. })));
-    pptx_parse::changed_marker_font(numbered, &bullet)
+    let own = own.and_then(|own| own.bullet);
+    pptx_parse::changed_marker_font(own.as_ref(), &bullet)
         .map(|font| BulletFont::Typeface(font.to_owned()))
 }
 
