@@ -202,6 +202,118 @@ fn a_text_edit_in_a_group_never_lands_in_another_text_box() {
     assert!(xml.matches(">Second<").count() <= 1, "{xml}");
 }
 
+/// The `wp:docPr` ids of the document, in order.
+fn numbers(xml: &str) -> Vec<String> {
+    xml.split("<wp:docPr id=")
+        .skip(1)
+        .map(|rest| rest[1..].split(['"', '\'']).next().unwrap().to_owned())
+        .collect()
+}
+
+/// `source` saved with a copy of its first block that holds `text` behind it.
+fn with_copy(source: &[u8], text: &str) -> String {
+    let mut model = package(source);
+    let blocks = model["document"]["content"].as_array_mut().unwrap();
+    let at = blocks
+        .iter()
+        .position(|block| block.to_string().contains(text))
+        .unwrap();
+    let mut copy = blocks[at].clone();
+    copy["paraId"] = Value::Null;
+    blocks.insert(at + 1, copy);
+    save(source, &model)
+}
+
+fn body(xml: &str) -> &str {
+    let start = xml.find("Before</w:t></w:r></w:p>").unwrap() + 24;
+    &xml[start..xml.find("<w:sectPr").unwrap()]
+}
+
+#[test]
+fn a_copied_group_gets_a_number_no_drawing_has() {
+    let picture = r#"<w:r><w:drawing><wp:inline><wp:extent cx="1" cy="1"/><wp:docPr id="31" name="Shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr/><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    for quoted in [false, true] {
+        let drawing = group("group").replace(">Inner<", r#">Inner id="30"<"#);
+        let drawing = if quoted {
+            drawing.replace(r#"<wp:docPr id="30""#, "<wp:docPr id='30'")
+        } else {
+            drawing
+        };
+        let source = fixture(&format!(
+            r#"<w:p w14:paraId="40000001"><w:r><w:t>Host</w:t></w:r><w:r>{drawing}</w:r></w:p><w:p w14:paraId="40000009">{picture}</w:p>"#
+        ));
+        let once = with_copy(&source, "Host");
+        assert_eq!(numbers(&once), ["30", "32", "31"], "{once}");
+        let twice = with_copy(&fixture(body(&once)), "Host");
+        assert_eq!(numbers(&twice), ["30", "33", "32", "31"], "{twice}");
+        assert_eq!(twice.matches("<wpg:wgp>").count(), 3, "{twice}");
+        assert_eq!(twice.matches("Inner id=").count(), 3, "{twice}");
+        assert_eq!(twice.matches(r#">Inner id="30"<"#).count(), 3, "{twice}");
+    }
+}
+
+#[test]
+fn a_number_beside_a_foreign_one_is_taken() {
+    let other = group("group").replace(
+        r#"<wp:docPr id="30" name="Composite"/>"#,
+        r#"<wp:docPr id="31" name="Other"><a:extLst><a:ext uri="urn:vendor"><x:docPr xmlns:x="urn:vendor" id="99"/></a:ext></a:extLst></wp:docPr>"#,
+    );
+    let source = fixture(&format!(
+        r#"<w:p w14:paraId="40000001"><w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p><w:p w14:paraId="40000002"><w:r>{other}</w:r></w:p>"#,
+        group("group")
+    ));
+    assert_eq!(numbers(&with_copy(&source, "Host")), ["30", "32", "31"]);
+}
+
+#[test]
+fn a_part_named_like_a_document_kept_elsewhere_is_left_alone() {
+    let twice = r#"<docPr id="1"/><graphicData uri="urn:x/wordprocessingGroup"/>"#.repeat(2);
+    let extra = format!("<root>{twice}</root>");
+    let mut parts = ooxml_opc::unzip_parts(&fixture("")).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "word/document.xml" {
+            *name = "documents/main.xml".to_owned();
+        } else {
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace("word/document.xml", "documents/main.xml")
+                .into_bytes();
+        }
+    }
+    parts.push(("word/document.xml".to_owned(), extra.clone().into_bytes()));
+    let source = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut model = package(&source);
+    let text = find_mut(&mut model, &|value| value["text"] == "Before").unwrap();
+    text["text"] = json!("After");
+    let request: S13SaveRequest = serde_json::from_value(json!({
+        "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
+        "document": model["document"],
+        "options": {"updateModifiedDate": false}
+    }))
+    .unwrap();
+    let saved = ooxml_opc::unzip_parts(&write_docx_s13(request, &source).unwrap()).unwrap();
+    let part = |path: &str| {
+        let (_, bytes) = saved.iter().find(|(name, _)| name == path).unwrap();
+        std::str::from_utf8(bytes).unwrap()
+    };
+    assert_eq!(part("word/document.xml"), extra);
+    assert!(part("documents/main.xml").contains(">After</w:t>"));
+}
+
+#[test]
+fn a_group_that_stands_once_keeps_its_number() {
+    let source = fixture(&format!(
+        r#"<w:p w14:paraId="40000001"><w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p>"#,
+        group("group")
+    ));
+    for id in [json!("40000002"), Value::Null] {
+        let mut model = package(&source);
+        model["document"]["content"][1]["paraId"] = id;
+        let xml = save(&source, &model);
+        assert!(xml.contains(&group("group")), "{xml}");
+    }
+}
+
 fn unbound_prefixes(xml: &str) -> Vec<String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -252,6 +364,39 @@ fn rewrite_host(source: &[u8]) -> String {
         .unwrap()
         .push(json!({"type":"run","content":[{"type":"text","text":"Added"}]}));
     save(source, &model)
+}
+
+/// Groups whose boxes are counted right by their lines, or were never read.
+#[test]
+fn an_untouched_group_with_unusual_text_boxes_is_written_byte_for_byte() {
+    let whole = group("group");
+    let line = "<w:p><w:r><w:t>Inner</w:t></w:r></w:p>";
+    assert!(whole.contains(line), "{whole}");
+    let both = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="w14">{line}</mc:Choice><mc:Fallback>{line}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let shape = |text: &str| {
+        format!(
+            "<wps:wsp><wps:cNvSpPr/><wps:spPr/><wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"
+        )
+    };
+    let alternate = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="w14">{}</mc:Choice><mc:Fallback/></mc:AlternateContent></wpg:wgp>"#,
+        shape(line)
+    );
+    let prefixed = shape("<w:p/>")
+        .replace("<wps:txbx>", r#"<x:txbx xmlns:x="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#)
+        .replace("</wps:txbx>", "</x:txbx>");
+    for drawing in [
+        whole.replace(line, &both),
+        whole.replace(line, "").replace("</wpg:wgp>", &alternate),
+        whole.replace("</wpg:wgp>", &format!("{prefixed}</wpg:wgp>")),
+    ] {
+        let xml = rewrite_host(&fixture(&format!(
+            r#"<w:p><w:r><w:t>Host</w:t></w:r><w:r>{drawing}</w:r></w:p>"#
+        )));
+        assert!(xml.contains(&drawing), "{drawing}\n{xml}");
+    }
 }
 
 #[test]

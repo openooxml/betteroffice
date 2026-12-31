@@ -627,7 +627,7 @@ impl DeckSession {
         if end > start {
             let mut changes = yrs::IdSet::new();
             changes.insert(yrs::ID::new(client, start), end - start);
-            self.undo.borrow_mut().track_table(shape_id, changes);
+            self.undo.borrow_mut().track_structure(shape_id, changes);
         }
         self.table_edits
             .borrow_mut()

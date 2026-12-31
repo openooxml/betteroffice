@@ -1,5 +1,82 @@
 # @betteroffice/desktop
 
+## 0.1.15
+
+### Patch Changes
+
+- f03dd62: A short loss of the network no longer ends a shared session for good: the desktop app connects again by itself, and what was typed meanwhile reaches the others.
+- Updated dependencies [d2a0bfd]
+- Updated dependencies [c08eef2]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [098ceb6]
+- Updated dependencies [37a375e]
+- Updated dependencies [451a8d0]
+- Updated dependencies [2e3a28b]
+- Updated dependencies [c7d8208]
+- Updated dependencies [aa71ffd]
+- Updated dependencies [c88ab3e]
+- Updated dependencies [39d9dfc]
+- Updated dependencies [0d9e677]
+- Updated dependencies [33ab437]
+- Updated dependencies [0bb29d8]
+- Updated dependencies [33ab437]
+- Updated dependencies [d1cea51]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [cb6652d]
+- Updated dependencies [7116b2a]
+- Updated dependencies [c4e48f7]
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [a5105d9]
+- Updated dependencies [46db3d3]
+- Updated dependencies [1d19e9c]
+- Updated dependencies [5b95838]
+- Updated dependencies [7ace6c3]
+- Updated dependencies [7b430cd]
+- Updated dependencies [4407a07]
+- Updated dependencies [a019540]
+- Updated dependencies [26599e8]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+- Updated dependencies [26599e8]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [26599e8]
+- Updated dependencies [32602b1]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [26599e8]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [9890ed8]
+- Updated dependencies [26599e8]
+- Updated dependencies [092d63e]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [7f2cc82]
+- Updated dependencies [d28eb8a]
+- Updated dependencies [26599e8]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [983d7f0]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [93148ed]
+- Updated dependencies [26599e8]
+  - @betteroffice/docx@0.8.1
+  - @betteroffice/docx-react@0.8.1
+  - @betteroffice/pptx@0.8.1
+  - @betteroffice/pptx-react@0.8.1
+  - @betteroffice/xlsx@0.8.1
+  - @betteroffice/xlsx-react@0.8.1
+  - @betteroffice/docx-i18n@0.8.1
+  - @betteroffice/pptx-i18n@0.8.1
+  - @betteroffice/xlsx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+  - @betteroffice/fonts-cjk@0.6.2
+  - @betteroffice/fonts-intl@0.6.2
+  - @betteroffice/fonts-latin@0.6.2
+
 ## 0.1.14
 
 ### Patch Changes

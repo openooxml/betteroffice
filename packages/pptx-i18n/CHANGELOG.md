@@ -1,5 +1,11 @@
 # @betteroffice/pptx-i18n
 
+## 0.8.1
+
+### Patch Changes
+
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+
 ## 0.8.0
 
 ## 0.7.1

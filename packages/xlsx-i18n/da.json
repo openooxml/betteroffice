@@ -220,6 +220,12 @@
     "moveSheetLeft": "Flyt til venstre",
     "moveSheetRight": "Flyt til højre"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "appLabel": "Regnearkseditor",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,13 @@
     "openErrorDescription": "Filen kan være beskadiget, eller den bruger noget, som denne editor endnu ikke kan læse.",
     "stoppedError": "Editoren stødte på et problem",
     "stoppedErrorDescription": "Åbn projektmappen igen for at fortsætte redigeringen.",
+    "recoveryDescription": "Redigering er ikke tilgængelig. Download den gendannede projektmappe for at beholde dine ændringer.",
+    "downloadRecovery": "Download gendannet projektmappe",
+    "recoveryIncomplete": "Den sidste tekst, du skrev, mangler muligvis.",
     "loadError": "Editoren kunne ikke indlæses",
     "loadErrorDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "failedToSave": "Projektmappen kunne ikke gemmes. Dine ændringer er her stadig.",
+    "slowSave": "Det tager længere tid end normalt at gemme.",
     "reloadPage": "Genindlæs siden",
     "showDetails": "Vis detaljer",
     "openPrompt": "Åbn en XLSX-fil",

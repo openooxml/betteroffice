@@ -58,7 +58,9 @@ export interface DocxPdfOptions {
 }
 
 export interface DocxNativeExtras {
-  functions: {};
+  functions: {
+    layout_document_json(input: string): string;
+  };
   members: {
     EditSession: {
       renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;

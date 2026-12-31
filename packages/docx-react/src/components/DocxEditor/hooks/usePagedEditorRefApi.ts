@@ -255,6 +255,12 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
     isWorkerViewer: () => viewerSelectionRef.current,
     readViewerFindMatches: (searchText, options) => viewerReadsRef.current.readViewerFindMatches?.(searchText, options) ?? Promise.resolve(null),
     readViewerSelectionInfo: () => viewerReadsRef.current.readViewerSelectionInfo?.() ?? Promise.resolve(null),
+    collapseViewerSelection: () => {
+      const selection = yrsInputRef.current?.displaySelection();
+      if (!selection || selection.anchor === selection.head) return;
+      bumpInputEpochRef.current?.();
+      setDisplaySelection(selection.head);
+    },
     navigateViewer: (target, options) => {
       const epoch = ++inputs.navigationEpochRef.current;
       const input = yrsInputRef.current;
@@ -355,8 +361,8 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
         .find((candidate) => candidate.revisionId === String(revisionId));
       return revision
         ? selectLocRange(
-            { story: revision.story, ...revision.range.start },
-            { story: revision.story, ...revision.range.end }
+            { story: revision.range.story, ...revision.range.start },
+            { story: revision.range.story, ...revision.range.end }
           )
         : false;
     },

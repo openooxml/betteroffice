@@ -14,7 +14,8 @@ import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUna
 export type TableCommandKind =
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
-  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
+  | 'setTableHeaderRows';
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
@@ -30,6 +31,7 @@ export interface DocxTableCommandTarget {
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
 
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
@@ -144,6 +146,10 @@ export function preflightTableCommand(
       (command.payload.rows === 1 && command.payload.columns === 1)) {
       return { reason: 'invalid-table-size' };
     }
+  }
+  if (command.kind === 'setTableHeaderRows') {
+    const payload = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
+    if (payload && !isUnavailableTablePayload(payload) && command.payload.count > payload.rows.length) return { reason: 'invalid-table-size' };
   }
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
@@ -363,6 +369,9 @@ export function applyTableCommand(
         engine.reorderTableRows(target.table, target.order);
         if (command.payload.patch.rows === 'all') place(caretInCellStory(engine, keep.story, keep));
       }
+      break;
+    case 'setTableHeaderRows':
+      engine.setTableHeaderRows(target.table, command.payload.count);
       break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;

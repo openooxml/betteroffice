@@ -10,7 +10,7 @@ import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
 import { saveEditorDocument, type EditorSaveRecord } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
-import { createEditSession, preloadProjectionWasm } from './projectionParity.support';
+import { createEditSession, preloadEditGlue } from './projectionParity.support';
 import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
 
@@ -612,7 +612,7 @@ for (const [name, kept] of KEPT_TEXT) {
     });
 
     it('leaves the source and edited session intact when the native writer refuses the paragraph', async () => {
-      await preloadProjectionWasm();
+      await preloadEditGlue();
       const bytes = docx(inner);
       const original = bytes.slice();
       const raw = createEditSession(++clientId);

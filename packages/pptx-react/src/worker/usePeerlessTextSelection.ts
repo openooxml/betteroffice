@@ -39,8 +39,19 @@ export function usePeerlessTextSelection(store: PeerlessViewStore | null, {
       const selection = navigateConfirmedSelection(store, event.key, extend, event);
       if (!selection) return false;
       event.preventDefault();
-      void store.dispatch({ kind: 'setSelection', payload: { selection,
-        inputTime: event.timeStamp, undoGroup: 'selection' } }).catch(() => {});
+      const from = store.getSnapshot().selection;
+      const inputTime = event.timeStamp;
+      const sent = store.dispatch({ kind: 'setSelection', payload: { selection,
+        inputTime, undoGroup: 'selection' } }, { reportRefusal: !cell });
+      void sent.then((ack) => {
+        // A slide number can be drawn longer than the cell's text: then the worker finds the place.
+        const now = store.getSnapshot().selection;
+        if (!cell || !from || from.kind === 'object' || !peerlessKnownState(store) ||
+          !ack.outcomes.some(({ reason }) => reason === 'invalid-offset') || now !== selection &&
+          (now?.kind === 'object' || now?.storyId !== from.storyId || now.anchor !== from.anchor || now.focus !== from.focus)) return;
+        return store.dispatch({ kind: 'moveSelection', payload: { at: { source: 'confirmed', selection: from },
+          motion, extend: false, inputTime, undoGroup: 'selection' } });
+      }).catch(() => {});
       return true;
     }
     const at = peerlessInputReference(store, true);

@@ -159,6 +159,21 @@ test('loading another document never calls into the session it replaced', async 
   view.unmount();
 }, 30_000);
 
+test('the in-thread editor shows when sharing has ended, the synchronous form does not', async () => {
+  const presence = { peers: [], setCursor() {}, onPeers: () => () => {}, ended: 'retry', onStatus: () => () => {}, connect() {} };
+  const props = { documentBuffer: await commentedDocx(1), collaboration: { clientId: 41, presence } };
+  const view = render(<DocxEditor {...props} experimentalWorkerOpen={false} />);
+  const line = await waitFor(() => view.getByTestId('connection-ended'), { timeout: 20_000 });
+  expect(line.textContent).toContain('What you type now');
+  expect(view.getByRole('button', { name: 'Connect again' })).toBeTruthy();
+  view.unmount();
+  const legacy = render(<DocxEditor {...props} {...{ [LEGACY_SYNC_API_PROP]: true }} />);
+  await settle(1500);
+  expect(legacy.getByTestId('docx-editor')).toBeTruthy();
+  expect(legacy.queryByTestId('connection-ended')).toBeNull();
+  legacy.unmount();
+}, 30_000);
+
 test('pins the editor root to ltr', async () => {
   const view = render(<DocxEditor experimentalWorkerOpen={false} documentBuffer={await commentedDocx(1)} />);
   await settle(500);

@@ -251,6 +251,12 @@
       "id": 103121580,
       "signed_at": "2026-12-26T17:36:58Z",
       "pull_request_no": 3661
+    },
+    {
+      "name": "feaio",
+      "id": 122511645,
+      "signed_at": "2026-12-29T09:24:15Z",
+      "pull_request_no": 3706
     }
   ]
 }

@@ -187,6 +187,7 @@ impl ImageWriter<'_> {
         stream.pair(Name(b"Width"), dimensions.0 as i32);
         stream.pair(Name(b"Height"), dimensions.1 as i32);
         stream.pair(Name(b"BitsPerComponent"), 8);
+        stream.pair(Name(b"Interpolate"), true);
         attributes(&mut stream);
         Ok(object)
     }

@@ -553,6 +553,38 @@ pub(crate) fn unanswerable(name: &str) -> Option<String> {
     Some(uncomputable(name).unwrap_or_else(|| bare_name(name).to_owned()))
 }
 
+/// the beginnings of the names of the functions that read criteria.
+const CRITERIA_FUNCTIONS: [&[u8]; 14] = [
+    b"AVERAGEIF",
+    b"COUNTIF",
+    b"DAVERAGE",
+    b"DCOUNT",
+    b"DGET",
+    b"DMAX",
+    b"DMIN",
+    b"DPRODUCT",
+    b"DSTDEV",
+    b"DSUM",
+    b"DVAR",
+    b"MAXIFS",
+    b"MINIFS",
+    b"SUMIF",
+];
+
+/// whether a formula's text may call a function that reads criteria: a cheap
+/// filter that can say yes for text that does not.
+pub fn may_read_criteria(formula: &str) -> bool {
+    let bytes = formula.as_bytes();
+    bytes.iter().enumerate().any(|(at, byte)| {
+        matches!(byte.to_ascii_uppercase(), b'A' | b'C' | b'D' | b'M' | b'S')
+            && CRITERIA_FUNCTIONS.iter().any(|name| {
+                bytes[at..]
+                    .get(..name.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(name))
+            })
+    })
+}
+
 /// whether a formula's text may call a function [`unanswerable`] names: a
 /// cheap filter that can say yes for text that does not. the parser lets
 /// whitespace stand between a name and its `(`, so this does too; text,
@@ -1511,6 +1543,10 @@ pub(crate) fn collect_numbers_deep(
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         let (cells, from_sheet) = argument_cells(arg, ctx)?;
         for value in cells {
             if from_sheet {
@@ -1541,6 +1577,10 @@ pub(crate) fn collect_numbers_anytype(
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         let (cells, from_sheet) = argument_cells(arg, ctx)?;
         for value in cells {
             match value {
@@ -1560,13 +1600,18 @@ pub(crate) fn collect_numbers_anytype(
 }
 
 /// collect numbers for aggregation: referenced cells contribute only numeric
-/// values, literal/computed arguments coerce, errors propagate.
+/// values, literal/computed arguments coerce, errors propagate. an omitted
+/// argument, as in `AVERAGE(1,)`, is a zero to excel in all three forms.
 pub(crate) fn collect_numbers(
     args: &[Expr],
     ctx: &EvalContext<'_>,
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
+        if omitted(arg) {
+            nums.push(0.0);
+            continue;
+        }
         if let Some(areas) = union_areas(arg, ctx) {
             for area in areas? {
                 for value in area.values_ref(ctx)? {
@@ -1617,7 +1662,7 @@ fn push_reference_number(nums: &mut Vec<f64>, v: &CellValue) -> Result<(), Error
 }
 
 /// whether an argument was written as a gap, as in `OFFSET(a,,,n,)`. excel
-/// reads those as absent, not as zero.
+/// reads those as absent, not as zero, but for the numbers of an aggregate.
 pub(crate) fn omitted(arg: &Expr) -> bool {
     matches!(arg, Expr::Literal(CellValue::Empty))
 }
@@ -1631,14 +1676,14 @@ pub(crate) fn nth_number(
     coerce_number(&evaluate(&args[i], ctx), ctx)
 }
 
-/// an argument as a number, reading text that spells a date as its serial the
-/// way excel does anywhere a number is wanted.
+/// an argument as a number, reading text that spells a date, a time or both as
+/// its serial the way excel does anywhere a number is wanted.
 pub(crate) fn coerce_number(value: &CellValue, ctx: &EvalContext<'_>) -> Result<f64, ErrorValue> {
     match (ctx.number(value), value) {
         (Err(ErrorValue::Value), CellValue::Text { value }) => {
-            datetime::parse_date_text(value, ctx)
-                .map(|serial| serial as f64)
-                .ok_or(ErrorValue::Value)
+            let date = || datetime::parse_date_text(value, ctx).map(|serial| serial as f64);
+            let serial = datetime::moment_text(value, ctx).or_else(date);
+            serial.ok_or(ErrorValue::Value)
         }
         (result, _) => result,
     }

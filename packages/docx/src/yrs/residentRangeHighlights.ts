@@ -33,7 +33,7 @@ export async function readResidentRangeHighlights(
 ): Promise<DocxRangeHighlights> {
   await loadRustDisplayListQueryEngine();
   const index = new DisplayPositionIndex({ ...engine.geometryReader, selectionText: engine.selectionText });
-  const queries = residentDisplayListQueries(engine, frame.displayList);
+  const queries = residentDisplayListQueries(engine, frame);
   const rects = ranges.map(range => {
     const resolved = commandSelectionRange(engine, {
       anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end },
