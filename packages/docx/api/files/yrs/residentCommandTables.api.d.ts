@@ -11,8 +11,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
-    /** Grid widths that fit the content, none when the table already has them. */
-    fittedColumns?: number[];
+    /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
+    fittedColumns?: number[] | null;
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;

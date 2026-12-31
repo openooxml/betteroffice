@@ -23,8 +23,8 @@ export interface DocxTableCommandTarget {
   range: YrsTableRange;
   table: YrsTableLoc;
   near: YrsLoc | null;
-  /** Grid widths that fit the content, none when the table already has them. */
-  fittedColumns?: number[];
+  /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
+  fittedColumns?: number[] | null;
 }
 
 const TABLE_COMMANDS = {
@@ -159,8 +159,7 @@ export function preflightTableCommand(
     const { cell } = command.payload;
     const named = cell === undefined ? resolved.table : resolveLiveCell(engine, cell);
     if (named?.story !== resolved.table.story || named.tableIndex !== resolved.table.tableIndex) return { reason: 'target-changed' };
-    const fittedColumns = engine.fittedColumnWidths(resolved.table);
-    return fittedColumns ? { target: { ...resolved, near: null, fittedColumns } } : { reason: 'layout-pending' };
+    return { target: { ...resolved, near: null, fittedColumns: engine.fittedColumnWidths(resolved.table) } };
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
   return { target: { ...resolved, near: removes ? nearTable(engine, resolved.table) : null } };
