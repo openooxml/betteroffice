@@ -98,6 +98,7 @@ dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
+ "betteroffice-drawingml",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-raster",
  "betteroffice-opc",

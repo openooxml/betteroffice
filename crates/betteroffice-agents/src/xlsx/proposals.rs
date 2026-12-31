@@ -58,19 +58,22 @@ pub struct CellChange {
 
 fn inputs(catalog: &SheetCatalog, edits: Vec<CellEdit>) -> Result<Vec<ProposalEditInput>> {
     let mut inputs = Vec::new();
-    for edit in edits {
-        let (sheet, _) = catalog.resolve(&edit.sheet)?;
+    for (index, edit) in edits.into_iter().enumerate() {
+        let at = |field: &str| format!("/edits/{index}/{field}");
+        let sheet = catalog.resolve(&edit.sheet);
+        let (sheet, _) = sheet.map_err(|error| error.at(at("sheet")))?;
         if edit.cell.contains(':') {
-            return Err(Error::new("INVALID_RANGE", "Use a single A1 cell."));
+            return Err(Error::new("INVALID_RANGE", "Use a single A1 cell.").at(at("cell")));
         }
-        let start = corners(&edit.cell)?.start;
+        let start = corners(&edit.cell).map_err(|error| error.at(at("cell")))?;
+        let start = start.start;
         let cell = CellRef::new(start.row, start.col);
         if edit
             .input
             .chars()
             .any(|c| c < ' ' && !matches!(c, '\t' | '\r' | '\n'))
         {
-            return Err(Error::new("INVALID_ARGUMENT", "Invalid XML character."));
+            return Err(Error::new("INVALID_ARGUMENT", "Invalid XML character.").at(at("input")));
         }
         inputs.push(ProposalEditInput {
             sheet,
@@ -98,13 +101,14 @@ fn check(book: &Workbook, edits: &[ProposalEditInput]) -> Result<()> {
             inputs: vec![vec![edit.input.clone()]],
         })
     });
-    book.validate_edits(&EditRequest {
+    let checked = book.validate_edits(&EditRequest {
         expect_version: book.version(),
         source: EditSource::Agent,
         history: Default::default(),
         calculation: Default::default(),
         steps: steps.collect(),
-    })??;
+    })?;
+    checked.map_err(|refusal| Error::from(refusal).placed())?;
     Ok(())
 }
 

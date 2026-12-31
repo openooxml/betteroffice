@@ -24,6 +24,7 @@ mod reading;
 mod render;
 #[cfg(feature = "raster")]
 mod render_change;
+mod schema;
 mod verify;
 pub mod xlsx;
 
@@ -43,5 +44,6 @@ pub use reading::*;
 pub use render::{Margin, RenderAround, RenderedArea};
 #[cfg(feature = "raster")]
 pub use render_change::*;
+pub use schema::*;
 pub use verify::*;
 pub use xlsx::{XlsxAgentWorkbook, attach_xlsx, open_xlsx};
