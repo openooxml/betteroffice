@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-A DOCX save keeps unedited paragraphs byte for byte when the document also holds an XML comment, an element of another namespace, an unprefixed attribute or an unpreserved outer space. Only an edited paragraph that holds one of these is written from the model.
+A DOCX save keeps XML comments, processing instructions and elements of other namespaces, also in an edited paragraph, and reports the ones it can't keep. Unedited paragraphs beside them stay byte for byte. The text of a CDATA section is read as text.

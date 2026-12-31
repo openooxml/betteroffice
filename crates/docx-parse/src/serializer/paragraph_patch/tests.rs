@@ -644,7 +644,7 @@ fn paragraph_patch_escapes_only_a_literal_cdata_end_in_text() {
 
     let markup = "<![CDATA[x]]><!-- ]]> --><?keep ]]> ?>";
     let raw = format!("{markup}a > b ]] > ]]&gt; ]]&#62; &#93;&#93;>");
-    let decoded = format!("{markup}a > b ]] > ]]> ]]> ]]>");
+    let decoded = "xa > b ]] > ]]> ]]> ]]>";
     let mut plan = patch(
         vec![text(&format!("]]X>{decoded}"), json!({}))],
         vec![text(&format!("]]>{decoded}"), json!({}))],
@@ -652,7 +652,7 @@ fn paragraph_patch_escapes_only_a_literal_cdata_end_in_text() {
     replace(&mut plan, 2, 3, "", json!({}));
     assert_eq!(
         write(&paragraph(&format!("]]X>{raw}")), &plan).unwrap(),
-        paragraph(&format!("]]&gt;{raw}"))
+        paragraph(&format!("]]&gt;{}", raw.replace("<![CDATA[x]]>", "x")))
     );
 
     let unchanged = patch(vec![text("]]>", json!({}))], vec![text("]]>", json!({}))]);

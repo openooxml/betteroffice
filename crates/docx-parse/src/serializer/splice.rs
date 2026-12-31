@@ -998,6 +998,54 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
         .collect()
 }
 
+/// What the root element of `written` holds fewer of than that of `source`: `#comment`,
+/// `#processing-instruction` and the names of foreign elements.
+pub(crate) fn dropped_unusual(source: &str, written: &str) -> Vec<String> {
+    let counts = |xml: &str| {
+        let root = root_tag(xml).map_or(0, |root| root.range.start);
+        let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut rest = &xml[root..];
+        while let Some(at) = rest.find('<') {
+            let markup = &rest[at + 1..];
+            let (name, terminator) = if markup.starts_with("!--") {
+                ("#comment", "-->")
+            } else if markup.starts_with('?') {
+                ("#processing-instruction", "?>")
+            } else if markup.starts_with("![CDATA[") {
+                ("", "]]>")
+            } else {
+                ("", "")
+            };
+            rest = &markup[markup.find(terminator).unwrap_or(0)..];
+            let name = if !name.is_empty() {
+                name
+            } else if markup.starts_with("w:") || markup.starts_with(['/', '!']) {
+                continue;
+            } else {
+                let end = markup.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+                let name = &markup[..end.unwrap_or(markup.len())];
+                if !crate::inline::is_foreign_name(name) {
+                    continue;
+                }
+                name
+            };
+            *counts.entry(name.to_owned()).or_default() += 1;
+        }
+        counts
+    };
+    let (before, after) = (counts(source), counts(written));
+    before
+        .into_iter()
+        .filter(|(name, count)| after.get(name).is_none_or(|written| written < count))
+        .map(|(name, _)| name)
+        .filter(|name| {
+            // A standard element under another prefix is written under its own.
+            let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+            name.starts_with('#') || !crate::xml::binds_standard_namespace(source, prefix)
+        })
+        .collect()
+}
+
 /// The [`dropped_structure`] of a save that changes only run formatting, or the field character
 /// that fields written in front of it have passed.
 pub(crate) fn dropped_by_formatting(source: &str, written: &str) -> Vec<&'static str> {
@@ -3429,14 +3477,15 @@ pub(super) fn bind_cells(
     wanted.next().is_none().then_some(())
 }
 
-/// Whether a splice of `part` copies every unusual spot or writes its paragraph from the model.
+/// Whether a splice of `part` leaves every unusual spot in place or writes its paragraph from the
+/// model.
 fn keeps_unusual_spots(
     spots: &UnusualSpots,
     part: &S13SplicedPart,
     patched: &BTreeMap<u32, String>,
 ) -> bool {
     let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
-    !patched.keys().any(|ordinal| spots.holds(*ordinal))
+    !patched.keys().any(|ordinal| spots.needs_model(*ordinal))
         && spots.admits(
             anchors.chain(part.removed.iter().copied()),
             !part.table_patches.is_empty(),
@@ -4617,6 +4666,28 @@ mod tests {
             dropped_from_paragraph(&["w:pPrChange", "w:tab"], paragraph, "<w:p/>"),
             ["w:pPrChange"]
         );
+    }
+
+    #[test]
+    fn unusual_xml_a_part_holds_fewer_of_is_named_once_each() {
+        let word = crate::xml::namespaces::W;
+        let story = |prefix: &str, body: &str| {
+            format!(
+                "<!-- outside --><{prefix}:document xmlns:{prefix}=\"{word}\" xmlns:x=\"urn:x\"><{prefix}:p>{body}</{prefix}:p></{prefix}:document>"
+            )
+        };
+        let source = story(
+            "w",
+            "<!-- <x:a/> --><!--b--><?pi x?><x:mark><w:r/></x:mark><![CDATA[<x:c/>]]>",
+        );
+        let written = story("w", "<!--b--><w:r/>");
+        assert_eq!(
+            dropped_unusual(&source, &written),
+            ["#comment", "#processing-instruction", "x:mark"]
+        );
+        assert!(dropped_unusual(&source, &source).is_empty());
+        let aliased = story("y", "<y:r/><x:mark/>");
+        assert_eq!(dropped_unusual(&aliased, &written), ["x:mark"]);
     }
 
     #[test]

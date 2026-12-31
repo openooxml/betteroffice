@@ -416,11 +416,12 @@ describe("a foreign element holding content between 'Hel' and 'lo'", () => {
       expect(JSON.stringify(read.content).split('"kind":"unsupported"')).toHaveLength(reported.length + 1);
     });
 
-    it(`${loader}: typing at the start saves it at its original offset, as on main`, async () => {
+    const patched = loader === 'the Rust loader';
+    it(`${loader}: typing at the start saves it ${patched ? 'in place' : 'at its original offset, as on main'}`, async () => {
       const { session, base } = await load(docx(inner));
       typeAt(0)(session, session.paragraphs('body')[0]!.paraId);
       const [first] = paragraphsOf(await savedAsTheEditorSaves(session, base));
-      expect(first!.split('<x:foo').map(texts)).toEqual(['XHe', 'llo']);
+      expect(first!.split('<x:foo').map(texts)).toEqual(patched ? ['XHel', 'lo'] : ['XHe', 'llo']);
     });
   }
 });

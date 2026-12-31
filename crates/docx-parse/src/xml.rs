@@ -1784,6 +1784,29 @@ pub(crate) fn strict_namespace(namespace: &str) -> Option<&'static str> {
         .and_then(|standard| standard.strict)
 }
 
+/// Whether `xml` binds `prefix`, or the default namespace for an empty one, to a standard namespace.
+pub(crate) fn binds_standard_namespace(xml: &str, prefix: &str) -> bool {
+    let declaration = match prefix {
+        "" => "xmlns".to_owned(),
+        prefix => format!("xmlns:{prefix}"),
+    };
+    xml.match_indices(&declaration).any(|(at, _)| {
+        let value = xml[at + declaration.len()..].trim_start();
+        let Some(value) = value.strip_prefix('=').map(str::trim_start) else {
+            return false;
+        };
+        let Some(uri) = value
+            .get(1..)
+            .and_then(|rest| rest.split(['"', '\'']).next())
+        else {
+            return false;
+        };
+        STANDARD_NAMESPACES
+            .iter()
+            .any(|standard| uri == standard.transitional || standard.strict == Some(uri))
+    })
+}
+
 /// Whether `element` binds a standard prefix to a foreign namespace.
 fn rebinds_a_standard_prefix(element: &XmlElement) -> bool {
     element.attributes.iter().any(|(key, uri)| {
@@ -2378,12 +2401,19 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     let mut output: Option<Vec<u8>> = None;
     let mut start = 0;
     let mut semicolon = 0;
+    let mut aside = 0..0;
     for index in memchr::memchr_iter(b'&', xml) {
         if semicolon <= index {
             semicolon =
                 memchr::memchr(b';', &xml[index..]).map_or(xml.len(), |offset| index + offset);
         }
         if semicolon < xml.len() && is_entity_body(&xml[index + 1..semicolon]) {
+            continue;
+        }
+        while aside.end <= index && aside.start < xml.len() {
+            aside = next_aside(xml, aside.end);
+        }
+        if aside.contains(&index) {
             continue;
         }
         let output = output.get_or_insert_with(|| Vec::with_capacity(xml.len()));
@@ -2397,6 +2427,27 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     } else {
         std::borrow::Cow::Borrowed(xml)
     }
+}
+
+/// The first comment, processing instruction or CDATA section of `xml` from `from` on, or its end.
+/// A `&` in one stands for itself.
+fn next_aside(xml: &[u8], from: usize) -> std::ops::Range<usize> {
+    for offset in memchr::memchr_iter(b'<', &xml[from..]) {
+        let start = from + offset;
+        let rest = &xml[start..];
+        let terminator: &[u8] = if rest.starts_with(b"<!--") {
+            b"-->"
+        } else if rest.starts_with(b"<![CDATA[") {
+            b"]]>"
+        } else if rest.starts_with(b"<?") {
+            b"?>"
+        } else {
+            continue;
+        };
+        let end = memchr::memmem::find(rest, terminator);
+        return start..end.map_or(xml.len(), |end| start + end + terminator.len());
+    }
+    xml.len()..xml.len()
 }
 
 pub(crate) fn is_legal_xml_character(character: char) -> bool {
@@ -3293,6 +3344,27 @@ mod tests {
             assert!(matches!(repaired, std::borrow::Cow::Borrowed(_)));
             assert_eq!(repaired.as_ptr(), bytes.as_ptr());
         }
+    }
+
+    #[test]
+    fn ampersand_repair_leaves_comments_instructions_and_cdata() {
+        for (xml, expected) in [
+            ("<a><![CDATA[b & c]]></a>", None),
+            ("<a><!-- b & c --><?d e & f?></a>", None),
+            (
+                "<a>&<![CDATA[&]]>&<!-- <![CDATA[ & -->&</a>",
+                Some("<a>&amp;<![CDATA[&]]>&amp;<!-- <![CDATA[ & -->&amp;</a>"),
+            ),
+        ] {
+            let repaired = escape_stray_ampersands(xml.as_bytes());
+            assert_eq!(repaired.as_ref(), expected.unwrap_or(xml).as_bytes());
+            assert_eq!(
+                matches!(repaired, std::borrow::Cow::Borrowed(_)),
+                expected.is_none()
+            );
+        }
+        let doc = parse("<w:p><![CDATA[a & b &amp; c]]></w:p>").unwrap();
+        assert_eq!(doc.root().unwrap().text_content(), "a & b &amp; c");
     }
 
     #[test]

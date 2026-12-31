@@ -13,7 +13,7 @@ use crate::paragraph_patch::{
 };
 use crate::serializer::xml_writer::escape_xml;
 
-use super::lower::{Cell, Lowered, Node, Xml};
+use super::lower::{Cell, Lowered, Node, Xml, asides};
 use super::{
     Failure, apply_bytes, apply_deltas, attr_deltas, flatten, insert_into_root, properties,
     unit_attrs,
@@ -933,6 +933,7 @@ fn write_run(
     let source_run = &lowered.runs[run];
     let node = &lowered.xml.nodes[source_run.node];
     if source_run.from < source_run.to
+        && asides(&source[node.span.clone()]).is_empty()
         && node.children.iter().all(|&child| {
             #[cfg(test)]
             super::work::add(1);
@@ -998,6 +999,16 @@ fn write_run(
                     text,
                     inserted: false,
                 });
+            } else if let kept = asides(&source[cell.raw.clone()])
+                && !kept.is_empty()
+            {
+                tokens.push(Token {
+                    element: None,
+                    properties: original.clone(),
+                    raw: kept,
+                    text: String::new(),
+                    inserted: false,
+                });
             }
         }
         if let Some((_, last)) = cells.last() {
@@ -1010,7 +1021,8 @@ fn write_run(
         }
         if child_node.word("t") {
             if tokens.is_empty() {
-                let element = text_element(source, child_node, "", "")?;
+                let kept = asides(&source[child_node.span.clone()]);
+                let element = text_element(source, child_node, &kept, "")?;
                 append(&mut fragments, &original, &format!("{gap}{element}"));
             } else {
                 let mut groups: Vec<(Rc<str>, String, String, Option<&'static str>)> = Vec::new();

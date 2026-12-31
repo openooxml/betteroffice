@@ -208,7 +208,7 @@ import type { DocxRevision } from './DocxEditor/revisionGroups';
 export interface DocxEditorSaveInfo {
   /** Paragraphs saved as they were, without their new formatting, so that no structure is lost. */
   keptUnchanged?: { structure: number; paragraphs: unknown[] };
-  /** Parts written whole with less structure than their source, outside what the edits touched. */
+  /** Parts that hold less structure, or fewer XML comments and the like, than their source. The edits may account for it. */
   structureDropped?: unknown[];
 }
 

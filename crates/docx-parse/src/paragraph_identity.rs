@@ -557,6 +557,9 @@ fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct UnusualSpots {
     inside: BTreeSet<u32>,
+    /// Those of `inside` with a spot other than a comment, processing instruction, CDATA section
+    /// or foreign element.
+    modelled: BTreeSet<u32>,
     beside: BTreeSet<u32>,
     outside: bool,
 }
@@ -587,12 +590,16 @@ impl UnusualSpots {
             ordinals.end = count;
         }
         // Indices into `paragraphs`, so that many spots at one paragraph add its ordinals once.
-        let (mut inside, mut beside) = (BTreeSet::new(), BTreeSet::new());
+        let (mut inside, mut modelled) = (BTreeSet::new(), BTreeSet::new());
+        let mut beside = BTreeSet::new();
         for spot in spots {
             let next = paragraphs.partition_point(|(span, _)| span.start <= spot);
             let before = next.checked_sub(1);
             if let Some(at) = before.filter(|at| paragraphs[*at].0.contains(&spot)) {
                 inside.insert(at);
+                if !stays_in_place(&xml[spot..]) {
+                    modelled.insert(at);
+                }
             } else {
                 found.outside = true;
                 beside.extend(before);
@@ -605,6 +612,7 @@ impl UnusualSpots {
                 .collect()
         };
         found.inside = ordinals(inside);
+        found.modelled = ordinals(modelled);
         found.beside = ordinals(beside);
         Some(found)
     }
@@ -613,9 +621,15 @@ impl UnusualSpots {
         self.inside.is_empty() && !self.outside
     }
 
-    /// Whether the paragraph holds such a spot, so an edit of it is written from the model.
+    /// Whether the paragraph holds such a spot.
     pub fn holds(&self, ordinal: u32) -> bool {
         self.inside.contains(&ordinal)
+    }
+
+    /// Whether an edit of the paragraph has to be written from the model, as a patch of its source
+    /// would leave a spot that only the model reads right.
+    pub fn needs_model(&self, ordinal: u32) -> bool {
+        self.modelled.contains(&ordinal)
     }
 
     /// Whether an edit of paragraph `ordinal` keeps what its spots hold. `source` is the paragraph
@@ -644,10 +658,19 @@ impl UnusualSpots {
     }
 }
 
-/// How many comments, processing instructions and CDATA sections `xml` holds, where
-/// [`UnusualSpots::find`] accepts it: none of them holds a `<` then.
+/// Whether the spot `xml` starts with has no place in the text, so that a patch of the text around
+/// it leaves it where it is: a comment, processing instruction or foreign element. A CDATA section
+/// is text itself.
+fn stays_in_place(xml: &str) -> bool {
+    let name = xml.trim_start_matches(['<', '/']);
+    let end = name.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+    name.starts_with(['!', '?']) || crate::inline::is_foreign_name(&name[..end.unwrap_or(0)])
+}
+
+/// How many comments and processing instructions `xml` holds, where [`UnusualSpots::find`] accepts
+/// it: none of them holds a `<` then.
 fn count_asides(xml: &str) -> usize {
-    xml.matches("<!").count() + xml.matches("<?").count()
+    xml.matches("<!--").count() + xml.matches("<?").count()
 }
 
 /// Whether `xml` holds one of [`count_asides`] or an element outside the `w` prefix.
@@ -910,6 +933,10 @@ mod tests {
             assert_eq!(spots.inside, BTreeSet::from_iter(inside), "{body}");
             assert_eq!(spots.beside, BTreeSet::from_iter(beside), "{body}");
         }
+        let kinds = "<w:p><!--c--><x:b/></w:p><w:p kind='a'/><w:p><w:r><w:t> a</w:t></w:r></w:p>";
+        let spots = UnusualSpots::find(&body_document(kinds)).unwrap();
+        assert_eq!(spots.inside, BTreeSet::from([0, 1, 2]));
+        assert_eq!(spots.modelled, BTreeSet::from([1, 2]));
         for body in ["<w:p>&nbsp;</w:p>", "<w:p>a & b</w:p>", "<!-- <w:p/> -->"] {
             assert!(UnusualSpots::find(&body_document(body)).is_none(), "{body}");
         }

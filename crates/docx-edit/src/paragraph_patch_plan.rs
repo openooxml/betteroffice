@@ -892,6 +892,7 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
             | "w:commentRangeEnd"
             | "w:permStart"
             | "w:permEnd" => {}
+            name if docx_parse::inline::is_foreign_name(name) => {}
             _ => return None,
         }
         Some(())
@@ -935,6 +936,7 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                     walk.cursor += 1;
                     continue;
                 }
+                name if docx_parse::inline::is_foreign_name(name) => continue,
                 _ => return None,
             };
             for value in text.chars() {

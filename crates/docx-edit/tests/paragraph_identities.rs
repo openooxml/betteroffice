@@ -2200,16 +2200,20 @@ fn unusual_xml_between_paragraphs_splices_until_its_neighbours_move() {
 }
 
 #[test]
-fn only_an_edited_paragraph_holding_unusual_xml_is_written_from_the_model() {
+fn only_an_edited_paragraph_whose_unusual_xml_no_patch_can_keep_is_written_from_the_model() {
     let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
-    for unusual in [
-        "<w:p><w:r><w:t>B</w:t></w:r><!-- note --></w:p>",
-        "<w:p><w:r><w:t>B</w:t></w:r><w:r><w:t> </w:t></w:r></w:p>",
-        "<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>",
-        "<w:p><bofx:mark/><w:r><w:t>B</w:t></w:r></w:p>",
+    for (unusual, model) in [
+        ("<w:p><w:r><w:t>B</w:t></w:r><!-- note --></w:p>", vec![]),
+        ("<w:p><bofx:mark/><w:r><w:t>B</w:t></w:r></w:p>", vec![]),
+        ("<w:p><w:r><w:t><![CDATA[B]]></w:t></w:r></w:p>", vec![]),
+        (
+            "<w:p><w:r><w:t>B</w:t></w:r><w:r><w:t> </w:t></w:r></w:p>",
+            vec![1],
+        ),
+        ("<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>", vec![1]),
     ] {
         let bytes = paragraphs_package(&format!("{}{unusual}", paragraph("A")));
-        for (ordinal, model) in [(0, vec![]), (1, vec![1])] {
+        for (ordinal, model) in [(0, vec![]), (1, model)] {
             let doc = seeded(&bytes);
             let key = doc.paragraphs("body").unwrap()[ordinal].para_id.clone();
             let end = doc.paragraph_mark_position(&key).unwrap();

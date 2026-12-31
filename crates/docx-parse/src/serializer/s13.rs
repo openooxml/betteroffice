@@ -2118,6 +2118,7 @@ impl StoryParts<'_> {
                 .unwrap_or_default(),
         };
         self.report_dropped(package, path, &xml, &touched, context);
+        self.report_unusual(package, path, &xml, context);
         Ok(xml)
     }
 
@@ -2132,6 +2133,43 @@ impl StoryParts<'_> {
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
+        let xml = self.write_story(package, path, context, keep, serialize)?;
+        self.report_unusual(package, path, &xml, context);
+        Ok(xml)
+    }
+
+    /// Reports the comments, processing instructions and foreign elements `xml` holds fewer of
+    /// than the source of `path`, however it was written.
+    fn report_unusual(
+        &self,
+        package: &Package,
+        path: &str,
+        xml: &str,
+        context: &mut SerializerContext,
+    ) {
+        if !self.reports_dropped || self.kept_as_source.contains(path) {
+            return;
+        }
+        let source = package.original_bytes(path).map(std::str::from_utf8);
+        let Some(Ok(source)) = source else { return };
+        let dropped = super::splice::dropped_unusual(source, xml);
+        if !dropped.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.to_owned(),
+                dropped,
+                paragraphs: Vec::new(),
+            });
+        }
+    }
+
+    fn write_story(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: impl Fn(String) -> String,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, WriteError> {
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {

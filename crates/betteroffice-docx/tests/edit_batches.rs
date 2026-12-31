@@ -579,45 +579,27 @@ fn a_batch_that_would_drop_what_unusual_xml_holds_changes_nothing() {
     for content in [
         "<!-- note --><w:r><w:t>Spot</w:t></w:r>",
         "<?note text?><w:r><w:t>Spot</w:t></w:r>",
-        "<w:r><w:t>Spot</w:t></w:r><w:r><w:t><![CDATA[data]]></w:t></w:r>",
         r#"<w:r><w:t>Spot</w:t><x:mark xmlns:x="urn:x">data</x:mark></w:r>"#,
     ] {
         let holder = format!(r#"<w:p w14:paraId="1A000002">{content}</w:p>"#);
         let source = package_with(&format!("{plain}{holder}{UNTOUCHED}"));
         for joined in [false, true] {
             let case = format!("{content}, joined: {joined}");
-            let mut document = if joined {
-                Document::open_collaborative(&source, 42).unwrap()
-            } else {
-                Document::open(&source).unwrap()
-            };
-            let batch = request(&document, json!([insert_text("1A000001", "Q")]));
-            assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
-            let kept = document.save().unwrap();
-            let expected = document_xml(&source).replace("Alpha", "AlphaQ");
-            assert_eq!(document_xml(&kept), expected, "{case}");
+            let mut document = open_as(&source, joined);
             let version = document.version();
-            for step in [
-                insert_text("1A000002", "Q"),
-                json!({
-                    "op": "replaceText",
-                    "target": { "kind": "paragraph", "story": "body", "paraId": "1A000002" },
-                    "text": "New",
-                }),
-                json!({
+            let batch = request(
+                &document,
+                json!([{
                     "op": "deleteParagraphs",
                     "story": "body",
                     "firstParaId": "1A000002",
                     "lastParaId": "1A000002",
-                }),
-            ] {
-                let case = format!("{case}, {step}");
-                let batch = request(&document, json!([step]));
-                refused(document.validate_edits(&batch).map(|_| ()), &case);
-                refused(document.apply_edits(&batch).map(|_| ()), &case);
-                assert_eq!(document.version(), version, "{case}");
-                assert_eq!(document.save().unwrap(), kept, "{case}");
-            }
+                }]),
+            );
+            refused(document.validate_edits(&batch).map(|_| ()), &case);
+            refused(document.apply_edits(&batch).map(|_| ()), &case);
+            assert_eq!(document.version(), version, "{case}");
+            assert_eq!(document.save().unwrap(), source, "{case}");
         }
     }
     let holder = r#"<w:p w14:paraId="1A000002"><!-- note --><w:r><w:t>Spot</w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins></w:p>"#;
@@ -627,6 +609,67 @@ fn a_batch_that_would_drop_what_unusual_xml_holds_changes_nothing() {
     refused(document.accept_change(&target).map(|_| ()), "accept");
     refused(document.reject_change(&target).map(|_| ()), "reject");
     assert_eq!(document.save().unwrap(), source);
+}
+
+fn open_as(source: &[u8], joined: bool) -> Document {
+    if joined {
+        Document::open_collaborative(source, 42).unwrap()
+    } else {
+        Document::open(source).unwrap()
+    }
+}
+
+#[test]
+fn a_batch_keeps_what_unusual_xml_in_its_paragraph_holds() {
+    let mark = r#"<x:mark xmlns:x="urn:x">data</x:mark>"#;
+    for (content, typed, replaced) in [
+        (
+            "<!-- note --><w:r><w:t>Spot</w:t></w:r>",
+            "<!-- note --><w:r><w:t>SpotQ</w:t></w:r>",
+            "<!-- note --><w:r><w:t>New</w:t></w:r>",
+        ),
+        (
+            "<w:r><w:t>Sp<?note text?>ot</w:t></w:r>",
+            "<w:r><w:t>Sp<?note text?>otQ</w:t></w:r>",
+            "<w:r><w:t>New<?note text?></w:t></w:r>",
+        ),
+        (
+            "<w:r><w:t>Spot</w:t></w:r><w:r><w:t><![CDATA[data]]></w:t></w:r>",
+            "<w:r><w:t>Spot</w:t></w:r><w:r><w:t>dataQ</w:t></w:r>",
+            "<w:r><w:t>New</w:t></w:r>",
+        ),
+        (
+            &format!("<w:r><w:t>Spot</w:t>{mark}</w:r>"),
+            &format!("<w:r><w:t>SpotQ</w:t>{mark}</w:r>"),
+            &format!("<w:r><w:t>New</w:t>{mark}</w:r>"),
+        ),
+    ] {
+        let source = package_with(&format!(
+            r#"<w:p w14:paraId="1A000002">{content}</w:p>{UNTOUCHED}"#
+        ));
+        for joined in [false, true] {
+            for (step, expected) in [
+                (insert_text("1A000002", "Q"), typed),
+                (
+                    json!({
+                        "op": "replaceText",
+                        "target": { "kind": "paragraph", "story": "body", "paraId": "1A000002" },
+                        "text": "New",
+                    }),
+                    replaced,
+                ),
+            ] {
+                let mut document = open_as(&source, joined);
+                let batch = request(&document, json!([step]));
+                assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+                assert_eq!(
+                    document_xml(&document.save().unwrap()),
+                    document_xml(&source).replace(content, expected),
+                    "joined: {joined}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
