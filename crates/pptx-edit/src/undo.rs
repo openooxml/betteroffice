@@ -107,8 +107,7 @@ impl DeckSession {
     }
 }
 
-/// What an undo step regrouped: the shapes, their groups among them, and what it overwrote in them.
-/// It stands in the step itself, so it is gone with it.
+/// A grouping or ungrouping: its shapes, their group among them, and what it overwrote in them.
 #[derive(Clone, Default)]
 pub(crate) struct Regrouped {
     pub shapes: HashSet<String>,
@@ -122,13 +121,15 @@ impl Regrouped {
     }
 }
 
-type Step = StackItem<Regrouped>;
+/// An undo step, and in it the shapes that it regrouped: they are gone with it.
+type Step = StackItem<HashSet<String>>;
+type Steps = yrs::undo::UndoManager<HashSet<String>>;
 
 pub struct DeckUndoManager {
     clock: Arc<CaptureClock>,
-    inner: yrs::undo::UndoManager<Regrouped>,
+    inner: Steps,
     kept: Arc<AtomicBool>,
-    noted: Arc<Mutex<Option<Regrouped>>>,
+    noted: Arc<Mutex<HashSet<String>>>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
@@ -470,55 +471,42 @@ impl DeckUndoManager {
         }
     }
 
-    fn built(
-        &self,
-        doc: &Doc,
-        undo: Vec<Step>,
-        redo: Vec<Step>,
-    ) -> EditResult<yrs::undo::UndoManager<Regrouped>> {
+    fn built(&self, doc: &Doc, undo: Vec<Step>, redo: Vec<Step>) -> EditResult<Steps> {
         let (clock, kept, noted) = (&self.clock, &self.kept, &self.noted);
         build_inner(doc, self.client_id, clock, kept, noted, (undo, redo))
     }
 
-    /// What the next step is to note of itself, until this is called again.
-    pub(crate) fn note(&self, regrouped: Option<Regrouped>) {
-        *self.noted.lock().unwrap() = regrouped;
+    /// The shapes that the step being made regroups; none once it is made.
+    pub(crate) fn note(&self, shapes: HashSet<String>) {
+        *self.noted.lock().unwrap() = shapes;
     }
 
     /// Drops the steps that something `regrouped` outside the history has left without ground:
     /// those that wrote what it overwrote, every regrouping it rests on, whose undo would bring
-    /// back a part of a group, and the places its shapes had on the level they have left.
+    /// back a part of a group, and what would be redone after one of them.
     pub(crate) fn drop_regrouped(&mut self, doc: &Doc, regrouped: Regrouped) -> EditResult<()> {
         let Regrouped {
             mut shapes,
             overwrote,
         } = regrouped;
-        let undo = self.inner.undo_stack().iter().map(|step| (step, false));
-        let redo = self.inner.redo_stack().iter().map(|step| (step, true));
-        let mut steps: Vec<_> = undo.chain(redo).collect();
-        let all = steps.len();
-        let mut trail = IdSet::new();
-        while let Some(at) = steps.iter().position(|(step, _)| {
-            touches(step, &overwrote)
-                || !step.meta().shapes.is_disjoint(&shapes)
-                || !step.insertions().intersect(&trail).is_empty()
+        let (undo, redo) = (self.inner.undo_stack(), self.inner.redo_stack());
+        let steps: Vec<&Step> = undo.iter().chain(redo).collect();
+        let mut gone = vec![false; steps.len()];
+        while let Some(at) = (0..steps.len()).find(|&at| {
+            let step = steps[at];
+            !gone[at] && (touches(step, &overwrote) || !step.meta().is_disjoint(&shapes))
         }) {
-            let (step, undone) = steps.remove(at);
-            shapes.extend(step.meta().shapes.iter().cloned());
-            // a regrouping also moves entries of the layer order, which other steps may still undo
-            trail.merge_with(match undone || step.meta().shapes.is_empty() {
-                true => step.deletions().clone(),
-                false => step.meta().overwrote.clone(),
-            });
+            gone[at] = true;
+            shapes.extend(steps[at].meta().iter().cloned());
         }
-        if steps.len() == all {
+        if !gone.contains(&true) {
             return Ok(());
         }
-        let left = |wanted: bool| -> Vec<Step> {
-            let left = steps.iter().filter(|(_, undone)| *undone == wanted);
-            left.map(|(step, _)| (*step).clone()).collect()
-        };
-        let (undo, redo) = (left(false), left(true));
+        let (undo_gone, redo_gone) = gone.split_at(undo.len());
+        let kept = undo.iter().zip(undo_gone).filter(|(_, gone)| !**gone);
+        let undo: Vec<_> = kept.map(|(step, _)| step.clone()).collect();
+        let last = redo_gone.iter().rposition(|gone| *gone);
+        let redo = redo[last.map_or(0, |at| at + 1)..].to_vec();
         self.inner = self.built(doc, undo, redo)?;
         Ok(())
     }
@@ -573,16 +561,14 @@ impl DeckUndoManager {
     }
 
     pub(crate) fn step(&mut self, redo: bool) -> bool {
-        let stacks = |inner: &yrs::undo::UndoManager<Regrouped>| {
+        let stacks = |inner: &Steps| {
             if redo {
                 (inner.redo_stack().last().cloned(), inner.undo_stack().len())
             } else {
                 (inner.undo_stack().last().cloned(), inner.redo_stack().len())
             }
         };
-        let items = |inner: &yrs::undo::UndoManager<Regrouped>| {
-            inner.undo_stack().len() + inner.redo_stack().len()
-        };
+        let items = |inner: &Steps| inner.undo_stack().len() + inner.redo_stack().len();
         let all = items(&self.inner);
         let (popped, before) = stacks(&self.inner);
         let puts_back = popped
@@ -623,8 +609,12 @@ impl DeckUndoManager {
                 }
             }
             let left = steps.len();
-            if let Some(regrouped) = regrouped.into_iter().nth(left) {
-                self.carry_regrouped(regrouped, redo);
+            if let Some(shapes) = regrouped
+                .into_iter()
+                .nth(left)
+                .filter(|one| !one.is_empty())
+            {
+                self.carry_regrouped(shapes, redo);
             }
         }
         let left = self.inner.undo_stack().len();
@@ -636,36 +626,28 @@ impl DeckUndoManager {
         applied
     }
 
-    /// What each step of one stack regrouped, or nothing where none did.
-    fn regrouped_steps(&self, redo: bool) -> Vec<Regrouped> {
+    /// The shapes each step of one stack regrouped, or nothing where none did.
+    fn regrouped_steps(&self, redo: bool) -> Vec<HashSet<String>> {
         let steps = match redo {
             true => self.inner.redo_stack(),
             false => self.inner.undo_stack(),
         };
-        match steps.iter().any(|step| !step.meta().shapes.is_empty()) {
+        match steps.iter().any(|step| !step.meta().is_empty()) {
             true => steps.iter().map(|step| step.meta().clone()).collect(),
             false => Vec::new(),
         }
     }
 
-    /// Notes what a step `regrouped` in the way back that its undo or redo has just left.
-    fn carry_regrouped(&mut self, mut regrouped: Regrouped, redo: bool) {
-        let doc = self.inner.docs().next().cloned();
-        let Some(doc) = doc.filter(|_| !regrouped.shapes.is_empty()) else {
+    /// Notes the shapes a step regrouped in the way back that its undo or redo has just left.
+    fn carry_regrouped(&mut self, shapes: HashSet<String>, redo: bool) {
+        let Some(doc) = self.inner.docs().next().cloned() else {
             return;
         };
         let mut undo = self.inner.undo_stack().to_vec();
         let mut again = self.inner.redo_stack().to_vec();
-        if let Some(last) = if redo {
-            undo.last_mut()
-        } else {
-            again.last_mut()
-        } {
-            if redo {
-                // the values it overwrites now, those that its undo had put back among them
-                regrouped.overwrote.merge_with(last.deletions().clone());
-            }
-            last.meta = regrouped;
+        let way_back = if redo { &mut undo } else { &mut again };
+        if let Some(last) = way_back.last_mut() {
+            last.meta = shapes;
         }
         if let Ok(inner) = self.built(&doc, undo, again) {
             self.inner = inner;
@@ -839,9 +821,9 @@ fn build_inner(
     client_id: u64,
     clock: &Arc<CaptureClock>,
     kept: &Arc<AtomicBool>,
-    noted: &Arc<Mutex<Option<Regrouped>>>,
+    noted: &Arc<Mutex<HashSet<String>>>,
     (init_undo_stack, init_redo_stack): (Vec<Step>, Vec<Step>),
-) -> EditResult<yrs::undo::UndoManager<Regrouped>> {
+) -> EditResult<Steps> {
     let txn = doc.transact();
     let order = txn
         .get_array(SLIDE_ORDER)
@@ -879,11 +861,9 @@ fn build_inner(
     inner.expand_scope(doc, &meta);
     let flag = Arc::clone(kept);
     inner.observe_item_added_with("kept", move |_, _| flag.store(true, Ordering::Relaxed));
-    let write = |noted: Arc<Mutex<Option<Regrouped>>>| {
-        move |_: &yrs::TransactionMut, step: &mut yrs::undo::Event<Regrouped>| {
-            if let Some(regrouped) = noted.lock().unwrap().take() {
-                step.meta_mut().merge_with(regrouped);
-            }
+    let write = |noted: Arc<Mutex<HashSet<String>>>| {
+        move |_: &yrs::TransactionMut, step: &mut yrs::undo::Event<HashSet<String>>| {
+            step.meta_mut().extend(noted.lock().unwrap().drain());
         }
     };
     inner.observe_item_added_with("regrouped", write(Arc::clone(noted)));
