@@ -559,8 +559,7 @@ impl DeckSession {
     }
 
     /// Marks this session as part of a shared session: hiding slides and structural table
-    /// operations are refused from now on, and local structural table undo and redo items are
-    /// dropped.
+    /// operations are refused from now on, and their local undo and redo items are dropped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();

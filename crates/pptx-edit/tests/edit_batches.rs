@@ -937,6 +937,28 @@ fn a_shared_session_refuses_to_hide_a_slide() {
 }
 
 #[test]
+fn sharing_drops_the_steps_that_hid_a_slide() {
+    let context = EditCtx::local("test");
+    for undone in [false, true] {
+        let session = open();
+        let slide = session.snapshot().unwrap().slides[0].id.clone();
+        let hidden = || session.snapshot().unwrap().slides[0].hidden == Some(true);
+        session.set_slide_notes(&context, &slide, "kept").unwrap();
+        session.set_slide_hidden(&context, &slide, true).unwrap();
+        if undone {
+            assert!(session.undo() && session.redo() && session.undo());
+        }
+        session.set_collaborative().unwrap();
+        assert!(!session.redo());
+        assert_eq!(hidden(), !undone);
+        assert!(session.undo());
+        assert_eq!(hidden(), !undone);
+        assert_ne!(session.snapshot().unwrap().slides[0].notes, "kept");
+        assert!(!session.undo());
+    }
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);

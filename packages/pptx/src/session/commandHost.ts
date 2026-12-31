@@ -490,9 +490,11 @@ export function registerPresentationCommandHandlers(
       const index = slideIndices.get(slide.id);
       if (!metadata || index === undefined) continue;
       const row = (slides ?? metadata.slides)[index];
-      if (row && row.layoutPartPath !== slide.layoutPartPath) {
+      if (row && (row.layoutPartPath !== slide.layoutPartPath || (row.hidden === true) !== (slide.hidden === true))) {
         slides ??= metadata.slides.slice();
-        slides[index] = { ...row, layoutPartPath: slide.layoutPartPath };
+        const next: typeof row = { ...row, layoutPartPath: slide.layoutPartPath, hidden: true };
+        if (slide.hidden !== true) delete next.hidden;
+        slides[index] = next;
       }
     }
     if (metadata && slides) metadata = { ...metadata, slides };

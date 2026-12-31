@@ -544,6 +544,11 @@ impl DeckSession {
         let txn = self.doc.transact();
         let meta = required_map(&txn, META)?;
         let slides = required_map(&txn, SLIDES)?;
+        let declared = self.package.slides.iter();
+        let hidden_parts: HashSet<&str> = declared
+            .filter(|slide| slide.hidden == Some(true))
+            .map(|slide| slide.part_path.as_str())
+            .collect();
         let mut summaries = Vec::new();
         for slide_id in live_slide_ids(&txn)? {
             let slide = slides
@@ -551,13 +556,15 @@ impl DeckSession {
                 .and_then(|value| value.cast::<MapRef>().ok())
                 .ok_or_else(|| EditError::InvalidState(format!("missing slide {slide_id}")))?;
             let source = map_string(&slide, &txn, "sourcePartPath");
-            let edit = map_bool(&slide, &txn, "hidden");
+            let hidden = map_bool(&slide, &txn, "hidden").unwrap_or_else(|| {
+                source.is_some_and(|source| hidden_parts.contains(source.as_str()))
+            });
             summaries.push(SlideMetadata {
                 id: slide_id,
                 index: summaries.len(),
                 name: map_string(&slide, &txn, "name"),
                 layout_part_path: map_string(&slide, &txn, "layoutPartPath"),
-                hidden: slide_hidden(&self.package, source.as_deref(), edit) == Some(true),
+                hidden,
             });
         }
         let layouts = self
@@ -995,7 +1002,9 @@ impl DeckSession {
             } else {
                 slide.insert(&mut txn, "hidden", hidden);
             }
+            let changes = txn.insert_set().merge(txn.delete_set());
             drop(txn);
+            self.undo.borrow_mut().track_structure(slide_id, changes);
             self.automatic_undo_barrier();
         }
         Ok(SlideHiddenReceipt {
@@ -3108,13 +3117,19 @@ pub(crate) fn slide_parts<T: ReadTxn>(
     );
     let shape_order = slide_shape_order(&slide, txn)?;
     let hidden_edit = map_bool(&slide, txn, "hidden");
-    let hidden = slide_hidden(package, source_part_path.as_deref(), hidden_edit);
+    let hidden = hidden_edit.unwrap_or_else(|| {
+        let mut hidden = package
+            .slides
+            .iter()
+            .filter(|part| part.hidden == Some(true));
+        hidden.any(|part| Some(&part.part_path) == source_part_path.as_ref())
+    });
     Ok(SlideParts {
         shape_ids: live_shape_order(&shape_order, txn)?,
         snapshot: SlideSnapshot {
             header_footer: None,
             title: None,
-            hidden: hidden.filter(|hidden| *hidden),
+            hidden: hidden.then_some(true),
             hidden_edit,
             layout: None,
             id: slide_id.to_owned(),
