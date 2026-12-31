@@ -195,6 +195,7 @@
     "backgroundChanged": "Zmieniono tło",
     "slideHidden": "Ukryto slajd",
     "slideShown": "Pokazano slajd",
+    "transitionChanged": "Zmieniono przejście",
     "rowInserted": "Wstawiono wiersz",
     "rowDeleted": "Usunięto wiersz",
     "columnInserted": "Wstawiono kolumnę",

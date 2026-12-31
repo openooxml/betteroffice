@@ -195,6 +195,7 @@
     "backgroundChanged": "Фон изменён",
     "slideHidden": "Слайд скрыт",
     "slideShown": "Слайд показан",
+    "transitionChanged": "Переход изменён",
     "rowInserted": "Строка вставлена",
     "rowDeleted": "Строка удалена",
     "columnInserted": "Столбец вставлен",

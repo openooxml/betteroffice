@@ -2,6 +2,7 @@ import type {
   DeckSnapshot,
   LineDraft,
   ParagraphAlignment,
+  ParagraphBullet,
   ShapeDraft,
   PresetShapeDraft,
   PictureDraft,
@@ -10,6 +11,8 @@ import type {
   ShapeSnapshot,
   ShapeStroke,
   SlideDisplayList,
+  TableDraft,
+  SlideTransition,
   TextParagraphDraft,
   TextStyleSnapshot,
 } from './types';
@@ -19,6 +22,7 @@ export type ProposalEdit =
   | { type: 'addShape'; ref?: string; slideId: string; draft: PresetShapeDraft }
   | { type: 'addLine'; ref?: string; slideId: string; draft: LineDraft }
   | { type: 'addPicture'; ref?: string; slideId: string; draft: PictureDraft }
+  | { type: 'addTable'; ref?: string; slideId: string; draft: TableDraft }
   | { type: 'removeShape'; slideId: string; shapeId: string }
   | { type: 'groupShapes'; ref?: string; slideId: string; shapeIds: string[] }
   | { type: 'ungroupShapes'; slideId: string; shapeId: string }
@@ -53,6 +57,7 @@ export type ProposalEdit =
       end: number;
       alignment: ParagraphAlignment | 'justLow' | 'dist' | 'thaiDist' | null;
     }
+  | { type: 'setParagraphBullet'; storyId: string; start: number; end: number; bullet: ParagraphBullet | null }
   | { type: 'setStoryParagraphs'; storyId: string; paragraphs: TextParagraphDraft[] }
   | { type: 'setShapeRect'; slideId: string; shapeId: string; rect: ShapeRect }
   | {
@@ -77,7 +82,8 @@ export type ProposalEdit =
   | { type: 'setSlideLayout'; slideId: string; layoutPartPath: string; mapping?: [string, number][] }
   | { type: 'setSlideBackground'; slideId: string; background: ShapeFill | null }
   | { type: 'setSlideNotes'; slideId: string; text: string }
-  | { type: 'setSlideHidden'; slideId: string; hidden: boolean };
+  | { type: 'setSlideHidden'; slideId: string; hidden: boolean }
+  | { type: 'setSlideTransition'; slideId: string; transition: SlideTransition | null };
 
 export interface ProposalStripEntry {
   slideId: string;

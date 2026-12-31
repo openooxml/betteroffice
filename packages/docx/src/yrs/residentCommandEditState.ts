@@ -173,6 +173,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
     cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };
 }

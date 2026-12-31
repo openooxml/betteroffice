@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -239,11 +239,24 @@ pub fn write_docx_s13_parts_with_complete_changes(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_docx_s13_parts_with_used_patches(request, original_parts, source)
+        .map(|(bytes, report, _)| (bytes, report))
+}
+
+type SaveWithPatches = (Vec<u8>, S13SaveReport, BTreeMap<String, BTreeSet<u32>>);
+
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_with_used_patches(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+) -> Result<SaveWithPatches, ParseError> {
     let mode = WriteMode {
         complete_changes: true,
         ..WriteMode::default()
     };
-    write_parts_with_report(request, original_parts, source, mode)
+    write_parts_with_patches(request, original_parts, source, mode)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -260,6 +273,16 @@ fn write_parts_with_report(
     source: Option<&[u8]>,
     mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_patches(request, original_parts, source, mode)
+        .map(|(bytes, report, _)| (bytes, report))
+}
+
+fn write_parts_with_patches(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    mode: WriteMode,
+) -> Result<SaveWithPatches, ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
@@ -304,6 +327,7 @@ pub(crate) fn write_json_with_report(
                 WriteMode::default(),
             )
         })
+        .map(|(bytes, report, _)| (bytes, report))
         .map_err(|error| error.to_string())
     })
 }
@@ -380,7 +404,7 @@ fn write_parts(
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
     mode: WriteMode,
-) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+) -> Result<SaveWithPatches, ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
@@ -438,7 +462,7 @@ fn write_package(
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
     mode: WriteMode,
-) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
+) -> Result<SaveWithPatches, WriteError> {
     let original_parts = package.original;
     let complete_changes = mode.complete_changes;
     let comment_ids: HashSet<_> = request
@@ -569,7 +593,7 @@ fn write_package(
         package.set_text("word/document.xml", patched);
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
-        return Ok((bytes, context.take_report()));
+        return Ok((bytes, context.take_report(), context.patched_paragraphs));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
     let projected = request.paragraph_ids.is_some();
@@ -596,7 +620,8 @@ fn write_package(
                 .ok_or_else(|| save_error("unsafe section XML patch"))?;
             package.set_text("word/document.xml", patched);
             update_core_part(&request.options, &mut package, &request.determinism.now);
-            return Ok((rezip_package(&package, source)?, S13SaveReport::default()));
+            let bytes = rezip_package(&package, source)?;
+            return Ok((bytes, S13SaveReport::default(), BTreeMap::new()));
         }
     }
     apply_paragraph_id_assignments(&mut request, &paragraph_ids, &relationships, &package)?;
@@ -1073,7 +1098,7 @@ fn write_package(
     number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
-    Ok((bytes, context.take_report()))
+    Ok((bytes, context.take_report(), context.patched_paragraphs))
 }
 
 /// The part a save of the whole body names its paragraphs' source ordinals for, with them, when
@@ -2399,6 +2424,90 @@ impl StoryParts<'_> {
         });
     }
 
+    /// Whether every short way to write `part` is refused.
+    fn is_written_whole(
+        &self,
+        source: &str,
+        serialized: &str,
+        written: &super::context::RecordedParagraphs,
+        part: &S13SplicedPart,
+        assignments: &BTreeMap<u32, String>,
+        patched: &BTreeMap<u32, String>,
+    ) -> bool {
+        use super::splice::{
+            replace_story_part, splice_modeled_story_part, splice_source_direct, splice_story_part,
+        };
+        let comments = self.comments;
+        let mut no = Vec::new();
+        if splice_story_part(
+            source,
+            serialized,
+            written,
+            part,
+            assignments,
+            patched,
+            &mut no,
+            comments,
+        )
+        .is_some()
+            || splice_source_direct(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+            return true;
+        }
+        let edited = !part.paragraph_patches.is_empty() || !part.legacy_paragraphs.is_empty();
+        if edited
+            && replace_story_part(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+                comments,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        let refused = |kind: &str| {
+            let mut refused = part.legacy_paragraphs.iter();
+            refused.any(|legacy| legacy.detail.starts_with(kind))
+        };
+        if self.is_written_again(source) || (!refused("tc:") && part.removed.is_empty()) {
+            return true;
+        }
+        let mut modeled = part.clone();
+        modeled.paragraph_patches.clear();
+        modeled
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail.starts_with("tc:"));
+        let mut reasons = Vec::new();
+        let short = splice_modeled_story_part(
+            source,
+            serialized,
+            written,
+            &modeled,
+            assignments,
+            &mut reasons,
+            comments,
+            refused("key:pageBreak") || refused("key:columnBreak"),
+        );
+        short.filter(|_| reasons.is_empty()).is_none()
+    }
+
     /// Whether a part that is written whole is written once more, by each paragraph's own marks.
     fn is_written_again(&self, source: &str) -> bool {
         self.comments.complete_changes() && source.contains("<w:comment")
@@ -2569,6 +2678,22 @@ impl StoryParts<'_> {
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
+        // A line that took over a like field is no reason to copy the others: where the part would
+        // be written whole without it, it is.
+        let plain = untold(part).filter(|plain| {
+            !strict
+                && !written.conflict
+                && !model_only
+                && self.is_written_whole(
+                    source,
+                    &serialized,
+                    &written,
+                    plain,
+                    assignments,
+                    &patched,
+                )
+        });
+        let part = plain.as_ref().unwrap_or(part);
         let empty = BTreeMap::new();
         let original = part;
         let mut model_part;
@@ -2626,6 +2751,7 @@ impl StoryParts<'_> {
             }
             for reason in reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(&reason) {
+                    patched.remove(&ordinal);
                     record_kept(
                         context,
                         &kept,
@@ -2638,6 +2764,11 @@ impl StoryParts<'_> {
                 } else {
                     count_replace(context, &part.part, 0, &reason)?;
                 }
+            }
+            if !model_only && !patched.is_empty() {
+                context
+                    .patched_paragraphs
+                    .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
                 xml: spliced,
@@ -2686,6 +2817,7 @@ impl StoryParts<'_> {
             }
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
+                    patched.remove(&ordinal);
                     record_kept(
                         context,
                         &kept,
@@ -2696,6 +2828,11 @@ impl StoryParts<'_> {
                         dropped,
                     );
                 }
+            }
+            if !model_only && !patched.is_empty() {
+                context
+                    .patched_paragraphs
+                    .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
                 xml: replaced,
@@ -2733,15 +2870,14 @@ impl StoryParts<'_> {
         }
         // Everything is written from the model below. A paragraph whose changes were decided, and
         // one that went with them, holds whole fields, which are no reason to write the paragraphs
-        // around it too. Not where a break may have moved, nor where this would leave an edit out.
+        // around it too. Not where this would leave an edit out. Where a break has moved, the
+        // result holds it elsewhere than the whole write does and is not taken.
         let refused = |kind: &str| {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
         };
         if !written.conflict
             && !self.is_written_again(source)
-            && !refused("key:pageBreak")
-            && !refused("key:columnBreak")
             && (refused("tc:") || !part.removed.is_empty())
         {
             let mut modeled = part.clone();
@@ -2758,6 +2894,7 @@ impl StoryParts<'_> {
                 assignments,
                 &mut reasons,
                 self.comments,
+                refused("key:pageBreak") || refused("key:columnBreak"),
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
@@ -2820,6 +2957,24 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     }
     kept.push_str(&xml[at..]);
     kept
+}
+
+/// The detail of a line that is written from the model only for a like field it took over.
+pub const TAKEN_OVER: &str = "field: the words of another paragraph";
+
+/// `part` as it is without the lines that are written only for a like field they took over.
+fn untold(part: &S13SplicedPart) -> Option<S13SplicedPart> {
+    let told = part.legacy_paragraphs.iter();
+    let told = told.filter(|legacy| legacy.detail == TAKEN_OVER);
+    let told: HashSet<u32> = told.map(|legacy| legacy.ordinal).collect();
+    (!told.is_empty()).then(|| {
+        let mut plain = part.clone();
+        plain
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail != TAKEN_OVER);
+        plain.changed.retain(|ordinal| !told.contains(ordinal));
+        plain
+    })
 }
 
 /// The names in `dropped` and those of the elements a whole write of a part would lose outside

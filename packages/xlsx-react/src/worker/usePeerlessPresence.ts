@@ -1,5 +1,6 @@
 import { normalizeRange } from '@betteroffice/xlsx';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import type { Selection, WorkbookSheetSummary } from '@betteroffice/xlsx';
 import type { AwarenessPeer, CollaborationAwareness } from '@betteroffice/xlsx/collaboration';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
@@ -9,7 +10,7 @@ export function usePeerlessPresence(run: PeerlessWorkbookSession | null,
   selection: Selection | null, sheets: WorkbookSheetSummary[]): readonly AwarenessPeer[] {
   const [presence, setPresence] = useState<{ run: PeerlessWorkbookSession | null;
     provider: typeof provider; peers: readonly AwarenessPeer[] }>({ run: null, provider: null, peers: [] });
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setPresence({ run, provider, peers: [] });
     if (!run?.current || run.failure || !provider) return;
     const off = provider.onAwareness((peers) => {
