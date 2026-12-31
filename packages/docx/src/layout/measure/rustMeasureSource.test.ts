@@ -783,6 +783,7 @@ test('sharing a Calibri face keeps Japanese and Chinese fallbacks in their own c
       resolve: family => family === 'Calibri' ? load(1, 'A') : undefined,
       resolveLastResort: family => family === 'Calibri' ? load(2, 'B') : load(3, 'C'),
       resolveScriptFallback: script => script === 'cjk-jp' ? load(4, 'D') : load(5, 'E'),
+      isGeneralFallback: () => true,
     },
   });
   const japanese: ResidentFontRequirement = { ...regular, scripts: ['cjk-jp'], characters: ['日'] };
@@ -811,7 +812,7 @@ test('only the requested family asks for last-resort and glyph fallbacks', async
     engine: { registerFont: bytes => bytes[0]!, clearFonts() {} },
     bundled: {
       resolve: family => family === 'Cambria' ? async () => Uint8Array.of(1).buffer : undefined,
-      resolveLastResort, resolveGlyphFallback,
+      resolveLastResort, resolveGlyphFallback, isGeneralFallback: () => true,
     },
   });
   const garden = missing('Garden', ['Willow', 'Cambria']);
@@ -830,6 +831,7 @@ test('a family requested after serving as an alternate shares its measurement vi
       resolve: family => family === 'Cambria' ? Object.assign(() => load(), { measureAs: 'Cambria Math' }) : undefined,
       resolveLastResort: family => async () => Uint8Array.of(family === 'Garden' ? 2 : 3).buffer,
       resolveGlyphFallback: family => family === 'Cambria' ? async () => Uint8Array.of(4).buffer : undefined,
+      isGeneralFallback: () => true,
     },
   });
   const garden = missing('Garden', ['Cambria']);
@@ -857,6 +859,7 @@ test('a failed alternate skips base Latin, uses the next supplied face and retri
     bundled: {
       resolve, resolveBaseLatin,
       resolveLastResort: family => family === 'Garden' ? async () => Uint8Array.of(2).buffer : undefined,
+      isGeneralFallback: () => true,
     },
   });
   source.setEmbeddedFaces([], [face('Willow', 3)]);
@@ -900,6 +903,7 @@ test('a slow alternate does not delay another requested family', async () => {
         return family === 'Calibri' ? other : undefined;
       },
       resolveLastResort: () => async () => Uint8Array.of(2).buffer,
+      isGeneralFallback: () => true,
     },
   });
   const requirements = [missing('Garden', ['Slow']), regular];
@@ -946,7 +950,10 @@ test('an alternate that fails to load is tried again', () => silently(async () =
   const lastResort = async () => Uint8Array.of(91, 92, 93).buffer;
   const source = createRustMeasureSource({
     engine: { registerFont: (bytes) => bytes[0]!, clearFonts() {} },
-    bundled: { resolve: (family) => family === 'Orchard' ? load : undefined, resolveLastResort: () => lastResort },
+    bundled: {
+      resolve: (family) => family === 'Orchard' ? load : undefined, resolveLastResort: () => lastResort,
+      isGeneralFallback: () => true,
+    },
   });
   const garden = missing('Garden', ['Orchard']);
   await source.prepareFontRequirements([garden]);
