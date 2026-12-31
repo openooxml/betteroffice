@@ -768,6 +768,7 @@ impl SheetPatch<'_> {
                     self.sheet.cell(at)
                 };
                 self.verbatim(source_cell, at, model, found, dirty)
+                    && !self.lost_picture(data, source_cell, at, model)
             });
             match source_cell {
                 Some(source_cell) if verbatim => {
@@ -1105,6 +1106,29 @@ impl SheetPatch<'_> {
             .is_some_and(|cells| !cells.contains(&cell));
         let mut arrays = self.sheet.array_formulas();
         known && !arrays.any(|(_, range)| range.contains(at))
+    }
+
+    /// Whether `source` names the picture of a cell written since, whose value is still that of
+    /// any picture in a cell.
+    fn lost_picture(
+        &self,
+        data: &[u8],
+        source: &SourceCell,
+        at: CellRef,
+        model: Option<&Cell>,
+    ) -> bool {
+        let picture = model.is_some_and(|cell| {
+            cell.formula.is_none() && matches!(cell.value, CellValue::Error { .. })
+        });
+        let from_array = |sheet: &Sheet, at| {
+            let mut arrays = sheet.array_formulas();
+            arrays.any(|(_, range)| range.contains(at))
+        };
+        picture
+            && self.written.cells.is_some()
+            && !self.was_not_written(source.at, at)
+            && !from_array(self.original, source.at)
+            && tag_attribute(&data[source.tag.clone()], "vm").is_some()
     }
 
     fn emit_cell(

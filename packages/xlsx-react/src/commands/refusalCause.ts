@@ -62,6 +62,7 @@ const MOVE_RANGE_REFUSALS: readonly RegExp[] = [
   /^range move cannot safely preserve .+$/,
   /^.+ contains worksheet features a cell move cannot safely preserve$/,
   /^.+ references cells this move would relocate, and it cannot be rewritten$/,
+  /^Cells with pictures stay where they are\.$/,
 ];
 
 /**
