@@ -150,6 +150,7 @@ pub(super) struct Painter<'a, 'r> {
     paths_left: u64,
     page: u32,
     missing_destinations: HashSet<String>,
+    rejected_links: HashSet<String>,
     warned_unmapped_text: bool,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
@@ -283,6 +284,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             specs: FontSpecCache::default(),
             page,
             missing_destinations: HashSet::new(),
+            rejected_links: HashSet::new(),
             warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
@@ -1036,14 +1038,18 @@ impl<'a, 'r> Painter<'a, 'r> {
             }
             return;
         }
-        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
+        let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-        }) {
+        });
+        let target = if allowed && !href.chars().any(char::is_control) {
             LinkTarget::Uri(href.to_owned())
         } else {
-            self.warn(PdfWarningKind::LinkSchemeRejected);
+            // One link is drawn in many pieces.
+            if self.rejected_links.insert(href.to_owned()) {
+                self.warn(PdfWarningKind::LinkSchemeRejected);
+            }
             return;
         };
         self.ops.push(Op::Link {
