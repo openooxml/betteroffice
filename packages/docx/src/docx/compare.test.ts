@@ -517,6 +517,33 @@ describe('compareDocx', () => {
     }
   }, 120_000);
 
+  it('tracks trailing paragraphs from the end of the aligned text in each segment', async () => {
+    const [short, long] = redlines.trailingParagraphs();
+    for (const [before, after, kind] of [
+      [short, long, 'insertion'],
+      [long, short, 'deletion'],
+    ] as const) {
+      const result = redline(await compareDocx(before, after, OPTIONS));
+      const added = kind === 'insertion';
+      expect(result.changes.map(c => c.kind)).toEqual(['replacement', kind, kind, kind]);
+      expect(result.changes.map(c => (added ? c.revised : c.original).text)).toEqual(['new', 'Extra', '', 'Last']);
+      expect(result.changes.map(c => (added ? c.original : c.revised).text)).toEqual(['old', '', '', '']);
+      const spans = result.changes.slice(1).map(c => added ? c.original : c.revised);
+      expect(spans.map(({ path, start, end }) => [path, start, end])).toEqual([
+        [[0, 0], 8, 8], [[0, 2], 5, 5], [[0, 2], 5, 5],
+      ]);
+      expect(result.diagnostics.map(d => d.code)).toEqual([
+        'formatting-change', ...Array(3).fill(`paragraph-${kind}`),
+      ]);
+      const body = parseXml(decode(parts(result.docx)['word/document.xml']!)).children[0]!;
+      const marks = body.children.filter(node => isW(node, 'p')).map(node =>
+        node.children.some(child => isW(child, 'pPr') && descendants(child, added ? 'ins' : 'del').length > 0)
+      );
+      expect(marks).toEqual([true, false, true, true, false]);
+      await checkViews(before, after, result.docx);
+    }
+  }, 30_000);
+
   it('refuses structural and unsupported changes without output', async () => {
     for (const [before, after, code] of refusalCases()) await expectRefusal(before, after, code);
   });

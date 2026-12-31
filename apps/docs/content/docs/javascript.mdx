@@ -1581,6 +1581,7 @@ if (result.ok) {
 also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
 Moves and paragraph formatting changes appear as deletions and insertions.
 The empty span points to the start of the next retained paragraph in the other file.
+At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
 Run formatting changes on shared text appear in `formatting-change` info
 diagnostics, so `changes` can be empty.
 

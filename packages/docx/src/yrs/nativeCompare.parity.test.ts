@@ -22,6 +22,7 @@ function cases(): Case[] {
   const service = serviceAgreement();
   const pair: ComparePair = [service.original, service.revised];
   const identical: ComparePair = [service.original, service.original];
+  const [short, long] = redlines.trailingParagraphs();
   const one = fixture({ body: text('One') });
   const many = fixture({ body: [text('a'), text('b'), text('c'), text('d')].join('') });
   const inserted = fixture({
@@ -36,6 +37,8 @@ function cases(): Case[] {
     { name: 'formatting', pair: redlines.formatting(), options: OPTIONS },
     { name: 'shared formatting', pair: redlines.sharedFormatting(), options: { ...OPTIONS, granularity: 'char' } },
     { name: 'mixed paragraphs', pair: redlines.mixedParagraphs(), options: OPTIONS },
+    { name: 'whole trailing insertions', pair: [short, long], options: OPTIONS },
+    { name: 'whole trailing deletions', pair: [long, short], options: OPTIONS },
     ...(['implicit', 'explicit'] as const).map((defaults) => ({ name: `complex script ${defaults}`, pair: redlines.complexScript(defaults), options: OPTIONS })),
     ...(['Off', 'Toggled'] as const).map((style) => ({ name: `style toggle ${style}`, pair: redlines.styleToggle(style), options: OPTIONS })),
     { name: 'bold styles', pair: redlines.boldStyles(), options: OPTIONS },
@@ -108,7 +111,7 @@ describe('native compare', () => {
         expect(native.ok, name).toBe(true);
         expect(typescript.diagnostics[0]?.severity).toBe('info');
       }
-      if (name === 'shared formatting' || name === 'mixed paragraphs') {
+      if (name === 'shared formatting' || name === 'mixed paragraphs' || name.startsWith('whole trailing ')) {
         expect(typescript.ok).toBe(true);
         expect(typescript.diagnostics[0]).toMatchObject({ code: 'formatting-change', severity: 'info' });
       } else if (typescript.ok) {

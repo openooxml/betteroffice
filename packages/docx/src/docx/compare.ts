@@ -60,7 +60,8 @@ export interface DocxCompareTextSpan {
 
 /**
  * One edit in document order. An insertion has an empty `original` span and a deletion an empty
- * `revised` span. For a whole paragraph the empty span starts at the next retained paragraph.
+ * `revised` span. For a whole paragraph the empty span points to the next retained paragraph's
+ * start, or the last retained paragraph's end when the group ends there.
  * `id` (`change-0`, …) is local to this
  * result: neither an OOXML revision id nor a durable anchor.
  */

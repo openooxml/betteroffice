@@ -168,6 +168,13 @@ export const BOLD_CHAIN_OPTIONS: DocxCompareOptions = { author: 'QA', date: '202
 
 /** Pairs that compare into a redline. */
 export const redlines = {
+  trailingParagraphs: (): ComparePair => [
+    fixture({ body: text('Keep old') + table('Cell') + text('End😀') }),
+    fixture({
+      body: p('<w:pPr><w:bidi/></w:pPr>', run('Keep', '<w:b/><w:bCs/>'), run(' new')) +
+        text('Extra') + table('Cell') + text('End😀') + '<w:p/>' + text('Last'),
+    }),
+  ],
   mixedParagraphs: (): ComparePair => [
     fixture({ body: text('Old') + text('Keep') + text('End') }),
     fixture({ body: text('New') + p(run('Keep', '<w:b/><w:bCs/>')) + text('Added') + text('End') }),

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use docx_parse::{XmlElement, XmlNode};
 
 use super::format::View;
@@ -12,7 +14,7 @@ pub(super) fn matches(output: &[u8], original: &[u8], revised: &[u8], part: &str
 
 struct Body<'a> {
     frame: String,
-    blocks: Vec<&'a XmlElement>,
+    blocks: Vec<Cow<'a, XmlElement>>,
     ns: Namespaces,
 }
 
@@ -24,9 +26,13 @@ fn matches_view(output: &[u8], input: &[u8], part: &str, view: View) -> Option<b
     if a.frame != b.frame || a.blocks.len() != b.blocks.len() {
         return Some(false);
     }
-    for (x, y) in a.blocks.into_iter().zip(b.blocks) {
+    for (block, target) in a.blocks.into_iter().zip(b.blocks) {
+        let (x, y) = (block.as_ref(), target.as_ref());
         let same = match (a.ns.w_local(x), b.ns.w_local(y)) {
             (Some("p"), Some("p")) => {
+                if matches!(block, Cow::Owned(_)) && empty_runs(x) > empty_runs(y) {
+                    return Some(false);
+                }
                 let mut restored;
                 let x = if tracked_mark(x).is_some() {
                     if x.has_child("w", "r") != y.has_child("w", "r") {
@@ -51,6 +57,12 @@ fn matches_view(output: &[u8], input: &[u8], part: &str, view: View) -> Option<b
     Some(true)
 }
 
+fn empty_runs(p: &XmlElement) -> usize {
+    p.child_elements()
+        .filter(|r| r.matches_name("w", "r") && r.child_elements().next().is_none())
+        .count()
+}
+
 fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
     let mut ns = Namespaces::default();
     ns.enter(root);
@@ -60,18 +72,52 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
         .enumerate()
         .find(|(_, element)| ns.w_local(element) == Some("body"))?;
     ns.enter(body);
-    let (holes, blocks) = docx_parse::story_block_elements(body)
-        .into_iter()
-        .map(|(mut path, block)| {
-            path.insert(0, index as u32);
-            (path, block)
-        })
-        .unzip();
-    Some(Body {
-        frame: canonical_skeleton(root, &mut Namespaces::default(), &holes),
-        blocks,
-        ns,
-    })
+    let physical = docx_parse::story_block_elements(body);
+    let holes = physical
+        .iter()
+        .map(|(path, _)| std::iter::once(index as u32).chain(path.iter().copied()).collect())
+        .collect();
+    let skeleton = canonical_skeleton(root, &mut Namespaces::default(), &holes);
+    let mut pieces = skeleton.split("<#block/>");
+    let mut frame = pieces.next()?.to_owned();
+    let mut blocks = Vec::new();
+    let mut pending = None;
+    for (_, block) in physical {
+        let paragraph = ns.w_local(block) == Some("p");
+        if !paragraph && pending.is_some() {
+            return None;
+        }
+        let removed = paragraph && tracked_mark(block).is_some_and(|mark| {
+            (view == View::Original) == mark.matches_name("w", "ins")
+        });
+        if removed {
+            let runs = pending.get_or_insert_with(Vec::new);
+            let mut source = ns.clone();
+            source.enter(block);
+            for child in block.child_elements().filter(|e| !e.matches_name("w", "pPr")) {
+                let mut run = child.clone();
+                super::compose::bind(&mut run, &source, &Namespaces::default());
+                runs.push(XmlNode::Element(run));
+            }
+        } else {
+            let mut kept = Cow::Borrowed(block);
+            if let Some(runs) = pending.take()
+                && !runs.is_empty()
+            {
+                let at = block.children.iter().position(|node| {
+                    matches!(node, XmlNode::Element(e) if e.matches_name("w", "pPr"))
+                }).map_or(0, |i| i + 1);
+                kept.to_mut().children.splice(at..at, runs);
+            }
+            blocks.push(kept);
+            frame.push_str("<#block/>");
+        }
+        frame.push_str(pieces.next()?);
+    }
+    if pending.is_some() || pieces.next().is_some() {
+        return None;
+    }
+    Some(Body { frame, blocks, ns })
 }
 
 pub(super) fn tracked_mark(p: &XmlElement) -> Option<&XmlElement> {
@@ -117,7 +163,7 @@ fn remove_mark(p: &mut XmlElement, input: &XmlElement) -> Option<()> {
     Some(())
 }
 
-fn whole_deletion(p: &XmlElement, mark: &XmlElement, ns: &mut Namespaces) -> Option<bool> {
+fn check_mark(p: &XmlElement, mark: &XmlElement, ns: &mut Namespaces) -> Option<()> {
     let mut children = p.child_elements();
     let ppr = children.next()?;
     if !ppr.matches_name("w", "pPr")
@@ -135,40 +181,35 @@ fn whole_deletion(p: &XmlElement, mark: &XmlElement, ns: &mut Namespaces) -> Opt
     let depth = ns.enter(ppr);
     ns.enter(ppr.child("w", "rPr")?);
     ns.enter(mark);
-    let kind = ns.w_local(mark)?;
+    ns.w_local(mark)?;
     ns.leave(depth);
-    let mut children = children.filter(|child| {
-        let depth = ns.enter(child);
-        let keep = !xml::is_bookkeeping_element(ns.w_local(child));
-        ns.leave(depth);
-        keep
-    });
-    let Some(content) = children.next() else {
-        return Some(kind == "del");
-    };
-    if children.next().is_some() || !content.has_child("w", "r") {
-        return None;
-    }
-    let depth = ns.enter(content);
-    let same = ns.w_local(content) == Some(kind)
-        && content.child_elements().all(|child| {
+    for content in children {
+        let depth = ns.enter(content);
+        let local = ns.w_local(content);
+        let valid = content.child_elements().all(|child| {
             let at = ns.enter(child);
             let local = ns.w_local(child);
             ns.leave(at);
             local == Some("r") || xml::is_bookkeeping_element(local)
         });
-    ns.leave(depth);
-    if !same
-        || content.children.iter().any(|node| {
-            matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty())
-        })
-        || id == content.attribute(Some("w"), "id")?
-        || author != content.attribute(Some("w"), "author")?
-        || date != content.attribute(Some("w"), "date")?
-    {
-        return None;
+        ns.leave(depth);
+        if local == Some("r") || xml::is_bookkeeping_element(local) {
+            continue;
+        }
+        if !matches!(local, Some("ins" | "del"))
+            || !valid
+            || !content.has_child("w", "r")
+            || id == content.attribute(Some("w"), "id")?
+            || author != content.attribute(Some("w"), "author")?
+            || date != content.attribute(Some("w"), "date")?
+            || content.children.iter().any(|node| {
+                matches!(node, XmlNode::Text(s) | XmlNode::CData(s) if !s.trim().is_empty())
+            })
+        {
+            return None;
+        }
     }
-    Some(kind == "del")
+    Some(())
 }
 
 fn resolve(parent: &mut XmlElement, ns: &mut Namespaces, view: View, deleted: bool) -> Option<()> {
@@ -186,11 +227,7 @@ fn resolve(parent: &mut XmlElement, ns: &mut Namespaces, view: View, deleted: bo
                 if view == View::Plain {
                     return None;
                 }
-                let deletion = whole_deletion(&child, tracked_mark(&child)?, ns)?;
-                if (view == View::Original) != deletion {
-                    ns.leave(mark);
-                    continue;
-                }
+                check_mark(&child, tracked_mark(&child)?, ns)?;
             }
             Some("pPr") if marked => {
                 ns.leave(mark);

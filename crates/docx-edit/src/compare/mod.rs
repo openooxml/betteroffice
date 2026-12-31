@@ -685,6 +685,7 @@ struct Inputs<'a> {
     revised: &'a Package,
     original_body: &'a Body,
     revised_body: &'a Body,
+    styles: &'a RunStyles,
     options: &'a ResolvedOptions,
     compose: bool,
     same_frame: bool,
@@ -711,6 +712,8 @@ struct PairDiff {
     original: usize,
     revised: usize,
     whole: Option<Whole>,
+    mark: Option<Whole>,
+    appended: bool,
     hunks: Vec<text::Hunk>,
     formatting: Vec<text::Hunk>,
 }
@@ -728,6 +731,7 @@ fn inspect_pair(
     inputs: &Inputs<'_>,
     (left, right): (usize, usize),
     last: bool,
+    mark: Option<Whole>,
     budget: &mut Budget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<PairDiff>, Stop> {
@@ -737,6 +741,8 @@ fn inspect_pair(
         original: left,
         revised: right,
         whole: None,
+        mark,
+        appended: false,
         hunks: Vec::new(),
         formatting: Vec::new(),
     };
@@ -750,11 +756,12 @@ fn inspect_pair(
         }
         Ok(None)
     };
+    let same_properties = mark.is_some() || o.source.ppr == r.source.ppr;
     if o.text == r.text {
-        if !o.source.same_content(&r.source) {
+        if !same_properties || !o.source.same_runs(&r.source) {
             let (code, message) = o.source.difference(&r.source);
             if code == CompareDiagnosticCode::FormattingChange
-                && o.source.ppr == r.source.ppr
+                && same_properties
                 && [o, r].iter().all(|p| {
                     p.source.blocker.is_none() && p.source.text == p.text && p.formats.is_some()
                 })
@@ -814,7 +821,7 @@ fn inspect_pair(
         )?;
         return Ok(None);
     }
-    if o.source.ppr != r.source.ppr {
+    if !same_properties {
         return unpaired(
             diagnostics,
             CompareDiagnosticCode::FormattingChange,
@@ -998,7 +1005,8 @@ fn inspect_gap(
     inputs: &Inputs<'_>,
     removed: &[usize],
     added: &[usize],
-    kept: &PairDiff,
+    (original, revised): (usize, usize),
+    trailing: bool,
     pairs: &mut Vec<PairDiff>,
     diagnostics: &mut Diagnostics,
 ) -> Result<(), Stop> {
@@ -1006,6 +1014,11 @@ fn inspect_gap(
         (Whole::Deletion, removed, inputs.original, inputs.original_body),
         (Whole::Insertion, added, inputs.revised, inputs.revised_body),
     ] {
+        let offset = match whole {
+            Whole::Deletion if trailing => inputs.revised_body.paragraphs[revised].source.units.len(),
+            Whole::Insertion if trailing => inputs.original_body.paragraphs[original].source.units.len(),
+            _ => 0,
+        } as u32;
         for &index in gap {
             let paragraph = &body.paragraphs[index];
             if !paragraph.can_track_whole() {
@@ -1029,22 +1042,56 @@ fn inspect_gap(
             }
             let end = paragraph.source.units.len() as u32;
             let (left, right, old, new) = match whole {
-                Whole::Deletion => (index, kept.revised, end, 0),
-                Whole::Insertion => (kept.original, index, 0, end),
+                Whole::Deletion => (index, revised, 0..end, offset..offset),
+                Whole::Insertion => (original, index, offset..offset, 0..end),
             };
             pairs.push(PairDiff {
                 original: left,
                 revised: right,
                 whole: Some(whole),
+                mark: (!trailing || gap.last() != Some(&index)).then_some(whole),
+                appended: trailing && whole == Whole::Insertion,
                 hunks: vec![text::Hunk {
-                    original: 0..old,
-                    revised: 0..new,
+                    original: old,
+                    revised: new,
                 }],
                 formatting: Vec::new(),
             });
         }
     }
     Ok(())
+}
+
+fn trailing_mark(
+    inputs: &Inputs<'_>,
+    a: &[usize],
+    b: &[usize],
+    (i, j): (usize, usize),
+) -> Option<Whole> {
+    let kind = match (i + 1 == a.len(), j + 1 == b.len()) {
+        (true, false) => Whole::Insertion,
+        (false, true) => Whole::Deletion,
+        _ => return None,
+    };
+    let old = &inputs.original_body.paragraphs;
+    let new = &inputs.revised_body.paragraphs;
+    let left = &inputs.original_body.view.paragraphs[old[a[i]].session];
+    let right = &inputs.revised_body.view.paragraphs[new[b[j]].session];
+    let joined = if kind == Whole::Insertion { left } else { right };
+    // Removing a mark keeps the run attributes seeded under the preceding paragraph's style.
+    if !joined.text.is_empty()
+        && left.style_id != right.style_id
+        && (old[a[i]].formats != new[b[j]].formats
+            || !old[a[i]].source.same_runs(&new[b[j]].source))
+        && inputs.styles.effective(left.style_id.as_deref(), None)
+            != inputs.styles.effective(right.style_id.as_deref(), None)
+    {
+        return None;
+    }
+    (old[*a.last()?].source.ppr == new[*b.last()?].source.ppr
+        && a[i..].iter().all(|&k| old[k].can_track_whole())
+        && b[j..].iter().all(|&k| new[k].can_track_whole()))
+    .then_some(kind)
 }
 
 fn inspect_bodies(
@@ -1094,6 +1141,7 @@ fn inspect_bodies(
                 diagnostics.needs_composer |= inputs.same_frame && exhausted == Exhausted::Gap;
                 diagnostics.budget(exhausted, limits)
             })?;
+        let mut trailing = None;
         if !inputs.compose || segment_a.is_empty() || segment_b.is_empty() {
             report_issues(
                 inputs,
@@ -1103,16 +1151,27 @@ fn inspect_bodies(
             )?;
         } else {
             let last = (segment_a.len() - 1, segment_b.len() - 1);
-            alignment.pairs.retain(|&(i, j)| i < last.0 && j < last.1);
+            if let Some(&end) = alignment.pairs.last() {
+                trailing = trailing_mark(inputs, segment_a, segment_b, end);
+            }
+            if trailing.is_none() {
+                alignment.pairs.retain(|&(i, j)| i < last.0 && j < last.1);
+            }
             alignment.pairs.push(last);
         }
         let (mut next_a, mut next_b) = (0, 0);
         for (i, j) in alignment.pairs {
             let (original, revised) = (segment_a[i], segment_b[j]);
             let last = i + 1 == segment_a.len() || j + 1 == segment_b.len();
-            let Some(pair) =
-                inspect_pair(inputs, (original, revised), last, &mut budget, diagnostics)?
-            else {
+            let mark = if last { trailing.take() } else { None };
+            let Some(pair) = inspect_pair(
+                inputs,
+                (original, revised),
+                last && mark.is_none(),
+                mark,
+                &mut budget,
+                diagnostics,
+            )? else {
                 continue;
             };
             if inputs.compose {
@@ -1120,11 +1179,25 @@ fn inspect_bodies(
                     inputs,
                     &segment_a[next_a..i],
                     &segment_b[next_b..j],
-                    &pair,
+                    (original, revised),
+                    false,
                     &mut pairs,
                     diagnostics,
                 )?;
                 (next_a, next_b) = (i + 1, j + 1);
+            }
+            if mark.is_some() {
+                pairs.push(pair);
+                inspect_gap(
+                    inputs,
+                    &segment_a[next_a..],
+                    &segment_b[next_b..],
+                    (original, revised),
+                    true,
+                    &mut pairs,
+                    diagnostics,
+                )?;
+                break;
             }
             if !pair.hunks.is_empty() || !pair.formatting.is_empty() {
                 pairs.push(pair);
@@ -1179,6 +1252,7 @@ fn inspect_comparison(
             revised: &revised,
             original_body: &original_body,
             revised_body: &revised_body,
+            styles: &styles,
             options,
             compose: native_save,
             same_frame: original_body.same_frame(&revised_body),
@@ -1241,7 +1315,11 @@ fn plan_comparison(
                         path: paragraph.path.clone(),
                         start: range.start,
                         end: range.end,
-                        text: text::slice(&paragraph.text, range).to_owned(),
+                        text: if range.is_empty() {
+                            String::new()
+                        } else {
+                            text::slice(&paragraph.text, range).to_owned()
+                        },
                     }
                 };
             let kind = match (hunk.original.is_empty() && !deletion, hunk.revised.is_empty()) {
@@ -1275,6 +1353,8 @@ fn plan_comparison(
             block: o.block,
             path: o.path.clone(),
             whole: pair.whole,
+            mark: pair.mark,
+            appended: pair.appended,
             mark_id: None,
             revised_text: if deletion { String::new() } else { r.text.clone() },
             revised_atoms: if deletion { Vec::new() } else { r.atoms.clone() },

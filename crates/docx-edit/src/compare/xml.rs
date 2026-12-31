@@ -412,7 +412,11 @@ pub(crate) struct SourceParagraph {
 impl SourceParagraph {
     /// Whether the two paragraphs have the same properties and content, run boundaries aside.
     pub fn same_content(&self, other: &Self) -> bool {
-        self.ppr == other.ppr && merged(&self.items) == merged(&other.items)
+        self.ppr == other.ppr && self.same_runs(other)
+    }
+
+    pub fn same_runs(&self, other: &Self) -> bool {
+        merged(&self.items) == merged(&other.items)
     }
 
     /// Classifies how two paragraphs with equal projected text differ.

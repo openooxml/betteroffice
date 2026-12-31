@@ -150,7 +150,7 @@ fn strip_ignorable(rpr: &mut XmlElement, ns: &mut Namespaces) {
     ns.leave(mark);
 }
 
-fn bind(element: &mut XmlElement, source: &Namespaces, target: &Namespaces) {
+pub(super) fn bind(element: &mut XmlElement, source: &Namespaces, target: &Namespaces) {
     fn collect(element: &XmlElement, prefixes: &mut BTreeSet<String>) {
         prefixes.insert(element.namespace_prefix().unwrap_or("").to_owned());
         for key in element.attributes.keys() {
@@ -243,18 +243,18 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn whole(
+    fn mark(
         &mut self,
-        whole: Whole,
-        raw: &str,
-        element: &XmlElement,
-        mut ns: Namespaces,
-        mark_id: &mut Option<u32>,
-    ) -> Option<()> {
-        ns.enter(element);
-        let word = ns.resolve(&element.name, false).0?;
+        paragraph: &mut verify::ChangedParagraph,
+        ns: &Namespaces,
+        word: &str,
+        properties: Option<(&XmlElement, &str)>,
+    ) -> Option<String> {
         let mut nested = ns.clone();
-        if let Some(ppr) = element.child("w", "pPr") {
+        if let Some((ppr, _)) = properties {
+            if ppr.has_child("w", "sectPr") {
+                return None;
+            }
             nested.enter(ppr);
             if let Some(rpr) = ppr.child("w", "rPr") {
                 nested.enter(rpr);
@@ -269,10 +269,77 @@ impl Writer<'_> {
         if !binding.is_empty() {
             self.blank.attributes.insert("xmlns:w".into(), word.into());
         }
+        let Some(kind) = paragraph.mark else {
+            return Some(properties.map_or("", |(_, raw)| raw).to_owned());
+        };
+        let name = if kind == Whole::Deletion { "del" } else { "ins" };
+        let mark = self.revision(name).to_xml();
+        paragraph.mark_id = Some(self.id);
+        match properties {
+            Some((ppr, raw)) => marked_properties(raw, ppr, &mark, &binding),
+            None => Some(format!("<w:pPr{binding}><w:rPr>{mark}</w:rPr></w:pPr>")),
+        }
+    }
+
+    fn marked_pair(
+        &mut self,
+        paragraph: &mut verify::ChangedParagraph,
+        raw: &str,
+        (left, ns): (&XmlElement, &Namespaces),
+        (right, revised_ns): (&XmlElement, &Namespaces),
+    ) -> Option<String> {
+        let kind = paragraph.mark?;
+        let mut local = ns.clone();
+        local.enter(left);
+        let word = local.resolve(&left.name, false).0?;
+        let old = if let Some(ppr) = left.child("w", "pPr") {
+            if left.child_elements().next()? != ppr {
+                return None;
+            }
+            Some((ppr, element_span(raw, &[0])?))
+        } else {
+            None
+        };
+        let mut copied;
+        let serialized;
+        let properties = if kind == Whole::Insertion {
+            copied = right.child("w", "pPr").cloned();
+            if let Some(ppr) = &mut copied {
+                xml::strip_bookkeeping(ppr, &mut revised_ns.clone());
+                bind(ppr, revised_ns, &local);
+                serialized = ppr.to_xml();
+                Some((&*ppr, serialized.as_str()))
+            } else {
+                None
+            }
+        } else {
+            old.as_ref().map(|(ppr, span)| (*ppr, &raw[span.clone()]))
+        };
+        let ppr = self.mark(paragraph, &local, word, properties)?;
+        if let Some((_, span)) = old {
+            Some(format!("{}{ppr}{}", &raw[..span.start], &raw[span.end..]))
+        } else {
+            add_child(raw, left, &ppr, true)
+        }
+    }
+
+    fn whole(
+        &mut self,
+        whole: Whole,
+        raw: &str,
+        element: &XmlElement,
+        mut ns: Namespaces,
+        paragraph: &mut verify::ChangedParagraph,
+    ) -> Option<()> {
+        ns.enter(element);
+        let word = ns.resolve(&element.name, false).0?;
         let deletion = whole == Whole::Deletion;
         let name = if deletion { "del" } else { "ins" };
-        let mark = self.revision(name).to_xml();
-        *mark_id = Some(self.id);
+        if paragraph.mark.is_none() && !element.has_child("w", "r") {
+            self.output.push_str(raw);
+            self.ids.push(RevisionNumbers::default());
+            return Some(());
+        }
         let spans = xml::child_spans(raw, element.child_elements().count())?;
         let first = spans.first().map_or_else(
             || raw.rfind("</").or_else(|| raw.rfind("/>")),
@@ -285,18 +352,18 @@ impl Writer<'_> {
             self.output.push('>');
         }
         let mut cursor = first;
-        if let Some(ppr) = element.child("w", "pPr") {
+        let properties = if let Some(ppr) = element.child("w", "pPr") {
             let span = spans.first()?;
-            if element.child_elements().next()? != ppr || ppr.has_child("w", "sectPr") {
+            if element.child_elements().next()? != ppr {
                 return None;
             }
-            self.output
-                .push_str(&marked_properties(&raw[span.clone()], ppr, &mark, &binding)?);
             cursor = span.end;
+            Some((ppr, &raw[span.clone()]))
         } else {
-            self.output
-                .push_str(&format!("<w:pPr{binding}><w:rPr>{mark}</w:rPr></w:pPr>"));
-        }
+            None
+        };
+        let marked = self.mark(paragraph, &ns, word, properties)?;
+        self.output.push_str(&marked);
         let mut ids = RevisionNumbers::default();
         if element.has_child("w", "r") {
             let wrapper = self.revision(name).to_xml();
@@ -518,11 +585,12 @@ fn write(
     };
     let mut cursor = 0;
     for (pair, paragraph) in inspection.pairs.iter().zip(&mut expected.paragraphs) {
-        let path = &paragraph.path;
+        let path = &inspection.original_body.paragraphs[pair.original].path;
         let target = &inspection.revised_body.paragraphs[pair.revised].path;
         let span = before.span(source, path)?;
-        writer.output.push_str(source.get(cursor..span.start)?);
-        cursor = span.start;
+        let start = if pair.appended { span.end } else { span.start };
+        writer.output.push_str(source.get(cursor..start)?);
+        cursor = start;
         let written = if let Some(whole) = pair.whole {
             let (code, message) = match whole {
                 Whole::Deletion => (
@@ -549,7 +617,7 @@ fn write(
             let (left, ns) = before.element(path)?;
             match whole {
                 Whole::Deletion => {
-                    writer.whole(whole, &source[span.clone()], left, ns, &mut paragraph.mark_id)?;
+                    writer.whole(whole, &source[span.clone()], left, ns, paragraph)?;
                     cursor = span.end;
                 }
                 Whole::Insertion => {
@@ -557,16 +625,26 @@ fn write(
                     let mut inserted = right.clone();
                     xml::strip_bookkeeping(&mut inserted, &mut revised_ns);
                     bind(&mut inserted, &revised_ns, &ns);
-                    writer.whole(whole, &inserted.to_xml(), &inserted, ns, &mut paragraph.mark_id)?;
+                    writer.whole(whole, &inserted.to_xml(), &inserted, ns, paragraph)?;
                 }
             }
             Some(())
         } else {
             let raw = &source[span.clone()];
             let (left, ns) = before.element(path)?;
+            let (right, revised_ns) = after.element(target)?;
+            let right_runs = Paragraph::read(right, revised_ns, None)?;
+            let marked;
+            let parsed;
+            let (raw, left) = if pair.mark.is_some() {
+                marked = writer.marked_pair(paragraph, raw, (left, &ns), (right, &right_runs.ns))?;
+                parsed = package::parse(marked.as_bytes(), part)?;
+                (marked.as_str(), parsed.root()?)
+            } else {
+                (raw, left)
+            };
             let left = Paragraph::read(left, ns, Some(raw))?;
-            let (right, ns) = after.element(target)?;
-            let right = Paragraph::read(right, ns, None)?;
+            let right = right_runs;
             for change in &pair.formatting {
                 let before = left.properties(change.original.start)?;
                 let after = right.properties(change.revised.start)?;
