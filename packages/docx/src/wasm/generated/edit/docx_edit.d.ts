@@ -1364,16 +1364,16 @@ export class EditSession {
      */
     set_selection(story: string, anchor_para: string, anchor_offset: number, head_para: string, head_offset: number): void;
     /**
+     * [`EditSession::set_shape`] for the shape at `(story, para_id, offset)`.
+     */
+    set_shape_at(story: string, para_id: string, offset: number, change_json: string): void;
+    /**
      * Changes the shape with a drawing ID. `change_json` holds any of `width`, `height`,
      * `position`, `wrap`, `fill` and `outline`, with lengths in EMU; the rest stays. Always a
      * plain local edit. Errors, before anything changes, when it is not valid or cannot be saved
      * whole.
      */
     set_shape(shape_id: string, change_json: string): void;
-    /**
-     * [`EditSession::set_shape`] for the shape at `(story, para_id, offset)`.
-     */
-    set_shape_at(story: string, para_id: string, offset: number, change_json: string): void;
     /**
      * Sets language slots; no style ID selects document defaults. Null clears a slot.
      */
@@ -1416,13 +1416,13 @@ export class EditSession {
      */
     settle_revisions_json(request: string): string;
     /**
-     * The current values of what [`EditSession::set_shape`] changes, as JSON.
-     */
-    shape_properties(shape_id: string): string;
-    /**
      * [`EditSession::shape_properties`] for the shape at `(story, para_id, offset)`.
      */
     shape_properties_at(story: string, para_id: string, offset: number): string;
+    /**
+     * The current values of what [`EditSession::set_shape`] changes, as JSON.
+     */
+    shape_properties(shape_id: string): string;
     /**
      * Splits the cell `at_json` ([`CellLoc`]) covers into a `rows` x
      * `columns` grid; the original story stays in the top-left slot and every
