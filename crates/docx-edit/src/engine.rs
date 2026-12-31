@@ -32073,11 +32073,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let markup =
             crate::bridge::yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
                 .unwrap();
-        assert!(
-            !markup
-                .iter()
-                .any(|block| matches!(block, LayoutBlock::Paragraph(_)))
-        );
+        let markers: Vec<_> = markup
+            .iter()
+            .filter_map(|block| match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    paragraph.attrs.as_ref()?.list_marker.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["1."]);
         let exact = assert_preview_font_preflight_covers(
             &engine,
             "8",

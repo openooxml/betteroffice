@@ -2064,7 +2064,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         .or_default()
                         .push(source);
                 }
-                if let Some(block) = opaque_text_box(
+                if let Some((block, inline_text_box)) = opaque_text_box(
                     &values,
                     paragraph_pm_start + 1 + u64::from(paragraph_pm_units),
                     env,
@@ -2078,7 +2078,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         hidden: mark_bool(attributes, "hidden") == Some(true),
                         revision_hidden: env.revision_hidden(attributes),
                         formatting: lower_run_formatting(attributes, env),
-                        inline_text_box: false,
+                        inline_text_box,
                         from_opaque: true,
                         fallback_twin: None,
                     });
@@ -2296,13 +2296,14 @@ fn drawing_payload(json: &str, depth: usize) -> Result<Option<Value>, BridgeErro
     }
 }
 
-/// The display-only shape a legacy VML text box carries next to its verbatim markup.
+/// The display-only shape a text box carries next to its verbatim markup, and whether it flows
+/// like an inline text box of a run; a legacy VML one never does.
 fn opaque_text_box(
     values: &HashMap<String, Any>,
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Result<Option<ShapeBlock>, BridgeError> {
+) -> Result<Option<(ShapeBlock, bool)>, BridgeError> {
     // Pictures shown as runs already hold the drawing's source position.
     if !opaque_image_previews(values).is_empty() {
         return Ok(None);
@@ -2322,7 +2323,9 @@ fn opaque_text_box(
     let projected =
         group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
     let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
-    Ok(shapes::lower_shape_json(&rendered, pm_start, env))
+    let flows = value.get("textBox").and_then(Value::as_bool) == Some(true)
+        && value.get("shapeType").and_then(Value::as_str) != Some("textBox");
+    Ok(shapes::lower_shape_json(&rendered, pm_start, env).map(|block| (block, flows)))
 }
 
 fn opaque_image_previews(values: &HashMap<String, Any>) -> Vec<&HashMap<String, Any>> {
@@ -5214,8 +5217,8 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
 /// Flows the in-flow chart and text box drawings of one paragraph as
 /// inline runs of its line when they share that line with another in-flow
 /// drawing or with visible inline content, as Word draws inline pictures.
-/// A lone chart or text box keeps the block lowering, anchored drawings
-/// never convert, a plain shape with text (no `txBox`) keeps splitting
+/// A lone chart or text box keeps the block lowering unless its line is
+/// `numbered` or a `leading_box`, anchored drawings never convert, a plain shape with text (no `txBox`) keeps splitting
 /// its paragraph, and an opaque (VML) text box keeps its block path: it
 /// has no `wp:inline` wrapper to flow. Converted drawings keep their
 /// block ids in the carriers.
@@ -5225,6 +5228,7 @@ fn inline_shared_drawings(
     drawings: &mut Vec<DrawingMarker>,
     show_hidden_text: bool,
     leading_box: bool,
+    numbered: bool,
 ) {
     let convertible = |drawing: &DrawingMarker| {
         !drawing.anchored
@@ -5242,6 +5246,7 @@ fn inline_shared_drawings(
         return;
     }
     let shares = leading_box
+        || numbered
         || count > 1
         || raw_runs
             .iter()
@@ -5354,12 +5359,15 @@ fn flush_paragraph_parts<T: ReadTxn>(
     let leading_box = source == 0
         && map.stories.first().is_some_and(|story| story == "body")
         && list_state.first_picture_bullet().is_some();
+    let numbered =
+        has_source_content && compute_list_marker(values, &mut list_state.clone()).is_some();
     inline_shared_drawings(
         &mut raw_runs,
         &carried,
         &mut drawings,
         env.show_hidden_text,
         leading_box,
+        numbered,
     );
     for drawing in &drawings {
         let pm_start = paragraph_pm_start + 1 + u64::from(drawing.pm_offset);
@@ -5414,6 +5422,24 @@ fn flush_paragraph_parts<T: ReadTxn>(
 
     let mut segment_start = 0_u32;
     let mut first_part = true;
+    if numbered && raw_runs.is_empty() {
+        // Without words the list item still counts and has its marker.
+        let item = flush_paragraph(
+            Vec::new(),
+            values,
+            pilcrow_attributes,
+            story_id,
+            env,
+            paragraph_pm_start,
+            0,
+            list_state,
+            (map, source),
+            Vec::new(),
+        );
+        if !hides_mark {
+            blocks.push(LayoutBlock::Paragraph(item));
+        }
+    }
     for drawing in drawings {
         let split_at = raw_runs.partition_point(|run| run.pm_end <= drawing.pm_offset);
         let remaining = raw_runs.split_off(split_at);
@@ -5423,6 +5449,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
                 run.pm_start -= segment_start;
                 run.pm_end -= segment_start;
             }
+            let mut counted = list_state.clone();
             blocks.push(LayoutBlock::Paragraph(split_part(
                 flush_paragraph(
                     segment,
@@ -5432,7 +5459,11 @@ fn flush_paragraph_parts<T: ReadTxn>(
                     env,
                     paragraph_pm_start + u64::from(segment_start),
                     drawing.pm_offset - segment_start,
-                    list_state,
+                    if first_part {
+                        &mut *list_state
+                    } else {
+                        &mut counted
+                    },
                     (map, source),
                     Vec::new(),
                 ),
@@ -5449,6 +5480,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
             run.pm_start -= segment_start;
             run.pm_end -= segment_start;
         }
+        let mut counted = list_state.clone();
         blocks.push(LayoutBlock::Paragraph(split_part(
             flush_paragraph(
                 raw_runs,
@@ -5458,7 +5490,11 @@ fn flush_paragraph_parts<T: ReadTxn>(
                 env,
                 paragraph_pm_start + u64::from(segment_start),
                 paragraph_pm_units - segment_start,
-                list_state,
+                if first_part {
+                    &mut *list_state
+                } else {
+                    &mut counted
+                },
                 (map, source),
                 Vec::new(),
             ),
@@ -5497,16 +5533,28 @@ fn flush_paragraph_parts<T: ReadTxn>(
 }
 
 /// Each part of a paragraph split around a drawing paints from its own block,
-/// so the parts after the first take their start offset into their id.
+/// so the parts after the first take their start offset into their id. A list
+/// marker and a page break in front stay with the first part.
 fn split_part(
     mut paragraph: ParagraphBlock,
     segment_start: u32,
     first_part: &mut bool,
 ) -> ParagraphBlock {
-    if !std::mem::replace(first_part, false)
-        && let BlockId::Str(id) = &mut paragraph.id
-    {
+    if std::mem::replace(first_part, false) {
+        return paragraph;
+    }
+    if let BlockId::Str(id) = &mut paragraph.id {
         id.push_str(&format!(":part{segment_start}"));
+    }
+    if let Some(attrs) = &mut paragraph.attrs {
+        attrs.page_break_before = None;
+        attrs.page_break_before_run = None;
+        if attrs.list_marker.take().is_some()
+            && let Some(indent) = &mut attrs.indent
+        {
+            indent.first_line = None;
+            indent.hanging = None;
+        }
     }
     paragraph
 }

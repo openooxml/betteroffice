@@ -6,7 +6,7 @@ use hashbrown::HashMap;
 use xlsx_model::{CellValue, ErrorValue};
 
 use crate::eval::{Area, EvalContext, as_area, cmp_text, evaluate, used_height, used_width};
-use crate::functions::datetime::parse_full_date_text;
+use crate::functions::datetime::{parse_day_first_date_text, parse_full_date_text};
 use crate::parser::Expr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,11 +38,20 @@ pub(crate) struct Criterion {
     wildcard: bool,
     /// the error the criterion names, as `"<>#N/A"` does.
     error: Option<ErrorValue>,
+    /// whether `=` holds for a text cell with the same letters, where criteria
+    /// are read in another language too: as English alone has it, for what is
+    /// written the same is the same in any language.
+    same_letters: Option<bool>,
 }
 
 impl Criterion {
     /// build a criterion from an already-evaluated cell value.
     pub(crate) fn from_value(v: &CellValue, ctx: &EvalContext<'_>) -> Criterion {
+        Criterion::read_value(v, false, ctx)
+    }
+
+    /// `written` when `v` stands in the formula itself, as a person wrote it.
+    fn read_value(v: &CellValue, written: bool, ctx: &EvalContext<'_>) -> Criterion {
         let equal_to = |number, truth| Criterion {
             op: Op::Eq,
             number,
@@ -52,11 +61,12 @@ impl Criterion {
             bare: true,
             wildcard: false,
             error: None,
+            same_letters: ctx.text_language().map(|_| true),
         };
         match v {
             CellValue::Number { value } => equal_to(Some(*value), None),
             CellValue::Bool { value } => equal_to(None, Some(*value)),
-            CellValue::Text { value } => Criterion::parse(value, ctx),
+            CellValue::Text { value } => Criterion::read(value, written, ctx),
             // a criterion cell that is blank reads as the number 0, unlike a
             // `""` written into the formula, which asks for the blanks
             CellValue::Empty => equal_to(Some(0.0), None),
@@ -66,19 +76,18 @@ impl Criterion {
 
     /// parse a criteria string such as `">=5"`, `"<>x"`, `"5"`, `"a*"`.
     pub(crate) fn parse(raw: &str, ctx: &EvalContext<'_>) -> Criterion {
+        Criterion::read(raw, false, ctx)
+    }
+
+    fn read(raw: &str, written: bool, ctx: &EvalContext<'_>) -> Criterion {
         let (op, rest) = split_op(raw);
-        let written = ctx.parse_number(rest);
-        let number =
-            written.or_else(|| parse_full_date_text(rest, ctx).map(|serial| serial as f64));
-        let truth = [("TRUE", true), ("FALSE", false)]
-            .into_iter()
-            .find_map(|(name, truth)| rest.eq_ignore_ascii_case(name).then_some(truth));
+        let number = number_named(rest, written, ctx);
         let wildcard = has_wildcard(rest);
         Criterion {
             op,
-            number,
-            dated: number.is_some() && written.is_none(),
-            truth,
+            number: number.map(|(number, _)| number),
+            dated: number.is_some_and(|(_, dated)| dated),
+            truth: truth_named(rest, ctx),
             bare: rest.len() == raw.len(),
             text: if wildcard {
                 rest.to_owned()
@@ -86,16 +95,54 @@ impl Criterion {
                 rest.to_lowercase()
             },
             wildcard,
-            error: error_named(rest),
+            error: error_named(rest, ctx),
+            same_letters: (ctx.text_language().is_some()
+                && !wildcard
+                && english_truth(rest).is_none()
+                && english_error(rest).is_none())
+            .then(|| op != Op::Ne || ctx.parse_number(rest).is_none()),
         }
     }
 
     /// does a cell value satisfy this criterion?
     pub(crate) fn matches(&self, v: &CellValue, ctx: &EvalContext<'_>) -> bool {
         match self.op {
-            Op::Eq => self.eq_matches(v, ctx),
-            Op::Ne => !self.eq_matches(v, ctx),
+            Op::Eq => self.equals(v, ctx),
+            Op::Ne => !self.equals(v, ctx),
             Op::Gt | Op::Ge | Op::Lt | Op::Le => self.ord_matches(v),
+        }
+    }
+
+    fn equals(&self, v: &CellValue, ctx: &EvalContext<'_>) -> bool {
+        match self.same_letters {
+            Some(same) => self.equals_in_two_languages(v, same, ctx),
+            None => self.eq_matches(v, ctx),
+        }
+    }
+
+    #[inline(never)]
+    fn equals_in_two_languages(&self, v: &CellValue, same: bool, ctx: &EvalContext<'_>) -> bool {
+        let CellValue::Text { value } = v else {
+            return self.eq_matches(v, ctx);
+        };
+        if !value.is_empty() {
+            let found = if value.is_ascii() {
+                value.eq_ignore_ascii_case(&self.text)
+            } else {
+                value.to_lowercase() == self.text
+            };
+            if found {
+                return same;
+            }
+            if self.number.is_none() && self.truth.is_none() && self.error.is_none() {
+                return false;
+            }
+        }
+        match self.number {
+            Some(target) if !self.dated && self.op == Op::Eq => {
+                text_number(value, ctx) == Some(target)
+            }
+            _ => self.eq_matches(v, ctx),
         }
     }
 
@@ -173,11 +220,93 @@ impl Criterion {
     }
 }
 
-fn error_named(text: &str) -> Option<ErrorValue> {
+/// the number a criterion names, and whether it is written as a date. a text
+/// with a meaning in two languages is one a person `written` in a file of
+/// another language, or else English, which is how a function joins a number.
+fn number_named(text: &str, written: bool, ctx: &EvalContext<'_>) -> Option<(f64, bool)> {
+    let date = |serial| (serial as f64, true);
+    let english = || match ctx.parse_number(text) {
+        Some(number) => Some((number, false)),
+        None => parse_full_date_text(text, ctx).map(date),
+    };
+    let Some((_, of_file)) = ctx.text_language() else {
+        return english();
+    };
+    let local = || match local_number(text, written, ctx) {
+        Some(number) => Some((number, false)),
+        None => parse_day_first_date_text(text, ctx).map(date),
+    };
+    if written && of_file {
+        local().or_else(english)
+    } else {
+        english().or_else(local)
+    }
+}
+
+fn local_number(text: &str, written: bool, ctx: &EvalContext<'_>) -> Option<f64> {
+    let (locale, _) = ctx.text_language()?;
+    if !written && grouped(text) {
+        return None;
+    }
+    ctx.parse_number(&locale.english_number(text)?)
+}
+
+/// whether a function may have joined `text` from a number with groups of
+/// thousands, as `FIXED(1500,0)` writes `1,500`.
+fn grouped(text: &str) -> bool {
+    let mut groups = text
+        .trim_matches(|ch: char| !ch.is_ascii_digit())
+        .split(',');
+    let first = groups.next().unwrap_or_default();
+    let digits = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
+    let mut thousands = groups.peekable();
+    (1..=3).contains(&first.len())
+        && !first.starts_with('0')
+        && digits(first)
+        && thousands.peek().is_some()
+        && thousands.all(|group| group.len() == 3 && digits(group))
+}
+
+/// the number a text holds in the languages criteria are read in. none begins
+/// with a letter.
+pub(crate) fn text_number(text: &str, ctx: &EvalContext<'_>) -> Option<f64> {
+    if text.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    ctx.parse_number(text).or_else(|| {
+        let (locale, _) = ctx.text_language()?;
+        locale
+            .separates(text)
+            .then(|| local_number(text, false, ctx))?
+    })
+}
+
+pub(crate) fn truth_named(text: &str, ctx: &EvalContext<'_>) -> Option<bool> {
+    english_truth(text).or_else(|| ctx.text_language()?.0.boolean(text))
+}
+
+fn english_truth(text: &str) -> Option<bool> {
+    [("TRUE", true), ("FALSE", false)]
+        .into_iter()
+        .find_map(|(name, truth)| text.eq_ignore_ascii_case(name).then_some(truth))
+}
+
+fn error_named(text: &str, ctx: &EvalContext<'_>) -> Option<ErrorValue> {
+    if !text.starts_with('#') {
+        return None;
+    }
+    english_error(text).or_else(|| {
+        let mut errors = ctx.text_language()?.0.errors().iter();
+        let (english, _) = errors.find(|(_, local)| local.eq_ignore_ascii_case(text))?;
+        english_error(english)
+    })
+}
+
+fn english_error(text: &str) -> Option<ErrorValue> {
     use ErrorValue::*;
-    let mut errors = [Div0, NA, Name, Null, Num, Ref, Value, Spill, Calc].into_iter();
-    text.starts_with('#')
-        .then(|| errors.find(|error| error.as_str().eq_ignore_ascii_case(text)))?
+    [Div0, NA, Name, Null, Num, Ref, Value, Spill, Calc]
+        .into_iter()
+        .find(|error| error.as_str().eq_ignore_ascii_case(text))
 }
 
 fn split_op(s: &str) -> (Op, &str) {
@@ -305,7 +434,8 @@ pub(crate) fn wildcard_find(pattern: &str, text: &str) -> Option<usize> {
 
 /// build a criterion from a criteria argument's evaluated value.
 pub(crate) fn criterion_from_arg(arg: &Expr, ctx: &EvalContext<'_>) -> Criterion {
-    Criterion::from_value(&evaluate(arg, ctx), ctx)
+    let written = matches!(arg, Expr::Text(_) | Expr::ArrayLiteral { .. });
+    Criterion::read_value(&evaluate(arg, ctx), written, ctx)
 }
 
 /// the criteria of a `...IFS` call, cut to the extent the data reaches.
@@ -473,7 +603,11 @@ impl CountTable {
                 CellValue::Text { .. } => &mut table.written,
                 _ => &mut table.numbers,
             };
-            if let Some(number) = cell_number(value, ctx) {
+            let number = match value {
+                CellValue::Text { value } => text_number(value, ctx),
+                value => cell_number(value, ctx),
+            };
+            if let Some(number) = number {
                 *numbers.entry((number + 0.0).to_bits()).or_default() += 1;
             }
             if !matches!(value, CellValue::Number { .. }) {
@@ -494,11 +628,15 @@ impl CountTable {
         if criterion.op != Op::Eq || criterion.wildcard {
             return None;
         }
+        let same_text = || self.texts.get(&criterion.text).copied().unwrap_or(0);
+        // the text cells that `eq_matches` finds by their letters alone
+        let same_letters = || criterion.same_letters.map_or(0, |_| same_text());
         if let Some(error) = criterion.error {
-            return Some(self.errors.get(error.as_str()).copied().unwrap_or(0));
+            let errors = self.errors.get(error.as_str()).copied().unwrap_or(0);
+            return Some(errors + same_letters());
         }
         if let Some(truth) = criterion.truth {
-            return Some(self.truths[usize::from(truth)]);
+            return Some(self.truths[usize::from(truth)] + same_letters());
         }
         let numeric_text = criterion
             .text
@@ -507,7 +645,6 @@ impl CountTable {
         let of = |counts: &HashMap<u64, u64>, number: f64| {
             counts.get(&(number + 0.0).to_bits()).copied().unwrap_or(0)
         };
-        let same_text = || self.texts.get(&criterion.text).copied().unwrap_or(0);
         match criterion.number {
             Some(date) if criterion.dated => Some(of(&self.numbers, date) + same_text()),
             Some(number) if number.is_finite() => {
@@ -900,5 +1037,138 @@ mod tests {
             }
         }
         assert!(answered >= 8, "{answered}");
+    }
+
+    #[test]
+    fn the_number_of_a_text_is_the_one_both_languages_give() {
+        let mut wb = xlsx_model::Workbook::default();
+        let formats = [(164, "[$R$-416] 0.00"), (165, "[$EUR] 0.00")];
+        wb.styles.num_fmts = formats.map(|(id, code)| (id, code.into())).into();
+        wb.styles.set_file_language("nl");
+        let ctx = EvalContext::new(&wb, xlsx_model::SheetId(0));
+        let numbers = [
+            "1,5", " 1,5", "-1,5", "+1,5", ",5", "1.500,5", "12,5%", "1 1/4", "9:30 PM", "1E3",
+            "$5", "$ 1,5", "-$1,5", "5 $",
+        ];
+        let texts = [
+            "north",
+            "AB-1023",
+            "e5",
+            "E1,5",
+            "inf",
+            "NaN",
+            "infinity",
+            "PM 9:30",
+            "a.s.",
+            "Jan 2026",
+            "mrt 2026",
+            "January 5, 2026",
+            "TRUE",
+            "WAAR",
+            "EUR 5",
+            "R$ 5",
+            "5 R$",
+            "5-jan",
+            "1023-AB",
+            "31-7-2023",
+            "1,5,5",
+            "-",
+            "",
+            " ",
+            "caf\u{e9} 1,5",
+            "\u{e9}1",
+        ];
+        for text in numbers.into_iter().chain(texts) {
+            let long = ctx
+                .parse_number(text)
+                .or_else(|| local_number(text, false, &ctx));
+            assert_eq!(text_number(text, &ctx), long, "{text:?}");
+            assert_eq!(long.is_some(), numbers.contains(&text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_count_table_answers_as_countif_does_in_another_language() {
+        let values = [
+            num(0.5),
+            txt("0,5"),
+            txt("0.5"),
+            num(1500.0),
+            num(45138.0),
+            txt("31-7-2023"),
+            txt("WAAR"),
+            CellValue::Bool { value: true },
+            CellValue::Error {
+                value: ErrorValue::NA,
+            },
+            txt("0,0"),
+        ];
+        let written = [
+            ("0,5", 3),
+            ("0.5", 3),
+            ("1.500", 0),
+            ("1,500", 0),
+            ("WAAR", 2),
+            ("TRUE", 1),
+            ("31-7-2023", 2),
+            ("#N/B", 1),
+            ("#N/A", 1),
+            ("#WAARDE!", 0),
+        ];
+        let calculated = [
+            (num(0.5), 3),
+            (num(45138.0), 1),
+            (CellValue::Bool { value: true }, 1),
+            (CellValue::Empty, 1),
+        ];
+        let written = written.map(|(text, count)| (txt(text), count));
+        let criteria = [written.as_slice(), calculated.as_slice()].concat();
+        for of_file in [true, false] {
+            let mut sheet = xlsx_model::Sheet::new("Data");
+            for (row, value) in values.iter().enumerate() {
+                sheet.set_cell(
+                    xlsx_model::CellRef::new(row as u32, 0),
+                    xlsx_model::Cell {
+                        value: value.clone(),
+                        ..xlsx_model::Cell::default()
+                    },
+                );
+            }
+            for (row, (criterion, _)) in criteria.iter().enumerate() {
+                sheet.set_cell(
+                    xlsx_model::CellRef::new(row as u32, 1),
+                    xlsx_model::Cell {
+                        value: criterion.clone(),
+                        ..xlsx_model::Cell::default()
+                    },
+                );
+            }
+            let mut wb = xlsx_model::Workbook::default();
+            wb.sheets.push(sheet);
+            if of_file {
+                wb.styles.set_file_language("nl");
+            } else {
+                wb.styles.set_application_language(Some("nl"));
+            }
+            let ctx = EvalContext::new(&wb, xlsx_model::SheetId(0));
+            let range = Expr::Range {
+                sheet: None,
+                range: xlsx_model::CellRange::parse_a1("A1:A10").unwrap(),
+            };
+            let table = CountTable::build(&range, &ctx).unwrap();
+            for (row, (criterion, expected)) in criteria.iter().enumerate() {
+                let cell = Expr::Ref {
+                    sheet: None,
+                    cell: xlsx_model::CellRef::new(row as u32, 1),
+                };
+                let single = crate::functions::stats::countif(&[range.clone(), cell], &ctx);
+                assert_eq!(single, num(*expected as f64), "{criterion:?}");
+                assert_eq!(
+                    table.count(criterion, &ctx),
+                    Some(*expected),
+                    "{criterion:?}"
+                );
+            }
+        }
     }
 }
