@@ -5964,7 +5964,7 @@ fn control_break_offsets(
     };
     for child in array(field(Some(sdt), "content")) {
         let kind = string(field(Some(child), "type")).unwrap_or_default();
-        let below = if kind == "inlineSdt" || (in_change && is_field(child)) {
+        let below = if kind == "inlineSdt" || (in_change && is_field_or_equation(child)) {
             0
         } else {
             breaks_below(child)
@@ -6121,7 +6121,7 @@ fn content_breaks(
                         Some(&revision),
                         output,
                     );
-                } else if is_field(child) {
+                } else if is_field_or_equation(child) {
                     offset += 1;
                 } else if in_control
                     || string(field(Some(child), "type")) == Some("inlineSdt")
@@ -6509,14 +6509,14 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
     }
 }
 
-fn is_field(content: &Value) -> bool {
+fn is_field_or_equation(content: &Value) -> bool {
     matches!(
         string(field(Some(content), "type")),
-        Some("simpleField" | "complexField")
+        Some("simpleField" | "complexField" | "mathEquation")
     )
 }
 
-/// What of `content` flows in a line, in order. A field inside a change is one visible unit where
+/// What of `content` flows in a line, in order. A field or equation inside a change is one visible unit where
 /// those are read, and the breaks in its text stay inside it.
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
     for item in content {
@@ -6546,7 +6546,7 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if docx_parse::xml::reads_fields_in_changes() && is_field(child) {
+                    if docx_parse::xml::reads_fields_in_changes() && is_field_or_equation(child) {
                         tokens.push("visible");
                     } else if string(field(Some(child), "type")) == Some("run") {
                         run_tokens(child, tokens);

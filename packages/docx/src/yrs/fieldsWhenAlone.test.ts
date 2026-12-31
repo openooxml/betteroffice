@@ -10,7 +10,7 @@ import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
 import { documentToYrs } from './documentToYrs';
-import { readFieldsInChanges } from './fieldsInChanges.support';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, type YrsChangeTarget } from './index';
 import { closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
@@ -411,6 +411,29 @@ for (const change of ['ins', 'del', 'moveFrom', 'moveTo']) {
     fromBytes.openDocx(bytes.slice(), true);
     documentToYrs(fromDocument, await parseDocx(bytes.slice().buffer, { preloadFonts: false }));
     expect(shown(fromDocument)).toEqual(shown(fromBytes));
+  });
+}
+
+const BREAK = '<w:r><w:br w:type="page"/></w:r>';
+for (const [name, content] of [
+  ['behind the change', (change: string) => `<w:${change} w:id="7" w:author="Ada">${EQUATION}</w:${change}>${BREAK}`],
+  ['in the change', (change: string) => `<w:${change} w:id="7" w:author="Ada">${EQUATION}${BREAK}</w:${change}>`],
+] as const) for (const change of ['ins', 'del']) {
+  alone(`a page break ${name} of an equation in w:${change} stands alike from the bytes and from the parsed form for one person`, async () => {
+    const bytes = makeDocx(`<w:p>${content(change)}${run('B')}</w:p><w:p>${run('Last')}</w:p>`);
+    readFieldsInChanges!(true);
+    try {
+      const [fromBytes, fromDocument] = [openedAsSet(await createYrsSession({ clientId: 80 })), openedAsSet(await createYrsSession({ clientId: 81 }))];
+      sessions.push(fromBytes, fromDocument);
+      fromBytes.openDocx(bytes.slice(), true);
+      documentToYrs(fromDocument, await parseDocx(bytes.slice().buffer, { preloadFonts: false }));
+      const [read, given] = [fromBytes, fromDocument].map(session => ({
+        units: session.storySegments('body').map(segment => segment.kind === 'embed' ? segment.embedKind : segment.kind),
+        leads: session.paragraphs('body').map(({ properties }) => properties.pageBreakBeforeRun ?? null),
+      }));
+      expect(read!.units).toContain('math');
+      expect(given).toEqual(read);
+    } finally { readFieldsInChanges!(false); }
   });
 }
 

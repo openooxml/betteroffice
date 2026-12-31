@@ -1184,8 +1184,8 @@ which saving would move an opaque XML block; a batch holds at most 128 steps,
 1,048,576 inserted UTF-16 units and 1,024 new paragraphs.
 
 In the React editor, `insertEquation` puts an equation, given as Office Math
-(OMML), in place of the selection. `m:oMath` is inline and `m:oMathPara` stands
-on its own line:
+(OMML), in place of the selection. `m:oMath` is inline and `m:oMathPara` a display
+equation, which Word shows on a line of its own and the editor in the line:
 
 ```ts
 await ref.commands.execute("insertEquation", {

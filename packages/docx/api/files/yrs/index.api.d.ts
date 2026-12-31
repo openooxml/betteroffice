@@ -1194,8 +1194,9 @@ export interface YrsSession extends CollaborationReplica {
     insertText(at: YrsLoc, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
     insertLineBreak(at: YrsLoc, suggesting?: YrsAuthor): YrsReplaceReceipt;
     /**
-     * Puts an equation in place of a range, inline from `m:oMath` or on its own line from
-     * `m:oMathPara`. Invalid OMML throws before anything changes.
+     * Puts an equation in place of a range: inline from `m:oMath`, or as a display equation from
+     * `m:oMathPara`. Word shows a display equation on a line of its own, the editor in the line.
+     * Invalid OMML throws before anything changes.
      */
     insertEquation(range: YrsStoryRange, omml: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
     /**

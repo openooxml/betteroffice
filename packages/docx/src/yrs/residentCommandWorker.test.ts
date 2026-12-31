@@ -6069,6 +6069,21 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
   return response.frame!.payload.geometry!.objects.filter((object) => object.kind === 'cell');
 }
 
+test('a Backspace after an equation put into two selected cells takes the equation alone', async () => {
+  const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
+  try {
+    await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+    const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    engine.setCellSelection({ anchor: at(0), head: at(1) });
+    expect((await client.edit(intent(2, 0, 'insertEquation', { omml: EQUATION }))).outcomes[0]?.status).toBe('applied');
+    expect((await client.edit(intent(3, 1, 'deleteBackward', {}))).outcomes[0]?.status).toBe('applied');
+    const saved = await savedWorkerDocumentXml(client);
+    expect(saved).toContain('>A<');
+    expect(saved).toContain('>B<');
+    expect(saved).not.toContain('<m:oMath');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('merging cells across a block control keeps the control through save and reopen', async () => {
   const text = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
   const bodyXml = '<w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +

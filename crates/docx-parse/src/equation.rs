@@ -86,7 +86,7 @@ impl Equation {
         &self.omml
     }
 
-    /// Whether it stands on its own line (`m:oMathPara`).
+    /// Whether it is a display equation (`m:oMathPara`).
     pub fn is_display(&self) -> bool {
         self.display
     }
