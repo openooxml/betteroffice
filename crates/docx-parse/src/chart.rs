@@ -47,6 +47,10 @@ impl ChartXml for XmlElement {
     fn solid_fill_hex(&self) -> Option<String> {
         resolve_color_value_to_hex(parse_color_element(Some(self)).as_ref())
     }
+
+    fn knows_theme(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -443,6 +447,22 @@ mod tests {
         assert_eq!(outline(""), "#112233");
         assert_eq!(outline(r#"<a:alpha val="0"/>"#), "#11223300");
         assert_eq!(outline(r#"<a:alpha val="50000"/>"#), "#11223380");
+    }
+
+    #[test]
+    fn a_slice_with_an_outline_in_a_theme_color_keeps_the_thin_line() {
+        let outline = |color: &str| {
+            let chart = parse(&format!(
+                r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:ln w="28575"><a:solidFill>{color}</a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#
+            ));
+            let points = chart.plot_groups[0].series[0].points.clone().unwrap();
+            let line = points[0].line.clone().unwrap();
+            (line.color.unwrap(), line.width_emu)
+        };
+        let named = outline(r#"<a:srgbClr val="90C226"/>"#);
+        assert_eq!(named, ("#90C226".to_owned(), Some(28575.0)));
+        let of_theme = outline(r#"<a:schemeClr val="accent1"/>"#);
+        assert_eq!(of_theme, ("#FFFFFF".to_owned(), Some(9525.0)));
     }
 
     #[test]

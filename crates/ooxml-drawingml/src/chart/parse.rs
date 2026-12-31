@@ -6,6 +6,7 @@ mod user_shapes;
 
 pub use user_shapes::{parse_anchored_shapes, parse_chart_user_shapes, parse_shape_label};
 
+use super::geometry::{CHART_BACKGROUND_COLOR, EMU_PER_PIXEL};
 use super::model::{
     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
@@ -93,6 +94,10 @@ pub trait ChartXml: Sized {
     /// `#RRGGBB` for an `a:solidFill` element, resolved through the host's own
     /// theme and color modifiers.
     fn solid_fill_hex(&self) -> Option<String>;
+    /// Whether [`Self::solid_fill_hex`] resolves theme colours through the document's own theme.
+    fn knows_theme(&self) -> bool {
+        true
+    }
     /// `#RRGGBB` for a theme slot such as `accent1`. `None` where the host has
     /// no theme, which falls the series palette back to Office's defaults.
     fn theme_color_hex(&self, _slot: &str) -> Option<String> {
@@ -1153,17 +1158,34 @@ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
 fn parse_shape_line<E: ChartXml>(chart: &E, element: &E) -> Option<ChartLine> {
     let properties = child(element, "spPr")?;
     let mut line = parse_line(Some(properties))?;
-    if draws_shapes(chart)
-        && let Some(color) = line.color.as_mut().filter(|color| color.len() == 7)
-    {
-        let alpha = child(properties, "ln")
-            .and_then(|line| child(line, "solidFill"))
-            .map_or(1.0, fill_alpha);
+    if !draws_shapes(chart) {
+        return Some(line);
+    }
+    let outline = child(properties, "ln")?;
+    if !names_a_color(outline) {
+        return Some(ChartLine {
+            none: false,
+            color: Some(CHART_BACKGROUND_COLOR.to_owned()),
+            width_emu: Some(EMU_PER_PIXEL),
+        });
+    }
+    if let Some(color) = line.color.as_mut().filter(|color| color.len() == 7) {
+        let alpha = child(outline, "solidFill").map_or(1.0, fill_alpha);
         if alpha < 1.0 {
             color.push_str(&format!("{:02X}", (alpha * 255.0).round() as u8));
         }
     }
     Some(line)
+}
+
+/// Whether one colour stands for an outline's paint, or it leaves its paint to the series. None
+/// does for a gradient, a pattern, or a theme colour where the host does not know the theme: such
+/// a shape has the thin line between slices, as one without an outline.
+fn names_a_color<E: ChartXml>(outline: &E) -> bool {
+    let of_theme = child(outline, "solidFill").and_then(|fill| child(fill, "schemeClr"));
+    child(outline, "gradFill").is_none()
+        && child(outline, "pattFill").is_none()
+        && (of_theme.is_none() || outline.knows_theme())
 }
 
 fn fill_alpha<E: ChartXml>(fill: &E) -> f64 {
@@ -1696,6 +1718,28 @@ mod tests {
             color(gradient),
             (DEFAULT_SERIES_COLORS[0].to_owned(), white)
         );
+    }
+
+    #[test]
+    fn an_outline_without_one_color_is_the_thin_line_between_slices() {
+        let thin = Some(ChartLine {
+            none: false,
+            color: Some(CHART_BACKGROUND_COLOR.to_owned()),
+            width_emu: Some(EMU_PER_PIXEL),
+        });
+        for paint in ["a:gradFill", "a:pattFill"] {
+            let shape = || {
+                let paint = Node::el(paint, Vec::new());
+                let outline = Node::el("a:ln", vec![paint]).attr("w", "38100");
+                Node::el("c:spPr", vec![outline])
+            };
+            let slice = Node::el("c:dPt", vec![Node::val("c:idx", "0"), shape()]);
+            let series = shape();
+            let space = parse_chart_space(&pie_with(vec![series, slice])).unwrap();
+            let series = &space.plot_groups[0].series[0];
+            assert_eq!(series.line, thin);
+            assert_eq!(series.points.as_ref().unwrap()[0].line, thin);
+        }
     }
 
     #[test]

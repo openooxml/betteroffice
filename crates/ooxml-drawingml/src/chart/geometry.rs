@@ -18,7 +18,7 @@ pub const CHART_TEXT_COLOR: &str = "#222222";
 pub const CHART_BACKGROUND_COLOR: &str = "#FFFFFF";
 /// The size Office gives a marker whose `c:marker` names none, in points.
 const DEFAULT_MARKER_PT: f64 = 7.0;
-const EMU_PER_PIXEL: f64 = 9525.0;
+pub(super) const EMU_PER_PIXEL: f64 = 9525.0;
 /// Keeps a nonsense `a:ln/@w` from drawing a rule across the whole chart.
 const MAX_LINE_PX: f64 = 16.0;
 /// The width a series line is drawn at when its `c:spPr` declares none.
@@ -6614,6 +6614,12 @@ mod tests {
                 ..PlotLine::default()
             };
             assert_eq!(strokes(Some(hidden)), [None, None], "{kind}");
+            let thin = PlotLine {
+                color: Some(CHART_BACKGROUND_COLOR),
+                width_emu: Some(EMU_PER_PIXEL),
+                ..PlotLine::default()
+            };
+            assert_eq!(strokes(Some(thin)), strokes(None), "{kind}");
         }
     }
 
