@@ -586,19 +586,20 @@ fn hypgeom_impl(
     total: f64,
     cumulative: bool,
 ) -> Result<f64, ErrorValue> {
-    if total <= 0.0 || n <= 0.0 || n > total || good <= 0.0 || good > total {
+    if n > total || good > total {
         return Err(ErrorValue::Num);
     }
     let lo = (n - total + good).max(0.0);
     let hi = n.min(good);
+    // excel answers for a number of successes that cannot occur
     if k < lo || k > hi {
-        return Err(ErrorValue::Num);
+        return Ok(if cumulative && k > hi { 1.0 } else { 0.0 });
+    }
+    if lo == hi || cumulative && k == hi {
+        return Ok(1.0);
     }
     if !cumulative {
         return Ok(hypgeom_pmf(k, n, good, total));
-    }
-    if k >= hi {
-        return Ok(1.0);
     }
     let bad = total - good;
     let variance = n * good * bad * (total - n) / (total * total * (total - 1.0));

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from 'playwright/test';
 import { resolve } from 'node:path';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -86,7 +87,8 @@ for (const source of ['cell', 'formula'] as const) {
     await expect(page.getByRole('gridcell').filter({ hasText: 'abかな' })).toHaveCount(1);
     await expect(bold).toHaveAttribute('aria-pressed', wasBold === 'true' ? 'false' : 'true');
     await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('abかな');
-    await expect(page.getByTestId(source === 'cell' ? 'xlsx-scroll' : 'xlsx-formula-input')).toBeFocused();
+    if (source === 'cell') await expect(sheetKeyboard(page)).toHaveCount(1);
+    else await expect(page.getByTestId('xlsx-formula-input')).toBeFocused();
     if (source === 'cell') {
       await page.keyboard.press('F2');
       await expect(input).toHaveValue('abかな');

@@ -20,7 +20,10 @@ export const xlsxExtras = {
     setHeapLimit: { reason: 'native-only heap budget; no wasm equivalent mapped yet', pending: 'item 8' },
   },
   members: {
-    XlsxDocument: { renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' } },
+    XlsxDocument: {
+      exportPdf: { reason: 'prints worksheets with the native PDF painter', backs: 'exportPdf' },
+      renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
+    },
   },
 } satisfies ExtraReasons<XlsxNativeExtras>;
 
@@ -32,6 +35,7 @@ export const pptxExtras = {
   members: {
     PptxRenderer: {
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
+      exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
     },
   },
@@ -40,6 +44,14 @@ export const pptxExtras = {
 export const docxExtras = {
   functions: {
     layout_document_json: { reason: 'lays out a measured document without a session; the editor lays out in its session', backs: 'the native package API' },
+    parse_docx_relationships: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s2: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s3: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s4: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s5: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s6: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s7: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s8: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
   },
   members: {
     EditSession: {
@@ -134,6 +146,7 @@ export function rawAllowances(format: Format): Allowances {
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};
   if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
+  if (format === 'pptx') sharedInternals['PptxDocument.prototype.applyUpdates'] = { reason: 'applies the updates of a recovered presentation in one step' };
   return {
     nativeOnly: flatten(extras),
     wasmOnly,

@@ -175,6 +175,7 @@ fn removing_one_group_child_in_the_writer_detaches_connectors_at_every_depth() {
 
     let keep = |source_index| ShapeWrite::Keep { source_index };
     let deck = DeckWrite {
+        slide_size: None,
         slides: vec![SlideWrite::Patch {
             part_path: SLIDE.to_owned(),
             shapes: vec![
@@ -189,6 +190,7 @@ fn removing_one_group_child_in_the_writer_detaches_connectors_at_every_depth() {
             ],
             background: None,
             layout_part_path: None,
+            hidden: None,
         }],
         comments: None,
         notes: None,

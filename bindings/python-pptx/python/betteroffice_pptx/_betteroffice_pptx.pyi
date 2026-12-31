@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from typing import TypedDict, Any, Callable, Literal, final, overload
 
 class PngTarget(TypedDict):
@@ -226,6 +227,40 @@ class Png:
         """Byte count."""
 
 @final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "text_shadow_dropped",
+        "effect_dropped",
+        "picture_rasterized",
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "text_unmapped",
+        "visibility_unknown",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
+
+@final
 class DisplayList:
     @property
     def width(self) -> float: ...
@@ -369,7 +404,9 @@ class Presentation:
     def resolve_caret_anchor(self, anchor: CaretAnchor) -> int | None: ...
     def media_bytes(self, asset_id: str) -> bytes: ...
     def duplicate_slide(self, slide: int | str, index: int) -> SlideEdit: ...
+    def set_slide_size(self, width: int, height: int) -> bool: ...
     def set_slide_notes(self, slide: int | str, text: str) -> None: ...
+    def set_slide_hidden(self, slide: int | str, hidden: bool) -> bool: ...
     def set_slide_layout(
         self, slide: int | str, layout: str, mapping: list[tuple[str, int]] = ...,
     ) -> None: ...
@@ -377,6 +414,11 @@ class Presentation:
     def add_picture(
         self, slide: int | str, data: bytes, *, content_type: str,
         x: int, y: int, width: int, height: int, name: str | None = None,
+    ) -> ShapeEdit: ...
+    def add_table(
+        self, slide: int | str, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: list[list[str]] = ..., name: str | None = None,
     ) -> ShapeEdit: ...
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: str | None,
@@ -575,6 +617,8 @@ class Presentation:
     def set_shape_adjust(
         self, slide: int | str, shape_id: str, adjustments: dict[str, float]
     ) -> AdjustEdit: ...
+    def group_shapes(self, slide: int | str, shape_ids: list[str]) -> ShapeEdit: ...
+    def ungroup_shapes(self, slide: int | str, shape_id: str) -> list[str]: ...
     def set_shape_rotation(
         self, slide: int | str, shape_id: str, degrees: float
     ) -> RotationEdit: ...
@@ -673,6 +717,15 @@ class Presentation:
     def render_slide(self, slide: int | str) -> DisplayList: ...
     def render_png(self, target: PngTarget, *, scale: float = ...,
                    background: str = ..., max_shadow_pixels: int | None = ...) -> Png: ...
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = ...,
+        include_hidden: bool = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        max_bytes: int | None = ...,
+    ) -> PdfExport: ...
     def save(self) -> bytes:
         """Serialize back to PPTX bytes, edits included."""
     def save_path(self, path: str | os.PathLike[str]) -> None:

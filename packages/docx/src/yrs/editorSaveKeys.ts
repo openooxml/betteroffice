@@ -1,5 +1,6 @@
 import type { Comment } from '../types/content';
 import type { Document, Endnote, Footnote } from '../types/document';
+import { withoutWatermarkPaint } from '../docx/layoutWatermarks';
 import { stableStringify } from './yrsToDocument';
 
 /** @internal */
@@ -12,7 +13,7 @@ export function editorSaveKeys(
     return metadata;
   };
   const parts = (map: Document['package']['headers']) =>
-    [...(map ?? [])].map(([id, part]) => [id, withoutContent(part)]);
+    [...(map ?? [])].map(([id, part]) => [id, withoutContent(withoutWatermarkPaint(part))]);
   const notes = (entries: (Footnote | Endnote)[] | undefined) =>
     (entries ?? []).map((note) => {
       const { verbatimXml, sourceOrdinal, ...metadata } = withoutContent(note);

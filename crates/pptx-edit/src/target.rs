@@ -24,7 +24,8 @@ use crate::search::Needle;
 use crate::story::selects_paragraph;
 use crate::{
     DeckSession, DeckSnapshot, EditResult, ShapeKind, ShapeSnapshot, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSnapshot, StorySnapshot,
+    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSize, SlideSnapshot,
+    StorySnapshot,
 };
 
 /// Deepest shape nesting a target may address.
@@ -719,8 +720,27 @@ impl<'a> Deck<'a> {
         Self { snapshot, package }
     }
 
+    pub fn slide_size(&self) -> SlideSize {
+        SlideSize {
+            width: self.snapshot.width_emu,
+            height: self.snapshot.height_emu,
+        }
+    }
+
+    pub fn package(&self) -> &'a PptxPackage {
+        self.package
+    }
+
     pub fn inherited_strikes(&self, view: &StoryView<'_>) -> Vec<bool> {
         crate::paragraph::inherited_strikes(self.package, view.slide, view.shape, view.story)
+    }
+
+    pub fn slide_hidden(&self, slide: &SlideSnapshot) -> Option<bool> {
+        crate::paragraph::slide_hidden(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.hidden_edit,
+        )
     }
 
     pub fn slide(
@@ -1062,7 +1082,11 @@ impl DeckSession {
         for slide in &mut snapshot.slides {
             let slide_number = first_slide_num + positions.get(&slide.id).copied().unwrap_or(0);
             slide.header_footer = Some(slide_header_footer(&self.package, slide, slide_number));
-            slide.hidden = slide_hidden(&self.package, slide.source_part_path.as_deref());
+            slide.hidden = slide_hidden(
+                &self.package,
+                slide.source_part_path.as_deref(),
+                slide.hidden_edit,
+            );
             let parents = SlideParents::resolve(
                 &self.package,
                 slide.source_part_path.as_deref(),

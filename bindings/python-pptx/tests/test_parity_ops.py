@@ -7,9 +7,11 @@ import pytest
 
 import betteroffice_pptx as bo
 from betteroffice_pptx.edits import (
+    PptxGroupShapesStep,
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxUngroupShapesStep,
 )
 
 
@@ -183,6 +185,30 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_background(0, {"type": "solid"})
 
 
+def test_slide_size_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    before = (deck.width_emu, deck.height_emu)
+    assert deck.set_slide_size(9_144_000, 6_858_000) is True
+    assert deck.set_slide_size(9_144_000, 6_858_000) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert (reopened.width_emu, reopened.height_emu) == (9_144_000, 6_858_000)
+    assert deck.undo()
+    assert (deck.width_emu, deck.height_emu) == before
+    with pytest.raises(ValueError, match="914400 to 51206400"):
+        deck.set_slide_size(1, 6_858_000)
+
+
+def test_hidden_slide_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    assert _read_slide(deck)["hidden"] is False
+    assert deck.set_slide_hidden(0) is True
+    assert deck.set_slide_hidden(deck[0].id, True) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert _read_slide(reopened)["hidden"] is True
+    assert reopened.set_slide_hidden(0, False) is True
+    assert _read_slide(bo.Presentation.open(reopened.save()))["hidden"] is False
+
+
 def test_picture_and_media_bytes(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     for media in deck.media():
@@ -202,6 +228,26 @@ def test_picture_and_media_bytes(sample_bytes):
         deck.media_bytes("missing")
     with pytest.raises(bo.CollaborativeStateError, match="a picture needs image data"):
         deck.add_picture(0, b"", content_type="image/png", x=0, y=0, width=1, height=1)
+
+
+def test_add_table_saves_and_takes_row_edits(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    edit = deck.add_table(
+        0, 2, 2, x=0, y=0, width=4_000_000, height=1_000_000,
+        cells=[["Region", "Q1"], ["North"]], name="Parity table",
+    )
+    assert isinstance(edit, bo.ShapeEdit)
+    deck.insert_table_row(0, edit.shape_id, 1, "after", ["South"])
+    reopened = bo.Presentation.open(deck.save())
+    table = next(shape for shape in reopened[0].shapes if shape.name == "Parity table")
+    assert [story.text for story in table.stories] == ["Region", "Q1", "North", "", "South", ""]
+    applied = deck.apply_edits({"expectVersion": deck.version(), "steps": [{
+        "op": "addTable", "target": {"slideId": deck.slide_ids[0]},
+        "draft": {"rect": {"x": 0, "y": 0, "width": 900, "height": 900}, "rows": 1, "columns": 1},
+    }]})
+    assert applied["receipts"][0]["target"]["shapeId"] == deck[0].shapes[-1].id
+    with pytest.raises(bo.PptxError, match="1 to 75 rows"):
+        deck.add_table(0, 0, 1, x=0, y=0, width=900, height=900)
 
 
 @pytest.mark.parametrize("method,from_index,to_index", [
@@ -384,6 +430,29 @@ def test_proposal_receipt_is_opt_in(sample_bytes):
         deck.accept_proposal("missing", receipt=True)
 
 
+def test_shapes_group_and_ungroup(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    pair = [
+        deck.add_shape(0, "rect", x=x, y=0, width=100_000, height=100_000, name=f"Card {x}").shape_id
+        for x in (0, 300_000)
+    ]
+    group = deck.group_shapes(0, pair)
+    reopened = bo.Presentation.open(deck.save())
+    assert [shape.name for shape in reopened[0].shapes][-1].startswith("Group ")
+    assert deck.ungroup_shapes(0, group.shape_id) == pair
+    step: PptxGroupShapesStep = {
+        "op": "groupShapes", "target": {"slideId": deck[0].id}, "shapeIds": pair,
+    }
+    outcome = deck.apply_edits({"expectVersion": deck.version(), "steps": [step]})
+    made = outcome["receipts"][0]["target"]["shapeId"]
+    split: PptxUngroupShapesStep = {
+        "op": "ungroupShapes", "target": {"slideId": deck[0].id, "shapeId": made},
+    }
+    assert deck.apply_edits({"expectVersion": deck.version(), "steps": [split]})["applied"]
+    with pytest.raises(Exception, match="at least two shapes"):
+        deck.group_shapes(0, pair[:1])
+
+
 def test_png_shadow_budget_and_typed_steps(sample_bytes, font_bytes):
     deck = bo.Presentation.open(sample_bytes)
     deck.register_font("Arial", font_bytes)
@@ -442,6 +511,7 @@ def test_shadow_budget_controls_raster_output(sample_bytes, font_bytes):
 @pytest.mark.parametrize("method,args", [
     ("duplicate_slide", ("missing", 0)),
     ("set_slide_notes", ("missing", "Notes")),
+    ("set_slide_hidden", ("missing", True)),
     ("set_slide_background", ("missing", None)),
 ])
 def test_missing_slides_keep_rust_errors(sample_bytes, method, args):

@@ -11,7 +11,7 @@ import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { createResidentEngineSession } from './residentEngineSession';
+import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import * as projectionModule from './yrsToDocument';
 import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
@@ -84,6 +84,7 @@ function syntheticDocument(headersFooters = false, notes: boolean | string = fal
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer.xml"/></Relationships>'
     ));
     parts.set('word/header.xml', toBytes(headerXml ?? '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>H</w:t></w:r></w:p></w:hdr>'));
+    if (imageMedia) parts.set('word/_rels/header.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/picture.png"/></Relationships>'));
     parts.set('word/footer.xml', toBytes('<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>F</w:t></w:r></w:p></w:ftr>'));
   }
   if (notes) {
@@ -2230,6 +2231,39 @@ test('a header keeps one watermark, the last one named, through edits and saves'
   }
 }, TIMEOUT * 4);
 
+test('a picture watermark stays while its header is typed in and saved, and goes when it is removed', async () => {
+  const picture = '<w:pict><v:shape id="WordPictureWatermark1" style="position:absolute;width:200pt;height:100pt"><v:imagedata r:id="rIdImage" gain="19661f" blacklevel="22938f"/></v:shape></w:pict>';
+  for (const [run, count] of [[['type', 'save', 'type'], 1], [['remove', 'type'], 0], [['remove', 'save', 'undo', 'type'], 1]] as const) {
+    const { client, engine, initial } = await openWorker({ headersFooters: true, imageMedia: true,
+      headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r>${picture}</w:r><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>` });
+    try {
+      const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id).some((entry) => entry.text.includes('Header text')))!;
+      let seq = 0, applied = 0, version = initial.frame.payload.documentVersion!;
+      const edit = async (kind: string, payload: object) => {
+        const ack = await client.edit(intent(++seq, applied, kind, payload as DocxCommandEnvelope['payload']));
+        expect(ack.outcomes[0]?.status, `${run} ${kind}`).toBe('applied');
+        applied += 1;
+        version = ack.frame?.payload.documentVersion ?? version;
+      };
+      const save = async () => {
+        const saved = await client.save({ comments: [] });
+        version = saved.version;
+        return Object.entries(unzipContainer(new Uint8Array(saved.bytes))).filter(([path]) => /^word\/header\d*\.xml$/.test(path)).map(([, part]) => new TextDecoder().decode(part)).join('');
+      };
+      for (const step of run) {
+        const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+        if (step === 'save') await save();
+        else if (step === 'undo') await edit('undo', {});
+        else if (step === 'remove') await edit('setWatermark', { watermark: null, expectVersion: version });
+        else await edit('insertText', { text: 'Q', selection: { anchor: at, focus: at } });
+      }
+      const xml = await save();
+      expect(xml.match(/<v:imagedata /g) ?? [], run.join(', ')).toHaveLength(count);
+      expect(xml).toContain('QHeader text');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT * 2);
+
 test('worker property image handles distinguish shared ids and refuse deleted targets', async () => {
   const { client, engine, initial, point } = await openWorker({ propertyImages: true });
   try {
@@ -3583,6 +3617,164 @@ function pictureFlags(ack: { frame?: DocxCommandAck['frame'] }): Array<[string, 
   return ack.frame!.payload.geometry!.objects.filter(object => object.kind === 'image').map(object => [object.handle, object.selected]);
 }
 
+const positionPicture = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 24, height: 12 };
+
+type PositionReader = ResidentEngineSession & { positionSegments: ResidentEngineSession['paragraphSegments'] };
+
+const PLACED: Array<[string, Record<string, unknown>, object]> = [
+  ['wrapType', { wrapType: 'behind' }, { floating: true, behindText: true }],
+  ['wrap', { wrap: 'behind' }, { floating: true, behindText: true }],
+  ['displayMode', { displayMode: 'float' }, { floating: true, behindText: false }],
+  ['position', { position: { behindDoc: true } }, { floating: true, behindText: true }],
+  ['transform', { transform: 'rotate(15deg)' }, { floating: false, rotation: 15 }],
+  ['noChangeAspect', { noChangeAspect: true }, { floating: false, noChangeAspect: true }],
+];
+test.each(PLACED)('a position read keeps %s, the one field that places a picture', async (_, field, placed) => {
+  const { imagePlacement } = await import('./residentObjectGeometry');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, ...field } }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  try {
+    const payload = (read: ResidentEngineSession['paragraphSegments']) => read('body', [0])[0]!
+      .flatMap(segment => segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload] : [])[0]!;
+    const position = payload((engine as PositionReader).positionSegments);
+    expect(position).toEqual(field);
+    expect(imagePlacement(position)).toEqual(placed as ReturnType<typeof imagePlacement>);
+    expect(imagePlacement(position)).toEqual(imagePlacement(payload(engine.paragraphSegments)));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([1, 10])('typing beside %i copies of a picture reads positions without its data URL', async count => {
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', Array.from({ length: count }, (_, index) => ({
+      op: 'insertEmbed' as const, index: index + 1, kind: 'image', payload: positionPicture,
+    })));
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const full = spyOn(EngineEditSession.prototype, 'story_segment_units');
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(count);
+    const reads = [...full.mock.results, ...geometry.mock.results].map(result => String(result.value));
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(reads.some(json => json.split('"embedKind":"image"').length === count + 1)).toBe(true);
+    expect(JSON.stringify(engine.paragraphSegments('body', [0])).split(positionPicture.src)).toHaveLength(count + 1);
+  } finally { full.mockRestore(); geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test.each([
+  ['answers with rectangles', (read: () => string) => read()],
+  ['refuses', (): string => { throw new Error('unsupported geometry projection'); }],
+])('an older engine that %s to a position read is asked for the full paragraphs', async (_, older) => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const read = EngineEditSession.prototype.resident_geometry_json;
+  const asked: number[][] = [];
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json')
+    .mockImplementation(function (this: EngineEditSession, story: string, request: string) {
+      const { positionUnits, ...known } = JSON.parse(request) as { positionUnits?: number[] };
+      const answer = () => read.call(this, story, JSON.stringify(known));
+      if (!positionUnits) return answer();
+      asked.push(positionUnits);
+      return older(answer);
+    });
+  try {
+    expect(positionSegments(engine, 'body', [0])).toEqual(engine.paragraphSegments('body', [0]));
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(1);
+    expect(asked.length).toBeGreaterThan(1);
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('a position read that ends the engine asks it for nothing more', async () => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  const engine = {
+    positionSegments: () => { throw trap; },
+    paragraphSegments: () => { throw new Error('asked again'); },
+  };
+  expect(() => positionSegments(engine, 'body', [0])).toThrow(trap);
+});
+
+test('picture positions match full segments in the body, a cell, a header and a text box', async () => {
+  const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
+  const shapeJson = JSON.stringify({ shapeType: 'textBox', size: { width: 914400, height: 457200 },
+    textBody: { content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'drawing',
+      image: { src: positionPicture.src, size: { width: 228600, height: 114300 } },
+    }] }] }] } });
+  const { client, engine, initial, point } = await openWorker({ headersFooters: true,
+    bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p>' + OUTER_TABLE, prepare: engine => {
+      engine.applyRawOps('body', [
+        { op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, noChangeAspect: true, transform: 'rotate(15deg)' } },
+        { op: 'insertEmbed', index: 2, kind: 'image', payload: { ...positionPicture, displayMode: 'float', wrapType: 'behind',
+          position: { behindDoc: true, horizontal: { relativeTo: 'margin', posOffset: 0 }, vertical: { relativeTo: 'margin', posOffset: 0 } } } },
+        { op: 'insertEmbed', index: 3, kind: 'image', payload: { ...positionPicture, cropLeft: 12000 } },
+        { op: 'insertEmbed', index: 4, kind: 'image', payload: { ...positionPicture, hlinkHref: 'https://example.com/picture' } },
+        { op: 'insertEmbed', index: 5, kind: 'shape', payload: { shapeJson } },
+      ]);
+      for (const story of ['body:t0:r0c0', 'hf:rIdHeader']) {
+        engine.applyRawOps(story, [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+      }
+      return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+    } });
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    const selection = { anchor: point, focus: { ...point, offset: 2 } };
+    const projected = await readResidentFrameGeometry(engine, frame, selection, 1);
+    const reads = geometry.mock.results.map(result => String(result.value));
+    expect(reads.some(json => json.includes('"embedKind":"shape"'))).toBe(true);
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(frame.displayList.pages.flatMap(page => page.primitives.filter(primitive => primitive.kind === 'image'))).toHaveLength(6);
+    const images = projected.objects.filter(object => object.kind === 'image');
+    expect(images.filter(object => object.story === 'body')).toHaveLength(4);
+    expect(images.some(object => object.story === 'body:t0:r0c0' && object.nested)).toBe(true);
+    expect(images.some(object => object.story === 'hf:rIdHeader')).toBe(true);
+    Object.assign(engine, { positionSegments: engine.paragraphSegments });
+    expect(projected).toEqual(await readResidentFrameGeometry(engine, frame, selection, 1));
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('picture selection, copy, replacement, history and peer updates retain full sources', async () => {
+  const { client, engine, initial } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 0 };
+  } });
+  const remote = await createYrsSession({ clientId: 8322 });
+  try {
+    const handle = pictureFlags(initial)[0]![0];
+    const selected = await editWithFrame(client, intent(1, 0, 'select', { object: {
+      handle, expectVersion: initial.frame.payload.documentVersion!,
+    } }));
+    expect(pictureFlags(selected)).toEqual([[handle, true]]);
+    const selection = selected.selection!;
+    const properties = await client.documentRead({ kind: 'properties', target: { kind: 'objectSelection', selection } });
+    expect(properties.value).toMatchObject({ kind: 'object', properties: positionPicture });
+    const copied = await client.documentRead({ kind: 'clipboardSlice', selection });
+    expect(copied.value.fragment?.paragraphs[0]?.inlines).toMatchObject([{ image: positionPicture }]);
+    const sources = () => engine.paragraphSegments('body', [0])[0]!.flatMap(segment =>
+      segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload.src] : []);
+    const replacement = { ...positionPicture, src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' };
+    const replaced = await client.edit(intent(2, selected.version, 'insertImage', { image: replacement }));
+    expect(sources()).toEqual([replacement.src]);
+    const undone = await client.edit(intent(3, replaced.version, 'undo', {}));
+    expect(sources()).toEqual([positionPicture.src]);
+    await client.edit(intent(4, undone.version, 'redo', {}));
+    expect(sources()).toEqual([replacement.src]);
+    remote.loadState(engine.encodeState());
+    remote.applyRawOps('body', [{ op: 'setEmbedAttr', index: 1, key: 'src', value: positionPicture.src }]);
+    await client.applyRemoteUpdate(remote.encodeStateAsUpdate(engine.encodeStateVector()));
+    expect(sources()).toEqual([positionPicture.src]);
+  } finally { remote.destroy(); client.destroy(); }
+}, TIMEOUT);
+
 test('a click on a picture reads fresh frame geometry that flags it under its stable handle', async () => {
   const { client, initial, point } = await openWorker({ objects: true });
   try {
@@ -4475,6 +4667,25 @@ const OUTER_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblG
 const syntheticParagraphs = (count: number) => Array.from({ length: count }, (_, index) =>
   '<w:p w14:paraId="' + (index + 1).toString(16).padStart(8, '0') + '"><w:r><w:t>Seed paragraph ' + index + '</w:t></w:r></w:p>').join('');
 
+test('equal rows use the layout after typed text and repeat as a noop', async () => {
+  const row = (index: number, properties: string) => `<w:tr>${properties}<w:tc><w:p><w:r><w:t>Row ${index}</w:t></w:r></w:p></w:tc></w:tr>`;
+  const bodyXml = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>${Array.from({ length: 80 }, (_, index) =>
+    row(index, index === 79 ? '<w:trPr><w:trHeight w:val="600" w:hRule="atLeast"/></w:trPr>' : '')).join('')}</w:tbl><w:p/>`;
+  const { client, engine } = await openWorker({ bodyXml, prepare(engine) {
+    const story = 'body:t0:r0c0';
+    return { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 5 };
+  } });
+  const heights = () => (engine.tablePayload('body', 0) as unknown as { rows: { trPr?: { height?: number } }[] }).rows.map(({ trPr }) => trPr?.height);
+  try {
+    const typed = await client.edit(intent(1, 0, 'insertText', { text: '!' }));
+    const equal = await client.edit(intent(2, typed.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(equal.outcomes[0]?.status).toBe('applied');
+    expect(heights()).toEqual(new Array(80).fill(600));
+    const again = await client.edit(intent(3, equal.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(again.outcomes[0]?.status).toBe('noop');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('round two page release retains a matching review preview frame', async () => {
   const { client } = await openWorker({ bodyXml: syntheticParagraphs(120), displayWindow: [0, 2] });
   try {
@@ -4636,11 +4847,11 @@ test('round two object geometry reads only paragraphs on resident pages', async 
   const { client, engine, initial } = await openWorker({ bodyXml: syntheticParagraphs(1000), displayWindow: [0, 1] });
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
-    const read = spyOn(engine, 'paragraphSegments');
+    const read = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
-      expect(read.mock.calls.reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
-    } finally { read.mockRestore(); }
+      expect([...read.mock.calls, ...positions.mock.calls].reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
+    } finally { read.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -4651,13 +4862,14 @@ test('frame geometry reads the resident layout without a second display list or 
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
     const opened = spyOn(await loadRustDisplayListQueryEngine(), 'openDisplayList');
-    const segments = spyOn(engine, 'paragraphSegments');
+    const segments = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       const geometry = await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
       expect(geometry.objects.filter(object => object.kind === 'text').length).toBeGreaterThan(10);
       expect(opened.mock.calls).toHaveLength(0);
       expect(segments.mock.calls).toHaveLength(0);
-    } finally { opened.mockRestore(); segments.mockRestore(); }
+      expect(positions.mock.calls).toHaveLength(0);
+    } finally { opened.mockRestore(); segments.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 

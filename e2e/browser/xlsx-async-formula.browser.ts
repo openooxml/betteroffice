@@ -1,6 +1,7 @@
 import { test, expect, type Page, type TestInfo } from 'playwright/test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 type Cell = {
   ref: string;
@@ -218,7 +219,7 @@ test('xlsx: Escape in the formula bar restores the formula without a history ent
   await expect(input).toHaveValue('=A1*99');
   await input.press('Escape');
   await expect(page.getByTestId('xlsx-name-box')).toHaveValue('B1');
-  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
   await checkCells(page, original);
   await expect(page.getByTestId('xlsx-undo')).toBeDisabled();
   await roundTrip(page, info, original);
@@ -268,7 +269,7 @@ for (const [key, destination] of [
     await edit(page, 'D3', '=SUM(A1:A2)', key);
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue(destination);
     await expect(paintedCell(page, destination)).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
     const result: Cell = { ref: 'D3', formula: 'SUM(A1:A2)', value: '12' };
     await checkCells(page, [result]);
     await undoRedo(page, [{ ref: 'D3', formula: null, value: '' }], [result]);

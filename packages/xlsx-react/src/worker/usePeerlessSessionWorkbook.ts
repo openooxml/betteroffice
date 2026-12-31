@@ -6,6 +6,7 @@ import {
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
 } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEditorRef } from '../../../../shared/editorRef';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
 import { defaultFontPainterModule, editorExportFaces } from '../useDefaultFonts';
@@ -340,6 +341,7 @@ export class PeerlessWorkbookSession {
 export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'>
   & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState' | 'formatLocale' | 'formulaLocale'> & {
   collaboration?: XlsxEditorCollaborationOptions;
+  editorRef?: XlsxAsyncEditorProps['ref'];
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };
 
@@ -404,6 +406,7 @@ export function usePeerlessSessionWorkbook(
   const collaborationInitialUpdate = collaboration?.initialUpdate;
   const openInputs = [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands];
   const { onError, onReady, fontSource, fontLoading, fonts } = props;
+  const publish = useEditorRef(props.editorRef, props.file);
   const latest = useRef({ onError, onReady, bridge, options, openInputs });
   latest.current = { onError, onReady, bridge, options, openInputs };
   const generation = useRef(0);
@@ -480,7 +483,8 @@ export function usePeerlessSessionWorkbook(
               reportError(error);
             } else { try { latest.current.onError?.(error); } catch {} }
           },
-          onReady: () => current() ? latest.current.onReady?.(api) : undefined,
+          onReady: () => current()
+            ? publish(createApi, latest.current.onReady, () => current() && !peerless.failure) : undefined,
         });
         opened = peerless;
         if (!legacy && peerless.failure) { void opened.dispose(); return; }
@@ -488,14 +492,17 @@ export function usePeerlessSessionWorkbook(
         const onMissing = (error: Error) => {
           if (reportedMissingFontPack || !peerless.current || peerless.retiring || controller.signal.aborted) return;
           reportedMissingFontPack = true;
-          try { latest.current.onError?.(error); } catch {}
+          try {
+            if (peerless.failure) latest.current.onError?.(error);
+            else latest.current.onError?.(error, { recoverable: true });
+          } catch {}
         };
         const workerFonts = preparation
           ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases,
             session.call.decodeFontFace, controller.signal, onMissing, xlsxSessionPaintOf(session))
           : undefined;
         if (!current() || controller.signal.aborted) return;
-        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
+        const createApi = () => createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
           ((requests) => editorExportFaces(requests, session.call.decodeFontFace, undefined, undefined, workerFonts)));
         published = true;
         setRun({ run: peerless, fonts: workerFonts, fontKey, fontPropsKey: openingFontPropsKey });
@@ -514,7 +521,7 @@ export function usePeerlessSessionWorkbook(
       controller.abort();
       void opened?.dispose();
     };
-  }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError]);
+  }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError, publish]);
 
   useLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
 

@@ -882,7 +882,7 @@ fn lifted_positions(name: &str) -> Option<&'static [usize]> {
 
 /// scalar builtins whose every argument is a single value, so an array
 /// argument means "do this once per element".
-fn lifts(name: &str) -> bool {
+pub(crate) fn lifts(name: &str) -> bool {
     matches!(
         name,
         "ABS"
@@ -3747,7 +3747,7 @@ fn next_char_width(source: &str, at: usize) -> usize {
 
 /// a function name without the `_xleta.`, `_xlfn.` and `_xlws.` prefixes a
 /// file writes before it.
-fn strip_eta_prefixes(mut name: &str) -> &str {
+pub(crate) fn strip_eta_prefixes(mut name: &str) -> &str {
     loop {
         if let Some(rest) = crate::functions::strip_ascii_prefix(name, "_xleta.")
             .or_else(|| crate::functions::strip_ascii_prefix(name, "_xlfn."))

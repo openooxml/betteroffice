@@ -6,6 +6,9 @@
     "failed": "Edycja jest niedostępna. Pobierz odzyskaną prezentację.",
     "disabled": "Ta funkcja jest niedostępna w tym trybie edycji.",
     "recovery": "Pobierz odzyskaną prezentację",
+    "recoveryFailed": "Nie można pobrać odzyskanej prezentacji. Spróbuj ponownie.",
+    "recoveryIncomplete": "Może brakować ostatnich zmian.",
+    "recoveryOlder": "Nie udało się odzyskać ostatnich zmian. Możesz pobrać prezentację w stanie z godziny {time}.",
     "image": "Przygotowywanie obrazu"
   },
   "toolbar": {
@@ -190,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Zmieniono układ",
     "backgroundChanged": "Zmieniono tło",
+    "slideHidden": "Ukryto slajd",
+    "slideShown": "Pokazano slajd",
     "rowInserted": "Wstawiono wiersz",
     "rowDeleted": "Usunięto wiersz",
     "columnInserted": "Wstawiono kolumnę",

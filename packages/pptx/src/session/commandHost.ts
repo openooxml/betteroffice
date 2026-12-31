@@ -43,6 +43,7 @@ import type { createCommandDefaultFonts } from './commandDefaultFonts';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
+import { presentationApplyUpdates } from '../wasm/recoveryUpdates';
 import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
@@ -153,7 +154,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'observer'; enabled: boolean }
     | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
       error?: DirectMutationError }
-    | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
+    | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; journal?: boolean; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
     | { kind: 'insertSlide'; index: number; layoutPartPath?: string; receipt?: PresentationHistoryReceipt }
@@ -196,6 +197,8 @@ export function registerPresentationCommandHandlers(
   let slicedFonts: ReturnType<typeof createSlicedFontFaces> | undefined;
   let defaultFonts: ReturnType<typeof createCommandDefaultFonts> | undefined;
   const defaultPaintFamilies = new Map<number, Map<string, string>>();
+  /** Whether the session has taken in its recovery journal and nothing else. */
+  let recovering = true;
   let creatingDefaultFonts: Promise<ReturnType<typeof createCommandDefaultFonts> | undefined> | undefined;
   let cancelDefaultFontImport: (() => void) | undefined;
   let defaultFontImportAttempts = 0;
@@ -498,9 +501,11 @@ export function registerPresentationCommandHandlers(
       const index = slideIndices.get(slide.id);
       if (!metadata || index === undefined) continue;
       const row = (slides ?? metadata.slides)[index];
-      if (row && row.layoutPartPath !== slide.layoutPartPath) {
+      if (row && (row.layoutPartPath !== slide.layoutPartPath || (row.hidden === true) !== (slide.hidden === true))) {
         slides ??= metadata.slides.slice();
-        slides[index] = { ...row, layoutPartPath: slide.layoutPartPath };
+        const next: typeof row = { ...row, layoutPartPath: slide.layoutPartPath, hidden: true };
+        if (slide.hidden !== true) delete next.hidden;
+        slides[index] = next;
       }
     }
     if (metadata && slides) metadata = { ...metadata, slides };
@@ -726,6 +731,14 @@ export function registerPresentationCommandHandlers(
   function slideSnapshot(slideId: string): DeckSnapshot {
     const json = changeSnapshotJson(slideId);
     return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
+  }
+
+  /** Applies in one step what a session before took in update by update. False when that is refused. */
+  function applyJournal(opened: PresentationHandle, updates: readonly Uint8Array[]): boolean {
+    try { presentationApplyUpdates(opened, updates); return true; } catch (error) {
+      if (isEngineTrap(error)) throw error;
+      return false;
+    }
   }
 
   function change(): WireChange {
@@ -1131,7 +1144,8 @@ export function registerPresentationCommandHandlers(
         if (!(update instanceof ArrayBuffer) || update.byteLength === 0) return 'invalid-payload';
         total += update.byteLength;
       }
-      return bytes.length > 0 && total <= 16 * 1024 * 1024 ? { kind: 'remote', bytes: bytes as ArrayBuffer[] } : 'invalid-payload';
+      return bytes.length > 0 && total <= 16 * 1024 * 1024 ? { kind: 'remote', bytes: bytes as ArrayBuffer[],
+        journal: (command.payload as { journal?: boolean }).journal === true } : 'invalid-payload';
     }
     if (command.afterSeq !== undefined) {
       if (!outcomes.has(command.afterSeq)) return 'stale-basis';
@@ -1648,6 +1662,7 @@ export function registerPresentationCommandHandlers(
 
   function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean {
     const opened = presentation();
+    recovering &&= admitted.kind === 'remote' && admitted.journal === true;
     if (admitted.kind === 'noop') return false;
     if (admitted.kind === 'remote') {
       const selected = selection ? anchor(selection) : null;
@@ -1656,7 +1671,10 @@ export function registerPresentationCommandHandlers(
       if (!admitted.pipe) { pointerRange = undefined; closeTyping(); }
       const before = opened.version();
       if (admitted.pipe) pipe!.run(admitted.pipe);
-      else for (const update of admitted.bytes!) opened.applyUpdate(new Uint8Array(update));
+      else {
+        const updates = admitted.bytes!.map((update) => new Uint8Array(update));
+        if (!recovering || !applyJournal(opened, updates)) for (const update of updates) opened.applyUpdate(update);
+      }
       if (before === opened.version()) return false;
       if (admitted.pipe) { pointerRange = undefined; closeTyping(); }
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: true, slideOrderChanged: true };
@@ -1723,7 +1741,8 @@ export function registerPresentationCommandHandlers(
       if (before === after) return false;
       const layoutSlideId = command.kind === 'invoke' && command.payload.method === 'setSlideLayout'
         ? command.payload.args[0] : undefined;
-      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId], deckSizeChanged: false,
+      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId],
+        deckSizeChanged: admitted.method === 'setSlideSize',
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
       if (layoutSlideId !== undefined) metadataVersion = after;
@@ -1754,7 +1773,9 @@ export function registerPresentationCommandHandlers(
       const anchored = selection ? anchor(selection) : null;
       admitted.result = opened.applyEdits(admitted.request);
       if (!admitted.result.ok || !admitted.result.applied) return false;
-      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides, deckSizeChanged: false, slideOrderChanged: false };
+      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides,
+        deckSizeChanged: admitted.result.receipts.some(({ target, changed }) => changed && target.kind === 'deck'),
+        slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
       objectSelection = null;
@@ -2008,7 +2029,9 @@ export function registerPresentationCommandHandlers(
         const faces = gatedDefaultFonts.splice(0);
         const repainted = applyMetafileRepaint();
         const result = ack([outcome], faces.length || repainted ? [...new Set([...dirtySlideIds, ...revisions.keys()])] : dirtySlideIds,
-          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide',
+          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide' ||
+            admitted.kind === 'batch' && (Boolean(admitted.receipt?.deckSizeChanged) ||
+              admitted.result?.ok === true && admitted.request.steps.some((step) => step.op === 'setSlideHidden')),
           admitted.kind === 'insertion' ? admitted.receipt : undefined,
           admitted.kind === 'batch' ? admitted.result : undefined, admitted.kind === 'font' ? admitted.fontId : undefined);
         if (admitted.kind === 'invoke') result.value.mutationResult = admitted.result;

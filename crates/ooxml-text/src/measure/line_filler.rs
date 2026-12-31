@@ -1423,6 +1423,7 @@ impl<'a> OpenGlyphRun<'a> {
                 bidi_level: self.segment.level,
                 x_offset: self.x_offset,
                 advance: self.advance,
+                small_caps: self.segment.small_caps,
             },
             self.text
                 .shaped

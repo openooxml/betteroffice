@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use yrs::Any;
 
-pub(crate) fn visit(content: &Any, visitor: &mut impl FnMut(&HashMap<String, Any>)) {
+pub(crate) fn visit(content: &Any, visitor: &mut dyn FnMut(&HashMap<String, Any>)) {
     let Any::Array(children) = content else {
         return;
     };
@@ -26,10 +26,11 @@ pub(crate) fn field_words(display: Option<&Any>) -> &str {
     }
 }
 
-/// The words of a node of a field's result, as the field's model holds them.
-pub(crate) fn node_words(node: &Value, words: &mut String) {
+/// The words of a node of a field's result, as the field's model holds them. Of what is nested
+/// in it, hidden runs are left out, as the field itself leaves them out.
+pub(crate) fn node_words(node: &Value, nested: bool, words: &mut String) {
     match node["type"].as_str() {
-        Some("run") if node["formatting"]["hidden"] != true => {
+        Some("run") if !nested || node["formatting"]["hidden"] != true => {
             for item in node["content"].as_array().into_iter().flatten() {
                 match item["type"].as_str() {
                     Some("text") => words.push_str(item["text"].as_str().unwrap_or_default()),
@@ -45,7 +46,7 @@ pub(crate) fn node_words(node: &Value, words: &mut String) {
                 .chain(keys.map(|key| &node[key]))
                 .find_map(Value::as_array);
             for node in inner.into_iter().flatten() {
-                node_words(node, words);
+                node_words(node, true, words);
             }
         }
         _ => {}

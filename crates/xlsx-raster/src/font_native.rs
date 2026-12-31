@@ -53,6 +53,8 @@ fn with_face<R>(
 ) -> R {
     match faces.get(index) {
         Some(face) => paint(RunFace {
+            #[cfg(feature = "pdf")]
+            data: &face.data,
             store: &stack.store,
             id: face.id,
             info: face.info,
@@ -105,7 +107,7 @@ pub struct TextRun<'a> {
 }
 
 /// paint one shaped, single-line run, clipped strictly to the run's clip rect.
-pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
+pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
     if run.faces.is_empty() {
         with_embedded(|face| paint_text_face(pixmap, run, face));
         return;
@@ -142,7 +144,7 @@ pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
     }
 }
 
-fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
+fn paint_text_face(pixmap: &mut impl TextTarget, run: &TextRun, face: RunFace<'_>) {
     if run.clip.w <= 0.0 || run.clip.h <= 0.0 {
         return;
     }
@@ -178,33 +180,15 @@ fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
         return;
     }
 
-    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
-        return;
-    };
-    paint_run(
-        &mut scratch,
-        face,
-        &glyphs,
-        pen,
-        run,
-        scale,
-        &paint,
-        run_width,
-        ox,
-        oy,
-    );
-    pixmap.draw_pixmap(
-        ox as i32,
-        oy as i32,
-        scratch.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
+    pixmap.clipped(run.clip, |scratch, ox, oy| {
+        paint_run(
+            scratch, face, &glyphs, pen, run, scale, &paint, run_width, ox, oy,
+        );
+    });
 }
 
 pub fn paint_rotated_text(
-    pixmap: &mut Pixmap,
+    pixmap: &mut impl TextTarget,
     run: &TextRun,
     deg: f32,
     cell: &DlRect,
@@ -220,7 +204,7 @@ pub fn paint_rotated_text(
 }
 
 fn paint_rotated_text_with_face(
-    pixmap: &mut Pixmap,
+    pixmap: &mut impl TextTarget,
     run: &TextRun,
     deg: f32,
     cell: &DlRect,
@@ -228,9 +212,6 @@ fn paint_rotated_text_with_face(
     number_format: Option<&NumberFormatLayout>,
     face: RunFace<'_>,
 ) {
-    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
-        return;
-    };
     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
     let (segments, run_width) = match number_format {
         Some(layout) => {
@@ -238,13 +219,19 @@ fn paint_rotated_text_with_face(
             effective.left = 0.0;
             effective.width = rotated_available_length(cell, deg, run.font_size_pt);
             let mut raw: Vec<(String, f32)> = Vec::new();
-            xlsx_render::paint_number_format(
+            let fits = xlsx_render::number_format::paint_number_format_with_limit(
                 run.text,
                 &effective,
                 run.align,
+                None,
+                pixmap.fill_limit(),
                 |literal| measure_text_with_fonts(run.faces, run.stack, literal, run.font_size_pt),
                 |literal, x| raw.push((literal.to_owned(), x)),
             );
+            if !fits {
+                pixmap.fill_limit_exceeded();
+                return;
+            }
             if raw.is_empty() {
                 (
                     vec![(run.text.to_owned(), 0.0)],
@@ -293,105 +280,92 @@ fn paint_rotated_text_with_face(
     paint.set_color(run.color);
     paint.anti_alias = true;
     let center_y_local = (-ascent + descent) / 2.0;
-    if let Some(color) = run.highlight {
-        let mut hp = Paint::default();
-        hp.set_color(color);
-        if let Some(rect) = Rect::from_xywh(
-            -run_width / 2.0 - 2.0,
-            -ascent - center_y_local - 1.0,
-            run_width + 4.0,
-            line_h + 2.0,
-        ) {
-            let transform = Transform::from_row(cos, sin, -sin, cos, cx - ox, cy - oy);
-            scratch.fill_rect(rect, &hp, transform, None);
-        }
-    }
-    for (segment, segment_offset) in &segments {
-        let mut span_offset = *segment_offset;
-        for (index, text) in self::segments(run.faces, run.stack, segment) {
-            let selected = run.faces.get(index);
-            let advance = with_face(run.faces, run.stack, index, |face| {
-                let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
-                let shear = if run.italic && selected.is_none_or(|face| !face.italic) {
-                    ITALIC_SHEAR * scale
-                } else {
-                    0.0
-                };
-                let glyphs = shape(face, text);
-                let mut pen = 0.0_f32;
-                let mut cache = face.cache.borrow_mut();
-                for pos in &glyphs {
-                    if let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) {
-                        let tx0 = span_offset + pen + pos.x_offset * scale - run_width / 2.0;
-                        let ty0 = -pos.y_offset * scale - center_y_local;
-                        let e = cos * tx0 - sin * ty0 + cx - ox;
-                        let f = sin * tx0 + cos * ty0 + cy - oy;
-                        let transform = Transform::from_row(
-                            cos * scale,
-                            sin * scale,
-                            cos * shear + sin * scale,
-                            sin * shear - cos * scale,
-                            e,
-                            f,
-                        );
-                        scratch.fill_path(path, &paint, FillRule::Winding, transform, None);
-                        if run.bold && selected.is_none_or(|face| !face.bold) {
-                            let bold = Transform::from_row(
-                                cos * scale,
-                                sin * scale,
-                                cos * shear + sin * scale,
-                                sin * shear - cos * scale,
-                                e + cos * BOLD_OFFSET_PX,
-                                f + sin * BOLD_OFFSET_PX,
-                            );
-                            scratch.fill_path(path, &paint, FillRule::Winding, bold, None);
-                        }
-                    }
-                    pen += pos.x_advance * scale;
-                }
-                pen
-            });
-            span_offset += advance;
-        }
-    }
-    if run.underline || run.strike || run.dashed_underline {
-        let em = face.units_per_em() as f32;
-        let mut bar = |center_up: f32, thickness: f32| {
-            let h = (thickness * scale).max(0.5);
-            let y_local = -center_up * scale - center_y_local;
-            if let Some(rect) = Rect::from_xywh(-run_width / 2.0, y_local - h / 2.0, run_width, h) {
-                let transform = Transform::from_row(cos, sin, -sin, cos, cx - ox, cy - oy);
-                scratch.fill_rect(rect, &paint, transform, None);
-            }
+    pixmap.clipped(run.clip, |scratch, ox, oy| {
+        let rotation = Rotation {
+            cos,
+            sin,
+            cx,
+            cy,
+            ox,
+            oy,
         };
-        if run.underline || run.dashed_underline {
-            let m = face.underline_metrics();
-            let pos = m.map(|m| m.0 as f32).unwrap_or(-0.1 * em);
-            let thick = m.map(|m| m.1 as f32).unwrap_or(0.05 * em);
-            bar(pos, thick);
-            if run.underline && run.double_underline {
-                bar(second_underline(pos, thick, scale), thick);
+        if let Some(color) = run.highlight {
+            let mut hp = Paint::default();
+            hp.set_color(color);
+            if let Some(rect) = Rect::from_xywh(
+                -run_width / 2.0 - 2.0,
+                -ascent - center_y_local - 1.0,
+                run_width + 4.0,
+                line_h + 2.0,
+            ) {
+                let transform = Transform::from_row(cos, sin, -sin, cos, cx - ox, cy - oy);
+                scratch.bar(rect, color, &hp, transform);
             }
         }
-        if run.strike {
-            let m = face.strikeout_metrics();
-            bar(
-                m.map(|m| m.0 as f32).unwrap_or(0.26 * em),
-                m.map(|m| m.1 as f32).unwrap_or(0.05 * em),
-            );
+        for (segment, segment_offset) in &segments {
+            let mut span_offset = *segment_offset;
+            for (index, text) in self::segments(run.faces, run.stack, segment) {
+                let selected = run.faces.get(index);
+                let advance = with_face(run.faces, run.stack, index, |face| {
+                    let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
+                    let part = TextRun {
+                        text,
+                        bold: run.bold && selected.is_none_or(|face| !face.bold),
+                        italic: run.italic && selected.is_none_or(|face| !face.italic),
+                        ..*run
+                    };
+                    let glyphs = shape(face, text);
+                    let mut pen = 0.0_f32;
+                    let positions = glyphs.iter().map(|pos| {
+                        let x = span_offset + pen + pos.x_offset * scale - run_width / 2.0;
+                        let y = -pos.y_offset * scale - center_y_local;
+                        pen += pos.x_advance * scale;
+                        (pos, x, y)
+                    });
+                    scratch.glyphs(face, &part, scale, &paint, Some(rotation), positions);
+                    pen
+                });
+                span_offset += advance;
+            }
         }
-    }
-    pixmap.draw_pixmap(
-        ox as i32,
-        oy as i32,
-        scratch.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
+        if run.underline || run.strike || run.dashed_underline {
+            let em = face.units_per_em() as f32;
+            let mut bar = |center_up: f32, thickness: f32| {
+                let h = (thickness * scale).max(0.5);
+                let y_local = -center_up * scale - center_y_local;
+                if let Some(rect) =
+                    Rect::from_xywh(-run_width / 2.0, y_local - h / 2.0, run_width, h)
+                {
+                    let transform = Transform::from_row(cos, sin, -sin, cos, cx - ox, cy - oy);
+                    scratch.bar(rect, run.color, &paint, transform);
+                }
+            };
+            if run.underline || run.dashed_underline {
+                let m = face.underline_metrics();
+                let pos = m.map(|m| m.0 as f32).unwrap_or(-0.1 * em);
+                let thick = m.map(|m| m.1 as f32).unwrap_or(0.05 * em);
+                bar(pos, thick);
+                if run.underline && run.double_underline {
+                    bar(second_underline(pos, thick, scale), thick);
+                }
+            }
+            if run.strike {
+                let m = face.strikeout_metrics();
+                bar(
+                    m.map(|m| m.0 as f32).unwrap_or(0.26 * em),
+                    m.map(|m| m.1 as f32).unwrap_or(0.05 * em),
+                );
+            }
+        }
+    });
 }
 
-pub fn paint_stacked_text(pixmap: &mut Pixmap, run: &TextRun, cell: &DlRect, valign: TextValign) {
+pub fn paint_stacked_text(
+    pixmap: &mut impl TextTarget,
+    run: &TextRun,
+    cell: &DlRect,
+    valign: TextValign,
+) {
     if run.clip.w <= 0.0 || run.clip.h <= 0.0 {
         return;
     }

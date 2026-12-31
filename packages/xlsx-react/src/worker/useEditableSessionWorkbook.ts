@@ -17,7 +17,6 @@ export { editableWorkbookSessionBackend } from './workbookSessionBackend';
 
 export type EditableSessionWorkbookProps = Omit<XlsxInThreadEditorProps, 'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & {
   file?: Uint8Array;
-  onError?: (error: Error) => void;
   onReady?: (api: XlsxWorkerEditorApi) => void | (() => void);
 };
 

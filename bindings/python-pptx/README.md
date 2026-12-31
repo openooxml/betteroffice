@@ -102,6 +102,19 @@ paragraphs styles each of them as a single undoable edit. `delete_text` is the
 strict one: a range crossing a paragraph boundary raises `RangeError` rather
 than silently swallowing the break.
 
+## Tables
+
+```python
+edit = deck.add_table(
+    0, 2, 3, x=INCH, y=INCH, width=6 * INCH, height=INCH,
+    cells=[["Region", "Q1", "Q2"], ["North", "12"]],
+)
+deck.insert_table_row(0, edit.shape_id, 1, "after", ["South", "9"])
+```
+
+Columns and rows get even sizes. The first row is a header, and the table uses the
+deck's default table style.
+
 ## Agent proposals
 
 Proposals stage a group of edits without modifying the deck, its saved file, or
@@ -140,7 +153,7 @@ explicit null indices.
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
 `setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
-`addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,
+`setSlideHidden`, `addTextBox`, `addShape`, `addPicture`, `addTable`, `removeShape`, `groupShapes`, `ungroupShapes`, `insertSlide`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
 and a zero-based `index`. Inserts require `position` (`before` or `after`) and accept
@@ -278,6 +291,12 @@ The `PngTarget` dictionary takes a zero-based slide index or a slide ID. Scale d
 (the default, opaque white under the slide's own background), `"transparent"`,
 or a `#rrggbb` color.
 
+`deck.export_pdf(title="Quarterly review").write("review.pdf")` exports visible slides
+in deck order. Select zero-based positions with `slides` and set `include_hidden=True`
+to include hidden slides. Hidden slides count toward positions. `PdfExport` exposes
+`bytes` and `warnings`. Each `PdfWarning.page` refers to the edited deck when present.
+Use `author` for metadata and `max_bytes` to cap the result.
+
 ## Collaboration
 
 `open_collaborative` gives this replica a unique client ID, which peers need in
@@ -372,12 +391,13 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.snapshot()` | the whole deck as plain data |
 | `deck[key]` / `deck.slide(key)` | a `Slide` by index or ID |
 | `deck.slide_ids` / `slide_count` / `layouts` | deck metadata |
-| `deck.width_emu` / `height_emu` | slide size in EMU |
+| `deck.width_emu` / `height_emu` / `set_slide_size` | slide size in EMU |
 | `deck.author` / `deck.origin` | who an edit is attributed to, and how |
 | `deck.story(id)` | one text flow |
 | `deck.media()` | embedded images and other binary parts |
 | `insert_slide` / `delete_slide` / `move_slide` | slide order |
-| `add_text_box` / `add_shape` / `remove_shape` | shape lifecycle |
+| `add_text_box` / `add_shape` / `add_table` / `remove_shape` | shape lifecycle |
+| `group_shapes` / `ungroup_shapes` | groups |
 | `move_shape` / `resize_shape` / `set_shape_rect` / `set_shape_rotation` | shape geometry |
 | `set_shape_fill` / `set_shape_stroke` / `set_shape_adjust` | shape styling |
 | `insert_text` / `delete_text` / `format_text` | text editing |
@@ -388,7 +408,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `export_pptx_structured` / `export_pptx_markdown` / `render_pptx_markdown` | export bytes, render content |
 | `propose` / `proposals` / `preview_proposal` / `render_proposal` | stage and preview agent edits |
 | `accept_proposal` / `reject_proposal` | apply or drop a proposal |
-| `register_font` / `render_slide` / `render_png` | layout and PNG export |
+| `register_font` / `render_slide` / `render_png` / `export_pdf` | layout, PNG and PDF export |
 | `diff` / `apply_update` / `state_vector` / `state_as_update` | Yrs replicas |
 | `deck.is_collaborative` / `deck.client_id` | whether this deck may exchange updates, and as whom |
 | `deck.is_edited` | whether the engine has accepted an edit since open |
@@ -444,9 +464,9 @@ drop each deck inside one thread, and break any cycle holding it before that
 thread finishes.
 
 The heavy operations release the GIL while they run (`open`, `open_path`,
-`open_collaborative`, `render_slide`, `render_png`, `save`, `save_path`,
+`open_collaborative`, `render_slide`, `render_png`, `export_pdf`, `save`, `save_path`,
 `register_font`, and `apply_update`), as do the file writes in `Media.write`,
-`DisplayList.write`, and `Png.write`. `render_proposal` holds the GIL.
+`DisplayList.write`, `PdfExport.write`, and `Png.write`. `render_proposal` holds the GIL.
 
 ## Compatibility
 

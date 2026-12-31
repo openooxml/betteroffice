@@ -280,7 +280,7 @@ fn table_edits_run_without_wasm() {
     assert_eq!(row["columns"], 2);
     let deleted: Value = serde_json::from_str(
         &session
-            .delete_table(&inserted["table"].to_string())
+            .delete_table(&inserted["table"].to_string(), None, None)
             .unwrap(),
     )
     .unwrap();

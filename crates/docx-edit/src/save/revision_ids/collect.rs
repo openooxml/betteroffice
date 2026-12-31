@@ -449,6 +449,8 @@ impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
 impl Scalar for docx_parse::serializer::S13PageNumbers {}
+impl Scalar for docx_parse::serializer::S13StayedUnits {}
+impl Scalar for docx_parse::serializer::S13EditedLines {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1844,11 +1846,12 @@ record!(docx_parse::serializer::S13SplicedPart {
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only });
+} skip { paragraphs, changed, removed, format_only, stayed });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
-} skip { touched });
+    unedited,
+} skip { touched, lines });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,
@@ -2131,9 +2134,11 @@ record!(docx_parse::formatting::TextShadow {
 
 record!(docx_parse::scalars::UnderlineValue { style, color });
 
-record!(docx_parse::vml::WatermarkBox {
-    horizontal,
-    horizontal_relative => "horizontalRelative",
-    vertical,
-    vertical_relative => "verticalRelative",
-} skip { width_pt, height_pt, rotation });
+impl Visit for docx_parse::vml::WatermarkBox {
+    fn visit<const PATHS: bool>(&self, collector: &mut Collector<PATHS>) {
+        collector.field("horizontal", &self.horizontal);
+        collector.field("horizontalRelative", &self.horizontal_relative);
+        collector.field("vertical", &self.vertical);
+        collector.field("verticalRelative", &self.vertical_relative);
+    }
+}

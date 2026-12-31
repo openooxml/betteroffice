@@ -2,10 +2,16 @@
 
 mod chart;
 mod display_list;
+#[cfg(feature = "fitted-text")]
+#[doc(hidden)]
+pub mod fitted;
 mod fmath;
 mod geometry;
 mod image_effects;
 mod layout;
+#[cfg(feature = "line-ends")]
+#[doc(hidden)]
+pub mod line_ends;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 
