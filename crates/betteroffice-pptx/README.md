@@ -41,7 +41,9 @@ and hyperlinks. `PdfOptions::slides` and `PdfExport::warnings` use zero-based
 positions in the edited deck, counting hidden slides. Hidden slides are skipped
 unless you call `.include_hidden(true)`. Slides with unknown visibility are exported
 with a warning. Reopen the session with its source file to recover visibility.
-`PdfExport::warnings` also lists omitted effects such as drop shadows.
+With the default `raster` feature, PDF export includes picture filters, tiled fills,
+and outer shadows on shapes and pictures. `PdfExport::warnings` lists omitted
+effects such as text shadows.
 
 ```rust
 use betteroffice_pptx::PdfOptions;
