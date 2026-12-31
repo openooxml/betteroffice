@@ -206,13 +206,19 @@ interface ReportCase {
   text?: string;
 }
 
-const STRUCTURE_DROPPED_DOCUMENT = `${DECLARATION}\n<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="${REL}" xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>${[
+const STRUCTURED_DOCUMENT = `${DECLARATION}\n<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="${REL}" xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>${[
   `<w:p w14:paraId="0000000A" w14:textId="77777777"><w:r><w:t xml:space="preserve">Near </w:t></w:r>${REPORT_SMART_TAG}</w:p>`,
   '<w:p w14:paraId="0000000B" w14:textId="77777777"><w:customXml w:uri="urn:pr1" w:element="tagged"><w:r><w:t>Tagged</w:t></w:r></w:customXml></w:p>',
   '<w:p w14:paraId="0000000C" w14:textId="77777777"><w:bookmarkStart w:id="1" w:name="pr1mark"/><w:r><w:t>Marked</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>',
   '<w:p w14:paraId="0000000D" w14:textId="77777777"><w:pPr><mc:AlternateContent><mc:Choice Requires="w14"><w:jc w:val="center"/></mc:Choice><mc:Fallback><w:jc w:val="left"/></mc:Fallback></mc:AlternateContent></w:pPr><w:r><w:t>aaaa</w:t></w:r></w:p>',
   '<w:p><w:r><w:br w:type="page"/></w:r></w:p>',
 ].join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
+
+const structuredParts = (document: string): Parts => ({
+  '[Content_Types].xml': `${DECLARATION}\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE}.wordprocessingml.document.main+xml"/></Types>`,
+  '_rels/.rels': `${DECLARATION}\n<Relationships xmlns="${PKG_REL}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+  'word/document.xml': document,
+});
 
 const REPORT_CASES: ReportCase[] = [
   { name: 'unedited', parts: PLAIN.parts },
@@ -223,12 +229,14 @@ const REPORT_CASES: ReportCase[] = [
     edit: { paragraph: 2, paraId: '1C000003' },
   },
   {
+    name: 'structure-kept',
+    parts: structuredParts(STRUCTURED_DOCUMENT),
+    edit: { paragraph: 3, paraId: '0000000D' },
+    text: 'aaa',
+  },
+  {
     name: 'structure-dropped',
-    parts: {
-      '[Content_Types].xml': `${DECLARATION}\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE}.wordprocessingml.document.main+xml"/></Types>`,
-      '_rels/.rels': `${DECLARATION}\n<Relationships xmlns="${PKG_REL}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
-      'word/document.xml': STRUCTURE_DROPPED_DOCUMENT,
-    },
+    parts: structuredParts(STRUCTURED_DOCUMENT.replace('<w:body>', '<w:body><!-- a < b -->')),
     edit: { paragraph: 3, paraId: '0000000D' },
     text: 'aaa',
   },

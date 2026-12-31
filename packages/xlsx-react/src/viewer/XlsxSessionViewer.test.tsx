@@ -1111,6 +1111,8 @@ describe('workbook session viewer', () => {
     opener.mockRejectedValue(markEngineLoadError(new Error('Load failed')));
     view.rerender(<XlsxEditor legacySyncApi file={new Uint8Array([5])} readOnly experimentalWorkerOpen onError={errors} />);
     await waitFor(() => expect(view.getByRole('alert').textContent).toContain("The editor couldn't load"));
+    expect(errors.mock.lastCall).toMatchObject([{ message: 'Load failed', reason: 'engine-load-failed' }]);
+    expect(failure).not.toHaveProperty('reason');
     expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
     expect(xlsx.openWorkbook).not.toHaveBeenCalled();
     expect(xlsx.initWasm).not.toHaveBeenCalled();

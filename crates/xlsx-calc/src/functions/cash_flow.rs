@@ -424,14 +424,15 @@ pub(crate) fn db(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         }
         charge(ctx, period)?;
         let rate = ((1.0 - fmath::pow(salvage / cost, 1.0 / life)) * 1000.0).round() / 1000.0;
-        let mut depreciation = cost * rate * month / 12.0;
-        let mut total = depreciation;
+        let mut depreciation = cost * rate * (month / 12.0);
+        let mut book = cost - depreciation;
         for year in 2..=period as u64 {
-            depreciation = (cost - total) * rate;
-            if year as f64 > life {
-                depreciation *= (12.0 - month) / 12.0;
-            }
-            total += depreciation;
+            depreciation = if year as f64 > life {
+                book / 12.0 * rate * (12.0 - month)
+            } else {
+                book * rate
+            };
+            book -= depreciation;
         }
         Ok(depreciation)
     })
@@ -457,24 +458,46 @@ pub(crate) fn ddb(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     })
 }
 
-/// one period of declining-balance depreciation from the closed-form book
-/// values before and after it.
+/// one period of declining-balance depreciation, from the book value the
+/// periods before it leave in closed form.
 fn declining(cost: f64, salvage: f64, life: f64, period: f64, factor: f64) -> f64 {
     let rate = (factor / life).min(1.0);
-    let before = cost * fmath::pow(1.0 - rate, period - 1.0);
-    let after = cost * fmath::pow(1.0 - rate, period);
+    let before = cost * power(1.0 - rate, period - 1.0);
+    let after = cost * power(1.0 - rate, period);
     let depreciation = if after < salvage {
-        before - salvage
+        left_above(salvage, before, cost)
     } else {
-        before - after
+        before * rate
     };
     depreciation.max(0.0)
+}
+
+/// what of the `book` value is left to write off: nothing once it is below the
+/// last digit of the `cost`.
+fn left_above(salvage: f64, book: f64, cost: f64) -> f64 {
+    let left = book - salvage;
+    if salvage > 0.0 && left < cost * 1e-15 {
+        0.0
+    } else {
+        left
+    }
+}
+
+/// `base` to a power, by squaring for a whole one, as excel does here.
+fn power(base: f64, exponent: f64) -> f64 {
+    if exponent.fract() == 0.0 && exponent.abs() < f64::from(i32::MAX) {
+        fmath::powi(base, exponent as i32)
+    } else {
+        fmath::pow(base, exponent)
+    }
 }
 
 /// VDB(cost, salvage, life, start_period, end_period, [factor], [no_switch]):
 /// declining-balance depreciation between two points in time, switching to
 /// straight-line once that writes off more, unless `no_switch`. a fractional
-/// period takes its share of that whole period's depreciation.
+/// period takes its share of that whole period's depreciation. the book value
+/// is carried on from period to period; with `no_switch` each period counts as
+/// DDB counts it.
 pub(crate) fn vdb(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     compute(|| {
         arity(args, 5, 7)?;
@@ -489,37 +512,75 @@ pub(crate) fn vdb(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         }
         let periods = end.ceil();
         charge(ctx, periods)?;
-        let mut schedule = Vec::with_capacity(periods as usize);
-        let mut written_off = 0.0;
-        let mut straight_line = None;
-        for index in 0..periods as usize {
-            let period = index as f64 + 1.0;
-            let depreciation = match straight_line {
-                Some(amount) => amount,
-                None => {
-                    let declined = declining(cost, salvage, life, period, factor);
-                    let remaining = (cost - salvage - written_off) / (life - index as f64);
-                    if !no_switch && remaining > declined {
-                        straight_line = Some(remaining);
-                        remaining
-                    } else {
-                        declined
-                    }
-                }
-            };
-            written_off += depreciation;
-            schedule.push(depreciation);
+        if start.fract() != 0.0 {
+            let asset = [cost, salvage, life, factor];
+            return Ok(vdb_within_periods(asset, start, end, no_switch));
         }
-        let through = |time: f64| {
-            let whole = time.floor() as usize;
-            let mut total: f64 = schedule[..whole].iter().sum();
-            if let Some(next) = schedule.get(whole) {
-                total += (time - whole as f64) * next;
+        let rate = (factor / life).min(1.0);
+        let (mut book, mut straight_line, mut total) = (cost, None, 0.0);
+        for index in 0..periods as usize {
+            let since = index as f64;
+            let depreciation = if no_switch {
+                declining(cost, salvage, life, since + 1.0, factor)
+            } else {
+                let left = left_above(salvage, book, cost);
+                let declined = (book * rate).min(left).max(0.0);
+                let even = left / (life - since);
+                if straight_line.is_none() && even > declined {
+                    straight_line = Some(even);
+                }
+                let amount = straight_line.unwrap_or(declined);
+                book = if amount < left {
+                    book - amount
+                } else {
+                    salvage
+                };
+                amount
+            };
+            if since >= start {
+                total += (end - since).min(1.0) * depreciation;
             }
-            total
-        };
-        Ok(through(end) - through(start))
+        }
+        Ok(total)
     })
+}
+
+/// VDB from a start within a period: what is written off by the end, less what
+/// is by the start.
+fn vdb_within_periods(asset: [f64; 4], start: f64, end: f64, no_switch: bool) -> f64 {
+    let [cost, salvage, life, factor] = asset;
+    let rate = (factor / life).min(1.0);
+    let book = |time: f64| cost * fmath::pow(1.0 - rate, time);
+    let mut schedule = Vec::with_capacity(end.ceil() as usize);
+    let mut written_off = 0.0;
+    let mut straight_line = None;
+    for index in 0..end.ceil() as usize {
+        let since = index as f64;
+        let depreciation = match straight_line {
+            Some(amount) => amount,
+            None => {
+                let declined = (book(since) - book(since + 1.0).max(salvage)).max(0.0);
+                let remaining = (cost - salvage - written_off) / (life - since);
+                if !no_switch && remaining > declined {
+                    straight_line = Some(remaining);
+                    remaining
+                } else {
+                    declined
+                }
+            }
+        };
+        written_off += depreciation;
+        schedule.push(depreciation);
+    }
+    let through = |time: f64| {
+        let whole = time.floor() as usize;
+        let mut total: f64 = schedule[..whole].iter().sum();
+        if let Some(next) = schedule.get(whole) {
+            total += (time - whole as f64) * next;
+        }
+        total
+    };
+    through(end) - through(start)
 }
 
 /// EFFECT(nominal_rate, npery): the effective annual rate of a nominal rate

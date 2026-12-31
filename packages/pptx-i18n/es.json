@@ -112,6 +112,12 @@
     "objectSelected": "{name} seleccionado",
     "editingText": "Editando {name}"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "appLabel": "Editor de diapositivas de presentación",
     "opening": "Abriendo la presentación…",
