@@ -63,15 +63,17 @@ test('deprecated props and plugin geometry retain their replacements', () => {
   const legacy = memberDocs(editor, 'DocxLegacyEditorProps');
   expect(legacy.get(LEGACY_SYNC_API_PROP)).toContain('@deprecated');
   expect(legacy.get(LEGACY_SYNC_API_PROP)).toContain('1.0.0');
-  const propExemptions = new Set(['pluginOverlays', 'pluginSidebarItems', 'pluginRenderedDomContext']);
+  const propExemptions = new Set(['experimentalWorkerOpen', 'pluginOverlays', 'pluginSidebarItems', 'pluginRenderedDomContext']);
+  const replacements = new Map([['onChange', 'onDocumentChange'], ['documentBuffer', 'file'], ['documentName', 'fileName']]);
   for (const [member, doc] of props) {
     if (!doc.includes('@deprecated') || propExemptions.has(member)) continue;
-    if (member === 'experimentalWorkerOpen') continue;
-    expect(member).toBe('onChange');
-    expect(doc).toContain('{@link onDocumentChange}');
-    expect(props.has('onDocumentChange')).toBe(true);
-    expect(props.get('onDocumentChange')).not.toContain('@deprecated');
+    const replacement = replacements.get(member);
+    expect(replacement).toBeDefined();
+    expect(doc).toContain(`{@link ${replacement}}`);
+    expect(props.has(replacement!)).toBe(true);
+    expect(props.get(replacement!)).not.toContain('@deprecated');
   }
+  for (const member of replacements.keys()) expect(props.get(member)).toContain('@deprecated');
   const geometry = memberDocs(plugins, 'DocxPluginGeometry');
   for (const [member, doc] of geometry) {
     if (!doc.includes('@deprecated')) continue;

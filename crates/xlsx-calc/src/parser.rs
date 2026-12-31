@@ -425,9 +425,14 @@ impl<'a> Parser<'a> {
         if self.source[pos..].starts_with('\'') {
             return Ok(kind);
         }
-        if self.mode != ParseMode::FormulaSource
-            || !crate::deps::names_other_workbook(&self.source[pos..])
-        {
+        let text = &self.source[pos..token.end];
+        let own = matches!(kind, TokKind::Name { .. }) && text.starts_with("[0]!");
+        let accepted = match self.mode {
+            ParseMode::Evaluation => own,
+            ParseMode::Rewrite => own || !text.starts_with("[0]"),
+            ParseMode::FormulaSource => true,
+        };
+        if !accepted || !crate::deps::names_other_workbook(text) {
             return Err(err());
         }
         match kind {
@@ -442,6 +447,22 @@ impl<'a> Parser<'a> {
             {
                 Err(err())
             }
+            // index 0 is this workbook, whose own name a sheet's does not hide
+            TokKind::Name { name, .. } if own => Ok(TokKind::Name {
+                scope: None,
+                name: format!("[0]!{name}"),
+            }),
+            // a call would hide the link in its name
+            _ if self.mode == ParseMode::Rewrite
+                && self.source[token.end..].trim_start().starts_with('(') =>
+            {
+                Err(err())
+            }
+            // no edit of this workbook moves it, so a rewrite keeps the text
+            _ if self.mode == ParseMode::Rewrite => Ok(TokKind::Name {
+                scope: None,
+                name: text.to_owned(),
+            }),
             TokKind::TableRef { table, spec, .. } => Ok(TokKind::TableRef {
                 sheet: None,
                 table,

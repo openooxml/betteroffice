@@ -13,7 +13,7 @@ const NS_APP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/exte
 const NS_VT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
 
 /// the extended properties part the package root names, if exactly one.
-pub(super) fn part_path(relationships: &[Relationship]) -> Option<String> {
+pub(crate) fn part_path(relationships: &[Relationship]) -> Option<String> {
     let mut targets = relationships
         .iter()
         .filter(|relationship| {
@@ -26,6 +26,21 @@ pub(super) fn part_path(relationships: &[Relationship]) -> Option<String> {
         .next()
         .is_none()
         .then(|| resolve_part_path("", target))
+}
+
+/// the headings of the list of titles, in the language of the program that
+/// saved the file.
+pub(crate) fn headings(bytes: &[u8]) -> Option<Vec<String>> {
+    let root = Part::decode(bytes).ok()?.tree().ok()?;
+    let pairs = unique_child(&root, NS_APP, "HeadingPairs")
+        .and_then(|heading| vector(heading, "variant"))?;
+    let labels = pairs.child_elements().step_by(2);
+    Some(
+        labels
+            .filter_map(|label| variant(label, "lpstr"))
+            .map(Element::text_content)
+            .collect(),
+    )
 }
 
 /// `None` leaves the part byte for byte as it is, including when it cannot

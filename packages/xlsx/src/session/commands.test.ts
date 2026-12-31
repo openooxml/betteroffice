@@ -1143,6 +1143,33 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('data validation commands add, read, remove and refuse rules', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const target = { ...selected, range: { kind: 'a1' as const, a1: 'X1:X4' } };
+      const add = { op: 'addDataValidation' as const, target, rule: { type: 'list' as const, values: ['Yes', 'No'] } };
+      const request = (steps: unknown[]) => ({ args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+      const rules = async (range?: string) =>
+        (await session.call.readDataValidations({ sheetId: selected.sheetId, range })).rules;
+      const before = await rules();
+      expect(await session.submit(command(session, 1, 'applyEdits', request([{ ...add, rule: 'list' }]) as never)))
+        .toMatchObject({ status: 'refused' });
+      expect(await session.submit(command(session, 2, 'applyEdits', request([add]) as never)))
+        .toMatchObject({ status: 'applied', committed: true, result: { ok: true, applied: true } });
+      expect(await rules('X2')).toMatchObject([{ ranges: ['X1:X4'], rule: add.rule }]);
+      expect(await session.submit(command(session, 3, 'applyEdits', request([{ op: 'removeDataValidation', target }]) as never)))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(await rules()).toEqual(before);
+      expect(await session.submit(command(session, 4, 'undo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await rules('X2')).toHaveLength(1);
+      expect(await session.submit(command(session, 5, 'applyOps', {
+        args: [[{ type: 'addDataValidation', sheet: 0, range: { start: { row: 0, col: 23 }, end: { row: 0, col: 23 } },
+          rule: { type: 'list' } }]],
+      } as never))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+      expect(await session.call.readDataValidations({ sheetId: 'missing' })).toMatchObject({ ok: false, rules: [] });
+    } finally { await session.dispose(); }
+  });
+
   test('an addTable command makes one undoable table and refuses malformed steps', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {
@@ -2131,6 +2158,26 @@ describe('workbook commands', () => {
       }
     });
   }
+
+  test('a table header refused after a change of the formula language keeps a shared session', async () => {
+    const session = await createTestWorkbookSession(await formatPaintBytes(), undefined, { collaborative: true, clientId: 9307 });
+    const edit = (seq: number, row: number, col: number, input: string, formulaLocale?: string) =>
+      session.submit(command(session, seq, 'editCell', { args: [0, row, col, input],
+        ...formulaLocale && { formatConventions: { decimal: '.', group: ',', formulaLocale } } }));
+    const count = async () => {
+      const read = await session.call.readCells({ ranges: [a1Target('sheet:0', 'N1')] });
+      return read.ok && read.ranges[0].cells[0][0].displayText;
+    };
+    try {
+      expect(await edit(1, 0, 13, '=COUNTIF(B1,">0,5")')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('0');
+      expect(await edit(2, 0, 14, 'Total', 'nl')).toMatchObject({ status: 'refused' });
+      expect(await count()).toBe('0');
+      expect(await edit(3, 0, 2, '1', 'nl')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('1');
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
 
   test('refuses deletion of an empty legacy defined name in a collaborative workbook', async () => {
     const zip = await JSZip.loadAsync(plainBytes);
@@ -3400,7 +3447,27 @@ describe('workbook commands', () => {
       ['applyOps', 'cannot move sheet 0 tracks: merged range B4:D5 crosses the moved tracks', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: table Sales covers the moved tracks', 'table'],
       ['applyOps', 'table "Sales" covers cells this edit would move, and tables cannot be moved yet', 'table'],
+      ['applyOps', 'Table Sales cannot lose its header or totals row. Edit it in another application.', 'table'],
+      ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['undo', 'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+      ['redo', 'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+      ['undo', 'formula at sheet 0, A3 cannot be safely rewritten', 'other'],
+      ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'other'],
+      ['undo', 'defined name Dynamic cannot be safely rewritten', 'other'],
+      ['redo', 'defined name Dynamic cannot be safely rewritten', 'other'],
+      ['undo', 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', 'chart'],
+      ['redo', 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', 'chart'],
+      ['undo', 'row insertion would discard content at the sheet boundary', 'other'],
+      ['redo', 'row insertion would discard content at the sheet boundary', 'other'],
+      ['undo', 'column insertion would discard content at the sheet boundary', 'other'],
+      ['redo', 'column insertion would discard content at the sheet boundary', 'other'],
+      ['undo', 'row insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['redo', 'row insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['undo', 'column insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['redo', 'column insertion would push a chart anchor past the sheet boundary', 'other'],
       ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
+      ['applyOps', 'In this workbook, insert or delete rows and columns in a step of their own.', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],
       ['fillRange', 'fill cannot safely preserve hyperlinks', 'fill'],
@@ -3461,9 +3528,14 @@ describe('workbook commands', () => {
         expectVersion, steps: [{ op: 'setCellInputs', target: selected, inputs: [['=1+1']] }],
       }] }))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false,
         result: { failure: { code: 'invalid-step', message } } });
+      expect(await session.submit(command(session, 4, 'applyOps', { args: [[
+        { type: 'deleteRows', sheet: 0, at: 0, count: 1 },
+      ]] }))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'table',
+          message: 'Table Sales cannot lose its header or totals row. Edit it in another application.' } } });
       expect(session.confirmedBasis.version).toBe(expectVersion);
       expect(session.failure).toBeUndefined();
-      expect(await session.submit(command(session, 4, 'editCell', { args: [0, 2, 0, '8'] })))
+      expect(await session.submit(command(session, 5, 'editCell', { args: [0, 2, 0, '8'] })))
         .toMatchObject({ status: 'applied', committed: true });
     } finally { await session.dispose(); }
   });

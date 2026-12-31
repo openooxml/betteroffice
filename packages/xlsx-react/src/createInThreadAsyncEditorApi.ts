@@ -68,6 +68,9 @@ export function createInThreadAsyncEditorApi(
   return guardAsyncEditorApi({
     hydrated: true,
     failure: null,
+    flushPendingInput: () => host(() => api.flushPendingInput()),
+    readPositionAtPoint: (x, y) => host(async () => api.getPositionAtPoint(x, y)),
+    clearSelection: () => hostAfterInput(() => api.clearSelection()),
     version: () => host(() => api.version()),
     calculationStatus: () => hostAfterInput(() => handle.calculationStatus()),
     async setCalculationContext(ctx) {
@@ -108,6 +111,14 @@ export function createInThreadAsyncEditorApi(
         const version = handle.version();
         if (sheet < 0) return { ok: false, version, rules: [] };
         return { ok: true, version, rules: handle.conditionalFormats(sheet) };
+      });
+    },
+    readDataValidations({ sheetId, range }) {
+      return hostAfterInput(() => {
+        const sheet = handle.sheetInfo().sheetIds.indexOf(sheetId);
+        const version = handle.version();
+        if (sheet < 0) return { ok: false, version, rules: [] };
+        return { ok: true, version, rules: handle.dataValidations(sheet, range) };
       });
     },
     readSheetLayout({ sheetId, columns, rows }) {

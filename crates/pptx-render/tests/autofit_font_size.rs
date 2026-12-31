@@ -218,3 +218,99 @@ fn edited_right_aligned_wrapped_paragraph_keeps_its_full_size() {
 fn a_typed_trailing_space_keeps_right_aligned_text_at_full_size() {
     assert_full_size(right_aligned_refit("Right aligned", " "));
 }
+
+fn placeholder_refit(kind: &str, stored: &str, typed: &str) -> (f32, Option<TextAutofit>) {
+    let mut package = pptx_parse::parse_pptx(DECK).unwrap();
+    let source = format!(
+        r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree><p:sp>
+<p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="476250" y="476250"/><a:ext cx="2857500" cy="381000"/></a:xfrm></p:spPr>
+<p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0">{stored}</a:bodyPr>
+<a:lstStyle/><a:p><a:pPr marL="0" indent="0"><a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:buNone/></a:pPr>
+<a:r><a:rPr sz="2400"><a:latin typeface="Arial"/></a:rPr><a:t>Title</a:t></a:r></a:p></p:txBody>
+</p:sp></p:spTree></p:cSld></p:sld>"#
+    );
+    assert!(package.replace_part("ppt/slides/slide1.xml", source.into_bytes()));
+    let bytes = pptx_parse::write_pptx(&package).unwrap();
+    let session = DeckSession::open(&bytes, 8_026).unwrap();
+    let story = session.snapshot().unwrap().slides[0].shapes[0].text_stories[0].clone();
+    if !typed.is_empty() {
+        session
+            .insert_text(
+                &EditCtx::local("test"),
+                &story.id,
+                story.length - 1,
+                typed,
+                &story.paragraphs[0].runs[0].style,
+            )
+            .unwrap();
+    }
+    let mut renderer = SlideRenderer::new();
+    renderer.register_font("Arial", false, false, FONT).unwrap();
+    let size = renderer
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap()
+        .display_list
+        .primitives
+        .into_iter()
+        .find_map(|primitive| match primitive {
+            Primitive::TextBox {
+                object_id: 2,
+                paragraphs,
+                ..
+            } => Some(paragraphs[0].runs[0].font_size_pt),
+            _ => None,
+        })
+        .unwrap();
+    let saved = renderer.save(&session).unwrap();
+    let reopened = pptx_parse::parse_pptx(&saved).unwrap();
+    let ShapeNode::Shape(shape) = &reopened.slides[0].shapes[0] else {
+        panic!("text shape");
+    };
+    (size, shape.text.as_ref().unwrap().autofit)
+}
+
+fn fit(font_scale: f64, line_space_reduction: f64) -> Option<TextAutofit> {
+    Some(TextAutofit::Normal {
+        font_scale: Some(font_scale),
+        line_space_reduction: Some(line_space_reduction),
+    })
+}
+
+#[test]
+fn an_edited_title_shrinks_to_ninety_percent_and_no_further() {
+    let long = " that is far too long for its box".repeat(4);
+    for kind in ["title", "ctrTitle"] {
+        for stored in [
+            "<a:normAutofit/>",
+            r#"<a:normAutofit fontScale="62500" lnSpcReduction="20000"/>"#,
+        ] {
+            assert_eq!(
+                placeholder_refit(kind, stored, &long),
+                (22.0, fit(0.9, 0.0)),
+                "{kind} {stored}"
+            );
+            assert_eq!(
+                placeholder_refit(kind, stored, " text"),
+                (24.0, fit(1.0, 0.0)),
+                "{kind} {stored}"
+            );
+        }
+    }
+    let (size, autofit) = placeholder_refit("body", "<a:normAutofit/>", &long);
+    assert!(size < 15.0, "{size}");
+    assert!(matches!(
+        autofit,
+        Some(TextAutofit::Normal { font_scale: Some(scale), .. }) if scale < 0.625
+    ));
+}
+
+#[test]
+fn an_unedited_title_keeps_its_stored_scale() {
+    let stored = r#"<a:normAutofit fontScale="62500" lnSpcReduction="20000"/>"#;
+    assert_eq!(
+        placeholder_refit("title", stored, ""),
+        (15.0, fit(0.625, 0.2))
+    );
+}

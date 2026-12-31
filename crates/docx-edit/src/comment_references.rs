@@ -10,6 +10,7 @@ use yrs::{
     Transact, TransactionMut,
 };
 
+use crate::ops::SuggestionEnds;
 use crate::sticky_positions::sticky_offset;
 use crate::{COMMENTS, EditingDoc, STORIES, decode_anchor, map_string, out_len};
 
@@ -173,8 +174,10 @@ pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<Str
         let Some(&end) = range_ends(txn, id).get(story_id) else {
             continue;
         };
+        let ends = SuggestionEnds::at(story, txn, end, None);
         let embed =
             story.insert_embed_with_attributes(txn, end, MapPrelim::default(), Attrs::new());
+        ends.write(txn, story, end + 1);
         for (key, value) in &payloads[id] {
             embed.insert(txn, key.as_str(), value.clone());
         }

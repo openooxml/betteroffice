@@ -28,6 +28,7 @@ pub(super) struct PreparedCommit {
     /// projection of it in collaboration.
     pub(super) model: WorkbookModel,
     inverse: Vec<Op>,
+    refused_before: bool,
     authority: PreparedAuthority,
     history: CommitHistory,
 }
@@ -137,6 +138,7 @@ impl Workbook {
                 ops,
                 model: staged.model,
                 inverse: staged.inverse,
+                refused_before: staged.refused_before,
                 authority: PreparedAuthority::Deferred { origin },
                 history,
             });
@@ -149,6 +151,7 @@ impl Workbook {
                 ops,
                 model: staged.model,
                 inverse: staged.inverse,
+                refused_before: staged.refused_before,
                 authority: PreparedAuthority::RangeFormat(Box::new(authority)),
                 history,
             });
@@ -196,6 +199,7 @@ impl Workbook {
             ops,
             model,
             inverse: staged.inverse,
+            refused_before: staged.refused_before,
             authority: PreparedAuthority::Staged(Box::new(authority)),
             history,
         })
@@ -227,6 +231,7 @@ impl Workbook {
             ops,
             mut model,
             inverse,
+            refused_before,
             mut authority,
             history,
         } = prepared;
@@ -243,7 +248,11 @@ impl Workbook {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
             _ => Default::default(),
         };
-        let preserved_before = (!collaborative && recorded).then(|| self.preserved.clone());
+        let delta = self.geometry_delta(&ops);
+        let preserved_before = (!collaborative && recorded).then(|| {
+            let own = self.note_own_values(&ops, &inverse, &delta);
+            (self.preserved.clone(), own)
+        });
         let rebased = self.rebased_proposals(&ops);
         let proposals_before = rebased.as_ref().map(|_| self.proposals.list().to_vec());
         let names_before = self.sheet_names();
@@ -293,7 +302,13 @@ impl Workbook {
         if !alternate_preview && let Some(structure) = &new_structure {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
-        self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;
+        let columns = self.model.tables.iter().map(|table| &table.columns);
+        let unrecorded = !collaborative && !recorded;
+        let renamed = unrecorded && columns.ne(model.tables.iter().map(|table| &table.columns));
+        self.install_model_with_delta(model, delta, cell_inputs && !collaborative)?;
+        if unrecorded {
+            self.close_shifting_steps(renamed);
+        }
         self.adopt_rebased_proposals(rebased);
         if let Some(structure) = new_structure {
             self.mode = WorkbookMode::Collaborative {
@@ -306,13 +321,16 @@ impl Workbook {
         }
         self.apply_preserved_state_ops(&names_before, &ops);
         self.rebase_answers(&names_before, &ops);
-        if let Some(before) = preserved_before {
+        if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
                 before,
+                own_values,
                 after: self.preserved.clone(),
                 proposals_before,
                 proposals_after: None,
                 active_sheet: None,
+                closed: false,
+                refused_before,
             });
             self.preserved_redo.clear();
         }

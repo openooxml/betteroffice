@@ -205,6 +205,21 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        if count.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&count) {
+            return Err(EngineError::message(format!(
+                "{count} is not a number of rows"
+            )));
+        }
+        let receipt = self
+            .engine
+            .doc()
+            .set_table_header_rows(&EditCtx::local("", ""), &table, count as u32)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn set_table_width(&self, table_json: &str, width_twips: f64) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let receipt = self

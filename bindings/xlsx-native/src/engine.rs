@@ -527,7 +527,10 @@ impl XlsxDocument {
     #[napi(catch_unwind)]
     pub fn encode_state_as_update(&self, env: Env) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
-        byte_result(env, self.document(env)?.encode_state_as_update())
+        self.document(env)?
+            .encode_state_as_update()
+            .map_err(|error| map_error(env, error))
+            .and_then(|bytes| byte_result(env, bytes))
     }
 
     #[napi(catch_unwind)]
@@ -838,6 +841,19 @@ impl XlsxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .conditional_formats_json(sheet)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn data_validations_json(
+        &self,
+        env: Env,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .data_validations_json(sheet, range.as_deref())
             .map_err(|error| map_error(env, error))
     }
 
@@ -1235,6 +1251,18 @@ pub fn set_heap_limit(bytes: f64) {
 pub fn display_list_cell_limit(env: Env) -> f64 {
     let _call = EngineCall::new(env);
     xlsx_engine::display_list_cell_limit()
+}
+
+#[napi(catch_unwind, js_name = "localizeFormula")]
+pub fn localize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::localize_formula(&formula, &locale)
+}
+
+#[napi(catch_unwind, js_name = "delocalizeFormula")]
+pub fn delocalize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::delocalize_formula(&formula, &locale)
 }
 
 #[napi(catch_unwind, js_name = "exportXlsxStructuredJson")]

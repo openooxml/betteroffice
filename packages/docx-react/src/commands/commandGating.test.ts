@@ -71,7 +71,6 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
-  'toggleHeaderRow',
   'distributeColumns',
   'autoFitContents',
 ]);
@@ -152,6 +151,17 @@ describe('command gate', () => {
       'watermark',
     ] as const) {
       expect([id, codeOf(id, env)]).toEqual([id, 'suggesting-unsupported']);
+    }
+  });
+
+  test('footnotes are added in the body and removed anywhere the editor can', () => {
+    for (const id of ['insertFootnote', 'deleteFootnote'] as const) {
+      const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));
+      expect(gate()).toBeNull();
+      expect(gate({ bodyStory: false })).toBe(id === 'insertFootnote' ? 'unsupported-story' : null);
+      expect(gate({ footnotes: undefined })).toBe('unsupported-command');
+      expect(gate({ mode: 'suggesting' })).toBe('suggesting-unsupported');
+      expect(gate({ readOnly: true })).toBe('read-only');
     }
   });
 

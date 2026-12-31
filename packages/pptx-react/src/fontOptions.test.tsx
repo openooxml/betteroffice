@@ -1,4 +1,4 @@
-import { deck } from './worker/peerlessTestHarness';
+import { deck, fonts as deckFonts } from './worker/peerlessTestHarness';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { StrictMode, Suspense, startTransition } from 'react';
@@ -63,6 +63,21 @@ test('public font options have exact prop types', () => {
   const loading: Equal<PptxAsyncEditorProps['fontLoading'], FontLoading | undefined> = true;
   expect(fonts && source && loading).toBe(true);
 });
+
+test.each(['default', 'in-thread', 'legacy'] as const)('opens the same deck with supplied fonts for each input (%s)', async (route) => {
+  const bytes = (await deck()).slice();
+  for (const file of [bytes, bytes.buffer, new Blob([bytes]), new File([bytes], 'slides.pptx')]) {
+    const onReady = mock((_api: Pick<PptxAsyncEditorApi, 'readContent'>) => {});
+    const props = { file, fonts: deckFonts, onReady };
+    const view = render(route === 'legacy' ? <PptxEditor legacySyncApi {...props} />
+      : <PptxEditor {...props} experimentalWorkerOpen={route === 'in-thread' ? false : undefined} />);
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    const read = await onReady.mock.calls[0]![0].readContent();
+    if (!read.ok) throw new Error(read.failure.message);
+    expect(read.stories[0]!.text).toContain('alpha beta');
+    view.unmount();
+  }
+}, 30_000);
 
 test('omitted fonts and equivalent configured defaults preserve legacy alias reopens', async () => {
   configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] });
@@ -333,6 +348,40 @@ test('defaultFonts true selects bundled over a configured source', async () => {
   } finally { warn.mockRestore(); }
 });
 
+test('bundled descriptors receive Blob bytes and forward recoverable and fatal reports', async () => {
+  const bytes = await deck();
+  const release = mock(() => {});
+  const prepare = spyOn(pptxWorker, 'preparePresentationFontDecoder').mockReturnValue({
+    decoder: decodeFontFace, release, take: () => ({} as Worker),
+  });
+  const load = spyOn(bundledFonts, 'loadBundledFontBytes').mockResolvedValue(new ArrayBuffer(16));
+  const opened = spyOn(peerlessSessionOpener, 'open').mockReturnValue({
+    ready: new Promise(() => {}), failure: undefined, subscribeFailure: () => () => {}, dispose: async () => {},
+  });
+  const fonts = [{ face: bundledFonts.BUNDLED_FONTS[0]! }];
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+  try {
+    const view = render(<PptxEditor file={new Blob([bytes.slice()])} fonts={fonts} />);
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(prepare.mock.calls[0]![0]).toBeInstanceOf(Uint8Array);
+    expect(prepare.mock.calls[0]![0]).toEqual(bytes);
+    expect(opened.mock.calls[0]![0]).toBe(prepare.mock.calls[0]![0]);
+    view.unmount();
+    release.mockClear();
+    let report!: NonNullable<PptxAsyncEditorProps['onError']>;
+    render(<BundledFontsResolver file={bytes} fonts={fonts} fallback={null} session={{}} onError={onError}>
+      {(_fonts, _ready, failed) => { report = failed; return 'Loaded'; }}
+    </BundledFontsResolver>);
+    await waitFor(() => expect(report).toBeFunction());
+    const warning = new Error('font');
+    const failure = new Error('open');
+    report(warning, { recoverable: true });
+    report(failure);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls).toEqual([[warning, { recoverable: true }], [failure]]);
+  } finally { opened.mockRestore(); load.mockRestore(); prepare.mockRestore(); }
+});
+
 test('bundled descriptors read the source root in the versioned layout and a descriptor URL flat', async () => {
   const face: bundledFonts.BundledFontFace = {
     family: 'Liberation Sans', file: 'LiberationSans-Regular.ttf.zst', weight: 400, style: 'normal', byteLength: 16,
@@ -417,6 +466,7 @@ test('bundled descriptors with backstop report one error without opening', async
   await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   expect(onError.mock.calls[0]![0]).toBeInstanceOf(FontOptionsError);
   expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'InvalidFontOptions' });
+  expect(onError.mock.calls[0]).toHaveLength(1);
   expect(opened).not.toHaveBeenCalled();
 });
 
@@ -687,7 +737,7 @@ test.each(['on-demand', 'preload'] as const)('a missing pack under the fontSourc
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
   try {
     const file = await fontDeck('Calibri', 'alpha beta', 'mixed');
-    const onError = mock((_error: Error) => {});
+    const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
     const first = live.mount({ file, fontLoading, onError, fontSource: { bundled: { packs: ['latin'], baseUrl } } });
     await waitFor(() => expect(first.onReady).toHaveBeenCalledTimes(1), MOUNTED);
     await waitFor(() => expect(requested()).toEqual(expect.arrayContaining(
@@ -696,6 +746,7 @@ test.each(['on-demand', 'preload'] as const)('a missing pack under the fontSourc
     await settle();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'MissingFontPack' });
+    expect(onError.mock.calls[0]).toEqual([expect.anything(), { recoverable: true }]);
 
     first.view.rerender(<PptxEditor fonts={[]} file={file.slice()} fontLoading={fontLoading} onError={onError}
       onReady={first.onReady} fontSource={{ bundled: { packs: ['latin'], baseUrl } }} />);
@@ -993,12 +1044,15 @@ test('preload fetches every selected Latin face and the unused app face before o
   const requested = () => live.fetch.mock.calls.map(([url]) => String(url)).sort();
   const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${versionedRoot(baseUrl)}${file}`)].sort();
   try {
-    const { onReady } = live.mount({ file: await fontDeck('Calibri'), fonts: [brand], fontLoading: 'preload', onError,
+    const bytes = await fontDeck('Calibri');
+    const { onReady } = live.mount({ file: new File([bytes.slice()], 'slides.pptx'), fonts: [brand], fontLoading: 'preload', onError,
       fontSource: { bundled: { packs: ['latin'], baseUrl } } });
     await waitFor(() => {
       expect(requested()).toEqual(expected);
       expect(release).toHaveBeenCalledTimes(1);
     }, { timeout: 8_000 });
+    expect(live.decoder.mock.calls[0]![0]).toBeInstanceOf(Uint8Array);
+    expect(live.decoder.mock.calls[0]![0]).toEqual(bytes);
     expect(live.opener).not.toHaveBeenCalled();
     await act(async () => { response.release(new Response(baseLatinFaces.Regular.slice())); });
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
@@ -1074,7 +1128,7 @@ test.each(['failure', 'timeout', 'unmount', 'new file'] as const)('preload handl
     return response.pending;
   });
   const deadline = controlDeadline(30_000);
-  const onError = mock((_error: Error) => {});
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
   try {
     const file = await fontDeck('Calibri');
     const { view, onReady } = live.mount({ file, fonts: [brand], fontLoading: 'preload', fontSource: emptyPacks, onError });
@@ -1093,6 +1147,7 @@ test.each(['failure', 'timeout', 'unmount', 'new file'] as const)('preload handl
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
       if (outcome === 'failure') expect(onError.mock.calls[0]![0]).toBe(failure);
       else expect(onError.mock.calls[0]![0]).toEqual(new Error('Timed out preloading presentation fonts'));
+      expect(onError.mock.calls[0]).toEqual([expect.anything(), { recoverable: true }]);
     }
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
     expect(live.opener).toHaveBeenCalledTimes(1);
@@ -1299,7 +1354,7 @@ test.each(['rejects', 'never settles'] as const)('a provider that %s still opens
 test.each(['prop', 'configured'] as const)('google from %s reports UnsupportedSource once and opens', async (kind) => {
   const live = liveFontOptions();
   const fonts = [{ family: 'Remote Brand', src: 'https://font-options.test/brand.woff2' }];
-  const onError = mock((_error: Error) => {});
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
   try {
     await live.control();
     if (kind === 'configured') configureFonts({ fontSource: 'google', fonts });
@@ -1308,6 +1363,7 @@ test.each(['prop', 'configured'] as const)('google from %s reports UnsupportedSo
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]![0]).toBeInstanceOf(FontOptionsError);
     expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'UnsupportedSource' });
+    expect(onError.mock.calls[0]).toEqual([expect.anything(), { recoverable: true }]);
     expect((await (await api.handleAsync()).snapshot()).slides).toHaveLength(2);
     expect(pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives
       .some((primitive) => primitive.kind === 'textBox' && primitive.lines.some((line) =>

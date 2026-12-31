@@ -654,6 +654,8 @@
       "bottom": "Batas Bawah",
       "left": "Batas Kiri",
       "right": "Batas Kanan",
+      "diagonalDown": "Batas Diagonal ke Bawah",
+      "diagonalUp": "Batas Diagonal ke Atas",
       "styleAriaLabel": "Gaya Batas",
       "tooltip": "Batas"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Komentar Diselesaikan",
     "comment": "Komentar"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "toggleCommentsSidebar": "Tampilkan/Sembunyikan Panel Komentar",
     "showDocumentOutline": "Tampilkan Struktur Dokumen",
@@ -743,8 +751,9 @@
     "linkCopied": "Tautan disalin ke papan klip",
     "pasteFailed": "Tempel tidak dapat diselesaikan. Tidak ada yang diubah.",
     "cutRefused": "Pilihan berisi objek yang tidak dapat dipotong. Tidak ada yang diubah.",
-    "failedToSave": "Gagal menyimpan dokumen",
+    "failedToSave": "Dokumen tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "documentInput": "Masukan dokumen",
+    "leaveDocument": "Untuk memindahkan fokus ke luar dokumen, tekan lalu lepaskan Esc, kemudian tekan Tab, atau Shift dan Tab bersamaan untuk mundur.",
     "documentPreview": "Pratinjau dokumen",
     "closeNote": "Tutup catatan",
     "recoverableText": "Teks dokumen yang dapat dipulihkan",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Hapus item"
   },
   "commands": {
+    "insertFootnote": "Sisipkan catatan kaki",
+    "deleteFootnote": "Hapus catatan kaki",
     "paragraphStyle": "Gaya paragraf",
     "fontFamily": "Font",
     "imageWrap": "Lipat Teks",

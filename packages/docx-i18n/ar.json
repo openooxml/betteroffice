@@ -654,6 +654,8 @@
       "bottom": "الحد السفلي",
       "left": "الحد الأيسر",
       "right": "الحد الأيمن",
+      "diagonalDown": "حد قطري للأسفل",
+      "diagonalUp": "حد قطري للأعلى",
       "styleAriaLabel": "نمط الحد",
       "tooltip": "حدود"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "تعليق تم حلّه",
     "comment": "تعليق"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "toggleCommentsSidebar": "تبديل الشريط الجانبي للتعليقات",
     "showDocumentOutline": "إظهار المخطط التفصيلي للمستند",
@@ -743,8 +751,9 @@
     "linkCopied": "تم نسخ الارتباط إلى الحافظة",
     "pasteFailed": "تعذّر إكمال اللصق. لم يتم تغيير أي شيء.",
     "cutRefused": "يحتوي التحديد على كائنات لا يمكن قصها. لم يتم تغيير أي شيء.",
-    "failedToSave": "فشل حفظ المستند",
+    "failedToSave": "تعذر حفظ المستند. لا تزال تغييراتك هنا.",
     "documentInput": "إدخال المستند",
+    "leaveDocument": "لنقل التركيز خارج المستند، اضغط على مفتاح Esc ثم اتركه، ثم اضغط على Tab، أو على Shift وTab معًا للرجوع.",
     "documentPreview": "معاينة المستند",
     "closeNote": "إغلاق الملاحظة",
     "recoverableText": "نص مستند قابل للاسترداد",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "إزالة عنصر"
   },
   "commands": {
+    "insertFootnote": "إدراج حاشية سفلية",
+    "deleteFootnote": "إزالة الحاشية السفلية",
     "paragraphStyle": "نمط الفقرة",
     "fontFamily": "الخط",
     "imageWrap": "التفاف النص",

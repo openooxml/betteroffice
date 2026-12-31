@@ -1500,36 +1500,80 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
         ))
         .bytes()
     };
-    for updated in [false, true] {
+    let edit = |engine: &EngineSession, line: usize| {
+        let (mut at, mut lines) = (1, 0);
+        for segment in engine.doc().story_segments("body").unwrap() {
+            if lines < line {
+                lines += usize::from(matches!(segment.content, SegmentContent::Pilcrow(_)));
+                at += match segment.content {
+                    SegmentContent::Text(text) => text.len(),
+                    _ => 1,
+                };
+            }
+        }
+        insert(engine, "body", at as u32, "X");
+    };
+    // An update before the edits, behind them or none.
+    for update in [Some(0), Some(1), None] {
         for (edited, heading, text) in [
-            (None, "Chapter", "Tail"),
-            (Some(3), "CXhapter", "Tail"),
-            (Some(4), "Chapter", "TXail"),
+            (&[][..], "Chapter", "Tail"),
+            (&[3], "CXhapter", "Tail"),
+            (&[4], "Chapter", "TXail"),
+            (&[3, 4], "CXhapter", "TXail"),
         ] {
-            let (engine, _) = lowering_pages::laid_out(&file("99", "Chapter", "Tail"), 1);
-            let doc = engine.doc();
-            if updated {
-                assert_eq!(engine.refresh_page_numbers()["changed"], 3);
-            }
-            if let Some(edited) = edited {
-                let (mut at, mut lines) = (1, 0);
-                for segment in doc.story_segments("body").unwrap() {
-                    if lines < edited {
-                        lines += usize::from(matches!(segment.content, SegmentContent::Pilcrow(_)));
-                        at += match segment.content {
-                            SegmentContent::Text(text) => text.len(),
-                            _ => 1,
-                        };
-                    }
+            let (engine, request) = lowering_pages::laid_out(&file("99", "Chapter", "Tail"), 1);
+            for step in 0..2 {
+                if update == Some(step) {
+                    layout(&engine, &request);
+                    assert_eq!(engine.refresh_page_numbers()["changed"], 3);
                 }
-                insert(&engine, "body", at as u32, "X");
+                if step == 0 {
+                    edited.iter().for_each(|line| edit(&engine, *line));
+                }
             }
-            let shown = if updated { "1" } else { "99" };
-            let saved = doc.save_docx().ok().map(|saved| document_xml(&saved.bytes));
-            // This save writes a letter in a bookmark only where nothing else changed.
-            let written =
-                (!updated || edited != Some(3)).then(|| document_xml(&file(shown, heading, text)));
-            assert_eq!(saved, written, "{updated} {edited:?}");
+            let shown = if update.is_some() { "1" } else { "99" };
+            let saved = engine.doc().save_docx().ok();
+            let saved = saved.map(|saved| document_xml(&saved.bytes));
+            // This save writes a letter in a bookmark only where no other text changed.
+            let written = (edited.len() < 2).then(|| document_xml(&file(shown, heading, text)));
+            assert_eq!(saved, written, "{update:?} {edited:?}");
         }
     }
+}
+
+#[test]
+fn a_native_save_refuses_new_numbers_beside_comments() {
+    use crate::seed::fixture::namespaces;
+
+    let source = |text: &str| {
+        Package::new(&format!(
+            r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>{}<w:p>{MARK}</w:p>
+            <w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Tail</w:t></w:r><w:commentRangeEnd w:id="1"/>
+            <w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+            toc(&link(&field("99")))
+        ))
+        .part(
+            "comments.xml",
+            "rIdComments",
+            "comments",
+            "comments",
+            &format!(
+                r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p><w:r><w:t>Remark</w:t></w:r></w:p></w:comment></w:comments>"#,
+                namespaces()
+            ),
+        )
+        .bytes()
+    };
+    let (engine, _) = lowering_pages::laid_out(&source("Lead"), 1);
+    let doc = engine.doc();
+    insert(&engine, "body", 1, "X");
+    let saved = doc.save_docx().unwrap().bytes;
+    assert_eq!(document_xml(&saved), document_xml(&source("LXead")));
+    assert_eq!(engine.refresh_page_numbers()["changed"], 1);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(crate::save::session::SessionSaveError::Unsupported(
+            crate::save::session::Unsupported::Comments
+        ))
+    ));
 }

@@ -283,6 +283,48 @@ test('a scroll before the first caret placement keeps the view where it was move
   } finally { input.unmount(); input.admission.dispose(); scroller.remove(); }
 });
 
+test('a decision that moves the caret with its text leaves the page where it is until the person writes', async () => {
+  const scroller = document.createElement('div');
+  scroller.style.overflowY = 'auto';
+  Object.defineProperties(scroller, { clientHeight: { value: 600 }, scrollHeight: { value: 2400 } });
+  const host = document.createElement('div');
+  host.style.position = 'relative';
+  scroller.appendChild(host);
+  document.body.appendChild(scroller);
+  const bounds = (top: number) => ({ x: 0, y: top, top, bottom: top + 600, left: 0, right: 600, width: 600, height: 600, toJSON() {} });
+  scroller.getBoundingClientRect = () => bounds(0);
+  host.getBoundingClientRect = () => bounds(-scroller.scrollTop);
+  const input = mount(false, { caretHostRef: { current: host } });
+  const geometry: PeerlessFrameGeometry = { identity: input.snapshot.identity, coversThroughSeq: 0,
+    frameEpoch: 1, layoutRevision: 1, pages: [], caret: { x: 20, y: 50, width: 1, height: 12 }, selectionRects: [] };
+  const start = { story: 'body', paraId: 'p', offset: 5 };
+  input.snapshot.workerSelection = { anchor: start, focus: start };
+  input.session.state.selection = input.snapshot.workerSelection;
+  try {
+    act(() => {
+      input.textarea.focus({ preventScroll: true });
+      input.viewStore.installFrameGeometry(geometry);
+      input.refresh();
+    });
+    act(() => { scroller.scrollTop = 300; fireEvent.scroll(scroller); });
+    const arrives = async (entry: number, offset: number) => {
+      await input.waitForSubmitted(entry + 1);
+      const caret = { ...start, offset };
+      await act(async () => { input.entries[entry]!.settle({ status: 'applied', seq: entry + 1 }, { anchor: caret, focus: caret }); });
+      act(() => {
+        input.viewStore.installFrameGeometry({ ...geometry, coversThroughSeq: entry + 1, frameEpoch: entry + 2, caret: { x: 20 + offset, y: 50, width: 1, height: 12 } });
+        input.refresh();
+      });
+    };
+    admitIntent(input.admission, { kind: 'rejectRevision', payload: { revisionId: '7', expectVersion: 'listed' } });
+    await arrives(0, 2);
+    expect(scroller.scrollTop).toBe(300);
+    beforeinput(input.textarea, 'insertText', 'x');
+    await arrives(1, 3);
+    expect(scroller.scrollTop).toBe(26);
+  } finally { input.unmount(); input.admission.dispose(); scroller.remove(); }
+});
+
 test('typing after scrolling reveals once and composition keeps content coordinates', async () => {
   const scroller = document.createElement('div');
   scroller.style.overflowY = 'auto';
@@ -1099,8 +1141,39 @@ test('keys, input and pointer interactions disarm Escape before Tab', () => {
   }
 });
 
-test('Shift Tab in a body paragraph allows backward focus navigation', () => {
+test('Shift Tab in a body paragraph keeps the focus, changes nothing and admits following text', async () => {
   const input = mount();
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+  act(() => { input.textarea.dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true);
+  expect(input.admission.getSnapshot().tail).toBeFalsy();
+  fireEvent.keyUp(input.textarea, { key: 'Tab' });
+  beforeinput(input.textarea, 'insertText', 'b');
+  await input.waitForSubmitted(1);
+  expect(input.submitted).toEqual(['insertText']);
+  expect(input.entries[0]!.payload).toEqual({ text: 'b' });
+});
+
+test('the document input is described by how to leave it, without announcing it while typing', async () => {
+  const description = ({ textarea }: { textarea: HTMLTextAreaElement }) => {
+    const id = textarea.getAttribute('aria-describedby');
+    return id === null ? null : document.getElementById(id);
+  };
+  const input = mount();
+  const hint = description(input)!;
+  expect(hint.textContent).toBe('To move focus out of the document, press and release Escape, then press Tab, or Shift and Tab together to go back.');
+  expect(hint.hidden).toBe(true);
+  expect(hint.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull();
+  beforeinput(input.textarea, 'insertText', 'a');
+  await input.waitForSubmitted(1);
+  expect(description(input)).toBe(hint);
+  input.unmount();
+  expect(description(mount(true))).toBeNull();
+});
+
+test('Escape then Shift Tab in a body paragraph allows backward focus navigation', () => {
+  const input = mount();
+  fireEvent.keyDown(input.textarea, { key: 'Escape' });
   const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
   act(() => { input.textarea.dispatchEvent(tab); });
   expect(tab.defaultPrevented).toBe(false);

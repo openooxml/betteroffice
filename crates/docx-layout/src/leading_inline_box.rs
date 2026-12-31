@@ -181,6 +181,7 @@ mod glyph_run_tests {
                 bidi_level,
                 x_offset,
                 advance: 22.0,
+                small_caps: false,
             },
             glyphs,
         }

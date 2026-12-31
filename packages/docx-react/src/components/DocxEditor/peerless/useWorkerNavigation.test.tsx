@@ -640,6 +640,53 @@ test('review navigation preserves unrelated worker failures', async () => {
   } finally { dispose(); }
 });
 
+/** The worker selects what it is asked for, behind a letter that somebody else typed at its `typed` end. */
+function selectBeside({ submit, viewStore }: ReturnType<typeof reviewNavigation>, typed?: 'start' | 'end') {
+  const original = submit.getMockImplementation()!;
+  submit.mockImplementation((intent, options) => {
+    const { anchor, focus } = (intent as { payload: { selection: { anchor: YrsLoc; focus: YrsLoc } } }).payload.selection;
+    const view = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(view.identity, { epoch: view.identity.epoch, version: view.version + 1, throughSeq: typed ? 2 : 1, presentedThroughSeq: typed ? 2 : 1,
+      selection: { anchor: { ...anchor, offset: anchor.offset + Number(typed === 'end') }, focus: { ...focus, offset: focus.offset + Number(typed === 'start') } }, editState: undefined });
+    return original(intent, options);
+  });
+}
+
+test('review navigation to a range that was just found lets others edit until it is selected', async () => {
+  const navigation = reviewNavigation(reviewTargets);
+  const { controller, submit, scroller, dispose } = navigation;
+  const target = { kind: 'revision', revisionId: '12' } as const;
+  selectBeside(navigation, 'start');
+  try {
+    expect(await controller.revealReviewTarget(target)).toBe(false);
+    submit.mockClear();
+    expect(await controller.revealReviewTarget(target, reviewRange)).toBe(true);
+    expect(submit.mock.calls.map(([intent]) => intent)).toEqual([{ kind: 'select', payload: { selection: {
+      anchor: { story: 'body', paraId: 'q', offset: 9 }, focus: { story: 'body', paraId: 'p', offset: 3 } } } }]);
+    expect(scroller.scrollTop).toBe(400 * 2 - 24);
+  } finally { dispose(); }
+});
+
+test('a change that was just found is not reached when the selection took in a letter somebody else typed behind it', async () => {
+  const navigation = reviewNavigation(reviewTargets);
+  const { controller, scroller, dispose } = navigation;
+  selectBeside(navigation, 'end');
+  try {
+    expect(await controller.revealReviewTarget({ kind: 'revision', revisionId: '12' }, reviewRange)).toBe(false);
+    expect(scroller.scrollTop).toBe(0);
+  } finally { dispose(); }
+});
+
+test('a change that was just found is reached although its place shows no caret', async () => {
+  const navigation = reviewNavigation(reviewTargets, { caret: null, selectionRects: [] });
+  const { controller, scroller, dispose } = navigation;
+  selectBeside(navigation);
+  try {
+    expect(await controller.revealReviewTarget({ kind: 'revision', revisionId: '12' }, reviewRange)).toBe(true);
+    expect(scroller.scrollTop).toBe(0);
+  } finally { dispose(); }
+});
+
 test('review navigation refuses a target without start geometry', async () => {
   const { controller, dispose } = reviewNavigation(reviewTargets, { caret: null, selectionRects: [] });
   try { expect(await controller.ref.scrollToComment(7)).toBe(false); } finally { dispose(); }

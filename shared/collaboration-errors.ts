@@ -2,10 +2,23 @@ import { ROOM_FULL_REASON } from './collaboration-limits';
 
 export const DOCUMENT_TOO_LARGE = 'This document is too large to be edited together.';
 export const CHANGE_TOO_LARGE = 'This change is too large to be shared. Your changes are no longer shared.';
+export const INITIAL_SYNC_LIMIT = 'maxSyncBytes';
 const ROOM_FULL_MESSAGE = 'This room is full. Your changes are no longer shared.';
 
 export function roomFullError(): Error {
   return Object.assign(new Error(ROOM_FULL_MESSAGE), { cause: ROOM_FULL_REASON });
+}
+
+export function connectionRecovery(
+  code: 'backpressure' | 'protocol' | 'replica' | 'transport',
+  cause: unknown
+): 'retry' | 'reload' {
+  if (code === 'transport') {
+    const reason = cause instanceof Error && 'cause' in cause ? cause.cause : cause;
+    return reason === ROOM_FULL_REASON ? 'reload' : 'retry';
+  }
+  if (code === 'backpressure' && cause !== INITIAL_SYNC_LIMIT) return 'retry';
+  return 'reload';
 }
 
 export class ProtocolError extends Error {

@@ -462,6 +462,24 @@ fn a_column_grows_until_its_nested_table_fits_on_one_line() {
 }
 
 #[test]
+fn a_column_keeps_the_stated_width_of_its_nested_table_beside_long_text() {
+    let long = "word ".repeat(80);
+    for borders in ["", BORDERS] {
+        let style = format!("{WIDTH}{borders}{MARGINS}");
+        let inner = table(&style, &[row(&[cell("", "I"), cell("", "Word")])]);
+        let open = Open::new(&table(&style, &[row(&[holding(&inner), cell("", &long)])]));
+        open.fit(&first());
+        let measured = open.measured();
+        let nested: f64 = columns(&measured["rows"][0]["cells"][0]["blocks"][0])
+            .iter()
+            .sum();
+        assert!((nested - 400.0).abs() < 0.5, "{nested}");
+        let total: f64 = columns(&measured).iter().sum();
+        assert!((total - TEXT_WIDTH).abs() < 0.2, "{total}");
+    }
+}
+
+#[test]
 fn an_indent_that_leaves_no_room_keeps_the_table_as_it_is() {
     for (indent, fits) in [(7000, true), (8900, false), (9999, false)] {
         let indent = format!(r#"{WIDTH}<w:tblInd w:w="{indent}" w:type="dxa"/>{BORDERS}"#);

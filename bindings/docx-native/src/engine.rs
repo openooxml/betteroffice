@@ -1068,6 +1068,7 @@ impl EditSession {
                 }
             }
         }
+        let navigation = document.pdf_navigation(&list, &selected);
         let chains: docx_layout::text_placement::FontChains = chains
             .into_iter()
             .map(|(key, ids)| {
@@ -1135,9 +1136,11 @@ impl EditSession {
         }
         let mut raster = docx_raster::PdfPictureRaster::new();
         let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
+        let language = document.pdf_language();
         let painted = document.with_measure_fonts_ref(|fonts| {
             let mut painter =
-                docx_layout::pdf::PdfPainter::new(None, Some(&images), Some(raster_ref));
+                docx_layout::pdf::PdfPainter::new(language, Some(&images), Some(raster_ref));
+            painter.set_navigation(navigation);
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }
@@ -3860,6 +3863,19 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_table_properties(&table_json, &patch_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_table_header_rows")]
+    pub fn set_table_header_rows(
+        &self,
+        env: Env,
+        table_json: String,
+        count: f64,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_table_header_rows(&table_json, count)
             .map_err(|error| map_error(env, error))
     }
 
