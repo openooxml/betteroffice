@@ -78,7 +78,7 @@ import {
 } from './PeerlessWorkerPaintSource';
 
 import {
-  CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste, type CellPaste,
+  CellClipboard, clipboardHtml, holdsPicture, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste, type CellPaste,
 } from '../clipboard';
 import { WorkerCellEcho } from './WorkerCellEcho';
 import { WorkerDraftController, type WorkerNativeDraft } from './WorkerDraftController';
@@ -521,6 +521,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       setRefusal({ code: 'read-only' });
     } else if (error instanceof PeerlessWorkerCommandRefusal && error.code === 'edit-unsupported') {
       setRefusal({ code: error.code, cause: error.cause ?? 'other' });
+    } else if (error instanceof WorkerInputRefusal && error.code === 'edit-unsupported') {
+      setRefusal({ code: error.code, message: error.message });
     } else if (error instanceof WorkerInputRefusal) {
       setRefusal({ code: error.code, detail: error.code === 'sheet-protected' ? undefined : error.message });
     } else if (error instanceof XlsxCommandAdmissionError) setRefusal({ code: error.code });
@@ -1812,6 +1814,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const range = await copiedSelection(owner.session, sheet, selected);
       const result = await owner.session.call.cellInputs(sheet, rangeA1(range));
       checkOwner();
+      if (kind === 'cut' && holdsPicture(result.cells)) {
+        throw new WorkerInputRefusal(t('commands.reasons.editUnsupportedCellPicture'), false, 'edit-unsupported');
+      }
       const cleared = kind === 'cut' && editGate.gatesEdits()
         ? await gateCut(owner, target.sheetId, range, result.cells) : null;
       return { range, cells: result.cells, cleared };
