@@ -1429,6 +1429,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
             .map(|(part, touched)| S13TouchedPart { part, touched })
             .collect(),
         page_numbers: None,
+        opened_watermarks: Vec::new(),
     }
 }
 

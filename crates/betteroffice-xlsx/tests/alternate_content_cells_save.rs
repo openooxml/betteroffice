@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use betteroffice_xlsx::{
     CalculationOptions, CellRange, CellRef, CellValue, EditFailureCode, EditOperation, EditRequest,
-    EditStep, Error, NumberFormatMutation, ProposalEditInput, ProposalRequest, RangeAddress,
-    RangeTarget, SheetId, SnapshotBudget, Workbook, WorkbookSnapshotBuilder,
-    WorkbookSnapshotEncoder,
+    EditStep, Error, FormatConventions, NumberFormatMutation, ProposalEditInput, ProposalRequest,
+    ProtectedSheets, RangeAddress, RangeTarget, SheetId, SnapshotBudget, Workbook,
+    WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
 };
 use xlsx_model::CellProvider;
 use xlsx_ops::{CellState, Op};
@@ -184,6 +184,64 @@ fn edit_sheet_keeps_wrapped_cell_once() {
     let mut workbook = Workbook::open(&package()).unwrap();
     edit(&mut workbook, 1, "B1", "=2+2");
     assert_wrapped_a1_preserved(&saved(&workbook, &[(1, "B1", 4.0), (1, "C1", 6.0)]));
+}
+
+/// `B1` counts numbers over 0,5, which are none in English and one in Dutch.
+fn package_with_wrapped_count() -> Vec<u8> {
+    let count = r#"<c r="B1"><f>COUNTIF(A1:A1,"&gt;0,5")</f><v>0</v></c>"#;
+    let body = format!(r#"<c r="A1"><v>1</v></c>{}"#, wrapper(count, count));
+    package_with_sheet2(&in_row(&body))
+}
+
+#[test]
+fn opening_in_another_formula_language_keeps_the_result_of_a_wrapped_cell() {
+    let bytes = package_with_wrapped_count();
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open_recalculated_in(&bytes, options, None, Some("nl")).unwrap();
+    let count = workbook.model().value(SheetId(1), cell_ref("B1"));
+    assert_eq!(count, number(0.0));
+    edit(&mut workbook, 0, "B1", "1");
+    saved(&workbook, &[(1, "B1", 0.0), (0, "B1", 1.0)]);
+}
+
+#[test]
+fn an_entry_in_another_formula_language_keeps_the_result_of_a_wrapped_cell() {
+    let mut workbook = Workbook::open(&package_with_wrapped_count()).unwrap();
+    for input in ["1", "2"] {
+        enter_in_dutch(&mut workbook, input);
+        saved(&workbook, &[(1, "B1", 0.0)]);
+    }
+    workbook.undo(CalculationOptions::default()).unwrap();
+    saved(&workbook, &[(1, "B1", 0.0), (0, "B1", 1.0)]);
+}
+
+#[test]
+fn a_deleted_sheet_with_a_wrapped_cell_comes_back_in_another_formula_language() {
+    let mut workbook = Workbook::open(&package_with_wrapped_count()).unwrap();
+    let options = CalculationOptions::default();
+    let delete = vec![Op::RemoveSheet { index: 1 }];
+    workbook.apply_ops(delete, options).unwrap();
+    enter_in_dutch(&mut workbook, "1");
+    for _ in 0..2 {
+        assert!(workbook.undo(options).unwrap().applied);
+    }
+    saved(&workbook, &[(1, "B1", 0.0)]);
+}
+
+fn enter_in_dutch(workbook: &mut Workbook, input: &str) {
+    let dutch = FormatConventions {
+        formula_locale: Some("nl".into()),
+        ..Default::default()
+    };
+    let result = workbook.edit_cell_with_separators(
+        SheetId(0),
+        cell_ref("B1"),
+        input,
+        CalculationOptions::default(),
+        ProtectedSheets::Refuse,
+        &dutch,
+    );
+    assert!(result.unwrap().applied);
 }
 
 #[test]

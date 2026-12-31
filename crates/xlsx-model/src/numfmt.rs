@@ -131,6 +131,9 @@ pub struct FormatConventions {
     #[serde(flatten)]
     pub separators: NumberSeparators,
     pub dates: Option<Box<DateConventions>>,
+    /// BCP-47 tag of the language formulas are typed and shown in; English without one.
+    #[serde(default, rename = "formulaLocale")]
+    pub formula_locale: Option<String>,
 }
 
 impl From<NumberSeparators> for FormatConventions {
@@ -138,6 +141,7 @@ impl From<NumberSeparators> for FormatConventions {
         Self {
             separators,
             dates: None,
+            formula_locale: None,
         }
     }
 }

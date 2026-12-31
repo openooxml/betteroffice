@@ -188,7 +188,8 @@ export interface EditorProps {
   remoteFonts?: ComponentProps<typeof XlsxEditor>["remoteFonts"];
   onChange(): void;
   onLocalUpdate?(): void;
-  onError(error: Error): void;
+  /** `ended` is set when the error ended the shared connection and the editor shows that itself. */
+  onError(error: Error, ended?: "retry" | "reload"): void;
   onReady(api: EditorApi | null): void;
   onOpen(file: File): Promise<void>;
   onStatus(status: string): void;
@@ -311,7 +312,7 @@ export default function Editor({
       )
     );
     const unsubscribeError = next.onError((error) =>
-      callbacks.current.onError(error)
+      callbacks.current.onError(error, file.format === "docx" && legacyDocx() ? undefined : next.ended)
     );
     void next.connect();
     return () => {

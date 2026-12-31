@@ -45,6 +45,8 @@ use crate::paragraph_patch::{
     result_sha256, unit_sha256,
 };
 
+pub(super) use properties::paragraph_rank;
+
 pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
@@ -208,6 +210,17 @@ impl ParagraphPatchSource {
         Some(&paragraph[super::s13::element_span(paragraph, &[])?])
     }
 
+    /// The paragraph that starts at `start` as `patch` writes it, `None` where it cannot.
+    #[doc(hidden)]
+    pub fn patched(&self, start: usize, patch: &ParagraphPatchV1, depth: usize) -> Option<String> {
+        let mut context = self
+            .scopes
+            .get_or_init(|| NamespaceScopes::new(&self.xml))
+            .context("", start);
+        context.package_depth = depth;
+        patch_paragraph_v1(self.paragraph_xml(start)?, patch, &context).ok()
+    }
+
     pub fn base_preserving_more_runs(
         &self,
         start: usize,
@@ -360,12 +373,8 @@ fn patch_inner(
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
 ) -> Result<String, Failure> {
-    let mut lowered = lower::lower(
-        source,
-        context,
-        &patch.seed.units,
-        properties::language_only(patch),
-    )?;
+    let language_only = properties::language_only(patch) && !text::sets_boxes(patch);
+    let mut lowered = lower::lower(source, context, &patch.seed.units, language_only)?;
     drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
     drawing::validate_edits(source, &lowered, patch, context.package_depth)?;
     let source_units: Vec<_> = lowered.cells.iter().map(|cell| cell.unit.clone()).collect();
@@ -416,7 +425,7 @@ fn patch_inner(
             "result digest differs from plan",
         ));
     }
-    let verified = lower::lower(&output, context, &units, properties::language_only(patch))?;
+    let verified = lower::lower(&output, context, &units, language_only)?;
     drawing::bind(&output, &verified, &units, context.package_depth)?;
     verify::visible_text(source, &lowered, &patch.text_edits, &output, &verified)?;
     verify::markers(

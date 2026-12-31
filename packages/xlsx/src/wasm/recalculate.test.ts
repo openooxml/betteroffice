@@ -52,6 +52,23 @@ describe('saving recalculated values', () => {
     }
   });
 
+  it('calculates with texts that hold many percent signs', async () => {
+    const cells = ['%'.repeat(32_767), `5${'%'.repeat(32_766)}`, '5%'].map((text, index) => {
+      const row = index + 1;
+      return `<row r="${row}"><c r="A${row}" t="inlineStr"><is><t>${text}</t></is></c><c r="B${row}"><f>IFERROR(A${row}*1,7)</f><v>1</v></c></row>`;
+    });
+    const handle = openWorkbook(await book('', cells.join('')), { calculation: CALCULATION });
+    try {
+      handle.recalculate();
+      expect(await savedCaches(handle.save())).toEqual([null, '7', null, '0', null, '0.05']);
+      handle.editCell(0, 0, 2, '=IFERROR(VALUE(A1),8)');
+      handle.editCell(0, 1, 2, '=C1+1');
+      expect(await savedCaches(handle.save())).toEqual([null, '7', '8', null, '0', '9', null, '0.05']);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('returns the file unchanged on a save without edits when the file asks for a full calculation', async () => {
     const cells = STALE_CELLS.replace('</row>', '<c r="C1"><f>1+1</f></c><c r="D1"><f>2+3</f><v/></c></row>');
     const source = await book('<calcPr fullCalcOnLoad="1" forceFullCalc="1"/>', cells);

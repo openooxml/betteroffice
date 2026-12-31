@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -72,6 +72,7 @@ export type YrsEditorCommand =
         justification?: 'left' | 'center' | 'right' | null;
       };
     }
+  | { type: 'tableToggleHeaderRow' }
   | { type: 'tableSetBorders'; borders: YrsCellBorders }
   | {
       type: 'tableColumnWidths';
@@ -219,6 +220,18 @@ export function yrsHyperlinkAtSelection(
       end: { paraId: end.paraId, offset: end.offset },
     },
   };
+}
+
+/** Whether a link that is to show `displayText` shows it already with a page number that a replacement would turn into text. */
+export function keepsLinkedPageNumber(session: YrsSession, link: YrsHyperlinkHit, displayText: string): boolean {
+  const { story, start, end } = link.range;
+  if (displayText.trim() !== link.text.trim() || start.paraId !== end.paraId) return false;
+  let offset = 0;
+  return (session.paragraphSegments(story, start.paraId) ?? []).some((segment) => {
+    const at = offset;
+    offset += segment.kind === 'text' ? segment.text.length : 1;
+    return at >= start.offset && at < end.offset && linkedPageNumber(segment) !== '';
+  });
 }
 
 /** Plain text covered by the current Yrs selection. */
@@ -418,6 +431,13 @@ function cellBorderColor(tcPr: Record<string, unknown> | undefined): TableContex
   return undefined;
 }
 
+/** The header row count that turns repeating on or off for the selected rows. */
+export function toggledHeaderRows(context: Pick<TableContextInfo, 'rowIndex' | 'headerRows' | 'selectedRows'>): number {
+  const row = context.rowIndex ?? 0;
+  const { first, last } = context.selectedRows ?? { first: row, last: row };
+  return last < (context.headerRows ?? 0) ? first : last + 1;
+}
+
 /** Build the toolbar/context-menu table state from the authoritative yrs payload. */
 export function currentYrsTableContext(session: YrsSession): TableContextInfo | null {
   const resolved = resolveYrsTableTarget(session);
@@ -454,6 +474,8 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
       target.range.anchor.row !== target.range.head.row ||
       target.range.anchor.column !== target.range.head.column,
     canSplitCell: true,
+    headerRows: leadingHeaderRows(payload),
+    selectedRows: selectedTableRows(anchors, target.range),
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,

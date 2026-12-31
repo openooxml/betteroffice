@@ -108,6 +108,68 @@ fn content_writes_do_not_restore_runs_after_undo_or_editing_back() {
 }
 
 #[test]
+fn an_emptied_cell_gets_its_runs_back_by_undo() {
+    let options = CalculationOptions::default();
+    for (col, text) in [(0, "Rich"), (3, "Inline")] {
+        let at = CellRef::new(0, col);
+        let runs = |workbook: &Workbook| {
+            let runs = workbook.cell_text_runs(SheetId(0), at);
+            runs.map(|runs| format!("{runs:?}"))
+        };
+        let mut workbook = Workbook::open(&source()).unwrap();
+        let opened = runs(&workbook);
+        assert!(opened.is_some());
+        for _ in 0..2 {
+            workbook.edit_cell(SheetId(0), at, "", options).unwrap();
+            assert_eq!(runs(&workbook), None);
+            workbook.undo(options).unwrap();
+            assert_eq!(runs(&workbook), opened);
+            let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+            assert_eq!(runs(&saved), opened);
+        }
+        workbook.redo(options).unwrap();
+        workbook.edit_cell(SheetId(0), at, text, options).unwrap();
+        assert_eq!(runs(&workbook), None, "typed again it is plain");
+    }
+}
+
+/// One person deletes, the other has nothing to undo, the first one undoes. A shared session
+/// shows no runs, but both save them.
+#[test]
+fn an_emptied_cell_is_saved_with_its_runs_after_an_undo_in_a_shared_session() {
+    let options = CalculationOptions::default();
+    let send = |from: &Workbook, to: &mut Workbook| {
+        let update = from.encode_diff_v1(&to.encode_state_vector_v1()).unwrap();
+        to.apply_update_v1(&update, options).unwrap();
+    };
+    let opened = Workbook::open(&source()).unwrap();
+    for (col, text) in [(0, "Rich"), (3, "Inline")] {
+        let at = CellRef::new(0, col);
+        let value = |workbook: &Workbook| {
+            let cell = workbook.model().sheets[0].cell(at);
+            cell.map_or(CellValue::Empty, |cell| cell.value.clone())
+        };
+        let mut one = Workbook::open_collaborative(&source(), 7).unwrap();
+        let mut other = Workbook::open_collaborative(&source(), 9).unwrap();
+        one.edit_cell(SheetId(0), at, "", options).unwrap();
+        send(&one, &mut other);
+        assert!(!other.undo(options).unwrap().applied);
+        assert_eq!(value(&other), CellValue::Empty);
+
+        one.undo(options).unwrap();
+        send(&one, &mut other);
+        for workbook in [&one, &other] {
+            assert_eq!(value(workbook), CellValue::Text { value: text.into() });
+            let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+            assert_eq!(
+                saved.cell_text_runs(SheetId(0), at),
+                opened.cell_text_runs(SheetId(0), at)
+            );
+        }
+    }
+}
+
+#[test]
 fn equal_input_noop_keeps_source_runs() {
     let mut workbook = Workbook::open(&source()).unwrap();
     let result = workbook

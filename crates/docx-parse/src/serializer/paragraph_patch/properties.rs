@@ -1131,6 +1131,11 @@ fn rank(parent: &str, child: &str) -> Option<usize> {
     table.iter().position(|name| *name == child)
 }
 
+/// The place of `child` in the schema's order of paragraph properties.
+pub(in crate::serializer) fn paragraph_rank(child: &str) -> Option<usize> {
+    rank("pPr", child)
+}
+
 fn boolean(child: &str) -> bool {
     matches!(
         child,

@@ -2,6 +2,7 @@ import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { CanvasImageResolver, PaintFontCoverage, SlideDisplayList } from '@betteroffice/pptx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
+import { nextShownSlide } from '../components/slideShow';
 
 export function PeerlessPresentationOverlay({
   frameSource,
@@ -9,6 +10,7 @@ export function PeerlessPresentationOverlay({
   subscribeRevision = idle,
   revision = none,
   slideCount,
+  hidden,
   startIndex,
   label,
   counterLabel,
@@ -23,6 +25,8 @@ export function PeerlessPresentationOverlay({
   subscribeRevision?: (listener: () => void) => () => void;
   revision?: (index: number) => string | null;
   slideCount: number;
+  /** The slides the show passes over; one it starts on is shown. */
+  hidden?: readonly boolean[];
   startIndex: number;
   label: string;
   counterLabel: (current: number, total: number) => string;
@@ -42,8 +46,8 @@ export function PeerlessPresentationOverlay({
   const index = Math.max(0, Math.min(requestedIndex, slideCount - 1));
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const slideRevision = useSyncExternalStore(subscribeRevision, () => revision(index), () => revision(index));
-  const step = (delta: number) =>
-    setIndex(Math.max(0, Math.min(index + delta, slideCount - 1)));
+  const next = nextShownSlide(index, 1, slideCount, hidden);
+  const previous = nextShownSlide(index, -1, slideCount, hidden);
 
   const exit = useCallback(() => {
     const focusStage = !previousFocus.current?.isConnected;
@@ -145,7 +149,7 @@ export function PeerlessPresentationOverlay({
           exit();
         }}
         onClick={(event) => {
-          if (event.target === dialogRef.current) step(1);
+          if (event.target === dialogRef.current) setIndex(next);
         }}
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -153,23 +157,23 @@ export function PeerlessPresentationOverlay({
             case ' ':
               if (event.target instanceof HTMLElement && event.target.closest('button'))
                 return;
-              step(1);
+              setIndex(next);
               break;
             case 'ArrowRight':
             case 'ArrowDown':
             case 'PageDown':
-              step(1);
+              setIndex(next);
               break;
             case 'ArrowLeft':
             case 'ArrowUp':
             case 'PageUp':
-              step(-1);
+              setIndex(previous);
               break;
             case 'Home':
-              setIndex(0);
+              setIndex(Math.max(0, nextShownSlide(-1, 1, slideCount, hidden)));
               break;
             case 'End':
-              setIndex(Math.max(0, slideCount - 1));
+              setIndex(Math.min(slideCount - 1, nextShownSlide(slideCount, -1, slideCount, hidden)));
               break;
             case 'Escape':
               exit();
@@ -204,8 +208,8 @@ export function PeerlessPresentationOverlay({
         <div style={styles.presentationControls}>
           <button
             type="button"
-            onClick={() => step(-1)}
-            disabled={index === 0}
+            onClick={() => setIndex(previous)}
+            disabled={previous === index}
             aria-label={previousLabel}
             style={styles.presentationNavButton}
           >
@@ -226,8 +230,8 @@ export function PeerlessPresentationOverlay({
           </span>
           <button
             type="button"
-            onClick={() => step(1)}
-            disabled={index >= slideCount - 1}
+            onClick={() => setIndex(next)}
+            disabled={next === index}
             aria-label={nextLabel}
             style={styles.presentationNavButton}
           >

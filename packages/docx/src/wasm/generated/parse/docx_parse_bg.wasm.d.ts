@@ -16,7 +16,6 @@ export const hit_test_json: (a: number, b: number, c: number, d: number, e: numb
 export const hit_test_regions_by_handle: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hit_test_regions_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const install_panic_hook: () => void;
-export const layout_document_json: (a: number, b: number) => [number, number, number, number];
 export const measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
 export const memory: WebAssembly.Memory;
 export const open_display_list: (a: number, b: number) => [number, number, number];

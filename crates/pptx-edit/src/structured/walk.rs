@@ -13,7 +13,6 @@ use pptx_parse::{
     TargetMode, TextBody, TextParagraph, TextRun,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
 use super::*;
@@ -23,8 +22,8 @@ use crate::deck::{
     shape_base, shape_parts, slide_parts, slide_ref,
 };
 use crate::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, common_ends, effective_list, shape_cascade,
-    slide_hidden, source_paragraph,
+    ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, common_ends, effective_list,
+    shape_cascade, slide_hidden, source_paragraph,
 };
 use crate::story::{snapshot_story, story_ref, style_from_run_properties};
 use crate::target::{ParagraphView, StoryView};
@@ -428,7 +427,11 @@ fn walk(
             continue;
         };
         let source_part_path = map_string(&slide, &txn, "sourcePartPath");
-        let hidden = slide_hidden(package, source_part_path.as_deref());
+        let hidden = slide_hidden(
+            package,
+            source_part_path.as_deref(),
+            map_bool(&slide, &txn, "hidden"),
+        );
         let stored_notes = match slide.get(&txn, "notes") {
             Some(Out::Any(Any::String(notes))) => Some(!notes.is_empty()),
             _ => None,
@@ -652,7 +655,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         let hash = self
             .package
             .part_bytes(part)
-            .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+            .map(|bytes| format!("{:x}", crate::sha256::digest(bytes)));
         self.hashes.insert(part.to_owned(), hash.clone());
         hash
     }
@@ -1798,6 +1801,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         shown: bool,
     ) {
         let mut counters = ListCounters::default();
+        let mut owns = OwnParagraphs::default();
         for (index, (paragraph, snapshot)) in view
             .paragraphs
             .iter()
@@ -1829,9 +1833,12 @@ impl<T: ReadTxn> Walker<'_, T> {
                 },
                 None => None,
             };
-            let properties = input
-                .cascade
-                .properties(index, snapshot.level, authored.as_ref());
+            let properties = input.cascade.story_properties(
+                index,
+                snapshot.level,
+                authored.as_ref(),
+                &owns.of(&input.story.id, snapshot),
+            );
             let has_text = snapshot.runs.iter().any(|run| !run.text.is_empty());
             let list = paragraph_list(
                 &mut counters,

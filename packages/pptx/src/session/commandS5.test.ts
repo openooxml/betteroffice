@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import type { PositionedTextLine, ShapePrimitive, SlideDisplayList, TextBoxPrimitive } from '../types';
+import type { PositionedTextLine, PositionedTextRun, ShapePrimitive, SlideDisplayList, TextBoxPrimitive } from '../types';
 import * as wasm from '../wasm/loader';
 import { buildCommandFrame, commandFrameMedia } from './commandFrame';
 import { decodeCommandDisplayList, hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry, selectionGeometry } from './commandGeometry';
@@ -237,6 +237,34 @@ test('text columns hit and selection geometry use the second column', () => {
   expect(selectionGeometry(indexGeometry(frame), { ...selection, anchor: 6, focus: 8 }))
     .toMatchObject({ caret: { x: 90, y: 0, width: 1, height: 20 },
       selectionRects: [{ x: 70, y: 0, width: 20, height: 20 }] });
+});
+
+test('a click on a list marker in the second column stays in its line', () => {
+  const second = line(6, 9, 0);
+  second.columnOffset = 60;
+  second.x = 96;
+  second.caretStops = second.caretStops.map((stop) => ({ ...stop, x: stop.x + 96 }));
+  second.runs = [{ text: '\u2022', start: 6, end: 6, x: 60, width: 6 } as PositionedTextRun];
+  const frame = list('alpha beta', [line(0, 5, 0), second]);
+  for (const index of [indexGeometry(frame), indexHitGeometry(frame)]) {
+    for (const x of [60, 63, 66]) {
+      expect(hitGeometry(index, { x, y: 10 })).toMatchObject({ position: 6 });
+      expect(hitGeometry(index, { x, y: 10 }, selection)).toMatchObject({ position: 6 });
+    }
+  }
+  const first = line(10, 18, 0);
+  const wide = list('beta', [{ ...second, start: 0, end: 3, caretStops: second.caretStops.map((stop, position) => ({ ...stop, position })),
+    runs: [{ ...second.runs[0]!, start: 0, end: 0 }] }, first]);
+  const undrawn = structuredClone(wide), box = undrawn.primitives[0] as TextBoxPrimitive;
+  box.lines[0]!.runs[0]!.color = '#00000000';
+  for (const index of [indexGeometry, indexHitGeometry]) {
+    expect(hitGeometry(index(wide), { x: 74, y: 10 })).toMatchObject({ position: 17 });
+    expect(hitGeometry(index(wide), { x: 62, y: 10 })).toMatchObject({ position: 0 });
+    expect(hitGeometry(index(undrawn), { x: 62, y: 10 })).toMatchObject({ position: 16 });
+    const single = list('alpha', [line(0, 5, 0)]);
+    Object.defineProperty((single.primitives[0] as TextBoxPrimitive).lines[0]!, 'runs', { get: () => { throw new Error('runs read'); } });
+    expect(hitGeometry(index(single), { x: 12, y: 10 })).toMatchObject({ position: 1 });
+  }
 });
 
 test('single-column drag hits keep the row beside a short line', () => {

@@ -10,15 +10,17 @@ import type { SessionTransport } from '../../../../shared/office-session/transpo
 import { SessionFailure } from '../../../../shared/office-session/types';
 import type { PptxReadResult, PptxStoryText } from '../edits';
 import type { PresentationCommandFailure } from '../worker';
-import type { SlideDisplayList } from '../types';
+import type { DeckSnapshot, SlideDisplayList, SlideSnapshot } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
 import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
+import type { WireChange } from './commandChange';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
-import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry } from './commandGeometry';
+import * as commandGeometry from './commandGeometry';
+import { findLine, hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry, selectionGeometry } from './commandGeometry';
 import {
   CommandOutcomeUnknown,
   PRESENTATION_COMMAND_METHODS,
@@ -512,17 +514,17 @@ function picture(slideId: string, data = pixel): PresentationCommandIntent {
 }
 
 function recordChanges(transport: SessionTransport, intercept?: (
-  change: NonNullable<PresentationCommandAck['change']>, deliver: () => void, ack: { epoch: number }
+  change: WireChange, deliver: (other?: unknown) => void, ack: { epoch: number }
 ) => void) {
   const wire: string[] = [];
   const recording: SessionTransport = { ...transport, listen(listener) {
     return transport.listen((message) => {
       if (isHostMessage(message) && message.kind === 'reply' && message.ok) {
         const ack = message.value as (PresentationCommandAck & { pptx?: PresentationCommandAck }) | null;
-        const change = ack?.pptx?.change ?? ack?.change;
+        const change = (ack?.pptx?.change ?? ack?.change) as WireChange | undefined;
         if (ack && change) {
           wire.push(JSON.stringify(change));
-          if (intercept) return intercept(change, () => listener(message), ack);
+          if (intercept) return intercept(change, (other = message) => listener(structuredClone(other)), ack);
         }
       }
       listener(message);
@@ -531,6 +533,170 @@ function recordChanges(transport: SessionTransport, intercept?: (
   const transfers = (data: string) => wire.join('').split(data).length - 1;
   return { transport: recording, wire, transfers };
 }
+
+function randomNumbers(seed: number): (below: number) => number {
+  let state = seed;
+  return (below) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
+  };
+}
+
+test('every change gives the deck as it is through random edits', async () => {
+  const first = Number(process.env.PPTX_CHANGE_SEED ?? 1);
+  const sequences = Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25);
+  const zip = await JSZip.loadAsync(await deck(['alpha\nsecond', 'beta', 'gamma', 'delta']));
+  const path = 'ppt/slides/slide2.xml';
+  const source = await zip.file(path)!.async('string');
+  const box = source.match(/<p:sp>.*<\/p:sp>/)![0];
+  const cell = (text: string) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>${text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`;
+  const row = (...texts: string[]) => `<a:tr h="400000">${texts.map(cell).join('')}</a:tr>`;
+  zip.file(path, source.replace('</p:spTree>', `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="100000" y="1500000"/><a:ext cx="6000000" cy="1200000"/><a:chOff x="100000" y="100000"/><a:chExt cx="6000000" cy="1200000"/></a:xfrm></p:grpSpPr>${box.replace('id="2"', 'id="4"')}${box.replace('id="2"', 'id="5"')}</p:grpSp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="3000000"/><a:ext cx="4000000" cy="800000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="2000000"/><a:gridCol w="2000000"/></a:tblGrid>${row('one', 'two')}${row('three', 'four')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>`));
+  const file = await zip.generateAsync({ type: 'uint8array' });
+  const committed = new Map<string, number>();
+  let partial = 0;
+  let whole = 0;
+  for (let seed = first; seed < first + sequences; seed += 1) {
+    const random = randomNumbers(seed);
+    const pick = <T,>(values: readonly T[]): T | undefined => values[random(Math.max(1, values.length))];
+    const later: { change: NonNullable<PresentationCommandAck['change']>; expected: DeckSnapshot }[] = [];
+    let host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    let peer: PptxDocument | undefined;
+    let clientId = 7811;
+    let observing = true;
+    let undone = false;
+    let sentSlides: number | undefined;
+    let current = false;
+    const connect = async (initialUpdate?: Uint8Array) => {
+      const { transport } = recordChanges(host.transport, (change, deliver) => {
+        sentSlides = change.parts?.changed.length;
+        if (!change.parts) whole += 1;
+        else if (change.parts.changed.length < change.parts.slideIds.length) partial += 1;
+        deliver();
+      });
+      client = await (seed % 2 ? createPresentationCommandClient : createSharedPresentationCommandClient)(
+        file, { ...host.options, clientId, observeChanges: true, initialUpdate }, transport);
+    };
+    try {
+      await connect();
+      for (let step = 0; step < 16; step += 1) {
+        const now = host.handle().snapshot();
+        const base = { inputTime: 100 + step * 1000, undoGroup: `step-${step}` };
+        const slide = pick(now.slides);
+        const top = slide && pick(slide.shapes);
+        const shape = pick(top?.children ?? []) ?? top;
+        const story = pick(shape?.textStories ?? [])?.id;
+        const at = slide && shape && story ? { source: 'confirmed' as const, selection: { slideId: slide.id, shapeId: shape.id,
+          storyId: story, anchor: 0, focus: 0, affinity: 'downstream' as const, canResize: true } } : undefined;
+        const invoke = (method: string, ...args: unknown[]) =>
+          ({ kind: 'invoke', payload: { ...base, method, args } }) as unknown as PresentationCommandIntent;
+        const rect = { x: 200000 + random(9) * 100000, y: 200000, width: 1500000, height: 900000 };
+        const draft = { name: 'Text box', rect, text: `box ${step}`, style: { italic: true } };
+        const created = '2026-12-25T10:00:00Z';
+        const proposal = pick(host.handle().listProposals());
+        const comment = pick(now.comments ?? []);
+        const choices: Record<string, () => PresentationCommandIntent | undefined> = {
+          type: () => at && { kind: 'insertText', payload: { ...base, at, text: pick(['a', 'é', '漢', '\u2028', '"\\'])! } },
+          erase: () => at && { kind: 'deleteForward', payload: { ...base, at, unit: 'codePoint' } },
+          undo: () => ({ kind: 'undo', payload: base }),
+          redo: () => ({ kind: 'redo', payload: base }),
+          insertSlide: () => ({ kind: 'insertSlide', payload: { ...base, index: random(now.slides.length + 1) } }),
+          deleteSlide: () => now.slides.length > 1 ? invoke('deleteSlide', slide!.id) : undefined,
+          moveSlide: () => slide && invoke('moveSlide', slide.id, random(now.slides.length)),
+          hideSlide: () => slide && invoke('setSlideHidden', slide.id, random(2) === 0),
+          duplicateSlide: () => slide && invoke('duplicateSlide', slide.id, random(now.slides.length + 1)),
+          notes: () => slide && invoke('setSlideNotes', slide.id, `notes ${step}`),
+          picture: () => slide && invoke('addPicture', slide.id, { name: 'Picture', rect, contentType: 'image/png',
+            mediaBase64: pick([pixel, otherPixel]) }),
+          textBox: () => slide && invoke('addTextBox', slide.id, draft),
+          removeShape: () => slide && top && invoke('removeShape', slide.id, top.id),
+          fill: () => slide && shape && invoke('setShapeFill', slide.id, shape.id, pick(['#123456', '#abcdef'])),
+          stroke: () => slide && shape && invoke('setShapeStroke', slide.id, shape.id, { color: '#654321', widthPt: 1 + random(4) }),
+          rotate: () => slide && shape && !shape.graphic ? invoke('setShapeRotation', slide.id, shape.id, 1 + random(359)) : undefined,
+          order: () => slide && top && invoke(pick(['bringShapeToFront', 'sendShapeToBack'])!, slide.id, top.id),
+          table: () => slide && top?.graphic ? random(2)
+            ? invoke(pick(['insertTableRow', 'insertTableColumn'])!, slide.id, top.id, 0, pick(['before', 'after']))
+            : invoke(pick(['deleteTableRow', 'deleteTableColumn'])!, slide.id, top.id, 0) : undefined,
+          batch: () => slide && top && ({ kind: 'applyEdits', payload: { ...base, request: { expectVersion: client!.state.version, steps: [
+            { op: 'setSlideNotes', target: { slideId: pick(now.slides)!.id }, text: `batch ${step}` },
+            { op: 'setShapeRect', target: { slideId: slide.id, shapeId: top.id }, rect },
+          ] } } }) as unknown as PresentationCommandIntent,
+          paragraphs: () => story ? invoke('setStoryParagraphs', story, [{ runs: [{ text: `new ${step}` }] }, { runs: [] }]) : undefined,
+          comment: () => slide && invoke('addComment', slide.id, { author: 'Human', text: 'comment', created, xEmu: 0, yEmu: 0 }),
+          removeComment: () => comment && invoke('removeComment', comment.id),
+          propose: () => slide && invoke('propose', 'agent', null, [pick([
+            { type: 'setSlideNotes', slideId: slide.id, text: `proposed ${step}` },
+            { type: 'addTextBox', slideId: slide.id, draft },
+            { type: 'duplicateSlide', slideId: slide.id },
+            { type: 'moveSlide', slideId: slide.id, afterSlideId: null },
+          ])]),
+          accept: () => proposal && invoke('acceptProposal', proposal.id, { force: true }),
+          reject: () => proposal && invoke('rejectProposal', proposal.id),
+          peer: () => {
+            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+            const theirs = JSON.parse(peer.snapshotJson()) as DeckSnapshot;
+            const vector = peer.encodeStateVector();
+            for (let edit = random(3); edit >= 0; edit -= 1) {
+              const target = pick(theirs.slides)!;
+              const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
+              if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
+              else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
+              else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
+            }
+            const bytes = peer.encodeDiff(vector).slice().buffer;
+            if (random(2)) { peer.free(); peer = undefined; }
+            return { kind: 'applyRemoteUpdate', payload: { ...base, bytes } };
+          },
+          unobserved: () => ({ kind: 'setChangeObserver', payload: { ...base, enabled: false } }),
+          observed: () => ({ kind: 'setChangeObserver', payload: { ...base, enabled: true } }),
+        };
+        if (!random(24)) {
+          const update = host.handle().encodeStateAsUpdate();
+          await client!.dispose();
+          host.dispose();
+          host = await engineHost();
+          if (random(2)) clientId += 1;
+          observing = true;
+          current = false;
+          await connect(update);
+          committed.set('restart', (committed.get('restart') ?? 0) + 1);
+          continue;
+        }
+        const name: string = undone && random(2) ? 'redo' : proposal && random(2) ? 'accept'
+          : random(4) ? pick(Object.keys(choices))! : pick(['type', 'table'])!;
+        const intent = choices[name]!();
+        if (!intent) continue;
+        const label = `seed ${seed} step ${step} ${name}`;
+        const ack = await client!.dispatch(intent);
+        if (intent.kind === 'setChangeObserver') observing = intent.payload.enabled;
+        const commits = ack.outcomes.some((outcome) => outcome.committed);
+        expect(ack.change !== undefined, label).toBe(observing && commits);
+        if (name === 'type' && ack.change && current) expect(sentSlides, `${label}: slides sent for a letter`).toBe(1);
+        if (commits) current = observing;
+        if (commits) committed.set(name, (committed.get(name) ?? 0) + 1);
+        undone = commits && name === 'undo';
+        if (!ack.change) continue;
+        const expected = host.handle().snapshot();
+        if (random(3)) {
+          expect(ack.change.snapshot, label).toEqual(expected);
+          for (const own of ack.change.snapshot.slides) own.shapes.length = 0;
+          ack.change.snapshot.slides.length = 0;
+        } else later.push({ change: ack.change, expected });
+      }
+      for (const { change, expected } of later) expect(change.snapshot, `seed ${seed} at ${change.throughSeq}`).toEqual(expected);
+    } finally { peer?.free(); await client?.dispose(); host.dispose(); }
+  }
+  if (process.env.PPTX_CHANGE_SEQUENCES) console.log('CHANGES', JSON.stringify({ first, sequences, partial, whole, committed: Object.fromEntries(committed) }));
+  expect(whole).toBe(0);
+  expect(partial).toBeGreaterThan(sequences);
+  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'duplicateSlide',
+    'notes', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
+    expect(committed.get(name) ?? 0, name).toBeGreaterThan(0);
+  }
+}, Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25) * 2000);
 
 test('raw command RPC returns complete changes without client negotiation', async () => {
   const host = await engineHost();
@@ -565,13 +731,15 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
         return ack;
       };
       const plain = await commit(insert(selection(story), 'a'));
-      expect(JSON.parse(wire[0]!)).toEqual(plain.change);
+      expect((JSON.parse(wire[0]!) as WireChange).parts).toMatchObject({ changed: plain.change!.snapshot.slides.map((slide) => slide.id), added: [] });
       const first = await commit(picture(story.slideId));
       for (const letter of 'bcd') {
         const ack = await commit(insert(selection(story), letter));
         const media = ack.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!;
         expect(media.base64).toBe(pixel);
         media.base64 = 'modified by listener';
+        ack.change!.snapshot.slides.length = 0;
+        expect((JSON.parse(wire[wire.length - 1]!) as WireChange).parts!.changed).toEqual([story.slideId]);
       }
       expect(transfers(pixel)).toBe(1);
       expect(first.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64).toBe(pixel);
@@ -592,9 +760,10 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
   test(`a grouped picture reaches observers intact after two letters (${mode})`, async () => {
     const host = await engineHost();
     const { transport, transfers } = recordChanges(host.transport, (change, deliver) => {
-      const shapes = change.snapshot.slides[0]!.shapes;
-      const child = shapes[1]!;
-      shapes[1] = { ...child, id: 'group', kind: 'group', geometry: 'group', pendingMedia: null, children: [child] };
+      const slide = JSON.parse(change.parts!.texts[1]!) as SlideSnapshot;
+      const child = slide.shapes[1]!;
+      slide.shapes[1] = { ...child, id: 'group', kind: 'group', geometry: 'group', pendingMedia: null, children: [child] };
+      change.parts!.texts[1] = JSON.stringify(slide);
       deliver();
     });
     let client: PresentationCommandClient | undefined;
@@ -698,21 +867,83 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
     } finally { await client?.dispose(); host.dispose(); }
   });
 
-  test(`missing picture text reports a transport failure and settles the call (${mode})`, async () => {
+  test.each([
+    ['another base', (parts) => { parts.base = 7; }],
+    ['no text for a picture', (parts) => { parts.added = []; }],
+    ['no text for a slide', (parts) => { parts.slideIds.push('unknown'); }],
+    ['no text for a changed slide', (parts) => { parts.texts.pop(); }],
+  ] as [string, (parts: NonNullable<WireChange['parts']>) => void][])(
+    `a change with %s is not put together and the next ones come whole (${mode})`, async (_, damage) => {
+      const host = await engineHost();
+      const { transport, wire } = recordChanges(host.transport, (change, deliver) => {
+        if (change.throughSeq === 2) damage(change.parts!);
+        deliver();
+      });
+      let client: PresentationCommandClient | undefined;
+      try {
+        client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+        const story = content((await client.read()).result).stories[0]!;
+        const failures: PresentationCommandFailure[] = [];
+        client.subscribeFailure((error) => failures.push(error));
+        const first = await client.dispatch(insert(selection(story), 'a'));
+        expect(first.change?.snapshot).toEqual(host.handle().snapshot());
+        const damaged = await client.dispatch(picture(story.slideId));
+        expect(damaged.outcomes[0]?.committed).toBe(true);
+        expect(damaged.change).toBeUndefined();
+        expect(client.state.change).toBeUndefined();
+        expect(await client.access!('snapshot')).toEqual(host.handle().snapshot());
+        for (const letter of 'bc') {
+          const typed = await client.dispatch(insert(selection(story), letter));
+          expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+          expect((JSON.parse(wire[wire.length - 1]!) as WireChange).parts).toBeUndefined();
+        }
+        expect(failures).toEqual([]);
+      } finally { await client?.dispose(); host.dispose(); }
+    });
+
+  test.each(['doubled', 'swapped', 'foreign'])(`a %s reply never passes an old deck on as the new one (${mode})`, async (order) => {
     const host = await engineHost();
-    const { transport } = recordChanges(host.transport, (change, deliver) => {
-      change.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64 = 'missing';
-      deliver();
+    let late: (() => void) | undefined;
+    let first: WireChange;
+    const { transport, wire } = recordChanges(host.transport, (change, deliver) => {
+      const { throughSeq } = change;
+      if (throughSeq === 1) first = structuredClone(change);
+      if (throughSeq === 2) late = () => deliver();
+      if (throughSeq !== 2 || order !== 'swapped') deliver();
+      if (throughSeq === 3 && order === 'swapped' || throughSeq === 4 && order === 'doubled') late!();
+      if (throughSeq === 4 && order === 'foreign') {
+        const earlier = { session: change.session, incarnation: 'earlier worker', version: 1, epoch: 1, throughSeq: 1, outcomes: [] };
+        deliver({ protocol: 1, kind: 'event', name: 'ack', payload: { ...earlier,
+          change: { ...first, ...earlier, parts: { ...first.parts!, state: change.parts!.state } } } });
+      }
     });
     let client: PresentationCommandClient | undefined;
     try {
-      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
-      const failures: PresentationCommandFailure[] = [];
-      client.subscribeFailure((error) => failures.push(error));
-      const result = await settle(client.dispatch(picture(client.state.activeSlideId!)));
-      expect(result).toEqual({ rejected: 'Missing presentation picture data' });
-      expect(failures).toMatchObject([{ code: 'message', message: 'Missing presentation picture data' }]);
-      expect(client.state.change).toBeUndefined();
+      client = await createClient(await deck(['alpha', 'beta']), { ...host.options, observeChanges: true }, transport);
+      const starts = host.handle().snapshot().slides.map(({ id, shapes: [shape] }) => selection({ slideId: id, shapeId: shape!.id,
+        storyId: shape!.textStories[0]!.id } as PptxStoryText));
+      const type = (seq: number) => client!.dispatch(insert(starts[seq % 2]!, `${seq} `));
+      const observed: PresentationCommandAck[] = [];
+      client.subscribe((ack) => observed.push(ack));
+      await type(1);
+      for (const ack of await Promise.all([type(2), type(3)])) {
+        expect(ack.outcomes[0]?.committed).toBe(true);
+        if (order === 'swapped') expect(ack.change?.version).toBe(ack.throughSeq === 2 ? ack.version : undefined);
+      }
+      expect(client.state.change?.version).toBe(order === 'swapped' ? undefined : client.state.version);
+      await type(4);
+      const last = await type(5);
+      expect(last.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(observed.map((ack) => ack.throughSeq)).toEqual(order === 'swapped' ? [1, 3, 4, 5] : [1, 2, 3, 4, 5]);
+      const inParts = (JSON.parse(wire[wire.length - 1]!) as WireChange).parts !== undefined;
+      expect(inParts && observed.every((ack) => ack.change)).toBe(order !== 'swapped');
+      for (const { change, throughSeq } of observed) if (change) {
+        const newest = throughSeq > 1 ? [throughSeq - 1, throughSeq] : [throughSeq];
+        for (const seq of newest) {
+          const [run] = change.snapshot.slides[seq % 2]!.shapes[0]!.textStories[0]!.paragraphs[0]!.runs;
+          expect(run!.text, `change ${throughSeq}`).toStartWith(`${seq} `);
+        }
+      }
     } finally { await client?.dispose(); host.dispose(); }
   });
 
@@ -742,6 +973,47 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       expect(refused.change).toBeUndefined();
       expect((await typing).change?.snapshot).toEqual(host.handle().snapshot());
       expect(order).toEqual([3, 4]);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  for (const next of ['typing behind it', 'an edit of the app'] as const)
+  test(`an undo that somebody else's move at the same moment rules out does nothing and says so; then ${next} (${mode})`, async () => {
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const place = (snapshot: DeckSnapshot) => {
+        const { x, y } = snapshot.slides[0]!.shapes.find(({ id }) => id === story.shapeId)!;
+        return { x, y };
+      };
+      const peer = host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 1);
+      try {
+        host.handle().moveShape(story.slideId, story.shapeId, 900_000, 900_000);
+        const vector = peer.encodeStateVector();
+        peer.moveShapeJson(JSON.stringify({ slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 }));
+        await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes: peer.encodeDiff(vector).slice().buffer } });
+        const selected = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 2) } });
+        let known = selected.version;
+        client.subscribe((ack) => { if (ack.change) known = ack.change.version; });
+        const seq = selected.throughSeq + 1;
+        const undoing = client.dispatch({ kind: 'undo', payload: input });
+        const typing = next === 'typing behind it' ? client.dispatch({ kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq }, text: 'Z' } }) : undefined;
+        const undone = await undoing;
+        expect(undone.outcomes[0]).toEqual({ seq, status: 'noop', reason: 'stale-basis', committed: true });
+        expect(undone.editState).toMatchObject({ canUndo: false, canRedo: false });
+        expect(undone.selection).toEqual(selected.selection);
+        expect(place(undone.change!.snapshot)).toEqual({ x: 900_000, y: 900_000 });
+        const then = await (typing ?? client.dispatch({ kind: 'applyEdits', payload: { ...input, request: {
+          expectVersion: known, steps: [{ op: 'insertText', at: 'start', text: 'Z', target: {
+            kind: 'range', slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId, start: 2, end: 2 } }] } } }));
+        expect(then.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+        expect(host.handle().story(story.storyId).paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('alZpha');
+        const seen = JSON.parse(peer.applyUpdateJson(host.handle().encodeStateAsUpdate())) as DeckSnapshot;
+        expect(place(seen)).toEqual({ x: 900_000, y: 900_000 });
+        expect(seen).toEqual(host.handle().snapshot());
+      } finally { peer.free(); }
     } finally { await client?.dispose(); host.dispose(); }
   });
 
@@ -920,6 +1192,29 @@ test('command frames reuse metadata until activation or topology changes', async
     expect(metadata).toHaveBeenCalledTimes(2);
     expect(activated.outcomes[0]?.status).toBe('applied');
   } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('a hidden slide is marked in the slide list, by a command, a batch and undo', async () => {
+  const host = await open();
+  try {
+    const slideId = host.state.slides[1]!.id;
+    const none = host.state.slides.map(() => false);
+    const only = host.state.slides.map((slide) => slide.id === slideId);
+    const hidden = (reply: PresentationCommandAck) => reply.slides?.map((slide) => slide.hidden === true);
+    const command = (basis: Parameters<typeof envelope>[0], seq: number, intent: PresentationCommandIntent) =>
+      host.rpc.call.command(envelope(basis, seq, intent));
+    const hide: PresentationCommandIntent = {
+      kind: 'invoke', payload: { ...input, method: 'setSlideHidden', args: [slideId, true] },
+    };
+    const invoked = await command(host.state, 1, hide);
+    expect(hidden(invoked)).toEqual(only);
+    const undone = await command(invoked, 2, { kind: 'undo', payload: input });
+    expect(hidden(undone)).toEqual(none);
+    const batched = await command(undone, 3, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: undone.version, steps: [{ op: 'setSlideHidden', target: { slideId }, hidden: true }],
+    } } });
+    expect(hidden(batched)).toEqual(only);
+  } finally { await host.dispose(); }
 });
 
 test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {
@@ -1328,6 +1623,169 @@ test('p1_refusal_preserves_document_and_allows_next_command', async () => {
   } finally { await session.dispose(); }
 });
 
+test('no key passes the end of a paragraph whose slide number is shown with more digits than the file holds', async () => {
+  for (const shown of [10, 100, 10000]) {
+    const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+    const path = 'ppt/slides/slide1.xml';
+    const more = ['X', 'Y'].map((text) => `<a:p><a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r></a:p>`).join('');
+    zip.file(path, (await zip.file(path)!.async('string')).replace('</a:p>', `</a:p>${more}`));
+    zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    for (const [from, motion, extend, focus, text] of [
+      [0, 'lineEnd', false, 1, '9x\nX\nY'], [0, 'lineEnd', true, 1, 'x\nX\nY'], [0, 'down', false, 3, '9\nXx\nY'],
+      [3, 'lineEnd', false, 3, '9\nXx\nY'], [5, 'lineEnd', false, 5, '9\nX\nYx'],
+    ] as const) {
+      const session = await open(undefined, false, bytes);
+      try {
+        const story = (await session.read()).stories[0]!;
+        expect(story.text).toBe('9\nX\nY');
+        const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+        expect(box?.kind === 'textBox' && box.lines[0]!.runs.map((run) => run.text).join('')).toBe(`${shown}`);
+        const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+          ...input, at: { source: 'confirmed', selection: selection(story, from) }, motion, extend } }));
+        expect([shown, from, motion, moved.outcomes[0]!.status, moved.selection?.anchor, moved.selection?.focus])
+          .toEqual([shown, from, motion, 'applied', extend ? from : focus, focus]);
+        await session.rpc.call.command(envelope(moved, 2, { kind: 'insertText', payload: {
+          ...input, at: { source: 'afterSeq', seq: 1 }, text: 'x' } }, undefined, 1));
+        expect((await session.read(2)).stories[0]!.text).toBe(text);
+      } finally { await session.dispose(); }
+    }
+    const session = await open(undefined, false, bytes);
+    try {
+      const at = { ...selection((await session.read()).stories[0]!, 2), affinity: 'upstream' as const };
+      const stayed = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: at }, motion: 'up', extend: true } }));
+      expect([shown, stayed.selection?.anchor, stayed.selection?.focus]).toEqual([shown, 2, 2]);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('Tab into a table cell with a longer slide number selects what the file holds', async () => {
+  const zip = await JSZip.loadAsync(await fieldDeck('', '9', ''));
+  const path = 'ppt/slides/slide1.xml', source = await zip.file(path)!.async('string');
+  const cell = (paragraph: string) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraph}</a:txBody><a:tcPr/></a:tc>`;
+  const number = /<a:p>.*<\/a:p>/.exec(source)![0];
+  zip.file(path, source.replace(/<p:sp>.*<\/p:sp>/, `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="900000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/><a:gridCol w="3000000"/></a:tblGrid><a:tr h="900000">${cell('<a:p><a:r><a:t>A</a:t></a:r></a:p>')}${cell(number)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', '<p:presentation firstSlideNum="10" '));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const { stories } = await session.read();
+    expect(stories.map(({ text }) => text)).toEqual(['A', '9']);
+    const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(stories[0]!) }, motion: 'nextCell', extend: false } }));
+    expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0, focus: 1 });
+    expect((await session.read(1)).stories[1]!.text).toBe('9');
+  } finally { await session.dispose(); }
+});
+
+async function numberDeck(layout: 'table' | 'text', stored: string, shown: number) {
+  const zip = await JSZip.loadAsync(await fieldDeck('', stored, ''));
+  if (layout === 'table') {
+    const path = 'ppt/slides/slide1.xml';
+    const slide = await zip.file(path)!.async('string');
+    const number = /<a:p>.*?<\/a:p>/.exec(slide)![0];
+    const cells = ['<a:p><a:r><a:t>A</a:t></a:r></a:p>', number, '<a:p><a:r><a:t>B</a:t></a:r></a:p>'].map((paragraph) =>
+      `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraph}</a:txBody><a:tcPr/></a:tc>`).join('');
+    zip.file(path, slide.replace(/<p:sp>.*?<\/p:sp>/,
+      `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="1200000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${'<a:gridCol w="2000000"/>'.repeat(3)}</a:tblGrid><a:tr h="1200000">${cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`));
+  }
+  const presentation = await zip.file('ppt/presentation.xml')!.async('string');
+  zip.file('ppt/presentation.xml', presentation.replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test('Tab in either direction selects the stored slide number regardless of its displayed length', async () => {
+  for (const [stored, shown, moves] of [
+    ['10', 9, [['nextCell', false], ['nextCell', true], ['previousCell', false], ['previousCell', true]]],
+    ['9', 10, [['previousCell', false]]],
+  ] as const) {
+    const session = await open(undefined, false, await numberDeck('table', stored, shown));
+    try {
+      const { stories } = await session.read();
+      expect(stories.map((story) => story.text)).toEqual(['A', stored, 'B']);
+      const table = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'table');
+      if (table?.kind !== 'table') throw new Error('Expected table');
+      const cell = table.primitives.find((p) => p.kind === 'textBox' && p.storyId === stories[1]!.storyId);
+      expect(cell?.kind === 'textBox' && cell.lines[0]!.runs.map((run) => run.text).join('')).toBe(String(shown));
+      let seq = 0;
+      for (const [motion, extend] of moves) {
+        const from = stories[motion === 'nextCell' ? 0 : 2]!;
+        const at = { source: 'confirmed' as const, selection: selection(from, 1) };
+        const moved = await session.rpc.call.command(envelope(session.state, ++seq, { kind: 'moveSelection',
+          payload: { ...input, at, motion, extend } }));
+        expect(moved.outcomes).toEqual([{ seq, status: 'applied', committed: false }]);
+        expect(moved.selection).toMatchObject({ storyId: stories[1]!.storyId, anchor: 0,
+          focus: stored.length, affinity: 'upstream' });
+      }
+    } finally { await session.dispose(); }
+  }
+});
+
+test('End stops before a stored surrogate pair and Shift+End keeps the anchor', async () => {
+  const bytes = await fieldDeck('a', '99', '😀');
+  for (const extend of [false, true]) {
+    const session = await open(undefined, false, bytes);
+    try {
+      const story = (await session.read()).stories[0]!;
+      expect(story.text).toBe('a99😀');
+      const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+      expect(box?.kind === 'textBox' && box.lines[0]!.runs.map((run) => run.text).join('')).toBe('a1😀');
+      const moved = await session.rpc.call.command(envelope(session.state, 1, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, 1) }, motion: 'lineEnd', extend } }));
+      expect(moved.outcomes).toEqual([{ seq: 1, status: 'applied', committed: false }]);
+      expect(moved.selection).toEqual(selection(story, extend ? 1 : 3, 3));
+      const typed = await session.rpc.call.command(envelope(moved, 2, { kind: 'insertText', payload: {
+        ...input, at: { source: 'afterSeq', seq: 1 }, text: 'x' } }, undefined, 1));
+      expect(typed.outcomes).toEqual([{ seq: 2, status: 'applied', committed: true }]);
+      expect((await session.read(2)).stories[0]!.text).toBe(extend ? 'ax😀' : 'a99x😀');
+    } finally { await session.dispose(); }
+  }
+});
+
+test('an invalid navigation anchor is refused without losing the selection, marks or session', async () => {
+  const session = await open(['abc']);
+  try {
+    const story = (await session.read()).stories[0]!;
+    const at = { source: 'confirmed' as const, selection: selection(story, 1) };
+    const marked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'formatText', payload: {
+      ...input, at, patch: { bold: true } } }));
+    expect(marked.selection).toEqual(at.selection);
+    expect(marked.editState.toolbar.storedMarks).toEqual({ bold: true });
+    const navigate = spyOn(commandGeometry, 'navigateGeometry').mockReturnValueOnce(selection(story, 4, 2));
+    let refused: PresentationCommandAck;
+    try {
+      refused = await session.rpc.call.command(envelope(marked, 2, { kind: 'moveSelection', payload: {
+        ...input, at, motion: 'right', extend: true } }));
+    } finally { navigate.mockRestore(); }
+    expect(refused.outcomes).toEqual([{ seq: 2, status: 'refused', reason: 'invalid-offset', committed: false }]);
+    expect(refused.selection).toEqual(marked.selection);
+    expect(refused.editState.toolbar.storedMarks).toEqual(marked.editState.toolbar.storedMarks);
+    expect(refused.version).toBe(marked.version);
+    const typed = await session.rpc.call.command(envelope(refused, 3, insert(at.selection, 'x')));
+    expect(typed.outcomes).toEqual([{ seq: 3, status: 'applied', committed: true }]);
+    const saved = await JSZip.loadAsync((await session.rpc.call.saveCommandEditor(session.fence(3))).bytes);
+    const slide = await saved.file('ppt/slides/slide1.xml')!.async('string');
+    expect([...slide.matchAll(/<a:t>(.*?)<\/a:t>/gs)].map((match) => match[1]).join('')).toBe('axbc');
+  } finally { await session.dispose(); }
+});
+
+test('clicks and explicit selections past the stored slide number are refused', async () => {
+  const session = await open(undefined, false, await numberDeck('text', '9', 10));
+  try {
+    const story = (await session.read()).stories[0]!;
+    expect(story.text).toBe('9');
+    const { frame } = session.state;
+    const clicked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'selectAtPoint',
+      payload: { ...input, frame: frameTag(frame), ...framePoint(frame, 2), extend: false } }));
+    const selected = await session.rpc.call.command(envelope(clicked, 2, { kind: 'setSelection',
+      payload: { ...input, selection: selection(story, 2, 0) } }));
+    for (const ack of [clicked, selected]) {
+      expect(ack.outcomes).toEqual([{ seq: ack.throughSeq, status: 'refused', reason: 'invalid-offset', committed: false }]);
+      expect(ack.selection).toEqual(session.state.selection);
+    }
+  } finally { await session.dispose(); }
+});
+
 test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => {
   const zip = await JSZip.loadAsync(await deck(['tail']));
   const path = 'ppt/slides/slide1.xml';
@@ -1556,9 +2014,9 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
       const saved = await JSZip.loadAsync(session.handle().save());
       const xml = await saved.file(path)!.async('string');
       const parts = xml.split(action);
-      expect(parts).toHaveLength(2);
-      expect(parts[0]).toContain('<a:t>one</a:t>');
-      expect(parts[1]).toContain('<a:t>two</a:t>');
+      expect(parts).toHaveLength(3);
+      expect(parts[1]).toContain('<a:t>one</a:t>');
+      expect(parts[2]).toContain('<a:t>two</a:t>');
       expect(xml).not.toContain('hlinkClr');
     } finally { await session.dispose(); }
   });
@@ -1818,6 +2276,45 @@ test('p1_public_client_rebases_original_range_without_implicit_afterSeq', async 
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(host.document().canUndo()).toBe(false);
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+});
+
+test('every kind of line end in inserted text starts a paragraph and leaves no character behind', async () => {
+  for (const kind of ['replaceText', 'insertText'] as const) {
+    const session = await open(['alpha']);
+    try {
+      const before = (await session.read()).stories;
+      const at = { source: 'confirmed' as const, selection: selection(before[0]!, 5) };
+      const ack = await session.rpc.call.command(envelope(session.state, 1,
+        { kind, payload: { ...input, at, text: ' one\r\ntwo\rthree\nfour\r\n\r\nfive' } }));
+      expect(ack.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+      const story = (await session.read(1)).stories[0]!;
+      expect(story.text).toBe('alpha one\ntwo\nthree\nfour\n\nfive');
+      expect(story.paragraphs).toHaveLength(6);
+      expect(ack.selection).toMatchObject({ anchor: story.text.length, focus: story.text.length });
+      const xml = await (await JSZip.loadAsync(session.document().saveBytes())).file('ppt/slides/slide1.xml')!.async('string');
+      expect(xml).not.toMatch(/\r|&#(?:x0*D|0*13);/i);
+      await session.rpc.call.command(envelope(ack, 2, { kind: 'undo', payload: input }));
+      expect((await session.read(2)).stories).toEqual(before);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('more paragraphs than a text can show are refused before they are written, and typing goes on', async () => {
+  const session = await open(['alpha\nbeta']);
+  try {
+    const before = (await session.read()).stories;
+    const paste = (anchor: number, focus: number, lines: number): PresentationCommandIntent => ({ kind: 'replaceText', payload: {
+      ...input, at: { source: 'confirmed', selection: selection(before[0]!, anchor, focus) }, text: 'x\n'.repeat(lines) } });
+    let seq = 0;
+    for (const [anchor, focus, lines] of [[5, 5, 19_999], [0, 10, 20_000]] as const) {
+      const refused = await session.rpc.call.command(envelope(session.state, ++seq, paste(anchor, focus, lines)));
+      expect(refused.outcomes).toEqual([expect.objectContaining({ seq, status: 'refused', reason: 'unsupported', committed: false })]);
+      expect((await session.read()).stories).toEqual(before);
+    }
+    const typed = await session.rpc.call.command(envelope(session.state, ++seq, insert(selection(before[0]!, 5), '!')));
+    expect(typed.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect((await session.read(seq)).stories[0]!.text).toBe('alpha!\nbeta');
+  } finally { await session.dispose(); }
 });
 
 test('p1_rebase_insertion_ties_preserve_carets_and_range_edges', async () => {
@@ -2670,6 +3167,76 @@ test('afterSeq_navigation_survives_expired_entry_basis', async () => {
     expect((await session.read(261)).stories[0]!.text).toBe(`a${'x'.repeat(256)}Zxbc`);
   } finally { await session.dispose(); }
 }, 30_000);
+
+test('the caret stands before a line break at the end of its line and behind it on the next line', async () => {
+  const zip = await JSZip.loadAsync(await deck(['One']));
+  const path = 'ppt/slides/slide1.xml', source = await zip.file(path)!.async('string'), run = /<a:r>.*?<\/a:r>/.exec(source)![0];
+  zip.file(path, source.replace(run, `${run}<a:br/>${run.replace('One', 'Two')}<a:br/><a:br/>`));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!;
+    expect(story.text).toBe('One\nTwo\n\n');
+    const cases: [from: number, motion: PresentationCommandMotion, to: number, line: number][] = [
+      [0, 'lineEnd', 3, 0], [3, 'right', 4, 1], [6, 'lineStart', 4, 1], [4, 'left', 3, 0], [4, 'lineEnd', 7, 1], [0, 'down', 4, 1],
+      [7, 'right', 8, 2], [8, 'lineStart', 8, 2], [8, 'lineEnd', 8, 2], [8, 'right', 9, 3], [9, 'lineStart', 9, 3], [4, 'down', 8, 2],
+      [8, 'down', 9, 3], [9, 'up', 8, 2], [8, 'up', 4, 1],
+    ];
+    let ack: PresentationCommandAck = session.state, seq = 0;
+    for (const [from, motion, to, line] of cases) {
+      ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, from) }, motion, extend: false } }));
+      const index = indexGeometry(decode(session.state.frame)), lines = [...index.lines.values()][0]!;
+      expect([from, motion, ack.selection?.focus, lines.indexOf(findLine(index, ack.selection!)!)]).toEqual([from, motion, to, line]);
+    }
+    const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+    if (box?.kind !== 'textBox') throw new Error('Expected text box');
+    expect(box.lines.map((line) => hitGeometry(indexHitGeometry(decode(session.state.frame)), { x: box.x + box.w - 20, y: line.y + line.height / 2 })))
+      .toMatchObject([3, 7, 8, 9].map((position) => ({ kind: 'text', position })));
+    const rounded = (...values: number[]) => values.map((value) => Math.round(value * 100) / 100);
+    const selected = (from: number, to: number) => selectionGeometry(indexGeometry(decode(session.state.frame)), selection(story, from, to))
+      .selectionRects.map(({ x, y, width, height }) => rounded(x, y, width, height));
+    for (const [at, line] of [[3, 0], [7, 1], [8, 2]] as const) {
+      const { y, height, caretStops } = box.lines[line]!;
+      expect(selected(at, at + 1)).toEqual([rounded(caretStops[caretStops.length - 1]!.x, y, 0, height)]);
+    }
+    expect(selected(0, 4)).toEqual(selected(0, 3));
+    ack = await session.rpc.call.command(envelope(ack, ++seq, insert(selection(story, 9), 'X')));
+    expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect((await session.read(seq)).stories[0]!.text).toBe('One\nTwo\n\nX');
+  } finally { await session.dispose(); }
+});
+
+test('a text whose slide number is shown with another length keeps its places at a line break', async () => {
+  const path = 'ppt/slides/slide1.xml', run = (text: string) => `<a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r>`;
+  for (const [stored, shown, behind, next, motion, focus, line, clickFocus] of [
+    ['1', 10, '', 'Z', 'down', 2, 1, 2], ['10', 1, 'AB', 'Y', 'lineEnd', 4, 0, 3],
+  ] as const) {
+    const zip = await JSZip.loadAsync(await fieldDeck('', stored, behind));
+    zip.file(path, (await zip.file(path)!.async('string')).replace('</a:p>', next === 'Z' ? `<a:br/></a:p><a:p>${run(next)}</a:p>` : `<a:br/>${run(next)}</a:p>`));
+    zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const story = (await session.read()).stories[0]!, index = indexGeometry(decode(session.state.frame)), lines = [...index.lines.values()][0]!;
+      expect(lines[0]!.line.runs.map(({ text }) => text).join('')).toBe(`${shown}${behind}`);
+      expect(navigateGeometry(index, selection(story, 0), motion, false)?.focus).toBe(focus);
+      const { box, line: { y, height } } = lines[line]!;
+      const clicked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'selectAtPoint', payload: {
+        ...input, frame: frameTag(session.state.frame), x: box.x + box.w - 20, y: y + height / 2, extend: false } }));
+      expect([shown, clicked.selection?.focus, lines.indexOf(findLine(index, clicked.selection!)!)]).toEqual([shown, clickFocus, line]);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('a selected right-to-left line that ends in digits and a break is marked to its edge', async () => {
+  const zip = await JSZip.loadAsync(await deck(['One'])), path = 'ppt/slides/slide1.xml', run = (text: string) => `<a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r>`;
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:p>.*<\/a:p>/, `<a:p><a:pPr algn="r" rtl="1"/>${run('\u05d0\u05d112')}<a:br/>${run('\u05d2')}</a:p>`));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!, index = indexGeometry(decode(session.state.frame));
+    const { line } = [...index.lines.values()][0]![0]!, [first] = selectionGeometry(index, selection(story, 0, story.text.length)).selectionRects;
+    expect([first!.x, first!.width].map(Math.round)).toEqual([line.x, line.width].map(Math.round));
+  } finally { await session.dispose(); }
+});
 
 test('p4_moveSelection_resolves_each_motion_after_held_insert', async () => {
   const cases: { motion: PresentationCommandMotion; position: number }[] = [

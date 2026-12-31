@@ -10,6 +10,7 @@ pub use open_options::OpenOptions;
 
 mod authority;
 mod conditional;
+mod data_validation;
 #[cfg(feature = "raster")]
 mod embedded_report;
 mod error;
@@ -18,10 +19,13 @@ mod fill;
 mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;
+mod formula_language;
 mod move_range;
+mod sha256;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;
+mod sorted_json;
 mod structured;
 mod types;
 mod workbook;
@@ -76,8 +80,8 @@ pub use workbook::batch::{
 #[doc(hidden)]
 pub use workbook::reads::SheetInfoWire;
 pub use workbook::reads::{
-    CalculationStatus, ConditionalFormatInfo, DefinedNameInfo, DefinedNamesRequest,
-    DefinedNamesResult, UnevaluatedStatus,
+    CalculationStatus, ConditionalFormatInfo, DataValidationInfo, DefinedNameInfo,
+    DefinedNamesRequest, DefinedNamesResult, UnevaluatedStatus,
 };
 pub use workbook::selection::{SelectionData, SelectionDirection, SelectionRegion};
 #[doc(hidden)]
@@ -99,6 +103,7 @@ pub use xlsx_parse::{
     ChartMetadata, ChartSeriesInfo, HeaderFooterPair, HeaderFooterText, SheetHeaderFooter,
 };
 
+pub use formula_language::{delocalize_formula, localize_formula};
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
 #[doc(hidden)]
@@ -106,7 +111,8 @@ pub use xlsx_model::numfmt::{DateConventions, FormatConventions, NumberSeparator
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
+    ConditionalFormatting, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
+    DataValidationType, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
     Hyperlink, MAX_COLS, MAX_ROWS, RichRun, RowId, RunBaseline, RunStyle, RunUnderline, Sheet,
     SheetChart, SheetFormat, SheetId, Stylesheet, Workbook as WorkbookModel,
 };

@@ -33,7 +33,7 @@ test('saving a new blank document keeps its Normal Table style', async () => {
   expectWordNormalTable(normalTable(reopened));
 });
 
-test('a table inserted into a new blank document gets Word\'s 0.19 cm left and right cell margins', async () => {
+test('a table inserted into a new blank document gets the single spacing of Table Grid and Word\'s 0.19 cm left and right cell margins', async () => {
   const { readFileSync } = await import('node:fs');
   const { resolve } = await import('node:path');
   const { preloadEditWasm } = await import('../../wasm/edit');
@@ -53,9 +53,16 @@ test('a table inserted into a new blank document gets Word\'s 0.19 cm left and r
     for (const env of [{}, hostEnv]) {
       const blocks = session.yrsBlocksForStory('body', env) as Array<{
         kind: string;
-        rows?: Array<{ cells: Array<{ padding?: { left: number; right: number } }> }>;
+        rows?: Array<{
+          cells: Array<{
+            padding?: { left: number; right: number };
+            blocks: Array<{ attrs?: { spacing?: unknown } }>;
+          }>;
+        }>;
       }>;
-      const padding = blocks.find((block) => block.kind === 'table')?.rows?.[0]?.cells[0]?.padding;
+      const cell = blocks.find((block) => block.kind === 'table')?.rows?.[0]?.cells[0];
+      const padding = cell?.padding;
+      expect(cell?.blocks[0]?.attrs?.spacing).toMatchObject({ after: 0, line: 1 });
       expect(padding?.left).toBeCloseTo(7.2, 6);
       expect(padding?.right).toBeCloseTo(7.2, 6);
     }

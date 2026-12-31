@@ -306,6 +306,17 @@ describe('workflow caches', () => {
   });
 });
 
+test('every job installs all components of the Rust pin in the step that retries', () => {
+  const pin = Bun.TOML.parse(readFileSync(toolchainFile, 'utf8')) as { toolchain: { components: string[] } };
+  const byDefault = compositeActions.find(({ name }) => name === 'rust-toolchain')?.inputs?.components?.default;
+  const shared = (step: any) => step.uses?.endsWith('/.github/actions/rust-toolchain');
+  const steps = workflowSteps.filter(({ step }) => shared(step) || upstream.test(step.uses ?? ''));
+  expect(steps.map(({ name }) => name)).toContain(nativeJob);
+  for (const { name, step } of steps) {
+    expect(String(step.with?.components ?? (shared(step) ? byDefault : '')).split(/[\s,]+/), name).toEqual(expect.arrayContaining(pin.toolchain.components));
+  }
+});
+
 test('the Rust pin readers validate channels and only the composite can export an override', () => {
   const source = readFileSync(toolchainFile, 'utf8');
   const pin = Bun.TOML.parse(source) as { toolchain: { channel: string } };

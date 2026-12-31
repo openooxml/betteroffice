@@ -1,9 +1,9 @@
-import type { Document, HeaderFooter } from '../types/document';
-import { isWrittenByCanonical } from './headerFooterAliasProjection';
+import type { Document } from '../types/document';
+import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import { parseDocumentWithRust } from './rustParseFacade';
 import type { RustSaveDeterminism } from './rustSaveFacade';
 import { isSessionRevisionInfo, withSessionRevisionIds } from './sessionRevisionIds';
-import { unzipContainer } from './wasm';
+import { rezipContainer, unzipContainer } from './wasm';
 
 const MODEL_PARTS_REWRITTEN = 'DOCX_MODEL_PARTS_REWRITTEN';
 const PERMISSION_RANGES_DROPPED = 'DOCX_PERMISSION_RANGES_DROPPED';
@@ -42,14 +42,6 @@ function plainSaveMap<K, V>(entries: Map<K, V> | undefined): Map<K, V> | undefin
     throw new TypeError('Cannot compare custom save maps');
   }
   return entries;
-}
-
-function headerFooterSaveEntries(
-  entries: Map<string, HeaderFooter> | undefined
-): Array<[string, HeaderFooter]> {
-  return entries
-    ? [...entries].filter(([, part]) => !isWrittenByCanonical(part, entries))
-    : [];
 }
 
 function snapshot(value: unknown, active: WeakSet<object>): unknown {
@@ -380,6 +372,51 @@ export function readModelSaveMember(view: DataView<ArrayBuffer>, member: ZipMemb
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The package `buffer` with `content` as its part `path`, and every other part copied as it is packed. Undefined
+ * where the package is not a plain archive with that part.
+ */
+export function replaceModelSaveMember(buffer: ArrayBuffer, path: string, content: Uint8Array): ArrayBuffer | undefined {
+  const directory = readModelSaveDirectory(buffer);
+  const old = directory?.get(path);
+  const packed = rezipContainer({ [path]: content }).slice().buffer;
+  const made = readModelSaveDirectory(packed)?.get(path);
+  if (!directory || !old || !made) return undefined;
+  const members = [...directory.values()];
+  const recordOf = (source: ArrayBuffer, { centralOffset }: ZipMember) => {
+    const [view, sizes] = [new DataView(source), centralOffset + 28];
+    return new Uint8Array(source, centralOffset, ZIP_ENTRY_SIZE + view.getUint16(sizes, true) + view.getUint16(sizes + 2, true) + view.getUint16(sizes + 4, true)).slice();
+  };
+  const central = members[0]!.centralOffset;
+  const last = members.at(-1)!;
+  const footer = last.centralOffset + recordOf(buffer, last).byteLength;
+  const view = new DataView(buffer);
+  if (
+    members.some(({ duplicate }) => duplicate) || buffer.byteLength + packed.byteLength >= ZIP64_SENTINEL ||
+    footer + ZIP_FOOTER_SIZE > buffer.byteLength || view.getUint32(footer, true) !== 0x06054b50 || view.getUint32(footer + 16, true) !== central
+  ) return undefined;
+  const end = Math.min(central, ...members.map(({ localOffset }) => localOffset).filter((offset) => offset > old.localOffset));
+  const local = new Uint8Array(packed, made.localOffset, made.centralOffset - made.localOffset);
+  const shift = local.byteLength - (end - old.localOffset);
+  const records = members.map((member) => {
+    const record = member === old ? recordOf(packed, made) : recordOf(buffer, member);
+    new DataView(record.buffer).setUint32(42, member.localOffset + (member.localOffset > old.localOffset ? shift : 0), true);
+    return record;
+  });
+  const tail = new Uint8Array(buffer, footer).slice();
+  const fields = new DataView(tail.buffer);
+  fields.setUint32(12, records.reduce((size, record) => size + record.byteLength, 0), true);
+  fields.setUint32(16, central + shift, true);
+  const chunks = [new Uint8Array(buffer, 0, old.localOffset), local, new Uint8Array(buffer, end, central - end), ...records, tail];
+  const output = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output.buffer;
 }
 
 export function sameModelSavePackageMetadata(original: ArrayBuffer, written: ArrayBuffer): boolean {

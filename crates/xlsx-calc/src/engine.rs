@@ -1738,10 +1738,11 @@ fn eval_node_with(
     ctx.name_index = name_index;
     ctx.spill_index = Some(graph);
     ctx.held_cells = watch;
+    let formula = crate::functions::sheets_value(&expr).unwrap_or(&expr);
     let value = match authored {
-        Some(_) => NodeValue::Spill(evaluate_spill(&expr, &ctx, cell, authored)),
+        Some(_) => NodeValue::Spill(evaluate_spill(formula, &ctx, cell, authored)),
         None => NodeValue::Scalar(computed(evaluate_cell_formula(
-            &expr,
+            formula,
             &ctx,
             wb.formula(u.0, cell),
         ))),

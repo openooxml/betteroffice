@@ -7,7 +7,6 @@ use base64::Engine as _;
 use indexmap::IndexMap;
 use ooxml_opc::PackageBytes;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::{BlockContent, StoryParser};
 use crate::canonical::{CanonicalValue, canonical_sha256, from_serializable, to_canonical_bytes};
@@ -760,7 +759,7 @@ fn parse_s9_package_inner<'a>(
     let digest = options
         .determinism_seed
         .clone()
-        .unwrap_or_else(|| format!("{:x}", Sha256::digest(data)));
+        .unwrap_or_else(|| format!("{:x}", crate::sha256::digest(data)));
     let mut ids = HexIdAllocator::from_sha256(&digest)?;
 
     let document_part = find_part(parts, &document_path);

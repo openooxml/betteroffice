@@ -27,7 +27,11 @@ import viJson from '../vi.json';
 import zhCNJson from '../zh-CN.json';
 import zhTWJson from '../zh-TW.json';
 
-export type LocaleStrings = typeof en;
+/** A constant of its own: the built types then spell the texts out instead of including the JSON file. */
+const english = enJson;
+type EnglishStrings = typeof english;
+/** A complete translation. No text joins these types in a patch release: `failedToSave` is only in the locale files so far. */
+export type LocaleStrings = Omit<EnglishStrings, 'editor'> & { editor: Omit<EnglishStrings['editor'], 'failedToSave'> };
 export type LocaleCode =
   | 'en'
   | 'ar'
@@ -51,7 +55,7 @@ export type LocaleCode =
   | 'zh-CN'
   | 'zh-TW';
 
-export const en = enJson;
+export const en: LocaleStrings = english;
 export const ar: PartialLocaleStrings = arJson;
 export const da: PartialLocaleStrings = daJson;
 export const de: PartialLocaleStrings = deJson;
