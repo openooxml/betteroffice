@@ -1068,6 +1068,8 @@ pub struct EditingDoc {
     /// The retained source while what it noted at opening holds here: one person has the document
     /// open, and nothing was merged into it since.
     own_layout: RefCell<Option<Arc<seed::SourceMetadata>>>,
+    /// What the document held when it was opened, or when a whole state was loaded.
+    settled: RefCell<StateVector>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
@@ -1214,6 +1216,7 @@ impl EditingDoc {
             seeded_epoch: AtomicU64::new(u64::MAX),
             metadata: Mutex::new(None),
             own_layout: RefCell::default(),
+            settled: RefCell::default(),
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
@@ -1852,6 +1855,7 @@ impl EditingDoc {
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch
             .store(self.epoch.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.settle();
     }
 
     #[cfg(test)]
@@ -2799,19 +2803,25 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.save_story_states.lock().unwrap().clear();
         self.clear_edit_provenance();
-        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
+        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)?;
+        self.settle();
+        Ok(())
     }
 
-    /// Whether the document holds edits that another client made. What opening a file writes is
-    /// nobody's edit: its stories have client ids from [`SEED_CLIENT_START`] on, and the opening
-    /// itself and each entry of [`seed::seed_entry`] are the single entry of a client. So another
-    /// person counts from the second change on.
+    /// Whether an edit of another client came in since the document was opened or a whole state was
+    /// loaded. A state says nothing of whose it is: one person's own worker hands one over too.
     pub(crate) fn holds_edits_of_others(&self) -> bool {
+        let settled = self.settled.borrow();
         let state = self.doc.transact().state_vector();
         state.iter().any(|(client, clock)| {
-            let client = client.get();
-            *clock > 1 && client != self.client_id && client < SEED_CLIENT_START
+            let id = client.get();
+            id != self.client_id && id < SEED_CLIENT_START && *clock > settled.get(client)
         })
+    }
+
+    /// Records everything the document holds as its start; see [`Self::holds_edits_of_others`].
+    fn settle(&self) {
+        *self.settled.borrow_mut() = self.doc.transact().state_vector();
     }
 
     /// Applies an update, then repairs any paragraph identities it duplicated.
@@ -2923,6 +2933,7 @@ impl EditingDoc {
             fork.retain_source(identity::SourcePackage::Ready(index));
         }
         fork.set_own_layout(self.own_layout());
+        *fork.settled.borrow_mut() = self.settled.borrow().clone();
         {
             let (txn, forked) = (self.doc.transact(), fork.doc.transact());
             self.with_seen(&txn, |seen| {

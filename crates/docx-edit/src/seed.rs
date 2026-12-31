@@ -16096,21 +16096,17 @@ mod shape_style_seed_tests {
     }
 
     #[test]
-    fn what_opening_a_file_writes_is_nobodys_edit() {
+    fn what_opening_or_loading_brings_is_nobodys_edit() {
         let doc = EditingDoc::new(1);
         super::seed_from_docx(&doc, &package()).unwrap();
-        super::seed_cell_edge_spacing(&doc, Some(("N", false)));
-        super::seed_opaque_sequences(&doc, &["Figure".to_owned()], None);
-        let clients = doc.yrs_doc().transact().state_vector();
-        let entries = clients
-            .iter()
-            .filter(|(client, clock)| client.get() < crate::SEED_CLIENT_START && **clock == 1);
-        assert_eq!(entries.count(), 4);
         assert!(!doc.holds_edits_of_others());
-        let peer = EditingDoc::new(2);
-        peer.apply_update_v1(&doc.encode_state_as_update_v1())
-            .unwrap();
-        assert!(!peer.holds_edits_of_others());
+        let state = doc.encode_state_as_update_v1();
+        let loaded = EditingDoc::new(2);
+        loaded.load_state_v1(&state).unwrap();
+        assert!(!loaded.holds_edits_of_others());
+        let joined = EditingDoc::new(3);
+        joined.apply_update_v1(&state).unwrap();
+        assert!(joined.holds_edits_of_others());
     }
 
     fn payloads(doc: &EditingDoc) -> Vec<(String, String)> {

@@ -793,7 +793,7 @@ fn a_shape_from_the_file_changes_only_while_nobody_else_edited() {
     let host = Host::new(Arc::new(|| 0), Arc::new(|| 9), Arc::new(|| 0.0));
     let peer = EditSessionCore::new(9, host);
     peer.open_docx(&source, false, None, None).unwrap();
-    peer.apply_update(&session.encode_state()).unwrap();
+    peer.load(&session.encode_state()).unwrap();
     for replica in [&session, &peer] {
         replica.set_shape("7", r#"{"width":1371600}"#).unwrap();
         let beta = key(replica, "body", "Beta");

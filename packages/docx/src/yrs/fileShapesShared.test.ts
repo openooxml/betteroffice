@@ -60,6 +60,19 @@ test('one person alone changes it in an editor that gets the document from its o
   } finally { worker.destroy(); session.destroy(); }
 });
 
+test('one person alone goes on changing it in a session that takes over the state of an earlier one', async () => {
+  const [earlier, session] = [await createYrsSession(), await createYrsSession()];
+  try {
+    earlier.openDocx(source, true);
+    earlier.insertText({ story: 'body', paraId: earlier.paragraphs('body')[0]!.paraId, offset: 0 }, 'Typed ');
+    earlier.setShape({ id: '41' }, { width: 1371600 });
+    session.openDocx(source, false);
+    session.loadState(earlier.encodeState());
+    session.setShape({ id: '41' }, { width: 1828800 });
+    expect(session.shapeProperties({ id: '41' }).width).toBe(1828800);
+  } finally { earlier.destroy(); session.destroy(); }
+});
+
 test('a shape from the file changes for each of two people until the edit of the other comes in', async () => {
   const { first, second } = await two();
   try {
