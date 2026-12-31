@@ -2168,8 +2168,8 @@ impl StoryParts<'_> {
         package: &Package,
         path: &str,
         context: &mut SerializerContext,
-        keep: impl Fn(String) -> String,
-        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+        keep: &dyn Fn(String) -> String,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
