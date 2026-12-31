@@ -654,6 +654,8 @@
       "bottom": "Batas Bawah",
       "left": "Batas Kiri",
       "right": "Batas Kanan",
+      "diagonalDown": "Batas Diagonal ke Bawah",
+      "diagonalUp": "Batas Diagonal ke Atas",
       "styleAriaLabel": "Gaya Batas",
       "tooltip": "Batas"
     },
