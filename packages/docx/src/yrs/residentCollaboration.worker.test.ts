@@ -1458,6 +1458,32 @@ test('a new header of an earlier section and a new footnote are saved together a
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+for (const joins of [false, true]) test(`a header of an earlier section is in every file after a program set the page of the last one, for who ${joins ? 'joins' : 'opens'}`, async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = joins ? await openServer(bytes) : await createYrsSession({ clientId: 9293 }), page = await open(9292, joins ? server.encodeState().slice() : undefined, undefined, bytes);
+  if (!joins) {
+    server.openDocx(bytes.slice(), false);
+    server.loadState(page.engine.encodeState().slice());
+  }
+  try {
+    const { engine } = page, version = () => engine.proposalEngine.version(), one = engine.paragraphs('body')[0]!.paraId;
+    const act = async (kind: string, payload: object) => {
+      expect([kind, (await page.session.submit(kind as 'insertText', payload as never).ack).status]).toEqual([kind, 'applied']);
+      server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    };
+    const saved = async () => Promise.all([(await page.client.save({ comments: [] })).bytes, (await saveYrsDocx(server)).bytes].map(async file => {
+      const files = unzipContainer(new Uint8Array(file)), xml = new TextDecoder().decode(files['word/document.xml']);
+      return [closingParagraphs(xml).map(({ text, ids }) => [text, ids.length]), xml.lastIndexOf('w:w="15000"') > xml.lastIndexOf('</w:p>'), Object.keys(files).filter(name => /^word\/header[^/]*\.xml$/.test(name)).length];
+    }));
+    await act('applyEdits', { request: { expectVersion: version(), steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } });
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 0]], true, 0]));
+    await act('ensurePart', { kind: 'header', section: one, page: 0, expectVersion: version() });
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 1]], true, 1]));
+    await act('removePart', { kind: 'header', section: one, page: 0, expectVersion: version() });
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 0]], true, 0]));
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
 for (const [removes, sets] of [[9291, 9292], [9292, 9291]] as const) test(`a header that somebody removes while a program sets the page is in no file: ${removes < sets ? 'the page setup' : 'the removal'} goes last`, async () => {
   const bytes = documentBytes('Header'), opener = await open(9294, undefined, undefined, bytes), state = opener.engine.encodeState().slice();
   opener.session.dispose();

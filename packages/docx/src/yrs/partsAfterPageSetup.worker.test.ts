@@ -136,29 +136,30 @@ for (const way of ['program', 'dialog'] as const) for (const kind of ['header', 
   }, TIMEOUT);
 }
 
-for (const set of ['first', 'final'] as const) test(`a_header_added_to_the_final_section_after_a_program_set_the_width_of_the_${set}_one`, async () => {
+for (const set of ['first', 'final'] as const) for (const added of ['first', 'final'] as const) test(`a_header_added_to_the_${added}_section_after_a_program_set_the_width_of_the_${set}_one`, async () => {
   const page = await open(documentBytes({ sections: 2 }));
   try {
     const id = (section: 'first' | 'final') => section === 'final' ? 'final' : page.engine.paragraphs('body')[1]!.paraId;
     await page.setWidth('program', id(set));
-    await page.add('header', 'first');
+    await page.add('header', 'first', id(added));
     const [first, final] = (await page.saved()).sections;
     expect([first!.width, final!.width]).toEqual(set === 'first' ? ['15000', '12240'] : ['12240', '15000']);
-    expect(final!.parts).toContain(`first header: ${ADDED}`);
+    expect((added === 'first' ? first : final)!.parts).toContain(`first header: ${ADDED}`);
     expect(first!.parts).toEqual(expect.arrayContaining(OPENED));
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
-test('a_header_for_an_earlier_section_is_refused_after_a_program_set_the_width_of_the_last_one', async () => {
+test('a_header_for_an_earlier_section_is_refused_after_a_program_put_a_section_break_and_set_the_width_of_the_last_one', async () => {
   const page = await open(documentBytes({ sections: 2 }));
   try {
+    await page.applied('applyEdits', { request: { expectVersion: page.version(), steps: [{ op: 'insertSectionBreakAfter', target: { story: 'body', paraId: page.at.paraId }, kind: 'nextPage' }] } });
     await page.setWidth('program');
     const before = await page.saved(), answer = await page.send('ensurePart', { kind: 'header', variant: 'first', section: page.engine.paragraphs('body')[1]!.paraId, page: 0, expectVersion: page.version() });
     expect(answer).toMatchObject({ status: 'refused', reason: 'unknown-part' });
     expect(await page.saved()).toEqual(before);
     await page.insert('body', 'Typed ');
     await page.add('header', 'first');
-    expect((await page.saved()).sections[1]!.parts).toContain(`first header: ${ADDED}`);
+    expect((await page.saved()).sections.at(-1)!.parts).toContain(`first header: ${ADDED}`);
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
@@ -351,12 +352,12 @@ test('a_program_can_put_a_section_break_before_a_last_section_with_settings_the_
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
-test('a_section_opens_the_header_it_takes_over_after_a_program_set_the_width_of_the_one_before', async () => {
+for (const set of ['the_one_before', 'the_last_one'] as const) test(`a_section_opens_the_header_it_takes_over_after_a_program_set_the_width_of_${set}`, async () => {
   const page = await open(documentBytes({ sections: 3 }));
   try {
     const [first, middle] = page.engine.paragraphs('body').slice(1, 3).map(({ paraId }) => paraId), stories = page.engine.geometryReader.storyIds();
-    await page.setWidth('program', first);
-    for (const kind of ['openPart', 'ensurePart']) expect(await page.send(kind, { kind: 'header', variant: 'default', section: middle, page: 0, expectVersion: page.version() })).toMatchObject({ status: 'noop' });
+    await page.setWidth('program', set === 'the_last_one' ? 'final' : first);
+    for (const kind of ['openPart', 'ensurePart']) expect(await page.send(kind, { kind: 'header', variant: 'default', section: set === 'the_last_one' ? 'final' : middle, page: 0, expectVersion: page.version() })).toMatchObject({ status: 'noop' });
     expect(page.engine.geometryReader.storyIds()).toEqual(stories);
   } finally { page.session.dispose(); }
 }, TIMEOUT);

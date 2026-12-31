@@ -396,17 +396,24 @@ function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragr
 /**
  * `stored` with the headers, footers, notes and relationships of `opened` that it leaves out: page setup or a section
  * break by a program stores the last section alone. A part is there while its text is, `hasText`; removing one removes its text.
+ * The earlier sections are those of `opened` while the text has the `sameSections`.
  */
-function withOpenedParts(stored: ResidentPartMetadata, opened: Document, hasText: (part: string, kind: 'hf' | 'fn' | 'en') => boolean): ResidentPartMetadata {
+function withOpenedParts(stored: ResidentPartMetadata, opened: Document, hasText: (part: string, kind: 'hf' | 'fn' | 'en') => boolean, sameSections: () => boolean): ResidentPartMetadata {
   if (stored.body.sections) return stored;
   const source = partMetadata(opened), final = stored.body.finalSectionProperties;
   const gone = new Set([...source.headers ?? [], ...source.footers ?? []].flatMap(([id]) => hasText(id, 'hf') ? [] : [id]));
   const parts = <T>(own: [string, T][] = [], listed: [string, T][] = []) => [...new Map([...own.filter(([id]) => !gone.has(id)), ...listed])];
   const notes = <T extends { id: number }>(kind: 'fn' | 'en', own: T[] = [], listed: T[] = []) =>
     [...new Map([...own.filter(({ id }) => hasText(String(id), kind)), ...listed].map(note => [note.id, note])).values()];
+  const end = final && { ...final,
+    headerReferences: final.headerReferences?.filter(({ rId }) => !gone.has(rId)), footerReferences: final.footerReferences?.filter(({ rId }) => !gone.has(rId)) };
+  // The last section lists the headers and footers it takes over as well.
+  const withTakenOver = (listed: SectionProperties): SectionProperties => {
+    const refs = (key: 'headerReferences' | 'footerReferences') => [...end![key] ?? [], ...(listed[key] ?? []).filter(({ type, rId }) => !gone.has(rId) && !end![key]?.some(ref => ref.type === type))];
+    return { ...end, headerReferences: refs('headerReferences'), footerReferences: refs('footerReferences') };
+  };
   return {
-    body: { sections: undefined, finalSectionProperties: final && { ...final,
-      headerReferences: final.headerReferences?.filter(({ rId }) => !gone.has(rId)), footerReferences: final.footerReferences?.filter(({ rId }) => !gone.has(rId)) } },
+    body: { sections: end && sameSections() ? source.body.sections?.map((section, index, all) => index === all.length - 1 ? { ...section, properties: withTakenOver(section.properties) } : section) : undefined, finalSectionProperties: end },
     headers: parts(source.headers, stored.headers), footers: parts(source.footers, stored.footers),
     footnotes: notes('fn', source.footnotes, stored.footnotes), endnotes: notes('en', source.endnotes, stored.endnotes),
     relationships: parts(source.relationships, stored.relationships),
@@ -471,12 +478,22 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     noteRevision = changes.revision;
     footnotesAdded = changes.stories.some((story) => isAddedFootnote(story, opened));
   };
+  let sectionCheck: { base: Document | undefined; revision: string | undefined; same: boolean } | undefined;
+  /** Whether the paragraphs that close a section are those of the opened document. Reading them all is dear in a long document, so only after one changed. */
+  const hasOpenedSections = (): boolean => {
+    const revision = session.resident_section_revision().split(':')[1];
+    if (sectionCheck?.base !== partBase || sectionCheck?.revision !== revision) {
+      const listed = partBase?.package.document.sections ?? [], closing = resident.paragraphs('body').filter(({ properties }) => properties.sectPr ?? properties._sectionProperties);
+      sectionCheck = { base: partBase, revision, same: !endsInBreak && closing.length === listed.length - 1 && closing.every(({ paraId }, index) => listed[index]!.id === paraId) };
+    }
+    return sectionCheck!.same;
+  };
   const partDocument = (): Document => {
     if (!partBase) throw new Error('Part metadata requires an opened package');
     const stored = JSON.parse(session.part_metadata_json()) as ResidentPartMetadata;
     const properties = JSON.parse(session.document_properties_json()) as { metadata?: ResidentPackageMetadata };
     const opened = properties.metadata ? withPackageMetadata(partBase, properties.metadata) : partBase;
-    const whole = stored.body && withOpenedParts(stored, opened, (id, kind) => session.has_story(kind === 'hf' ? resident.partStory(id) : `${kind}:${id}`));
+    const whole = stored.body && withOpenedParts(stored, opened, (id, kind) => session.has_story(kind === 'hf' ? resident.partStory(id) : `${kind}:${id}`), hasOpenedSections);
     const listed = whole ? withPackageMetadata(withPartMetadata(whole === stored ? partBase : opened, whole), whole) : opened;
     const document = footnotesAdded ? withAddedFootnotes(listed, partBase, footnoteStories()) : listed;
     const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
