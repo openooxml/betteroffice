@@ -62,12 +62,16 @@ pub enum SlideWrite {
         shapes: Vec<ShapeWrite>,
         background: Option<BackgroundWrite>,
         layout_part_path: Option<String>,
+        /// `None` keeps the source `show` attribute.
+        hidden: Option<bool>,
     },
     Clone {
         part_path: String,
         shapes: Vec<ShapeWrite>,
         background: Option<BackgroundWrite>,
         layout_part_path: Option<String>,
+        /// `None` keeps the source `show` attribute.
+        hidden: Option<bool>,
     },
     /// Mint a new slide part.
     Add {
@@ -75,6 +79,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         shapes: Vec<ShapeAdd>,
         background: Option<Box<ShapeFill>>,
+        hidden: bool,
     },
 }
 
@@ -324,6 +329,7 @@ fn write_deck(
                 shapes,
                 background,
                 layout_part_path,
+                hidden,
             } = slide
             {
                 let bytes = package
@@ -343,11 +349,14 @@ fn write_deck(
                     &mut sink,
                     &mut budget,
                 )?;
-                if (layout_part_path.is_some() || has_placeholder_patch(shapes))
+                if (layout_part_path.is_some() || hidden.is_some() || has_placeholder_patch(shapes))
                     && background.is_none()
                     && only_placeholder_edits(shapes)
                 {
                     root.attributes.clone_from(&original_root.attributes);
+                }
+                if let Some(hidden) = hidden {
+                    set_slide_hidden(&mut root, *hidden);
                 }
                 if root != original_root {
                     let xml = if layout_part_path.is_some() || has_placeholder_patch(shapes) {
@@ -404,6 +413,7 @@ fn write_deck(
                             shapes,
                             background,
                             layout_part_path,
+                            hidden,
                         } => {
                             let bytes = package
                                 .part_bytes(source)
@@ -470,6 +480,9 @@ fn write_deck(
                                 &mut sink,
                                 &mut budget,
                             )?;
+                            if let Some(hidden) = hidden {
+                                set_slide_hidden(&mut root, *hidden);
+                            }
                             sink.store(&part_path, serialize_xml(&root));
                         }
                         SlideWrite::Add {
@@ -477,6 +490,7 @@ fn write_deck(
                             layout_part_path,
                             shapes,
                             background,
+                            hidden,
                         } => {
                             let layout = layout_part_path
                                 .clone()
@@ -502,6 +516,7 @@ fn write_deck(
                                 name.as_deref(),
                                 shapes,
                                 background.as_deref(),
+                                *hidden,
                                 &part_path,
                                 &mut sink,
                                 &mut budget,
@@ -1841,6 +1856,15 @@ fn detach_connectors(element: &mut XmlElement, gone: &HashSet<String>) {
             }
         }
     });
+}
+
+/// A shown slide carries no `show`, which defaults to true.
+fn set_slide_hidden(root: &mut XmlElement, hidden: bool) {
+    if hidden {
+        root.set_attribute("show", "0");
+    } else {
+        root.attributes.remove("show");
+    }
 }
 
 /// Inserts, replaces or removes the slide's `p:bg` declaration.
@@ -5215,6 +5239,7 @@ fn slide_xml(
     name: Option<&str>,
     shapes: &[ShapeAdd],
     background: Option<&ShapeFill>,
+    hidden: bool,
     part: &str,
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
@@ -5223,6 +5248,7 @@ fn slide_xml(
         .with_attribute("xmlns:a", DRAWINGML_NS)
         .with_attribute("xmlns:r", OFFICE_RELATIONSHIPS_NS)
         .with_attribute("xmlns:p", PRESENTATIONML_NS);
+    set_slide_hidden(&mut root, hidden);
     let prefixes = Prefixes {
         drawing: "a".to_owned(),
         presentation: "p".to_owned(),
@@ -5839,6 +5865,7 @@ mod tests {
             None,
             &[],
             Some(&fill),
+            false,
             "ppt/slides/slide9.xml",
             &mut sink,
             &mut budget,
