@@ -548,6 +548,49 @@ export declare const pptxProposalSlideEditSchema: z.ZodDiscriminatedUnion<[z.Zod
     type: z.ZodLiteral<"setSlideHidden">;
     slideId: z.ZodString;
     hidden: z.ZodBoolean;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideTransition">;
+    slideId: z.ZodString;
+    transition: z.ZodNullable<z.ZodObject<{
+        effect: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            type: z.ZodLiteral<"none">;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                cut: "cut";
+                fade: "fade";
+            }>;
+            throughBlack: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                push: "push";
+                wipe: "wipe";
+            }>;
+            direction: z.ZodOptional<z.ZodEnum<{
+                left: "left";
+                right: "right";
+                up: "up";
+                down: "down";
+            }>>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodLiteral<"split">;
+            orientation: z.ZodOptional<z.ZodEnum<{
+                horizontal: "horizontal";
+                vertical: "vertical";
+            }>>;
+            motion: z.ZodOptional<z.ZodEnum<{
+                in: "in";
+                out: "out";
+            }>>;
+        }, z.core.$strict>], "type">;
+        speed: z.ZodOptional<z.ZodEnum<{
+            medium: "medium";
+            slow: "slow";
+            fast: "fast";
+        }>>;
+        durationMs: z.ZodOptional<z.ZodNumber>;
+        advanceOnClick: z.ZodOptional<z.ZodBoolean>;
+        advanceAfterMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
 }, z.core.$strict>], "type">;
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
 export declare const pptxProposalShapeEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
@@ -826,6 +869,49 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     type: z.ZodLiteral<"setSlideHidden">;
     slideId: z.ZodString;
     hidden: z.ZodBoolean;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideTransition">;
+    slideId: z.ZodString;
+    transition: z.ZodNullable<z.ZodObject<{
+        effect: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            type: z.ZodLiteral<"none">;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                cut: "cut";
+                fade: "fade";
+            }>;
+            throughBlack: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                push: "push";
+                wipe: "wipe";
+            }>;
+            direction: z.ZodOptional<z.ZodEnum<{
+                left: "left";
+                right: "right";
+                up: "up";
+                down: "down";
+            }>>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodLiteral<"split">;
+            orientation: z.ZodOptional<z.ZodEnum<{
+                horizontal: "horizontal";
+                vertical: "vertical";
+            }>>;
+            motion: z.ZodOptional<z.ZodEnum<{
+                in: "in";
+                out: "out";
+            }>>;
+        }, z.core.$strict>], "type">;
+        speed: z.ZodOptional<z.ZodEnum<{
+            medium: "medium";
+            slow: "slow";
+            fast: "fast";
+        }>>;
+        durationMs: z.ZodOptional<z.ZodNumber>;
+        advanceOnClick: z.ZodOptional<z.ZodBoolean>;
+        advanceAfterMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
 }, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"addTextBox">;
     ref: z.ZodOptional<z.ZodString>;

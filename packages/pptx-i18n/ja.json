@@ -195,6 +195,7 @@
     "backgroundChanged": "背景を変更",
     "slideHidden": "スライドを非表示にしました",
     "slideShown": "スライドを表示しました",
+    "transitionChanged": "画面切り替えを変更",
     "rowInserted": "行を挿入しました",
     "rowDeleted": "行を削除しました",
     "columnInserted": "列を挿入しました",

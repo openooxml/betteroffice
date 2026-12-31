@@ -195,6 +195,7 @@
     "backgroundChanged": "背景已更改",
     "slideHidden": "已隐藏幻灯片",
     "slideShown": "已显示幻灯片",
+    "transitionChanged": "切换已更改",
     "rowInserted": "已插入行",
     "rowDeleted": "已删除行",
     "columnInserted": "已插入列",

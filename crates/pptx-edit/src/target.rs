@@ -15,6 +15,7 @@ use crate::batch::{
     ByteBudget, DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget,
     MAX_REQUEST_BYTES, SlideTarget, failure, quoted, refusal, request_limit,
 };
+use crate::deck::source_slide;
 use crate::inherit::{SlideContext, layout_transform};
 use crate::paragraph::{
     ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, effective_list, field_spans,
@@ -25,7 +26,7 @@ use crate::story::selects_paragraph;
 use crate::{
     DeckSession, DeckSnapshot, EditResult, ShapeKind, ShapeSnapshot, SlideDateText,
     SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSize, SlideSnapshot,
-    StorySnapshot,
+    SlideTransition, StorySnapshot,
 };
 
 /// Deepest shape nesting a target may address.
@@ -729,6 +730,16 @@ impl<'a> Deck<'a> {
 
     pub fn package(&self) -> &'a PptxPackage {
         self.package
+    }
+
+    /// Whether the slide's source part has exactly this transition.
+    pub fn declares_transition(
+        &self,
+        slide: &SlideSnapshot,
+        transition: Option<&SlideTransition>,
+    ) -> bool {
+        let source = source_slide(self.package, slide.source_part_path.as_deref());
+        source.and_then(|source| source.transition.as_deref()) == transition
     }
 
     pub fn inherited_strikes(&self, view: &StoryView<'_>) -> Vec<bool> {

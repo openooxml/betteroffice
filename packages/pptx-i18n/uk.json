@@ -195,6 +195,7 @@
     "backgroundChanged": "Тло змінено",
     "slideHidden": "Слайд приховано",
     "slideShown": "Слайд показано",
+    "transitionChanged": "Перехід змінено",
     "rowInserted": "Рядок вставлено",
     "rowDeleted": "Рядок видалено",
     "columnInserted": "Стовпець вставлено",

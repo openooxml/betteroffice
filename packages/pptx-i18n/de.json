@@ -195,6 +195,7 @@
     "backgroundChanged": "Hintergrund geändert",
     "slideHidden": "Folie ausgeblendet",
     "slideShown": "Folie eingeblendet",
+    "transitionChanged": "Übergang geändert",
     "rowInserted": "Zeile eingefügt",
     "rowDeleted": "Zeile gelöscht",
     "columnInserted": "Spalte eingefügt",

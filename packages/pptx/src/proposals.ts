@@ -11,6 +11,7 @@ import type {
   ShapeStroke,
   SlideDisplayList,
   TableDraft,
+  SlideTransition,
   TextParagraphDraft,
   TextStyleSnapshot,
 } from './types';
@@ -79,7 +80,8 @@ export type ProposalEdit =
   | { type: 'setSlideLayout'; slideId: string; layoutPartPath: string; mapping?: [string, number][] }
   | { type: 'setSlideBackground'; slideId: string; background: ShapeFill | null }
   | { type: 'setSlideNotes'; slideId: string; text: string }
-  | { type: 'setSlideHidden'; slideId: string; hidden: boolean };
+  | { type: 'setSlideHidden'; slideId: string; hidden: boolean }
+  | { type: 'setSlideTransition'; slideId: string; transition: SlideTransition | null };
 
 export interface ProposalStripEntry {
   slideId: string;
