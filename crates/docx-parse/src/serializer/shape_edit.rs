@@ -472,8 +472,7 @@ pub fn change_shape(
     }
     if kept.is_some() {
         let changed = serde_json::from_value(result.clone()).map_err(unreadable)?;
-        result["drawingModel"] =
-            json!({"shapeSource": digest(&changed), "shapeXml": drawing.xml});
+        result["drawingModel"] = json!({"shapeSource": digest(&changed), "shapeXml": drawing.xml});
         let shape = result.as_object_mut().expect("a shape is an object");
         shape.remove("drawingXml");
         shape.remove("drawingRunXml");
