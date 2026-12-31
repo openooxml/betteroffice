@@ -5610,6 +5610,7 @@ fn measure_table_with_compat_shift(
     })
 }
 
+/// The longest line or widest table of a turned cell, which runs along the height of its row.
 fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
     blocks
         .iter()
@@ -5621,6 +5622,7 @@ fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
                     .map(|line| line.width)
                     .fold(0.0, f64::max),
             ),
+            BlockExtent::Table(table) => Some(table.total_width),
             _ => None,
         })
         .fold(0.0, f64::max)
@@ -9253,6 +9255,34 @@ mod tests {
                     .and_then(serde_json::Number::as_f64),
                 Some(rotation)
             );
+        }
+    }
+
+    #[test]
+    fn a_turned_cell_is_as_high_as_the_table_in_it_is_wide() {
+        for direction in ["btLr", "tbRl"] {
+            let pad = json!({"left":0,"right":0,"top":4,"bottom":4});
+            let inner = json!({"kind":"table","id":"inner","columnWidths":[70,50],"rows":[{"id":"r","cells":[
+                {"id":"a","padding":pad,"blocks":[{"kind":"paragraph","id":"pa","runs":[]}]},
+                {"id":"b","padding":pad,"blocks":[{"kind":"paragraph","id":"pb","runs":[]}]}
+            ]}]});
+            let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+                "kind":"table","id":"table","columnWidths":[90],"rows":[{"id":"row","cells":[{
+                    "id":"cell","textDirection":direction,"padding":pad,
+                    "blocks":[inner, {"kind":"paragraph","id":"last","runs":[]}]
+                }]}]
+            }]))
+            .unwrap();
+            let measured =
+                measure_blocks(&mut blocks, 400.0, &MeasurementConfig::default()).unwrap();
+            let BlockExtent::Table(table) = &measured[0] else {
+                panic!()
+            };
+            let BlockExtent::Table(nested) = &table.rows[0].cells[0].blocks[0] else {
+                panic!()
+            };
+            assert!(nested.total_width >= 120.0);
+            assert_eq!(table.rows[0].height, nested.total_width + 8.0);
         }
     }
 

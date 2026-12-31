@@ -1,6 +1,7 @@
 use xlsx_model::CellRange;
 use xlsx_parse::{
-    SaveEdits, parse_workbook_with_package, serialize_workbook_with_package_and_origins_after_edits,
+    SaveEdits, parse_workbook, parse_workbook_with_package,
+    serialize_workbook_with_package_and_origins_after_edits,
 };
 
 fn parts(sheet: &str) -> Vec<(String, Vec<u8>)> {
@@ -125,5 +126,79 @@ fn filters_without_a_usable_ref_open_and_round_trip() {
                 "{filter} lost when changed={changed}"
             );
         }
+    }
+}
+
+#[test]
+fn rules_and_the_filter_are_read_the_same_whatever_the_cells_hold() {
+    let rule = |name: &str, at: &str| {
+        format!(
+            r#"<{name} sqref = '{at}'><cfRule type="expression" priority="1"><formula>A1&lt;2</formula></cfRule></{name}>"#
+        )
+    };
+    let filter = r#"<autoFilter ref="A1:B9"><filterColumn colId="1"/></autoFilter>"#;
+    let groups = rule("conditionalFormatting", "A1") + &rule("conditionalFormatting", "B2");
+    let read = |start: &str, cells: &str, end: &str| {
+        let sheet = format!("{start}{cells}{end}</worksheet>");
+        let sheet = parse_workbook_with_package(&parts(&sheet))
+            .unwrap()
+            .workbook
+            .sheets
+            .remove(0);
+        (sheet.conditional_formats, sheet.auto_filter)
+    };
+    let cells = [
+        r#"<sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData>"#.to_owned(),
+        r#"<sheetData ><row r="1"/></sheetData >"#.to_owned(),
+        format!("<sheetData><!-- </sheetData>{filter} --><row r=\"1\"/></sheetData>"),
+        r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t><![CDATA[</sheetData><autoFilter ref="C1:C2"/>]]></t></is></c></row></sheetData>"#.to_owned(),
+        format!("<sheetData>{filter}{}</sheetData>", rule("conditionalFormatting", "C3")),
+        r#"<sheetData><row r="1"/></sheetData><sheetData><row r="2"/></sheetData>"#.to_owned(),
+        r#"<sheetData><row r="1" xmlns:q="urn:q"/></sheetData>"#.to_owned(),
+    ];
+    for start in [
+        "<worksheet>".to_owned(),
+        "\u{feff}<worksheet>".to_owned(),
+        format!("<worksheet>{}", rule("conditionalFormatting", "D4")),
+    ] {
+        for end in [
+            String::new(),
+            format!(
+                "<extLst><ext>{}{filter}</ext></extLst>",
+                rule("conditionalFormatting", "Z1")
+            ),
+            groups.clone(),
+            filter.to_owned(),
+            format!("{filter}{groups}"),
+        ] {
+            let expected = read(&start, "<sheetData/>", &end);
+            let own = usize::from(start.contains("D4")) + 2 * usize::from(end.contains("B2"));
+            assert_eq!(expected.0.len(), own);
+            assert_eq!(expected.1.is_some(), end.starts_with(filter));
+            for cells in &cells {
+                assert_eq!(read(&start, cells, &end), expected, "{start}{cells}{end}");
+            }
+        }
+    }
+    let (rules, found) = read("<worksheet>", &cells[0], &format!("{filter}{groups}"));
+    assert_eq!(rules[1].sqref, "B2");
+    assert_eq!(rules[1].rules[0].id, "cf2");
+    assert_eq!(
+        rules[1].rules[0].raw_xml.as_deref(),
+        Some(r#"<cfRule type="expression" priority="1"><formula>A1&lt;2</formula></cfRule>"#)
+    );
+    assert_eq!(found.unwrap().raw_xml.as_deref(), Some(filter));
+}
+
+#[test]
+fn a_broken_sheet_that_names_a_filter_only_in_its_cells_is_refused() {
+    for sheet in [
+        r#"<worksheet><sheetData><row r="1" xmlns:xml="urn:wrong"/></sheetData><autoFilter ref="A1:B2"/></worksheet>"#,
+        r#"<worksheet><sheetData xmlns:xml="urn:wrong"><!--autoFilter--></sheetData></worksheet>"#,
+        r#"<worksheet a="1" a="2"><sheetData><!--autoFilter--></sheetData></worksheet>"#,
+        r#"<worksheet a="&wrong;" xmlns="&wrong;"><sheetData><!--autoFilter--></sheetData></worksheet>"#,
+        r#"<worksheet><sheetData><!--autoFilter--></sheetData>"#,
+    ] {
+        assert!(parse_workbook(&parts(sheet)).is_err(), "{sheet}");
     }
 }

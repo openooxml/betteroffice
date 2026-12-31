@@ -3,6 +3,7 @@ import { resolvePresenceColor, type CollaborationPeer, type CollaborationPresenc
 import type { ResidentEngineWorkerClient, DocxPresenceGeometry } from '@betteroffice/docx/yrs';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import type { PeerlessFrameGeometry } from './viewStore';
+import { caretBar } from '../overlays/caretBar';
 import { simplifyRemoteSelectionRects } from '../overlays/remotePresenceGeometry';
 
 const now = () => performance.now();
@@ -112,7 +113,7 @@ export function PeerlessRemotePresence({ binding, client, presence, pages }: {
           return projected ? [<div key={`${peer.clientId}:range:${index}`} style={{ position: 'absolute', ...projected, boxSizing: 'border-box',
             backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)`, border: `1px solid color-mix(in srgb, ${color} 28%, transparent)` }} />] : [];
         }),
-        caret ? <div key={`${peer.clientId}:caret`} data-testid="remote-presence-caret" data-client-id={peer.clientId} style={{ position: 'absolute', ...caret, left: caret.left - 1, width: 2, borderRadius: 1, backgroundColor: color }}>
+        caret ? <div key={`${peer.clientId}:caret`} data-testid="remote-presence-caret" data-client-id={peer.clientId} style={{ position: 'absolute', ...caret, left: caret.left - 1, ...caretBar(caret, 2), borderRadius: 1, backgroundColor: color }}>
           <div style={{ position: 'absolute', left: 0, bottom: '100%', maxWidth: flagVisible ? 180 : 0, padding: flagVisible ? '3px 6px' : 0,
             borderRadius: '4px 4px 4px 0', overflow: 'hidden', opacity: flagVisible ? 1 : 0, color: '#FFFFFF', backgroundColor: color,
             font: '600 11px/16px system-ui, sans-serif', whiteSpace: 'nowrap', transform: flagVisible ? 'translateY(0)' : 'translateY(2px)',

@@ -64,6 +64,16 @@ describe('resident caret device rect', () => {
     ).toEqual({ x: 30, y: 60, width: 4, height: 45 });
   });
 
+  test('lays a caret across turned text along its length', () => {
+    const lying = { x: 10, y: 20, height: 9, width: 18 };
+    expect(residentCaretDeviceRect(lying, { color: '#000', width: 2 }, 2, 1.5)).toEqual({
+      x: 30,
+      y: 60,
+      width: 54,
+      height: 4,
+    });
+  });
+
   test('keeps at least one device pixel of stroke', () => {
     expect(
       residentCaretDeviceRect({ x: 0, y: 0, height: 10 }, { color: '#000', width: 2 }, 0.25, 1)
