@@ -1,7 +1,7 @@
 use pptx_edit::{
     DeckSession, EditCtx, EditError, EditFailureCode, EditOutcome, EditRequest, EditTarget,
-    ProposalEdit, ProposalRequest, ShapeRect, ShapeSnapshot, TableDraft, TableInsertPosition,
-    TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeSnapshot, TableDraft,
+    TableInsertPosition, TextParagraphDraft, TextRunDraft, TextStyle, TextStylePatch,
 };
 use pptx_parse::{GraphicFrameData, Table};
 use serde_json::{Value, json};
@@ -388,4 +388,128 @@ fn refused_tables_leave_the_deck_unchanged() {
     ));
     assert_eq!(deck.version(), version);
     assert!(!deck.can_undo());
+}
+
+#[test]
+fn undo_and_redo_bring_no_new_table_into_a_shared_session() {
+    let tables = |deck: &DeckSession| {
+        let slides = deck.snapshot().unwrap().slides;
+        let shapes = slides.iter().flat_map(|slide| &slide.shapes);
+        shapes.filter(|shape| shape.name == "Sales").count()
+    };
+    type Step = fn(&DeckSession, &str);
+    let ways: [(&str, usize, Step); 4] = [
+        ("taken back", 0, |deck, slide| {
+            deck.add_table(&local(), slide, &draft()).unwrap();
+            assert!(deck.undo());
+        }),
+        ("removed", 0, |deck, slide| {
+            let table = deck.add_table(&local(), slide, &draft()).unwrap();
+            deck.remove_shape(&local(), slide, &table.shape_id).unwrap();
+        }),
+        ("removed with its slide", 0, |deck, slide| {
+            deck.add_table(&local(), slide, &draft()).unwrap();
+            deck.delete_slide(&local(), slide).unwrap();
+        }),
+        ("on a copied slide", 1, |deck, slide| {
+            deck.add_table(&local(), slide, &draft()).unwrap();
+            deck.duplicate_slide(&local(), slide, 1).unwrap();
+            assert!(deck.undo());
+        }),
+    ];
+    for (way, left, step) in ways {
+        let (deck, _) = open(921);
+        let slide = deck.insert_slide(&local(), 0, None).unwrap().slide_id;
+        step(&deck, &slide);
+        assert_eq!(tables(&deck), left, "{way}");
+        deck.set_collaborative().unwrap();
+        while deck.redo() {}
+        assert!(tables(&deck) <= left, "{way}, redo");
+        while deck.undo() {
+            assert!(tables(&deck) <= left, "{way}, undo");
+        }
+        while deck.redo() {
+            assert!(tables(&deck) <= left, "{way}, redo again");
+        }
+    }
+}
+
+#[test]
+fn a_shared_session_refuses_to_copy_a_slide_with_a_new_table() {
+    let (deck, slide) = open(922);
+    deck.add_table(&local(), &slide, &draft()).unwrap();
+    let saved = DeckSession::open(&deck.save().unwrap(), 923).unwrap();
+    deck.set_collaborative().unwrap();
+    let before = deck.snapshot().unwrap();
+    let error = deck.duplicate_slide(&local(), &slide, 1).unwrap_err();
+    let refused = EditError::CollaborativeStructureOperation;
+    assert_eq!(error.to_string(), refused.to_string());
+    assert_eq!(deck.snapshot().unwrap(), before);
+
+    saved.set_collaborative().unwrap();
+    let slide = saved.snapshot().unwrap().slides[0].id.clone();
+    saved.duplicate_slide(&local(), &slide, 1).unwrap();
+    assert_eq!(texts(&last(&saved, 1)), texts(&last(&saved, 0)));
+}
+
+#[test]
+fn inserted_text_on_a_copied_slide_can_be_split_and_joined() {
+    let (deck, slide) = open(924);
+    let text_box = ShapeDraft {
+        name: "Note".into(),
+        rect: RECT,
+        text: "Region".into(),
+        style: TextStyle::default(),
+        text_anchor: None,
+        autofit: None,
+        text_insets: None,
+    };
+    deck.add_text_box(&local(), &slide, &text_box).unwrap();
+    deck.duplicate_slide(&local(), &slide, 1).unwrap();
+    let note = last(&deck, 1).text_stories[0].id.clone();
+    deck.add_table(&local(), &slide, &draft()).unwrap();
+    deck.duplicate_slide(&local(), &slide, 1).unwrap();
+    let cell = last(&deck, 1).text_stories[0].id.clone();
+    for story in [note, cell] {
+        let text = || {
+            let story = deck.story(&story).unwrap();
+            let lines = story.paragraphs.iter();
+            let runs = lines.map(|line| line.runs.iter().map(|run| run.text.as_str()).collect());
+            runs.collect::<Vec<String>>()
+        };
+        deck.insert_paragraph_break(&local(), &story, 3).unwrap();
+        assert_eq!(text(), ["Reg", "ion"]);
+        deck.delete_text_joining_paragraphs(&local(), &story, 2, 5)
+            .unwrap();
+        assert_eq!(text(), ["Reon"]);
+        let line = |text: &str| TextParagraphDraft {
+            alignment: None,
+            bullet: None,
+            runs: vec![TextRunDraft {
+                text: text.into(),
+                style: TextStyle::default(),
+            }],
+        };
+        deck.set_story_paragraphs(&local(), &story, &[line("One"), line("Two")])
+            .unwrap();
+        assert_eq!(text(), ["One", "Two"]);
+    }
+    let reopened = DeckSession::open(&deck.save().unwrap(), 925).unwrap();
+    assert_eq!(texts(&last(&reopened, 1))[0], "One\nTwo");
+}
+
+#[test]
+fn the_fullest_new_table_can_be_opened_again() {
+    let (deck, slide) = open(926);
+    let full = |letters: usize| TableDraft {
+        rows: 8,
+        columns: 4,
+        cells: vec![vec!["&".repeat(letters); 4]; 8],
+        ..draft()
+    };
+    let error = deck.add_table(&local(), &slide, &full(15_626)).unwrap_err();
+    assert!(error.to_string().contains("at most 500000"), "{error}");
+    deck.add_table(&local(), &slide, &full(15_625)).unwrap();
+    let reopened = DeckSession::open(&deck.save().unwrap(), 927).unwrap();
+    assert_eq!(texts(&last(&reopened, 0))[31].len(), 15_625);
 }

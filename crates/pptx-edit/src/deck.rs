@@ -791,6 +791,7 @@ impl DeckSession {
         slide_id: &str,
         index: u32,
     ) -> EditResult<SlideReceipt> {
+        let mut new_tables = Vec::new();
         let (new_id, order, position, slides, shapes, stories, mut slide, copies) = {
             let txn = self.doc.transact();
             let order = required_order(&txn)?;
@@ -822,6 +823,12 @@ impl DeckSession {
                 let source_shape = shape_ref(&txn, &id)?;
                 let mut shape = source_shape.as_prelim(&txn);
                 let new_shape_id = rename(&id);
+                if crate::table::is_new(&source_shape, &txn) {
+                    if self.collaborative.get() {
+                        return Err(EditError::CollaborativeStructureOperation);
+                    }
+                    new_tables.push(new_shape_id.clone());
+                }
                 shape.insert("id".into(), new_shape_id.clone().into());
                 let children = map_string_array(&source_shape, &txn, "children")?;
                 shape.insert(
@@ -876,6 +883,7 @@ impl DeckSession {
             )
         };
         slide.insert("id".into(), new_id.clone().into());
+        let start = self.written();
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         for (story, id, value) in copies {
@@ -909,6 +917,9 @@ impl DeckSession {
         order.insert(&mut txn, position, new_id.as_str());
         drop(txn);
         self.automatic_undo_barrier();
+        for shape_id in &new_tables {
+            self.track_table_since(shape_id, start);
+        }
         Ok(SlideReceipt {
             slide_id: new_id,
             from_index: None,

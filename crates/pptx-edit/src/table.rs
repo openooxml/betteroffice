@@ -4,7 +4,7 @@ use pptx_parse::{
 };
 use serde::{Deserialize, Serialize};
 use yrs::types::{AsPrelim, text::YChange};
-use yrs::{Any, Array, In, Map, MapPrelim, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Array, In, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::deck::{
     map_number, map_string, map_string_array, required_map, shape_ref, slide_ref,
@@ -20,6 +20,8 @@ use crate::{
 const MAX_NEW_TABLE_SIDE: u32 = 75;
 const MAX_CELL_UNITS: usize = 16_000;
 const MAX_NEW_TABLE_BYTES: usize = 16 * 1024 * 1024;
+/// Each `&`, `<` and `>` is an XML event of its own, and a package may hold four million.
+const MAX_NEW_TABLE_ESCAPES: usize = 500_000;
 /// Medium Style 2 - Accent 1, which PowerPoint gives tables in decks without a default.
 const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
@@ -115,6 +117,8 @@ impl DeckSession {
             )
         };
         let shape_id = self.next_id("shape");
+        let start = self.written();
+        self.automatic_undo_barrier();
         let mut story_ids = Vec::with_capacity((draft.rows * draft.columns) as usize);
         let mut txn = self.transact_for(context);
         for row in 0..draft.rows as usize {
@@ -153,6 +157,9 @@ impl DeckSession {
         shape.insert(&mut txn, "textStories", string_array(&story_ids));
         shape.insert(&mut txn, "children", string_array(&[]));
         order.push_back(&mut txn, shape_id.as_str());
+        drop(txn);
+        self.automatic_undo_barrier();
+        self.track_table_since(&shape_id, start);
         Ok(ShapeReceipt {
             slide_id: slide_id.to_owned(),
             shape_id,
@@ -609,8 +616,7 @@ impl DeckSession {
         let source_json =
             serde_json::to_string(&sources).map_err(|error| EditError::Json(error.to_string()))?;
         let mut new_cell_refs = Vec::new();
-        let client = yrs::ClientID::new(self.client_id);
-        let start = self.doc.transact().state_vector().get(&client);
+        let start = self.written();
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         for (i, (source_id, source_key, text, copy)) in copies.into_iter().enumerate() {
@@ -728,12 +734,7 @@ impl DeckSession {
         target.insert(&mut txn, "height", height as f64);
         drop(txn);
         self.automatic_undo_barrier();
-        let end = self.doc.transact().state_vector().get(&client);
-        if end > start {
-            let mut changes = yrs::IdSet::new();
-            changes.insert(yrs::ID::new(client, start), end - start);
-            self.undo.borrow_mut().track_table(shape_id, changes);
-        }
+        self.track_table_since(shape_id, start);
         self.table_edits
             .borrow_mut()
             .entry(shape_id.to_owned())
@@ -747,6 +748,34 @@ impl DeckSession {
             new_cell_refs,
         }))
     }
+
+    /// How many items this session has written.
+    pub(crate) fn written(&self) -> u32 {
+        let client = yrs::ClientID::new(self.client_id);
+        self.doc.transact().state_vector().get(&client)
+    }
+
+    /// Ties what was written since `start` to the table `shape_id`: undo and redo forget it when
+    /// the deck becomes shared.
+    pub(crate) fn track_table_since(&self, shape_id: &str, start: u32) {
+        let end = self.written();
+        if end > start {
+            let mut changes = yrs::IdSet::new();
+            let first = yrs::ID::new(yrs::ClientID::new(self.client_id), start);
+            changes.insert(first, end - start);
+            self.undo.borrow_mut().track_table(shape_id, changes);
+        }
+    }
+}
+
+/// Whether `shape` is a table that no file holds yet, so that a save writes it as a new shape.
+pub(crate) fn is_new<T: ReadTxn>(shape: &MapRef, txn: &T) -> bool {
+    let is_table = |json: String| {
+        let graphic = serde_json::from_str(&json);
+        matches!(graphic, Ok(GraphicFrameData::Table(_)))
+    };
+    map_number(shape, txn, "sourceId") == Some(0.0)
+        && map_string(shape, txn, "graphicJson").is_some_and(is_table)
 }
 
 fn validate_cell_text(text: &str) -> EditResult<()> {
@@ -801,6 +830,12 @@ pub(crate) fn validate_draft(draft: &TableDraft) -> EditResult<()> {
         return Err(invalid(
             "the cells of a new table hold at most 16 MiB of text",
         ));
+    }
+    let letters = draft.cells.iter().flatten().flat_map(|text| text.bytes());
+    if letters.filter(|letter| b"&<>".contains(letter)).count() > MAX_NEW_TABLE_ESCAPES {
+        return Err(invalid(format!(
+            "new cells hold at most {MAX_NEW_TABLE_ESCAPES} of the characters &, < and >"
+        )));
     }
     Ok(())
 }
