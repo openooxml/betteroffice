@@ -62,7 +62,8 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
   const covered = (id: number, borders = '') => cell(paragraph(id), `<w:vMerge/>${borders}`);
   const wide = (source: string) => source.replace('<w:vMerge', '<w:gridSpan w:val="2"/><w:vMerge');
   const blue = { style: 'single', size: 8, color: { rgb: '0000FF' } };
-  const draw = (session: YrsSession) => {
+  type Edit = (session: YrsSession) => void;
+  const draw: Edit = (session) => {
     session.setCellBorders(merged, { tl2br: blue });
     expect(JSON.stringify(session.tablePayload('body', 0))).toContain('tl2br');
   };
@@ -73,11 +74,11 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     ['no lines but those of the table', [upper(''), covered(3)], sides('FF0000', '<w:insideH w:val="nil"/>'), '', draw, ['tl2br single 8 0000FF']],
     ['whole rows in a grid', [wide(upper('')), wide(covered(3))], grid, PLAIN_ROW, draw, ['tl2br single 8 0000FF']],
     ['another diagonal in the file', [upper(lines(green('tl2br'))), covered(3, lines(green('tl2br')))], grid, PLAIN_ROW,
-      (session: YrsSession) => void session.setCellBorders(merged, { tr2bl: blue }), ['tl2br single 12 00FF00', 'tr2bl single 8 0000FF']],
+      ((session) => void session.setCellBorders(merged, { tr2bl: blue })) as Edit, ['tl2br single 12 00FF00', 'tr2bl single 8 0000FF']],
     ['diagonals of their own that are taken away', [upper(lines(green('tl2br'))), covered(3, lines(line('bottom', 'FF0000'), green('tr2bl')))], grid, PLAIN_ROW,
-      (session: YrsSession) => void session.setCellBorders(merged, { tl2br: null, tr2bl: null }), []],
+      ((session) => void session.setCellBorders(merged, { tl2br: null, tr2bl: null })) as Edit, []],
     ['a diagonal drawn and taken away', [upper(''), covered(3, lines(line('left', 'FF0000')))], `<w:tblBorders>${line('bottom', 'FF0000')}</w:tblBorders>`, '',
-      (session: YrsSession) => { draw(session); session.setCellBorders(merged, { tl2br: null }); }, []],
+      ((session) => { draw(session); session.setCellBorders(merged, { tl2br: null }); }) as Edit, []],
   ] as const)('and the merged cell keep their own sides when only diagonals change: %s', async (_, column, inherited, last, edit, diagonals) => {
     const rows = column.map((source, index) => row(source, ...source.includes('gridSpan') ? [] : [cell(paragraph(10 + index, 'beside').replace('w14:paraId="0000000', 'w14:paraId="000000'))]));
     const xml = documentXml(await save(path, docx('', rows, inherited, last), (engine) => edit(engine as YrsSession)));
