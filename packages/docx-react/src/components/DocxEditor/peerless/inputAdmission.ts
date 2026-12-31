@@ -831,15 +831,6 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   return admission;
 }
 
-/** Calls `onRefused` with the worker's reason when it refuses `result`, also after a hold. @internal */
-export function watchRefusal(result: PeerlessAdmissionResult, onRefused: (reason?: string) => void): void {
-  if (result.status === 'submitted') {
-    void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(outcome.reason); }, () => {});
-  } else if (result.status === 'held') {
-    void result.released.then((released) => watchRefusal(released, onRefused), () => {});
-  }
-}
-
 /**
  * Submits a clipboard fragment paste, returns its submission and calls `onRefused` when the worker
  * refuses it, so a paste that does not land is never silent.
@@ -852,8 +843,15 @@ export function submitPasteFragment(
   onRefused: () => void,
   merge = false
 ): PeerlessAdmissionResult {
+  const watch = (result: PeerlessAdmissionResult): void => {
+    if (result.status === 'submitted') {
+      void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+    } else if (result.status === 'held') {
+      void result.released.then(watch, () => {});
+    }
+  };
   const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment, ...(merge ? { merge: true as const } : {}) } }, options);
-  watchRefusal(submission, onRefused);
+  watch(submission);
   return submission;
 }
 

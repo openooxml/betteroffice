@@ -10,7 +10,7 @@ import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFrag
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, decidedLast, submitFormattingIntent, watchRefusal, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
+import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, decidedLast, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
 import { normalizeInputEvent, pasteTextIntents, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { useTranslation } from '../../../i18n';
@@ -48,6 +48,14 @@ function samePoint(a: PastePoint, b: PastePoint): boolean {
 
 function caretPoint(selection: DocxCommandSelection | null | undefined): PastePoint | null {
   return selection && samePoint(selection.anchor, selection.focus) ? selection.focus : null;
+}
+
+/** Calls `onRefused` when the worker refuses `result` for the section end it would move. */
+function watchSectionEnd(result: PeerlessAdmissionResult, onRefused: () => void): void {
+  if (result.status === 'held') void result.released.then((released) => watchSectionEnd(released, onRefused), () => {});
+  else if (result.status === 'submitted') void result.ticket.ack.then((outcome) => {
+    if (outcome.status === 'refused' && outcome.reason === 'unsupported-section-end') onRefused();
+  }, () => {});
 }
 
 /** @internal */
@@ -393,9 +401,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         inputTime: event.inputTime, fence: normalized.fence,
         source: event.source === 'paste' ? 'paste' : 'typing',
       });
-      if (normalized.intents.some(intent => intent.kind === 'paragraphBreak')) for (const result of admitted) watchRefusal(result, reason => {
-        if (reason === 'unsupported-section-end') callbacks.current.onPasteRefused?.(t('commands.reasons.unsupportedCommand'));
-      });
+      if (normalized.intents.some(intent => intent.kind === 'paragraphBreak')) for (const result of admitted) watchSectionEnd(result, () => callbacks.current.onPasteRefused?.(t('commands.reasons.unsupportedCommand')));
       const ticket = selectsAll(event) ? admission.getSnapshot().tail : undefined;
       const hold: { seq?: number } | null = ticket ? {} : null;
       revealHold.current = hold;
