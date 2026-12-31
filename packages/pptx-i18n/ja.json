@@ -112,6 +112,12 @@
     "objectSelected": "{name} を選択しました",
     "editingText": "{name} を編集中"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "appLabel": "プレゼンテーション スライド エディター",
     "opening": "プレゼンテーションを開いています…",

@@ -731,6 +731,12 @@
     "resolvedComment": "해결된 메모",
     "comment": "메모"
   },
+  "connection": {
+    "ended": "연결이 끊어졌습니다.",
+    "notShared": "지금부터 입력하는 내용은 다른 사용자와 공유되지 않습니다.",
+    "saveCopy": "먼저 복사본을 저장하세요.",
+    "connectAgain": "다시 연결"
+  },
   "editor": {
     "toggleCommentsSidebar": "메모 사이드바 설정/해제",
     "showDocumentOutline": "문서 개요 표시",

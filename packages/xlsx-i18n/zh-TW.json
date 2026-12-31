@@ -220,6 +220,12 @@
     "moveSheetLeft": "向左移",
     "moveSheetRight": "向右移"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "appLabel": "試算表編輯器",
     "demoCellText": "OpenOOXML xlsx",

@@ -143,6 +143,20 @@ test('the main pipe facade forwards bytes without decoding or using the async re
     expect(errors[0]).toMatchObject({ code: 'protocol' });
     await settle();
     expect(posts[3]).toMatchObject([{ op: 'cursor', cursor: null }]);
+    const actions: Array<'retry' | 'reload' | undefined> = [];
+    provider.onStatus((change) => actions.push(change.ended));
+    receive({ type: 'close' });
+    output([
+      { do: 'unsubscribe', through },
+      { do: 'disconnect', through },
+      { do: 'status', through, status: 'disconnected', synced: false, ended: 'reload' },
+    ]);
+    expect(provider.ended).toBe('reload');
+    provider.connect();
+    expect(provider.ended).toBeUndefined();
+    receive({ type: 'error', error: new Error('offline') });
+    expect(provider.ended).toBe('retry');
+    expect(actions).toEqual([undefined, 'reload', undefined, 'retry']);
   } finally { provider.destroy(); await settle(); decode.mockRestore(); }
 });
 
