@@ -705,6 +705,8 @@ impl DeckSession {
             | ProposalEdit::AddPicture { .. }
             | ProposalEdit::AddTable { .. }
             | ProposalEdit::RemoveShape { .. }
+            | ProposalEdit::GroupShapes { .. }
+            | ProposalEdit::UngroupShapes { .. }
             | ProposalEdit::InsertSlide { .. }
             | ProposalEdit::DuplicateSlide { .. }
             | ProposalEdit::DeleteSlide { .. }
