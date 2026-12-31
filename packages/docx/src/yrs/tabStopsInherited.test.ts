@@ -9,6 +9,8 @@ import type { Document, TabStop } from '../types/document';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { preloadParseWasm } from '../wasm/parse';
 import { documentToYrs } from './documentToYrs';
+import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { buildDocxFromParts, preloadSeedParityWasm } from './projectionParity.support';
 
@@ -356,6 +358,22 @@ it('rejects a change of the style around an insertion whose runs changed too', a
     await expectSame(session, ENTRY, run('<w:b/>') + run('', 'new') + run(''));
   }
 });
+
+const struck = `<w:del w:id="9" w:author="Ann">${FIELD('<w:b/>').replaceAll('w:t>', 'w:delText>')}</w:del>`;
+const broken = `<w:ins w:id="9" w:author="Ann">${run('', 'new')}<w:r><w:br w:type="page"/></w:r></w:ins>`;
+describe.each([['a page break in an insertion', broken, ''], ['a field in a deletion', struck, FIELD('<w:b/>')]])(
+  'a change of the style and one of the runs beside %s', (_name, change, kept) => {
+    it.skipIf(!readFieldsInChanges).each(['together', '7 8 9', '9 8 7', '8 9 7'])('are rejected in the order %s', async (order) => {
+      const session = await createYrsSession();
+      owned.push(session);
+      const runs = (two: string, last: string) => run('<w:b/>') + two + last + run('');
+      readingFieldsInChanges(() => session.openDocx(fixture(LEAD + tracked(ENTRY), runs(changed('<w:i/>', '<w:b/>', 'two'), change)), true));
+      fieldsInChangesSessions.add(session);
+      if (order === 'together') session.rejectChange(all(session));
+      else for (const revisionId of order.split(' ')) session.rejectChange({ revisionId });
+      await expectSame(session, ENTRY, runs(run('<w:b/>', 'two'), kept));
+    });
+  });
 
 it.each([['a plain style', LEAD, ENTRY], ['a bold style', ENTRY, LEAD]])(
   'rejects a suggested change of the runs with a change of the style from the file under %s', async (_name, current, earlier) => {
