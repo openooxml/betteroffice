@@ -81,7 +81,7 @@ it('keeps worker and main-thread peer editor saves on base alignment after a rec
   const projected = yrsToDocument(peer, mergeDocxHostMetadata(peer.materializeDocx()!, host.document));
   const capture = captureSessionSave(peer);
   const bodyPart = (plan: typeof capture.plan) => plan.splicedParts!.find(({ part }) => part === 'word/document.xml')!;
-  expect(bodyPart(capture.plan).legacyParagraphs?.map(({ ordinal }) => ordinal)).toContain(0);
+  expect(bodyPart(capture.plan).paragraphPatches?.map(({ ordinal }) => ordinal)).toContain(0);
   expect(peer.paragraphSavePlan()).toEqual(capture.plan);
   for (const replica of [session, peer]) {
     expect(bodyPart(replica.paragraphSavePlanWithLocalProvenance()).paragraphPatches?.map(({ ordinal }) => ordinal)).toContain(0);
@@ -97,7 +97,7 @@ it('keeps worker and main-thread peer editor saves on base alignment after a rec
   expect(await savePeer()).toEqual(new Uint8Array(base.bytes));
 
   const recorded = await saveYrsDocx(session, { useLocalProvenance: true });
-  expect(unzipContainer(recorded.bytes)['word/document.xml']).not.toEqual(unzipContainer(base.bytes)['word/document.xml']);
+  expect(unzipContainer(recorded.bytes)['word/document.xml']).toEqual(unzipContainer(base.bytes)['word/document.xml']);
   expect(await saveWorker()).toEqual(new Uint8Array(base.bytes));
   expect(await savePeer()).toEqual(new Uint8Array(base.bytes));
 });
