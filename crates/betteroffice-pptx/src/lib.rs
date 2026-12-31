@@ -18,7 +18,10 @@ mod types;
 
 pub use error::Error;
 #[cfg(feature = "pdf")]
-pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind, pdf_warning_kind_name};
+#[doc(hidden)]
+pub use pdf::pdf_warning_kind_name;
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{
     Presentation, export_pptx_markdown, export_pptx_markdown_with_options, export_pptx_structured,
