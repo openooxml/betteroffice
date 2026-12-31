@@ -5206,14 +5206,26 @@ mod tests {
         without_pictures(&mut whole);
         let slides = whole["slides"].as_array().unwrap();
         assert!(slides.len() > 1 && slides.iter().any(|slide| slide["id"] == picture.slide_id));
+        let slides_read = |expected: Option<usize>| {
+            #[cfg(feature = "test-counters")]
+            {
+                let read = crate::test_counters::take_slides_read();
+                assert_eq!(read, expected.unwrap_or(read));
+            }
+            #[cfg(not(feature = "test-counters"))]
+            let _ = expected;
+        };
+        slides_read(None);
         for slide in slides {
             let alone = read(&session, slide["id"].as_str().unwrap());
+            slides_read(Some(1));
             assert_eq!(alone["slides"], serde_json::json!([slide]));
             assert_eq!(alone["widthEmu"], whole["widthEmu"]);
             assert_eq!(alone["heightEmu"], whole["heightEmu"]);
         }
         for id in [last.as_str(), "nobody"] {
             assert_eq!(read(&session, id)["slides"], serde_json::json!([]));
+            slides_read(Some(0));
         }
     }
 

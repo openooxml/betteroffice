@@ -252,25 +252,32 @@ type SlideReader = { changeSnapshotJson(slideId?: string): string };
 test('selecting, moving and resizing a shape reads its slide and never the whole deck', async () => {
   const session = await open(await deck(['alpha', 'beta', 'gamma']));
   const { PptxDocument } = await import('../wasm/engine');
+  const slides = session.handle().snapshot().slides;
   const whole = spyOn(session.handle(), 'snapshot');
   const slide = spyOn(PptxDocument.prototype as unknown as SlideReader, 'changeSnapshotJson');
   try {
-    let ack = await session.command(session.state, 1, { kind: 'selectObject', payload: {
-      ...input, frame: session.state.frame, x: 11, y: 11, scale: 1 } });
-    const { slideId, shapeId } = session.story;
-    ack = await session.command(ack, 2, { kind: 'selectObject', payload: { ...input, frame: ack.frame, shapeId } });
-    ack = await session.command(ack, 3, { kind: 'moveShape', payload: { ...input, frame: ack.frame,
-      shapeId, delta: { x: 5, y: 5 }, at: { source: 'afterSeq', seq: 2 } } }, 2);
-    ack = await session.command(ack, 4, { kind: 'setShapeRect', payload: { ...input, frame: ack.frame,
-      shapeId, handle: 'se', delta: { x: 5, y: 5 }, at: { source: 'afterSeq', seq: 3 } } }, 3);
-    expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
-    expect(ack.selection).toMatchObject({ kind: 'object', shapeId });
-    expect(ack.editState?.object).not.toBeNull();
-    expect(whole).not.toHaveBeenCalled();
-    expect(slide.mock.calls.length).toBeGreaterThan(0);
-    expect(slide.mock.calls.every(([id]) => id === slideId)).toBe(true);
-    for (const { value } of slide.mock.results) {
-      expect((JSON.parse(value as string) as DeckSnapshot).slides.map(({ id }) => id)).toEqual([slideId]);
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    for (const { id: slideId, shapes } of slides) {
+      const shapeId = shapes[0]!.id;
+      ack = await session.command(ack, ++seq, { kind: 'activateSlide', payload: { slideId } });
+      slide.mockClear();
+      const send = async (kind: string, payload: object, afterSeq?: number) => {
+        ack = await session.command(ack, ++seq, { kind, payload: { ...input, frame: ack.frame, ...payload } }, afterSeq);
+        expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: kind !== 'selectObject' });
+        expect(ack.selection).toMatchObject({ kind: 'object', slideId, shapeId });
+        expect(ack.editState?.object).not.toBeNull();
+      };
+      await send('selectObject', { x: 11, y: 11, scale: 1 });
+      await send('selectObject', { shapeId });
+      await send('moveShape', { shapeId, delta: { x: 5, y: 5 }, at: { source: 'afterSeq', seq } }, seq);
+      await send('setShapeRect', { shapeId, handle: 'se', delta: { x: 5, y: 5 }, at: { source: 'afterSeq', seq } }, seq);
+      expect(whole).not.toHaveBeenCalled();
+      expect(slide.mock.calls.length).toBeGreaterThan(0);
+      expect(slide.mock.calls.every(([id]) => id === slideId)).toBe(true);
+      for (const { value } of slide.mock.results) {
+        expect((JSON.parse(value as string) as DeckSnapshot).slides.map(({ id }) => id)).toEqual([slideId]);
+      }
     }
   } finally { slide.mockRestore(); whole.mockRestore(); await session.dispose(); }
 });
