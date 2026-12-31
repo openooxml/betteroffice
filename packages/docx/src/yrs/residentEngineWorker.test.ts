@@ -5469,6 +5469,43 @@ describe('worker proposals during sliced completion', () => {
     }
   });
 
+  test('headings reads keep the words of a proposed and a rejected host deletion', async () => {
+    const { w, engine } = await proposalWorker('', undefined, sidebarDocx());
+    try {
+      const headings = async () => {
+        const reply = await w.send({
+          type: 'documentRead', read: { kind: 'headings', expectVersion: engine.geometryReader.version() },
+        });
+        if (!reply.ok || !reply.read) throw new Error('expected a headings read');
+        return (reply.read.value as Array<{ text: string }>).map(({ text }) => text);
+      };
+      const applied = await w.send({
+        type: 'proposal', operation: {
+          kind: 'propose', request: { expectVersion: engine.proposalEngine.version(), proposals: [{
+            id: 'remove-first', op: 'replaceText', search: 'First ', replaceWith: '',
+            paragraph: { kind: 'persisted', story: { partUri: '/word/document.xml', kind: 'body' }, paraId: '00000001' },
+            suggest: { author: 'Assistant', date: '2026-10-04T00:00:00Z' },
+          }] },
+        },
+      });
+      if (!applied.ok || !applied.proposal?.result?.ok) throw new Error('expected a proposal');
+      expect(await headings()).toEqual(['First heading', 'Second heading']);
+      const rejected = await w.send({
+        type: 'proposal', operation: {
+          kind: 'setStates', request: {
+            expectVersion: applied.proposal.mirror.version,
+            expectPreviewVersion: applied.proposal.mirror.proposals.previewVersion,
+            changes: [{ id: 'remove-first', state: 'rejected' }],
+          },
+        },
+      });
+      if (!rejected.ok || !rejected.proposal?.result?.ok) throw new Error('expected a decision');
+      expect(await headings()).toEqual(['First heading', 'Second heading']);
+    } finally {
+      engine.destroy();
+    }
+  });
+
   test('paged export replies with the resident session export of its retained layout', async () => {
     const { w, engine, complete } = await proposalWorker();
     try {

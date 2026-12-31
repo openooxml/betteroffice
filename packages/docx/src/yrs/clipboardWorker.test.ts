@@ -657,6 +657,46 @@ for (const option of ['keep source', 'merge formatting', 'keep text only'] as co
   }, TIMEOUT);
 }
 
+for (const suggesting of [undefined, { name: 'Ada', date: '2026-01-01T00:00:00Z' }]) {
+  test(`a merged ${suggesting ? 'suggested ' : ''}paste takes the text before it, keeps its own emphasis and undoes in one step`, async () => {
+    const { client, engine } = await openTableWorker();
+    try {
+      let version = 0;
+      let seq = 0;
+      const last = engine.paragraphs('body').at(-1)!;
+      const span = engine.geometryReader.locateParagraph('body', last.paraId);
+      const at = { story: 'body', paraId: last.paraId, offset: span.end - span.start };
+      engine.formatRange({ story: 'body', start: { ...at, offset: 0 }, end: at }, { other: { fontSize: { size: 36 }, textColor: { rgb: '0000FF' } } });
+      const texts = () => engine.storySegments('body').flatMap((segment) => segment.kind === 'text' ? [segment] : []);
+      const before = texts();
+      const pasted = await client.edit(intent(++seq, version, 'pasteFragment', {
+        selection: { anchor: at, focus: at },
+        ...(suggesting ? { suggesting } : {}),
+        fragment: { paragraphs: [{ text: 'one two', runs: [
+          { text: 'one ', format: { other: {} } }, { text: 'two', format: { other: { bold: true } } },
+        ] }] },
+        merge: true,
+      }));
+      expect(pasted.outcomes[0]?.status).toBe('applied');
+      version = pasted.version;
+      expect(texts().map((segment) => segment.text).join('')).toBe(`${last.text}one two`);
+      expect(texts().every((segment) => JSON.stringify(segment.attributes.fontSize) === JSON.stringify(before.at(-1)!.attributes.fontSize) &&
+        JSON.stringify(segment.attributes.textColor) === JSON.stringify(before.at(-1)!.attributes.textColor))).toBe(true);
+      expect(texts().filter((segment) => segment.attributes.bold === true).map((segment) => segment.text)).toEqual(['two']);
+      expect(texts().filter((segment) => segment.attributes.ins).map((segment) => segment.text).join('')).toBe(suggesting ? 'one two' : '');
+      const undone = await client.edit(intent(++seq, version, 'undo', {}));
+      expect(undone.outcomes[0]?.status).toBe('applied');
+      expect(texts()).toEqual(before);
+      const refused = await client.edit(intent(++seq, undone.version, 'pasteFragment', {
+        selection: { anchor: at, focus: at }, fragment: { paragraphs: [{ text: 'x' }] }, merge: 'yes' as never,
+      }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    } finally {
+      client.destroy();
+    }
+  }, TIMEOUT);
+}
+
 for (const selected of [true, false]) {
   test(`suggesting keep text only ${selected ? 'over a selection leaves the struck original as it was' : 'at a caret formats only the inserted text'}`, async () => {
     const { client, engine } = await openTableWorker();
@@ -1063,6 +1103,33 @@ test('keep text only after a paste of text and a table without an input time hol
     expect({ pre: body.split('pre').length - 1, post: body.split('post').length - 1, tables: bodyTables(engine) })
       .toEqual({ pre: 1, post: 1, tables: before.tables });
   } finally {
+    client.destroy();
+  }
+}, TIMEOUT);
+
+test('a clipboard PNG without surrounding text or dimensions survives save and reopen', async () => {
+  const { client, engine } = await openTableWorker();
+  const next = startWorker(8402);
+  const reopened = new ResidentEngineWorkerClient(next);
+  try {
+    const at = { story: 'body', paraId: engine.paragraphs('body').at(-1)!.paraId, offset: 0 };
+    const src = `data:image/png;base64,${PICTURE}`;
+    const pasted = await client.edit(intent(1, 0, 'pasteFragment', {
+      selection: { anchor: at, focus: at },
+      fragment: { paragraphs: [{ text: '', inlines: [{ image: { src } }] }] },
+    }));
+    expect(pasted.outcomes[0]?.status).toBe('applied');
+    const saved = await client.save({ comments: [] });
+    const bytes = new Uint8Array(saved.bytes);
+    const parts = unzipContainer(bytes);
+    expect(new TextDecoder().decode(parts['word/document.xml'])).toContain('r:embed=');
+    expect(Object.keys(parts).some(path => path.startsWith('word/media/') &&
+      Buffer.from(parts[path]).toString('base64') === PICTURE)).toBe(true);
+    await reopened.open(bytes, { generation: 'reopened-picture' });
+    expect(next.sessions[0]!.storySegments('body').some(segment =>
+      segment.kind === 'embed' && segment.embedKind === 'image')).toBe(true);
+  } finally {
+    reopened.destroy();
     client.destroy();
   }
 }, TIMEOUT);

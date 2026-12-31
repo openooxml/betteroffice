@@ -1,5 +1,6 @@
 import type { DocxCommandFrame } from '@betteroffice/docx/yrs';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
+import { flushAdmittedInput } from './inputAdmission';
 
 export function createWorkerPrintCapture(binding: PeerlessEditSessionBinding,
   render: (bitmap: ImageBitmap) => string, isCurrent: () => boolean) {
@@ -24,8 +25,7 @@ export function createWorkerPrintCapture(binding: PeerlessEditSessionBinding,
       complete: (frameEpoch: number) => Promise<unknown>,
       outlinesInstalled?: () => Promise<number>,
     ) {
-      await binding.admission.whenCompositionSettled?.();
-      await binding.session.flush();
+      await flushAdmittedInput(binding);
       if (!isCurrent()) throw new Error('Document changed while printing');
       const frameEpoch = () => binding.viewStore.getSnapshot().geometry?.frameEpoch ?? 0;
       if (binding.viewStore.getSnapshot().geometry?.layoutProvisional) {

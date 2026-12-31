@@ -208,7 +208,8 @@ export function PeerlessReview({ run, diffHost, state, proposals, commands, onEr
     {state.diff && state.selectedId && diffHost.current && createPortal(<Diff key={previewGeneration} run={run} id={state.selectedId} slideId={state.slideVersion && state.slideVersion !== run.client.state.version ? null : state.slideId} onPreview={onPreview} onError={onError} onTarget={() => { void commands.execute('proposalsPanel', { open: true }); }} />, diffHost.current)}
     {state.presenting && <PeerlessPresentationOverlay frameSource={frameSource} fontCoverage={run.fontCoverage}
       subscribeRevision={subscribeRevision} revision={revision}
-      slideCount={run.client.state.slides.length} startIndex={run.client.state.slides.findIndex((slide) => slide.id === run.client.state.activeSlideId)}
+      slideCount={run.client.state.slides.length} hidden={run.client.state.slides.map((slide) => slide.hidden === true)}
+      startIndex={run.client.state.slides.findIndex((slide) => slide.id === run.client.state.activeSlideId)}
       label={t('presentation.label')} counterLabel={(current, total) => t('presentation.slideCounter', { current, total })}
       previousLabel={t('presentation.previousSlide')} nextLabel={t('presentation.nextSlide')} exitLabel={t('presentation.exit')}
       onExit={exit} onError={(error) => onError(error instanceof Error ? error : new Error(String(error)))} />}

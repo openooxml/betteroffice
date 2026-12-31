@@ -353,7 +353,14 @@
         "left": "שמאל",
         "center": "מרכז",
         "right": "ימין"
-      }
+      },
+      "rowHeight": "גובה שורה",
+      "heightRules": {
+        "atLeast": "לפחות",
+        "exact": "בדיוק"
+      },
+      "allowRowBreak": "אפשר פיצול שורה בין עמודים",
+      "columnWidth": "רוחב עמודה"
     },
     "footnoteProperties": {
       "title": "מאפייני הערות שוליים והערות סיום",
@@ -543,6 +550,10 @@
     "tableDeleted": "טבלה שנמחקה"
   },
   "pasteOptions": {
+    "menu": "אפשרויות הדבקה",
+    "pasteTextOnly": "הדבק טקסט בלבד",
+    "clipboardUnsupported": "דפדפן זה אינו יכול לקרוא את תוכן הלוח.",
+    "clipboardDenied": "הרשאת הקריאה מהלוח נדחתה.",
     "button": "אפשרויות הדבקה (Ctrl)",
     "keepSource": "שמור על עיצוב המקור",
     "merge": "מזג עיצוב",
@@ -567,7 +578,8 @@
     "addComment": "הוסף הערה",
     "resizeImage": "שנה גודל תמונה",
     "moveImage": "הזז תמונה",
-    "columnWidth": "רוחב עמודה"
+    "columnWidth": "רוחב עמודה",
+    "updatePageNumbers": "עדכון מספרי עמודים"
   },
   "documentOutline": {
     "ariaLabel": "מתווה המסמך",
@@ -629,6 +641,8 @@
     "deleteRow": "מחק שורה",
     "deleteColumn": "מחק עמודה",
     "deleteTable": "מחק טבלה",
+    "selectRow": "בחר שורה",
+    "selectColumn": "בחר עמודה",
     "selectTable": "בחר את הטבלה כולה",
     "mergeCells": "מזג תאים",
     "splitCell": "פצל תא",
@@ -649,6 +663,8 @@
       "bottom": "גבול תחתון",
       "left": "גבול שמאלי",
       "right": "גבול ימני",
+      "diagonalDown": "גבול אלכסוני כלפי מטה",
+      "diagonalUp": "גבול אלכסוני כלפי מעלה",
       "styleAriaLabel": "סגנון גבול",
       "tooltip": "גבולות"
     },
@@ -680,6 +696,7 @@
     "toggleNoWrap": "הפעל/בטל גלישת טקסט",
     "height": "גובה",
     "toggleHeaderRow": "הפעל/בטל שורת כותרת",
+    "distributeRows": "פזר שורות באופן שווה",
     "distributeColumns": "פזר עמודות באופן שווה",
     "autoFit": "התאם אוטומטית לתוכן",
     "tableProperties": "מאפייני טבלה...",
@@ -724,6 +741,12 @@
     "resolvedComment": "הערה שנפתרה",
     "comment": "הערה"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "toggleCommentsSidebar": "הצג/הסתר סרגל הערות",
     "showDocumentOutline": "הצג מתווה מסמך",
@@ -737,9 +760,11 @@
     "linkRemoved": "הקישור הוסר",
     "linkCopied": "הקישור הועתק ללוח",
     "pasteFailed": "לא ניתן היה להשלים את ההדבקה. לא שונה דבר.",
+    "tableChangeFailed": "לא ניתן היה להשלים את שינוי הטבלה. לא שונה דבר.",
     "cutRefused": "הבחירה מכילה אובייקטים שלא ניתן לגזור. לא שונה דבר.",
-    "failedToSave": "שגיאה בשמירת המסמך",
+    "failedToSave": "לא ניתן היה לשמור את המסמך. השינויים שלך עדיין כאן.",
     "documentInput": "קלט מסמך",
+    "leaveDocument": "כדי להעביר את המוקד אל מחוץ למסמך, לחץ על מקש Esc ושחרר אותו, ולאחר מכן לחץ על Tab, או על Shift ועל Tab יחד כדי לחזור.",
     "documentPreview": "תצוגה מקדימה של המסמך",
     "closeNote": "סגור הערה",
     "recoverableText": "טקסט מסמך הניתן לשחזור",
@@ -825,6 +850,8 @@
     "removeRepeatingItem": "הסר פריט"
   },
   "commands": {
+    "insertFootnote": "הוספת הערת שוליים",
+    "deleteFootnote": "הסרת הערת שוליים",
     "paragraphStyle": "סגנון פסקה",
     "fontFamily": "גופן",
     "imageWrap": "גלישת טקסט",

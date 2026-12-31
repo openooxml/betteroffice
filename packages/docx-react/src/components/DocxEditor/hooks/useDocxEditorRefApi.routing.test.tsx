@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseDocx, updateMultipleFiles } from '@betteroffice/docx/docx';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { useRef } from 'react';
@@ -1396,6 +1397,17 @@ function trackedRangeDocument(): Uint8Array {
       '<w:p w14:paraId="00000002"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>')],
   ])));
 }
+
+test('an unlinked empty styles part still rejects an unknown paragraph style', async () => {
+  const source = trackedRangeDocument().slice().buffer;
+  const styles = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>';
+  const unlinked = await updateMultipleFiles(source, new Map([['word/styles.xml', styles]]));
+  const { api, editor } = apiFor();
+  for (const [bytes, allowed] of [[source, true], [unlinked, false]] as const) {
+    editor.getDocument().package = (await parseDocx(bytes, { preloadFonts: false })).package;
+    expect(api.setParagraphStyle({ paraId: 'p', styleId: 'Unknown' })).toBe(allowed);
+  }
+});
 
 test.each(['editing', 'viewing'] as const)('in-thread %s selects and reveals revision-view ranges', async (mode) => {
   const host = apiFor(false, false, undefined, false, mode === 'viewing');

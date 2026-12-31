@@ -41,6 +41,21 @@ copied through byte for byte, and only what changed is reserialized.
 Releases are versioned with Changesets. The API can change between minor versions; every change
 is listed in the changelog, and deprecations are announced before removal.
 
+## PDF export
+
+Enable the optional `pdf` feature and call
+`workbook.export_pdf(&PdfOptions::default())?` to print visible worksheets with
+content. Use `sheets([SheetId(0)])` to select sheets in workbook order and
+`include_hidden(true)` to allow hidden sheets. Supply `file_name`, `date` and
+`time` for header and footer fields that otherwise print as empty strings.
+`title` and `author` set PDF metadata. `max_bytes` caps output size and
+`max_pages` can lower the 5,000-page limit. Exceeding either returns an error.
+
+`PdfExport` contains `bytes`, `warnings` and `page_sources`: for each page, its
+sheet ID and its zero-based page number within that sheet. Unsupported print
+settings produce one warning per setting on the sheet's first PDF page.
+Undecodable pictures are skipped with a warning.
+
 ## Edit batches
 
 `read_cells` and `find_text` return cells with the session version they were
@@ -71,10 +86,15 @@ with one set of options always exports the same content. Hidden sheets, rows,
 columns and names are opt-in, and a sheet without source visibility (from
 `from_model`, or a replica's peers) counts as hidden unless it was added in this
 session; omissions are diagnostics. Reading the retained package is budgeted,
-and a part past a parser cap or the budget truncates the export. `max_cells`
-and `max_bytes` stop at a complete record with `truncated`. `export_markdown`
-renders the same read as bounded Markdown grids with anchor markers, escaped
-text and links only to `http`, `https` and `mailto` destinations.
+and a part past a parser cap or the budget truncates the export. For structured
+export, `max_cells` and `max_bytes` stop at a complete record with `truncated`.
+The export's `max_cells` limit on stored cells can also stop Markdown before later sheets.
+`export_markdown` reads only the cells its grids can show. The smaller supplied
+`max_bytes` limit applies to the UTF-8 bytes of the returned Markdown, including
+anchor markers, escaped text and links. Markers are on by default. Set
+`XlsxMarkdownOptions::block_markers` to `Some(false)` to omit the comments
+and leave `anchors` empty. Links can point only to `http`,
+`https` and `mailto` destinations.
 `export_xlsx_structured`, `export_xlsx_markdown` and `render_xlsx_markdown`
 work from bytes (opened for reading, never recalculated) or content without a
 session.

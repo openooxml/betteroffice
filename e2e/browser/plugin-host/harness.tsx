@@ -350,4 +350,11 @@ function Harness() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<Harness />);
+let container = document.getElementById('root')!;
+if (new URLSearchParams(location.search).has('shadow')) {
+  const shadow = container.attachShadow({ mode: 'open' });
+  for (const style of document.head.querySelectorAll('style')) shadow.append(style.cloneNode(true));
+  container = shadow.appendChild(document.createElement('div'));
+  container.style.height = '100%';
+}
+createRoot(container).render(<Harness />);

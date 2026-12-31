@@ -8,15 +8,18 @@ import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
  */
 
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
+import type { FormulaLanguageOptions } from './formulaLanguage';
 import initWasmModule, {
   XlsxDocument,
   XlsxSnapshotBuilder,
   allocationFailure,
   decodeFontFace as decodePackedFontFace,
+  delocalizeFormula as delocalize,
   displayListCellLimit,
   engineKind,
   exportXlsxMarkdownJson,
   exportXlsxStructuredJson,
+  localizeFormula as localize,
   renderXlsxMarkdownJson,
 } from './engine';
 import type { Direction, SelectionData } from '../selection/types';
@@ -65,11 +68,35 @@ function docSaveWarnings(doc: object): SaveWarning[] {
   const fn = (doc as { saveWarningsJson?: () => string }).saveWarningsJson;
   return typeof fn === 'function' ? (JSON.parse(fn.call(doc)) as SaveWarning[]) : [];
 }
+
+export interface FormatConventions {
+  decimal: string;
+  group: string;
+  dates?: DateConventions;
+  /** BCP-47 tag of the language formulas are typed and shown in. English when absent. */
+  formulaLocale?: string;
+}
+
+/** Excel format codes and calendar names, starting with January and Sunday. */
+export interface DateConventions {
+  language: string;
+  shortDate: string;
+  longDate: string;
+  time: string;
+  months?: string[];
+  /** Month names beside a day, such as `grudnia`, where they differ from `months`. */
+  monthsGenitive?: string[];
+  monthsShort?: string[];
+  weekdays?: string[];
+  weekdaysShort?: string[];
+}
+
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+  formatConventions?: FormatConventions;
   x: number;
   y: number;
   width: number;
@@ -354,6 +381,43 @@ export type ConditionalFormatOp =
   | { type: 'addConditionalFormat'; sheet: number; range: MergedRange; kind: 'cellIs' | 'expression'; operator?: string; formulas: string[]; format: DifferentialFormatInput }
   | { type: 'removeConditionalFormat'; sheet: number; id: string };
 
+export interface DataValidationRule {
+  type: 'any' | 'whole' | 'decimal' | 'list' | 'date' | 'time' | 'textLength' | 'custom';
+  /** For every type but `any`, `list` and `custom`. */
+  operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' |
+    'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
+  /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
+  values?: string[];
+  /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
+  formula1?: string;
+  /** The second bound of `between` and `notBetween`. */
+  formula2?: string;
+  /** Default true, as are the other booleans. */
+  allowBlank?: boolean;
+  inCellDropdown?: boolean;
+  showInputMessage?: boolean;
+  showErrorMessage?: boolean;
+  /** Default `stop`. */
+  errorStyle?: 'stop' | 'warning' | 'information';
+  /** Titles take 32 characters, messages 255. */
+  errorTitle?: string;
+  error?: string;
+  promptTitle?: string;
+  prompt?: string;
+}
+
+export interface DataValidationInfo {
+  /** The covered ranges in A1 notation. */
+  ranges: string[];
+  rule: DataValidationRule;
+  /** Whether the file keeps the rule in its extension list, as Excel may for one that refers to another sheet. */
+  extension: boolean;
+}
+
+export type DataValidationOp =
+  | { type: 'addDataValidation'; sheet: number; range: MergedRange; rule: DataValidationRule }
+  | { type: 'removeDataValidation'; sheet: number; range: MergedRange };
+
 export interface HistoryState {
   canUndo: boolean;
   canRedo: boolean;
@@ -629,7 +693,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * recalc its transitive dependents. one undo step; moved dependents come back
    * in `EditResult.changed`.
    */
-  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { formatConventions?: FormatConventions }): EditResult;
   /** `editCell` with the facade's stage timings attached. */
   editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
   /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -649,6 +713,8 @@ export interface WorkbookHandle extends CollaborationReplica {
   charts(sheet: number): ChartInfo[];
   editCharts(edits: ChartMutation[]): EditResult;
   conditionalFormats(sheet: number): ConditionalFormatInfo[];
+  /** The sheet's data validation rules, or only those on an A1 `range`. */
+  dataValidations(sheet: number, range?: string): DataValidationInfo[];
   /**
    * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
    * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
@@ -674,8 +740,8 @@ export interface WorkbookHandle extends CollaborationReplica {
   /** Absolute sheet rectangle in unzoomed pixels. */
   cellRect(sheet: number, row: number, col: number): Rect;
   selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
-  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-  rangeCells(sheet: number, range: string): CellEdit[][];
+  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+  rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][];
   patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
   setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
   selectionFormatting(sheet: number, range: string): SelectionFormatting;
@@ -691,6 +757,16 @@ export interface WorkbookHandle extends CollaborationReplica {
    * `@betteroffice/xlsx-native`.
    */
   renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{
+    bytes: Uint8Array;
+    warnings: Array<{
+      page: number | null;
+      kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+      name: string | null;
+    }>;
+    pageSources: Array<{ sheet: number; page: number }>;
+  }>;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
    * @internal
@@ -739,7 +815,7 @@ export interface WorkbookHandle extends CollaborationReplica {
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
   /** Cells with the version they were read at; empty `ranges` reads the sheet catalog. */
   readCells(request: XlsxReadRequest): XlsxReadResult;
-  /** Literal search over display text, one match per cell; ignores case unless `matchCase`. */
+  /** Literal search over formatted text, one match per cell; ignores case unless `matchCase`. */
   findText(request: XlsxFindRequest): XlsxFindResult;
   /** Resolves, stages and rehearses a batch like `applyEdits`, changing nothing. */
   validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -754,7 +830,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * flushed or published. Options it cannot honor refuse; malformed ones throw.
    */
   exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-  /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+  /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
   exportMarkdown(
     options?: XlsxExportOptions,
     markdownOptions?: XlsxMarkdownOptions
@@ -858,6 +934,21 @@ export function engineAllocationFailure(): { bytes: number; memoryBytes: number 
 export function getDisplayListCellLimit(): number {
   requireInitialized();
   return displayListCellLimit();
+}
+
+/**
+ * An English formula as the language of a BCP-47 tag writes it: `=SUM(A1,1.5)` in `nl` is
+ * `=SOM(A1;1,5)`. Unchanged for a language without a table, or text that is no formula. Call after `initWasm`.
+ */
+export function localizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return localize(formula, locale);
+}
+
+/** The English form of a formula in the language of a BCP-47 tag, the reverse of `localizeFormula`. */
+export function delocalizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return delocalize(formula, locale);
 }
 
 /**
@@ -985,7 +1076,7 @@ export function openWorkbookPeer(
 }
 
 function openWorkbookInternal(
-  bytes: Uint8Array, options: OpenWorkbookOptions, hydration?: string
+  bytes: Uint8Array, options: FormulaLanguageOptions, hydration?: string
 ): WorkbookHandle {
   if (options.calculation !== undefined) {
     validateCalculationContext(options.calculation);
@@ -1001,22 +1092,25 @@ function openWorkbookInternal(
   }
   requireInitialized();
   const collaborativeClientId = resolveCollaborativeClientId(options);
+  const { calculation, formulaLocale } = options;
+  const context = formulaLocale ? { ...calculation, formulaLocale } : calculation;
   let doc: XlsxDocument;
   try {
     if (hydration !== undefined) {
       doc = (XlsxDocument as PeerDocumentConstructor).openWithPeerHydrationJson(bytes, hydration);
     } else if (options.recalculate === 'stale') {
       doc = XlsxDocument.openRecalculatingStale(
-        bytes, options.calculation === undefined ? undefined : JSON.stringify(options.calculation)
+        bytes, context === undefined ? undefined : JSON.stringify(context)
       );
-    } else if (options.calculation !== undefined) {
+    } else if (collaborativeClientId !== undefined) {
+      doc = XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      if (context) (doc as CalculationDocument).setCalculationContextJson(JSON.stringify(context));
+    } else if (context !== undefined) {
       doc = (XlsxDocument as CalculationDocumentConstructor).openWithCalculationJson(
-        bytes, JSON.stringify(options.calculation)
+        bytes, JSON.stringify(context)
       );
     } else {
-      doc = collaborativeClientId === undefined
-        ? XlsxDocument.open(bytes)
-        : XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      doc = XlsxDocument.open(bytes);
     }
   } catch (e) {
     throw toError(e);
@@ -1280,9 +1374,9 @@ function wrapWorkbookDocument(
     setActiveSheet(index: number): void {
       mutatingWasmCall(() => doc.setActiveSheet(index));
     },
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult {
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { formatConventions?: FormatConventions }): EditResult {
       return parseJson(() => doc.editCellJson(JSON.stringify({
-        sheet, row, col, input, protectedSheets: options?.protectedSheets,
+        sheet, row, col, input, protectedSheets: options?.protectedSheets, formatConventions: options?.formatConventions,
       })), true);
     },
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult {
@@ -1324,6 +1418,9 @@ function wrapWorkbookDocument(
     },
     conditionalFormats(sheet: number): ConditionalFormatInfo[] {
       return parseJson(() => doc.conditionalFormatsJson(sheet));
+    },
+    dataValidations(sheet: number, range?: string): DataValidationInfo[] {
+      return parseJson(() => doc.dataValidationsJson(sheet, range));
     },
     sheetLayout(sheet, { columns, rows }) {
       return parseJson(() => doc.readSheetLayoutJson(sheet, JSON.stringify({ columns, rows })));
@@ -1371,9 +1468,9 @@ function wrapWorkbookDocument(
     cellRect(sheet: number, row: number, col: number): Rect {
       return parseJson(() => doc.cellRectJson(JSON.stringify({ sheet, row, col })));
     },
-    rangeCells(sheet: number, range: string): CellEdit[][] {
+    rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][] {
       const parsed = parseJson<{ cells: CellEdit[][] }>(() =>
-        doc.rangeCellsJson(JSON.stringify({ sheet, range }))
+        doc.rangeCellsJson(JSON.stringify({ sheet, range, formatConventions }))
       );
       return parsed.cells;
     },
@@ -1611,6 +1708,11 @@ function wrapWorkbookDocument(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<WorkbookHandle['exportPdf']>>>;
+    const native = doc as XlsxDocument & { exportPdf(optionsJson: string): PdfResult };
+    handle.exportPdf = async (optionsJson) => wasmCall(() => native.exportPdf(optionsJson));
+  }
   displayListJsonReaders.set(handle, (viewport, sheet) => {
     const json = wasmCall(() => displayListJson(viewport, sheet));
     if (!displayCapWarned && json.includes('"truncated":true')) {
@@ -1776,7 +1878,7 @@ export async function exportXlsxStructured(
   return exported(() => exportXlsxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export async function exportXlsxMarkdown(
   bytes: Uint8Array,
   options: XlsxExportOptions = {},

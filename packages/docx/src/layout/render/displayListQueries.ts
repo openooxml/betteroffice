@@ -45,6 +45,7 @@ import { isWorkerEngineTrap } from '../../../../../shared/office-session/trap';
 
 import type { DisplayList, DisplayPage, DisplayPrimitive } from './displayList';
 import { displayPageRevision, displayPageShiftsSince, type DisplayPageShift } from './frameDelta';
+import { caretAtEdge } from './caretEdge';
 import { displayPrimitiveRect, type GeoRect } from './displayListGeometry';
 import {
   findImagePrimitiveAtPoint,
@@ -413,6 +414,18 @@ export function endDisplayListQueriesLine(line: object): void {
   lineage.handles.clear();
 }
 
+/**
+ * @internal As {@link endDisplayListQueriesLine}, with the store handles let go instead of closed: their
+ * engine trapped and is asked nothing more.
+ */
+export function abandonDisplayListQueriesLine(line: object): void {
+  for (const cell of lineages.get(line)?.handles ?? []) {
+    cell.handle = null;
+    handleFinalizers?.unregister(cell);
+  }
+  endDisplayListQueriesLine(line);
+}
+
 /** True while `queries` holds its list parsed in the Rust store, for a facade built from it to adopt. */
 export function displayListQueriesHoldParsedList(queries: DisplayListQueries): boolean {
   return facadeDeltaSeeds.get(queries)?.hasHandle() ?? false;
@@ -482,6 +495,26 @@ function visualLineBaseline(primitive: DisplayPrimitive): number | null {
   return Number.isFinite(baseline) ? baseline : null;
 }
 
+/**
+ * The painted box and the baseline of turned text. The painters turn a run about the middle of
+ * its box, so by a quarter turn its line runs up or down the page and its baseline is an `x`.
+ */
+function turnedLine(
+  primitive: DisplayPrimitive,
+  degrees: number,
+  baseline: number
+): { rect: GeoRect; baseline: number } {
+  const rect = displayPrimitiveRect(primitive);
+  const turn = ((degrees % 360) + 360) % 360;
+  if (turn !== 90 && turn !== 270) return { rect, baseline };
+  const { x, y, w, h } = rect;
+  const below = baseline - (y + h / 2);
+  return {
+    rect: { x: x + (w - h) / 2, y: y + (h - w) / 2, w: h, h: w },
+    baseline: x + w / 2 + (turn === 90 ? -below : below),
+  };
+}
+
 // Geometry only: an owned position shift keeps the page object and moves no
 // geometry, so an extent stays valid for as long as its page object lives.
 const visualLineExtents = new WeakMap<DisplayPage, VisualLineExtent | null>();
@@ -492,8 +525,13 @@ function visualLineExtent(page: DisplayPage): VisualLineExtent | null {
   let top = Infinity;
   let bottom = -Infinity;
   for (const primitive of page.primitives) {
-    if (visualLineBaseline(primitive) === null) continue;
-    const rect = displayPrimitiveRect(primitive);
+    const baseline = visualLineBaseline(primitive);
+    if (baseline === null) continue;
+    const { rotationDeg } = primitive as { rotationDeg?: number };
+    const rect =
+      rotationDeg === undefined
+        ? displayPrimitiveRect(primitive)
+        : turnedLine(primitive, rotationDeg, baseline).rect;
     top = Math.min(top, rect.y);
     bottom = Math.max(bottom, rect.y + rect.h);
   }
@@ -613,10 +651,10 @@ function pagePositionSpan(page: DisplayPage): PagePositionSpan {
 }
 
 /**
- * Pages whose body positions can answer a query over `[from, to]`, plus
+ * @internal Pages whose body positions can answer a query over `[from, to]`, plus
  * `spread` pages on either side of each (a vertical move reads neighbours).
  */
-function pagesTouchingPositions(
+export function pagesTouchingPositions(
   list: DisplayList,
   from: number,
   to: number,
@@ -1198,13 +1236,7 @@ export function createDisplayListQueries(
       const byPage = new Map<number, DisplayListRect>();
       for (const rect of rects) {
         if (leading && byPage.has(rect.pageIndex)) continue;
-        byPage.set(rect.pageIndex, {
-          pageIndex: rect.pageIndex,
-          x: leading ? rect.x : rect.x + rect.width,
-          y: rect.y,
-          width: 0,
-          height: rect.height,
-        });
+        byPage.set(rect.pageIndex, caretAtEdge(rect, leading ? 'start' : 'end'));
       }
       return [...byPage.values()];
     };
@@ -1262,20 +1294,18 @@ export function createDisplayListQueries(
     if (live !== undefined) return live?.caretRect(pos) ?? null;
     const forward = rangeRects(pos, pos + 1);
     if (forward.length > 0) {
-      // left edge of the first covered slice is the caret
-      const r = forward[0];
-      return { pageIndex: r.pageIndex, x: r.x, y: r.y, width: 0, height: r.height };
+      // the start of the first covered slice is the caret
+      return caretAtEdge(forward[0], 'start');
     }
     // Before the trailing edge: at the start of an unbuilt page, the previous
     // position is still painted on the page before it.
     const unbuilt = unbuiltPageRect(pos);
     if (unbuilt) return unbuilt;
     if (pos > 0) {
-      // end of doc / trailing edge: right edge of the previous position
+      // end of doc / trailing edge: the end of the previous position
       const backward = rangeRects(pos - 1, pos);
       if (backward.length > 0) {
-        const r = backward[backward.length - 1];
-        return { pageIndex: r.pageIndex, x: r.x + r.width, y: r.y, width: 0, height: r.height };
+        return caretAtEdge(backward[backward.length - 1], 'end');
       }
     }
     return null;
@@ -1434,12 +1464,19 @@ export function createDisplayListQueries(
     const linesByIdentity = new Map<string, DisplayListVisualLine[]>();
     let anonymous = 0;
     for (const primitive of page.primitives) {
-      const baseline = visualLineBaseline(primitive);
+      let baseline = visualLineBaseline(primitive);
       if (baseline === null || primitive.docStart === undefined || primitive.docEnd === undefined) {
         continue;
       }
-      const identity = primitiveIdentity(primitive) ?? `anonymous:${anonymous++}`;
-      const rect = displayPrimitiveRect(primitive);
+      let identity = primitiveIdentity(primitive) ?? `anonymous:${anonymous++}`;
+      let rect = displayPrimitiveRect(primitive);
+      const { rotationDeg } = primitive as { rotationDeg?: number };
+      if (rotationDeg) {
+        ({ rect, baseline } = turnedLine(primitive, rotationDeg, baseline));
+        // Its baseline is an `x`, which lines of cells above each other share.
+        const { lineIndex, table, cell } = primitive;
+        identity = [identity, rotationDeg, lineIndex, table?.tableId, cell?.row, cell?.col].join('|');
+      }
       const sameIdentity = linesByIdentity.get(identity);
       const current = sameIdentity?.find(
         (line) => Math.abs(line.baseline - baseline) <= VISUAL_BASELINE_EPSILON

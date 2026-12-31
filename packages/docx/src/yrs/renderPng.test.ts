@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { exportDocxStructuredWithPages } from '../docx/structuredExport';
+import { computeLayout } from '../editor/computeLayout';
 import * as enginePng from '../wasm/enginePng';
 import { engineKind } from '../wasm/enginePng';
 import { resolveCompleteFontProvider } from '../layout/measure';
@@ -9,6 +11,7 @@ import { ENGINES, preloadEngines, restoreBrowser, runsDocument, scriptDocument, 
 import { sessionInternals } from './sessionInternals';
 import type { PngDiagnostic } from '../../../../shared/office-session/pngExportError';
 import fixture from '../../../../crates/docx-edit/tests/fixtures/behind_objects.json';
+import pageEnd from '../../../../crates/docx-edit/tests/fixtures/page-end.json';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -23,9 +26,9 @@ const pngSize = (bytes: Uint8Array): [number, number] => {
   return [view.getUint32(16), view.getUint32(20)];
 };
 
-async function opened(): Promise<YrsSession> {
+async function opened(bytes = deck): Promise<YrsSession> {
   const session = await createYrsSession();
-  session.openDocx(deck, true);
+  session.openDocx(bytes, true);
   return session;
 }
 
@@ -80,6 +83,36 @@ for (const { kind } of ENGINES) {
 }
 
 describe('YrsSession.renderPng', () => {
+  test('final empty paragraph across layout, PNG and paged export', async () => {
+    stubBrowser();
+    const data = readFileSync(resolve(root, 'crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'));
+    for (const { footnotes, pages } of pageEnd.cases) {
+      const parts = { ...pageEnd.parts, 'word/footnotes.xml': footnotes };
+      const files: PartsMap = new Map(Object.entries(parts).map(([name, xml]) => [name, toBytes(xml)]));
+      const bytes = new Uint8Array(rezipPartsToArrayBuffer(files));
+      const session = await opened(bytes);
+      try {
+        const font = session.registerFont(new Uint8Array(data));
+        const { layout } = computeLayout({
+          session, document: session.materializeDocx(), renderEnv: {}, pageGap: 0,
+          measurement: {
+            fontChains: { 'calibri|0|0': [font] },
+            defaults: { fontSize: 11, fontFamily: 'Calibri' },
+            compat: { noLeading: false, doNotExpandShiftReturn: false },
+            authoritativeShaping: true,
+          },
+        });
+        expect(layout.pages).toHaveLength(pages);
+        await session.renderPng({ page: pages - 1 });
+        await expect(session.renderPng({ page: pages })).rejects.toThrow(`out of range for ${pages} page(s)`);
+        const snapshot = await exportDocxStructuredWithPages(bytes, { revisionView: 'markup' }, {
+          fonts: [{ key: 'liberation', data: data.toString('base64') }], defaultChain: ['liberation'],
+        });
+        expect(snapshot.layout.pages).toHaveLength(pages);
+      } finally { session.destroy(); }
+    }
+  });
+
   test('draws an EMF picture that reaches the export as its media part', async () => {
     stubBrowser();
     const metafile = new Uint8Array(readFileSync(resolve(root, 'crates/ooxml-metafile/tests/fixtures/clip-bitmap.emf')));

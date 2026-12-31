@@ -160,7 +160,7 @@ async function instrument(page: Page) {
 const docxInput = (page: Page) => page.locator('.paged-editor__input');
 const slideInput = (page: Page) => page.getByRole('textbox', { name: 'Slide text', exact: true });
 const canvas = (page: Page, format: Format) => format === 'pptx'
-  ? page.getByTestId('pptx-slide-canvas') : page.locator(format === 'docx' ? '.canvas-page canvas' : '[data-testid="xlsx-scroll"] canvas').first();
+  ? page.getByTestId('pptx-slide-canvas') : page.locator(format === 'docx' ? 'canvas[data-page-index]' : '[data-testid="xlsx-scroll"] canvas').first();
 
 async function ready(page: Page, format: Format) {
   const layer = page.locator('.editor-layer');
@@ -184,7 +184,7 @@ async function open(page: Page, format: Format, file?: string) {
 
 async function edit(page: Page, format: Format, value: string) {
   if (format === 'docx') {
-    await canvas(page, format).click({ position: { x: 110, y: 106 } });
+    await page.locator('.canvas-page').first().click({ position: { x: 110, y: 106 } });
     await docxInput(page).press('ControlOrMeta+Home');
     await page.keyboard.insertText(value);
   } else if (format === 'xlsx') {

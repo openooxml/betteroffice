@@ -1,3 +1,5 @@
+import { OutgoingFrameError, roomFullError } from '../collaboration-errors';
+import { ROOM_FULL_REASON } from '../collaboration-limits';
 import {
   clockOrigin,
   ownedBuffer,
@@ -8,6 +10,7 @@ import {
   type PipeOutputBatch,
   type PipePeer,
   type PipeProviderOptions,
+  type PipeStatusChange,
 } from './protocol';
 
 type UpdateOrigin = 'local' | 'remote';
@@ -40,7 +43,7 @@ export interface PipeProvider<C = PipeCursor, P = PipePeer> {
   disconnect(): void;
   destroy(): void;
   setCursor(cursor: C | null, broadcast?: boolean): void;
-  onStatus(listener: (change: { status: Extract<PipeOutput, { do: 'status' }>['status']; synced: boolean }) => void): () => void;
+  onStatus(listener: (change: PipeStatusChange) => void): () => void;
   onError(listener: (error: { code: string; message: string }) => void): () => void;
   onPeers(listener: (peers: readonly P[]) => void): () => void;
 }
@@ -86,7 +89,7 @@ interface Endpoint<Prov> {
   provider: Prov;
   transport: WorkerPipeTransport;
   through: number;
-  /** While true the worker replays a call main already made: it sends nothing and asks for no transport call. */
+  /** While true the worker replays a call main already made and has reported itself: only its peers go back. */
   echo: boolean;
   leaveClock: number | null;
   stop: Array<() => void>;
@@ -189,10 +192,17 @@ export function createCollaborationPipeHost<Prov extends PipeProvider<C, P>, C =
     endpoint = { id, provider, transport, through: 0, echo: false, leaveClock: null, stop: [] };
     let subscribed = false;
     endpoint.stop.push(
-      provider.onStatus(({ status, synced }) => emit(id, { do: 'status', status, synced, through: endpoint.through })),
+      provider.onStatus((change) => {
+        if (!endpoint.echo) emit(id, { do: 'status', ...change, through: endpoint.through });
+      }),
       provider.onError((error) => {
         if (!endpoint.echo) {
-          emit(id, { do: 'error', error: { code: error.code as PipeError['code'], message: error.message }, through: endpoint.through });
+          const reported = {
+            code: error.code as PipeError['code'],
+            message: error.message,
+            ...('cause' in error && error.cause instanceof OutgoingFrameError && { cause: error.cause.message }),
+          };
+          emit(id, { do: 'error', error: reported, through: endpoint.through });
         }
       }),
       provider.onPeers((peers) => {
@@ -231,9 +241,12 @@ export function createCollaborationPipeHost<Prov extends PipeProvider<C, P>, C =
         case 'disconnect':
           echo(current, () => current.provider.disconnect());
           break;
-        case 'fail':
-          echo(current, () => current.transport.deliver({ type: 'error', error: options.transportError(op.error) }));
+        case 'fail': {
+          const error = op.error.code === 'transport' && op.error.cause === ROOM_FULL_REASON
+            ? roomFullError() : options.transportError(op.error);
+          echo(current, () => current.transport.deliver({ type: 'error', error }));
           break;
+        }
         case 'destroy':
           echo(current, () => current.provider.destroy());
           for (const stop of current.stop) stop();

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,6 +42,16 @@ function roots(): { webRoot: string; fontRoots: string[] } {
   return { webRoot, fontRoots: [fonts, fontsCjk] };
 }
 
+/** The font files a package publishes, without the manifests at the top of its assets, which the web build bundles. */
+function publishedFonts(packageRoot: string): string[] {
+  const { files } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { files: string[] };
+  return files
+    .filter((entry) => entry === "assets" || entry.startsWith("assets/"))
+    .flatMap((entry) => [...new Bun.Glob(entry === "assets" ? "assets/**" : entry).scanSync({ cwd: packageRoot })])
+    .map((file) => file.slice("assets/".length))
+    .filter((file) => !/^[^/]+\.json$/.test(file));
+}
+
 function handlerWith(r: { webRoot: string; fontRoots: string[] }) {
   const h = makeHarness();
   return createHandler({ config: h.config, currentKey: generateKeyPair(), registry: h.registry, webRoot: r.webRoot, fontRoots: r.fontRoots });
@@ -79,6 +89,26 @@ describe("static /app/ and /fonts/ serving", () => {
     expect(otf.headers.get("content-type")).toBe("font/otf");
 
     expect((await handler(new Request("http://local/fonts/Missing.ttf"))).status).toBe(404);
+  });
+
+  test("serves every font file the font packages publish", async () => {
+    const h = makeHarness();
+    const handler = createHandler({ config: h.config, currentKey: generateKeyPair(), registry: h.registry });
+    const packages = join(import.meta.dir, "../../../packages");
+    const seen = new Set<string>();
+    const failed: string[] = [];
+    for (const name of readdirSync(packages).filter((dir) => dir.startsWith("fonts"))) {
+      const files = publishedFonts(join(packages, name));
+      expect(files.length).toBeGreaterThan(0);
+      for (const file of files) {
+        const response = await handler(new Request(`http://local/fonts/${file}`, { method: "HEAD" }));
+        const size = String(Bun.file(join(packages, name, "assets", file)).size);
+        const served = response.status === 200 && response.headers.get("content-length") === size;
+        if (!served || seen.has(file)) failed.push(`${name}/${file}`);
+        seen.add(file);
+      }
+    }
+    expect(failed).toEqual([]);
   });
 
   test("path traversal cannot escape the served roots", async () => {

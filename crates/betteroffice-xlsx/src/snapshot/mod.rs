@@ -136,7 +136,7 @@ pub(crate) fn restore_calculation_settings(
     };
     let parsed =
         ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            name.trim_start_matches('/') == "xl/workbook.xml"
+            package::same_part(name, "xl/workbook.xml")
         })
         .map_err(SnapshotError::new)
         .and_then(|parts| {

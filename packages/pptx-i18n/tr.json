@@ -6,6 +6,9 @@
     "failed": "Düzenleme kullanılamıyor. Kurtarılan sunuyu indirin.",
     "disabled": "Bu özellik bu düzenleme modunda kullanılamıyor.",
     "recovery": "Kurtarılan sunuyu indir",
+    "recoveryFailed": "Kurtarılan sunu indirilemedi. Yeniden deneyin.",
+    "recoveryIncomplete": "Son değişiklikleriniz eksik olabilir.",
+    "recoveryOlder": "Son değişiklikler kurtarılamadı. Sunuyu saat {time} itibarıyla olduğu haliyle indirebilirsiniz.",
     "image": "Resim hazırlanıyor"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} seçildi",
     "editingText": "{name} düzenleniyor"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "appLabel": "Sunu slayt düzenleyicisi",
     "opening": "Sunu açılıyor…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "Düzenleme kullanılamıyor. Değişikliklerinizi korumak için kurtarılan sunuyu indirin.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "failedToSave": "Sunu kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "reloadPage": "Sayfayı yeniden yükle",
     "showDetails": "Ayrıntıları göster",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Düzen değiştirildi",
     "backgroundChanged": "Arka plan değiştirildi",
+    "slideHidden": "Slayt gizlendi",
+    "slideShown": "Slayt gösterildi",
     "rowInserted": "Satır eklendi",
     "rowDeleted": "Satır silindi",
     "columnInserted": "Sütun eklendi",

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { PasteFormattingOption } from './clipboardFragmentTransforms';
+import { happenedIn } from '../../../../../../shared/react-toolbar/treeEvents';
 
 /** @internal Client coordinates of the end of the pasted range. */
 export interface PasteOptionsAnchor {
@@ -37,12 +38,12 @@ export function usePasteOptions(options: {
     callbacks.current.onHide?.();
   }, []);
 
-  const show = useCallback((nextAnchor: PasteOptionsAnchor, nextOffered: readonly PasteFormattingOption[]) => {
+  const show = useCallback((nextAnchor: PasteOptionsAnchor, nextOffered: readonly PasteFormattingOption[], pastedAs: PasteFormattingOption = 'keep-source') => {
     if (!callbacks.current.enabled) return;
     ctrlAlone.current = false;
     setAnchor(nextAnchor);
     setOffered(nextOffered);
-    setSelected('keep-source');
+    setSelected(pastedAs);
     setMenuOpen(false);
     setVisible(true);
   }, []);
@@ -102,8 +103,7 @@ export function usePasteOptions(options: {
   useEffect(() => {
     if (!visible) return;
     const pointer = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof Node && controlRef.current?.contains(target)) return;
+      if (happenedIn(controlRef.current, event)) return;
       dismiss();
     };
     window.addEventListener('resize', dismiss);

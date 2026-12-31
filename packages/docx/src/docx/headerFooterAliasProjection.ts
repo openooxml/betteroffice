@@ -1,4 +1,5 @@
 import type { HeaderFooter } from '../types/document';
+import { withoutWatermarkPaint } from './layoutWatermarks';
 
 const aliases = new WeakMap<HeaderFooter, string>();
 
@@ -19,4 +20,13 @@ export function isWrittenByCanonical(
 ): boolean {
   const canonicalRId = headerFooterAliasOf(entry);
   return canonicalRId !== undefined && entries.has(canonicalRId);
+}
+
+export function headerFooterSaveEntries(
+  entries: Map<string, HeaderFooter> | undefined
+): Array<[string, HeaderFooter]> {
+  if (!entries) return [];
+  return [...entries]
+    .filter(([, part]) => !isWrittenByCanonical(part, entries))
+    .map(([id, part]) => [id, withoutWatermarkPaint(part)]);
 }

@@ -3,7 +3,11 @@
 
 mod fmath;
 mod font;
+#[cfg(feature = "pdf")]
+pub mod pdf;
 mod picture;
+#[cfg(feature = "pdf")]
+mod placed;
 use std::collections::{HashMap, hash_map::Entry};
 
 pub use font::measure_text;
@@ -72,20 +76,7 @@ pub fn render_png_with_images(dl: &DisplayList, images: &ImageMap<'_>) -> Result
             } => {
                 let tile = match patterns.entry((*pattern, fg.clone(), bg.clone())) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let mut tile =
-                            Pixmap::new(8, 8).ok_or_else(|| "invalid pattern tile".to_string())?;
-                        tile.fill(parse_color(bg)?);
-                        let foreground = parse_color(fg)?.to_color_u8().premultiply();
-                        for (y, row) in pattern.mask().into_iter().enumerate() {
-                            for x in 0..8 {
-                                if row & (1 << x) != 0 {
-                                    tile.pixels_mut()[y * 8 + x] = foreground;
-                                }
-                            }
-                        }
-                        entry.insert(tile)
-                    }
+                    Entry::Vacant(entry) => entry.insert(pattern_tile(*pattern, fg, bg)?),
                 };
                 let Some(rect) = Rect::from_xywh(
                     pixel_round(*x),
@@ -383,6 +374,73 @@ pub fn render_png_with_images(dl: &DisplayList, images: &ImageMap<'_>) -> Result
     ooxml_raster::encode_png(pixmap, w, h)
 }
 
+fn pattern_tile(pattern: xlsx_render::PatternType, fg: &str, bg: &str) -> Result<Pixmap, String> {
+    let mut tile = Pixmap::new(8, 8).ok_or_else(|| "invalid pattern tile".to_string())?;
+    tile.fill(parse_color(bg)?);
+    let foreground = parse_color(fg)?.to_color_u8().premultiply();
+    for (y, row) in pattern.mask().into_iter().enumerate() {
+        for x in 0..8 {
+            if row & (1 << x) != 0 {
+                tile.pixels_mut()[y * 8 + x] = foreground;
+            }
+        }
+    }
+    Ok(tile)
+}
+
+fn line_segments(
+    (x1, y1, x2, y2): (f32, f32, f32, f32),
+    width: f32,
+    style: Option<&str>,
+    rail: Option<f32>,
+    device_pixels: bool,
+    mut emit: impl FnMut(f32, f32, f32, f32, f32, Option<Vec<f32>>),
+) {
+    let snapped = || {
+        if device_pixels {
+            snap(x1, y1, x2, y2, width.round().max(1.0))
+        } else {
+            (x1, y1, x2, y2)
+        }
+    };
+    match style {
+        Some("double") => {
+            let (x1, y1, x2, y2) = if rail.is_some() {
+                snapped()
+            } else {
+                (x1, y1, x2, y2)
+            };
+            let (off, pen) = match rail {
+                Some(rail) => ((width - rail) / 2.0, rail),
+                None => ((width * 0.8).max(0.8), (width * 0.6).max(0.5)),
+            };
+            let horizontal = (y1 - y2).abs() <= (x1 - x2).abs();
+            let (dx, dy) = if horizontal { (0.0, off) } else { (off, 0.0) };
+            emit(x1 - dx, y1 - dy, x2 - dx, y2 - dy, pen, None);
+            emit(x1 + dx, y1 + dy, x2 + dx, y2 + dy, pen, None);
+        }
+        Some(style) if !xlsx_render::border_dash(style).is_empty() => {
+            let (x1, y1, x2, y2) = snapped();
+            let pen = if device_pixels {
+                width.round().max(1.0)
+            } else {
+                width
+            };
+            let scale = if style.starts_with("medium") {
+                width / 2.0
+            } else {
+                width
+            };
+            let dash = xlsx_render::border_dash(style)
+                .iter()
+                .map(|run| run * scale)
+                .collect();
+            emit(x1, y1, x2, y2, pen, Some(dash));
+        }
+        _ => emit(x1, y1, x2, y2, width, None),
+    }
+}
+
 /// paint a line honoring its dash/double style; a `double` without a rail width
 /// keeps the legacy approximation: two thin passes around the unsnapped line.
 #[allow(clippy::too_many_arguments)]
@@ -399,56 +457,17 @@ fn paint_line(
     mask: Option<&Mask>,
 ) -> Result<(), String> {
     let color = parse_color(color)?;
-    match style.as_deref() {
-        Some("double") => {
-            let off = (width * 0.8).max(0.8);
-            let horizontal = (y1 - y2).abs() <= (x1 - x2).abs();
-            let (dx, dy) = if horizontal { (0.0, off) } else { (off, 0.0) };
-            let w = (width * 0.6).max(0.5);
-            stroke_seg(
-                pixmap,
-                x1 - dx,
-                y1 - dy,
-                x2 - dx,
-                y2 - dy,
-                w,
-                color,
-                None,
-                transform,
-                mask,
-            );
-            stroke_seg(
-                pixmap,
-                x1 + dx,
-                y1 + dy,
-                x2 + dx,
-                y2 + dy,
-                w,
-                color,
-                None,
-                transform,
-                mask,
-            );
-        }
-        Some(style) if !xlsx_render::border_dash(style).is_empty() => {
-            let pen = width.round().max(1.0);
-            let (x1, y1, x2, y2) = snap(x1, y1, x2, y2, pen);
-            let scale = if style.starts_with("medium") {
-                width / 2.0
-            } else {
-                width
-            };
-            let dash = StrokeDash::new(
-                xlsx_render::border_dash(style)
-                    .iter()
-                    .map(|run| run * scale)
-                    .collect(),
-                0.0,
-            );
+    line_segments(
+        (x1, y1, x2, y2),
+        width,
+        style.as_deref(),
+        None,
+        true,
+        |x1, y1, x2, y2, pen, dash| {
+            let dash = dash.and_then(|array| StrokeDash::new(array, 0.0));
             stroke_seg(pixmap, x1, y1, x2, y2, pen, color, dash, transform, mask);
-        }
-        _ => stroke_seg(pixmap, x1, y1, x2, y2, width, color, None, transform, mask),
-    }
+        },
+    );
     Ok(())
 }
 
@@ -467,27 +486,17 @@ fn paint_double(
     mask: Option<&Mask>,
 ) -> Result<(), String> {
     let color = parse_color(color)?;
-    let (x1, y1, x2, y2) = snap(x1, y1, x2, y2, width.round().max(1.0));
-    let off = (width - rail) / 2.0;
-    let (dx, dy) = if (y1 - y2).abs() <= (x1 - x2).abs() {
-        (0.0, off)
-    } else {
-        (off, 0.0)
-    };
-    for sign in [-1.0, 1.0] {
-        stroke_seg(
-            pixmap,
-            x1 + sign * dx,
-            y1 + sign * dy,
-            x2 + sign * dx,
-            y2 + sign * dy,
-            rail,
-            color,
-            None,
-            transform,
-            mask,
-        );
-    }
+    line_segments(
+        (x1, y1, x2, y2),
+        width,
+        Some("double"),
+        Some(rail),
+        true,
+        |x1, y1, x2, y2, pen, dash| {
+            let dash = dash.and_then(|array| StrokeDash::new(array, 0.0));
+            stroke_seg(pixmap, x1, y1, x2, y2, pen, color, dash, transform, mask);
+        },
+    );
     Ok(())
 }
 

@@ -316,8 +316,8 @@ fn price_microsoft_example() {
     );
 }
 
-/// excel's documented sum over the coupons left, with a single coupon left
-/// too.
+/// excel's documented sum over the coupons left, and its formula for a single
+/// one.
 #[test]
 fn price_matches_mpmath() {
     // mpmath 30 digits
@@ -328,17 +328,17 @@ fn price_matches_mpmath() {
     );
     close(
         "PRICE(DATE(2015,6,30),DATE(2017,2,28),0.08,0.03,105,4,3)",
-        112.852_511_152_956_15,
+        112.859_482_452_584_61,
         1e-12,
     );
     close(
         "PRICE(DATE(2011,1,25),DATE(2011,6,15),0.06,0.05,100,2,0)",
-        100.374_055_250_478_58,
+        100.368_755_676_657_58,
         1e-12,
     );
     close(
         "PRICE(DATE(2009,10,10),DATE(2019,4,1),0.07,0.065,100,1,2)",
-        103.305_888_848_930_08,
+        103.399_551_658_481_6,
         1e-12,
     );
     close(
@@ -387,6 +387,105 @@ fn yield_microsoft_example() {
     );
 }
 
+/// what excel stored with a single coupon left.
+#[test]
+fn a_last_coupon_gives_the_prices_excel_stores() {
+    for (dates, freq, want) in [
+        ("DATE(2004,8,8),DATE(2004,10,24)", 4, 100.123_777_484_278_45),
+        ("DATE(2004,1,8),DATE(2004,10,24)", 1, 100.353_772_886_551_35),
+        ("DATE(2004,10,8),DATE(2004,10,24)", 1, 99.996_694_527_473_34),
+    ] {
+        let formula = format!("PRICE({dates},0.08875,0.0825,100,{freq},0)");
+        close(&formula, want, 1e-12);
+    }
+}
+
+/// what excel stored for the actual/360 and actual/365 bases: the time to the
+/// next coupon is the nominal period less the days gone by, and an odd last
+/// period counts its actual days over actual periods.
+#[test]
+fn nominal_periods_give_the_values_excel_stores() {
+    for (formula, want) in [
+        (
+            "PRICE(DATE(1999,2,15),DATE(2007,11,15),0.0575,0.065,100,2,2)",
+            95.045_222_005_925_11,
+        ),
+        (
+            "PRICE(DATE(1999,2,15),DATE(2007,11,15),0.0575,0.065,100,2,3)",
+            95.043_741_272_148_68,
+        ),
+        (
+            "PRICE(DATE(2008,11,11),DATE(2021,3,1),0.0785,0.0625,100,2,2)",
+            113.579_206_364_750_04,
+        ),
+        (
+            "YIELD(DATE(1999,2,15),DATE(2007,11,15),0.0575,95.04287,100,2,2)",
+            0.065_003_680_330_430_87,
+        ),
+        (
+            "YIELD(DATE(1999,2,15),DATE(2007,11,15),0.0575,95.04287,100,2,3)",
+            0.065_001_362_928_318_05,
+        ),
+        (
+            "DURATION(DATE(2018,7,1),DATE(2048,1,1),0.08,0.09,2,2)",
+            10.919_145_281_591_932,
+        ),
+        (
+            "DURATION(DATE(2018,7,1),DATE(2048,1,1),0.08,0.09,2,3)",
+            10.919_145_281_591_932,
+        ),
+        (
+            "MDURATION(DATE(2001,1,1),DATE(2006,1,1),0.08,0.09,4,3)",
+            4.057_602_858_883_793,
+        ),
+        (
+            "ODDLPRICE(DATE(1999,2,7),DATE(1999,6,15),DATE(1998,10,15),0.0375,0.0405,100,2,2)",
+            99.879_660_579_380_88,
+        ),
+        (
+            "ODDLPRICE(DATE(1999,2,7),DATE(1999,6,15),DATE(1998,10,15),0.0375,0.0405,100,2,3)",
+            99.879_660_579_380_88,
+        ),
+        (
+            "ODDLYIELD(DATE(1999,4,20),DATE(1999,6,15),DATE(1998,10,15),0.0375,99.875,100,2,2)",
+            0.044_861_582_790_083_42,
+        ),
+        (
+            "ODDLYIELD(DATE(2008,11,11),DATE(2021,3,1),DATE(2008,10,15),0.0785,84.5,100,2,3)",
+            0.107_072_088_906_802_06,
+        ),
+    ] {
+        close(formula, want, 1e-9);
+    }
+}
+
+/// the actual days to the next coupon stand for the last one and once the
+/// nominal period has gone by.
+#[test]
+fn the_days_left_stay_above_zero_on_nominal_periods() {
+    for (formula, want) in [
+        (
+            "YIELD(DATE(2025,12,26),DATE(2025,12,31),0,100,100,1,2)",
+            0.0,
+        ),
+        (
+            "YIELD(DATE(2025,12,27),DATE(2025,12,31),0,99,100,1,2)",
+            0.909_090_909_090_909_1,
+        ),
+        (
+            "PRICE(DATE(2025,12,27),DATE(2025,12,31),0.05,0.04,100,1,2)",
+            99.939_465_175_971_17,
+        ),
+        (
+            "PRICE(DATE(2025,12,28),DATE(2027,12,31),0.05,0.04,100,1,2)",
+            101.823_388_031_324_38,
+        ),
+    ] {
+        close(formula, want, 1e-12);
+    }
+    exact("YIELD(45000,45243,0,100,137.5,1,2)", 5.0 / 9.0);
+}
+
 /// several coupons left: an iterative root of PRICE, held to 1e-9. one
 /// coupon left: excel's closed form, exact.
 #[test]
@@ -399,7 +498,7 @@ fn yield_matches_mpmath() {
     );
     close(
         "YIELD(DATE(2009,10,10),DATE(2019,4,1),0.07,110,100,1,2)",
-        0.055_923_412_391_249_95,
+        0.056_035_567_283_585_75,
         1e-9,
     );
     close(
@@ -750,7 +849,7 @@ fn odd_last_period_matches_mpmath() {
     );
     close(
         "ODDLPRICE(DATE(2012,5,10),DATE(2012,9,20),DATE(2012,2,20),0.05,0.07,100,2,3)",
-        99.268_780_583_671_22,
+        99.261_877_939_225_3,
         1e-12,
     );
     close(
@@ -765,7 +864,7 @@ fn odd_last_period_matches_mpmath() {
     );
     close(
         "ODDLYIELD(DATE(2012,5,10),DATE(2012,9,20),DATE(2012,2,20),0.05,99,100,2,3)",
-        0.077_557_209_020_910_01,
+        0.077_361_423_973_993_51,
         1e-12,
     );
 }

@@ -211,6 +211,8 @@ fn write_deflated(
     name: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
+    #[cfg(test)]
+    tests::DEFLATES.set(tests::DEFLATES.get() + 1);
     writer
         .start_file(
             name,
@@ -349,40 +351,97 @@ pub fn rezip_parts_preserving<S: AsRef<[u8]>>(
     entries: &[(String, S)],
     source: &[u8],
 ) -> Result<Vec<u8>, String> {
-    validate_parts(entries)?;
+    rezip_preserving(entries, source, None)
+}
 
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(source)) else {
-        return rezip_parts_borrowed(entries);
-    };
-    if archive.len() > MAX_ENTRY_COUNT {
-        return rezip_parts_borrowed(entries);
-    }
+/// `added` starts empty and holds the last save's members absent from `source`.
+#[doc(hidden)]
+pub fn rezip_parts_reusing<S: AsRef<[u8]>>(
+    entries: &[(String, S)],
+    source: &[u8],
+    added: &mut Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    rezip_preserving(entries, source, Some(added))
+}
+
+fn rezip_preserving<S: AsRef<[u8]>>(
+    entries: &[(String, S)],
+    source: &[u8],
+    added: Option<&mut Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    validate_parts(entries)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(source))
+        .ok()
+        .filter(|archive| archive.len() <= MAX_ENTRY_COUNT);
+    let mut previous = added
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty())
+        .and_then(|bytes| zip::ZipArchive::new(Cursor::new(bytes.as_slice())).ok());
+    let mut new_members = Vec::new();
+    let mut reused = 0;
 
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut cursor);
-        for (name, bytes) in entries {
+        for (index, (name, bytes)) in entries.iter().enumerate() {
             progress::pulse();
             let bytes = bytes.as_ref();
-            if !copy_unchanged_member(&mut archive, &mut writer, name, bytes)? {
-                write_deflated(&mut writer, name, bytes)?;
+            if let Some(source) = &mut archive
+                && let Some(member) = source.index_for_name(name)
+            {
+                if copy_unchanged_member(source, &mut writer, member, name, bytes)? {
+                    continue;
+                }
+            } else if added.is_some() {
+                new_members.push((index, name.as_str()));
+                if let Some(previous) = &mut previous
+                    && let Some(member) = previous.index_for_name(name)
+                    && copy_unchanged_member(previous, &mut writer, member, name, bytes)?
+                {
+                    reused += 1;
+                    continue;
+                }
             }
+            write_deflated(&mut writer, name, bytes)?;
         }
         writer.finish().map_err(|e| format!("finish: {e}"))?;
     }
-    Ok(cursor.into_inner())
+    let unchanged = previous.is_some_and(|old| old.len() == reused && reused == new_members.len());
+    let output = cursor.into_inner();
+    if let Some(added) = added
+        && !unchanged
+    {
+        *added = Vec::new();
+        if !new_members.is_empty() {
+            *added = added_archive(&output, &new_members).unwrap_or_default();
+        }
+    }
+    Ok(output)
+}
+
+fn added_archive(output: &[u8], members: &[(usize, &str)]) -> Result<Vec<u8>, String> {
+    let mut saved = zip::ZipArchive::new(Cursor::new(output)).map_err(|e| e.to_string())?;
+    let mut next = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut next);
+        for &(index, name) in members {
+            copy_member(&mut saved, &mut writer, index, name)?;
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+    }
+    let mut bytes = next.into_inner();
+    bytes.shrink_to_fit();
+    Ok(bytes)
 }
 
 /// Copy `name`'s compressed source member into `writer`; false means re-deflate.
 fn copy_unchanged_member(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     writer: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>,
+    index: usize,
     name: &str,
     bytes: &[u8],
 ) -> Result<bool, String> {
-    let Some(index) = archive.index_for_name(name) else {
-        return Ok(false);
-    };
     let Ok(mut file) = archive.by_index(index) else {
         return Ok(false);
     };
@@ -396,13 +455,22 @@ fn copy_unchanged_member(
         return Ok(false);
     }
     drop(file);
+    copy_member(archive, writer, index, name)?;
+    Ok(true)
+}
+
+fn copy_member(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    writer: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>,
+    index: usize,
+    name: &str,
+) -> Result<(), String> {
     let file = archive
         .by_index(index)
         .map_err(|e| format!("reopen {name}: {e}"))?;
     writer
         .raw_copy_file_rename(file, name)
-        .map_err(|e| format!("copy {name}: {e}"))?;
-    Ok(true)
+        .map_err(|e| format!("copy {name}: {e}"))
 }
 
 fn inflated_matches(file: &mut zip::read::ZipFile<'_, Cursor<&[u8]>>, bytes: &[u8]) -> bool {
@@ -466,6 +534,10 @@ pub fn sanitize_ooxml(data: &[u8], expected_format: &str) -> Result<Vec<u8>, JsV
 mod tests {
     use super::*;
 
+    thread_local! {
+        pub(super) static DEFLATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn sample() -> Vec<(String, Vec<u8>)> {
         vec![
             ("[Content_Types].xml".into(), b"<Types/>".to_vec()),
@@ -479,6 +551,74 @@ mod tests {
         let zipped = rezip_parts(&sample()).expect("rezip");
         let back = unzip_parts(&zipped).expect("unzip");
         assert_eq!(back, sample());
+    }
+
+    #[test]
+    fn added_members_reuse_deflate_and_match_the_uncached_archive() {
+        let mut parts = sample();
+        let source = rezip_parts(&parts[..2]).unwrap();
+        parts[2].1 = (0..=255).cycle().take(100_000).collect();
+        parts.push(("ppt/media/image2.png".into(), parts[2].1.clone()));
+        for (input, start) in [(source.as_slice(), 2), (b"bad zip".as_slice(), 0)] {
+            let expected = rezip_parts_preserving(&parts, input).unwrap();
+            let mut added = Vec::new();
+            for count in [parts.len() - start, 0, 0] {
+                DEFLATES.set(0);
+                let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+                assert_eq!(DEFLATES.get(), count);
+                assert_eq!(saved, expected);
+                assert_eq!(unzip_parts(&added).unwrap(), parts[start..]);
+            }
+            let end = parts.len() - 1;
+            rezip_parts_reusing(&parts[..end], input, &mut added).unwrap();
+            assert_eq!(unzip_parts(&added).unwrap(), parts[start..end]);
+
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 1);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), parts[start..]);
+
+            added.reserve(4096);
+            let capacity = added.capacity();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 0);
+            assert_eq!(saved, expected);
+            assert_eq!(added.capacity(), capacity);
+
+            let mut changed = parts.clone();
+            changed[end].1[0] ^= 1;
+            let expected = rezip_parts_preserving(&changed, input).unwrap();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&changed, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 1);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), changed[start..]);
+
+            let before = added.clone();
+            assert!(rezip_parts_reusing(&[("../x".into(), b"x")], input, &mut added).is_err());
+            assert_eq!(added, before);
+            rezip_parts_reusing(&parts[..start], input, &mut added).unwrap();
+            assert!(added.is_empty());
+        }
+    }
+
+    #[test]
+    fn changed_source_members_stay_out_of_the_added_archive() {
+        let mut parts = sample();
+        let source = rezip_parts(&parts[..2]).unwrap();
+        parts[0].1.push(b' ');
+        let mut added = Vec::new();
+        for _ in 0..2 {
+            let expected = rezip_parts_preserving(&parts, &source).unwrap();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, &source, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 2);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), parts[2..]);
+            parts[2].1[1] ^= 1;
+        }
     }
 
     fn hosts(zipped: &[u8]) -> Vec<zip::System> {

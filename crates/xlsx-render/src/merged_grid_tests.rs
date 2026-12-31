@@ -1821,6 +1821,7 @@ fn print_ignores_ghosts_on_merge_anchors_from_an_earlier_page() {
             Some(&geom),
             None,
             None,
+            &FormatConventions::default(),
             |_, _| CellFormats::new(),
         )
         .unwrap()
@@ -1871,6 +1872,7 @@ fn print_page_keeps_visible_format_ranges_and_links_across_a_merge() {
             Some(geometry),
             None,
             None,
+            &FormatConventions::default(),
             |rows, cols| {
                 request = Some((rows.to_vec(), cols.to_vec()));
                 CellFormats::new()
@@ -2038,7 +2040,8 @@ mod lookup_bounds {
         let last = rows.tracks.last().unwrap().index;
         let mut index = MergeIndex::new(&sheet.merges, rows.start()..=last);
         let styles = Stylesheet::default();
-        let mut fx = FrameStyles::new(&styles, sheet, &[], SheetId(0));
+        let conventions = FormatConventions::default();
+        let mut fx = FrameStyles::new(&styles, sheet, &[], SheetId(0), &conventions);
         index.index_scrolled(sheet, geom, rows, cols, &mut fx, &[]);
         index
     }
@@ -2559,7 +2562,8 @@ mod lookup_bounds {
         ghosts: &[GhostEdit],
     ) -> (Vec<DrawCmd>, Vec<HyperlinkRegion>) {
         let sheet = &wb.sheets[0];
-        let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0));
+        let conventions = FormatConventions::default();
+        let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0), &conventions);
         let mut commands = vec![DrawCmd::FillRect {
             x: 0.0,
             y: 0.0,
@@ -2770,7 +2774,8 @@ mod lookup_bounds {
                         .insert((at.row, at.col), (m, CellRef::new(r, c), bx));
                 }
             }
-            let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0));
+            let conventions = FormatConventions::default();
+            let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0), &conventions);
             let mut index = MergeIndex::new(&sheet.merges, rows.start()..=320);
             index.index_scrolled(sheet, &geom, &rows, &cols, &mut fx, &ghosts);
             assert!(

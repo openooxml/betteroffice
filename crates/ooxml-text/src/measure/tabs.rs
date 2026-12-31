@@ -24,6 +24,8 @@
 //! - When the resolved span shrinks below a pixel — following content wider
 //!   than an `end` stop's room — the tab gives up on the stop and takes plain
 //!   default-grid spacing instead.
+//! - Text after an `end`, `center` or `decimal` stop at or past the line's edge
+//!   ends at that edge and stays on the line, as in Word, when it fits there.
 //! - A `start` stop reserves nothing for what follows, so the caller checks
 //!   the following word itself; `end`, `center` and `bar` stops already
 //!   account for it, which [`TabAdvance::reserves_following`] reports.
@@ -227,6 +229,18 @@ impl TabAdvance {
     }
 }
 
+/// What bounds the line a tab stands in on its far side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineEdge {
+    /// The paragraph's own edge.
+    Paragraph,
+    /// The paragraph's own edge, with a picture of the paragraph outside the
+    /// line that text at the edge could run under.
+    BesidePicture,
+    /// A floating object, or the edge is not known.
+    Narrowed,
+}
+
 pub(super) fn calculate_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
@@ -241,7 +255,7 @@ pub(super) fn calculate_tab_width(
         left_indent_twips,
         following_width_px,
         available_width_px,
-        false,
+        LineEdge::Narrowed,
         interval_twips,
     )
 }
@@ -255,7 +269,7 @@ pub(super) fn calculate_line_tab_width(
     left_indent_twips: f32,
     following_width_px: f32,
     available_width_px: f32,
-    line_edge_is_paragraph_edge: bool,
+    line_edge: LineEdge,
     interval_twips: f32,
 ) -> TabAdvance {
     let interval = default_interval_twips(Some(interval_twips));
@@ -272,17 +286,23 @@ pub(super) fn calculate_line_tab_width(
     };
 
     let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
-    let clamped_width = available_width_px - following_width_px;
-    if line_edge_is_paragraph_edge
-        && matches!(kind, StopKind::End | StopKind::Decimal)
-        && clamped_width >= 1.0
-        && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS)
-        && overshoot_twips > PEN_ON_STOP_TWIPS
-        && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
-        && !declared
-            .iter()
-            .any(|stop| stop.pos > pos && stop.val != "clear")
-    {
+    let clamped_width = available_width_px - following_width_px.max(0.0);
+    let ends_at_edge = match line_edge {
+        LineEdge::Paragraph => {
+            matches!(kind, StopKind::End | StopKind::Center | StopKind::Decimal)
+                && overshoot_twips >= -PEN_ON_STOP_TWIPS
+        }
+        LineEdge::BesidePicture => {
+            matches!(kind, StopKind::End | StopKind::Decimal)
+                && overshoot_twips > PEN_ON_STOP_TWIPS
+                && overshoot_twips <= NEAR_EDGE_OVERSHOOT_TWIPS + PEN_ON_STOP_TWIPS
+                && !declared
+                    .iter()
+                    .any(|stop| stop.pos > pos && stop.val != "clear")
+        }
+        LineEdge::Narrowed => false,
+    };
+    if ends_at_edge && clamped_width >= 1.0 && available_width_px > twips_to_px(PEN_ON_STOP_TWIPS) {
         return TabAdvance {
             width: clamped_width,
             reserves_following: true,

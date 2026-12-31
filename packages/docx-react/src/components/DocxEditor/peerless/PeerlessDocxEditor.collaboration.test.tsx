@@ -361,6 +361,23 @@ test('editor opens the requested room, reopens on room and document changes, and
   expect(next.mock.calls.at(-1)![0]).toBeNull();
 });
 
+test('a document that is shared after it was opened alone is opened again before its replica is handed out', async () => {
+  const open = mockWorkerEditor();
+  const onReplica = mock<(replica: CollaborationReplica | null) => void>(() => {});
+  const view = render(<DocxEditor documentBuffer={source} showToolbar={false} />);
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+  expect(open.mock.calls[0]![0]?.collaboration).toBeUndefined();
+  view.rerender(<DocxEditor documentBuffer={source} showToolbar={false} collaboration={{ clientId: 43, onReplica }} />);
+  await waitFor(() => expect(onReplica.mock.calls.at(-1)?.[0]?.clientId).toBe(43));
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(open.mock.calls[1]![0]?.collaboration?.clientId).toBe(43);
+  // Handed on, a state read alone saved 391 of 1,184 documents differently for the two people, some with less in them.
+  expect(open.mock.calls[0]![0]).toMatchObject({ bytes: source, fieldsInChanges: true });
+  expect(open.mock.calls[1]![0]).toMatchObject({ bytes: source, fieldsInChanges: false });
+  expect(open.mock.calls[1]![0]).not.toHaveProperty('state');
+  view.unmount();
+});
+
 test('a parsed document reopens its worker on a room change', async () => {
   const open = mockWorkerEditor();
   const document = hostDocument();
@@ -425,6 +442,35 @@ test('a pinned id that would reuse held clocks publishes the fresh worker id and
   expect(clocks()).toEqual([undefined, 7, 7, 12]);
   expect(reopened()).toHaveLength(1);
   view.unmount();
+});
+
+test('the editor shows how to reconnect when sharing ends', async () => {
+  setMissingWorkerCapabilitiesForTests([]);
+  restores.push(() => setMissingWorkerCapabilitiesForTests(null));
+  let notify!: (event: { status: string; ended?: 'reload' }) => void;
+  const plain = { peers: [], setCursor() {}, onPeers: () => () => {}, ended: 'retry' };
+  const source = {
+    ...plain,
+    onStatus(listener: typeof notify) { notify = listener; return () => {}; },
+    connect() { notify({ status: 'connecting' }); },
+  };
+  const ui = (presence: typeof plain, readOnly = false) => <DefaultDocxEditor
+    showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, presence }} />;
+  const view = render(ui(source));
+  const line = await view.findByTestId('connection-ended');
+  expect(line.getAttribute('role')).toBe('status');
+  expect(line.textContent).toContain('What you type now');
+  act(() => view.getByRole('button', { name: 'Connect again' }).click());
+  expect(view.queryByTestId('connection-ended')).toBeNull();
+  act(() => notify({ status: 'disconnected', ended: 'reload' }));
+  expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+  view.rerender(ui(source, true));
+  expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+  expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+  view.rerender(ui(plain));
+  expect(view.getByTestId('docx-editor')).toBeTruthy();
+  expect(view.queryByTestId('connection-ended')).toBeNull();
 });
 
 test('the default editor publishes an async replica whose sync reads name the async API and legacySyncApi', async () => {

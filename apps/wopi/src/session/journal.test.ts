@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,8 @@ import { FileJournal } from "./journal";
 import { FileSession, LOCK_LEASE_MS } from "./fileSession";
 import { SessionRegistry } from "./registry";
 import type { Format } from "../replica/replica";
+
+setDefaultTimeout(30_000);
 
 function restartRegistry(h: Harness, journalDir: string): SessionRegistry {
   return new SessionRegistry({

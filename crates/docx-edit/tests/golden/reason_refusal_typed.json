@@ -1,0 +1,1 @@
+{"version":"<base>","failure":{"code":"invalid-step","reason":"invalid-text","stepIndex":1,"target":{"kind":"contentControl","selector":{"kind":"tag","tag":"name"}},"message":"the text holds an unpaired UTF-16 surrogate"}}

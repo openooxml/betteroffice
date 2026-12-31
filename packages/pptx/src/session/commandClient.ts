@@ -1,5 +1,5 @@
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { pipeOpBuffers, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, pipeOpBuffers, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { PptxPresencePeer } from '../collaboration/types';
 import { createPresentationCollaborationPipe, presentationCollaborationPipes } from './commandCollaboration';
 import { createSessionClient } from '../../../../shared/office-session/client';
@@ -14,6 +14,7 @@ import {
   type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
 } from '../../../../shared/pptxDefaultFonts';
 import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
+import { createChangeReader, type WireChange } from './commandChange';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';
@@ -106,6 +107,7 @@ async function createCommandClient(
 
   const transportErrors = new Set<(error: unknown) => void>();
   const outstandingCalls = new Set<number>();
+  let wholeChanges = false;
   const suppliedFaces = new Set(options.fonts?.map(faceKey));
   const svgTransport = withCommandSvgDecoding(transport);
   const guarded: SessionTransport = {
@@ -116,6 +118,11 @@ async function createCommandClient(
         if (command?.kind === 'registerFont' && typeof command.payload?.font?.family === 'string') {
           suppliedFaces.add(faceKey(command.payload.font));
         }
+      }
+      if (wholeChanges && isClientMessage(message) && message.kind === 'call' &&
+        (message.method === 'command' || message.method === 'edit')) {
+        const [command, ...rest] = message.args;
+        message = { ...message, args: [{ ...command as PresentationCommandEnvelope, wholeChanges }, ...rest] };
       }
       const call = isClientMessage(message) && message.kind === 'call' ? message.id : undefined;
       if (call !== undefined) outstandingCalls.add(call);
@@ -128,16 +135,28 @@ async function createCommandClient(
       }
     },
     listen(listener) {
+      const changes = createChangeReader();
       const deliver = (message: unknown) => {
         if (isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')) {
+          const value = message.kind === 'event' ? message.payload : message.ok ? message.value : undefined;
           const output = (message as typeof message & { collabPipe?: PipeOutputBatch<PptxPresencePeer>[] }).collabPipe;
           const awaited = message.kind === 'event' || outstandingCalls.delete(message.id);
-          if (output) receivePipe(output, !awaited ? undefined
-            : message.kind === 'event' ? message.payload : message.ok ? message.value : undefined);
+          if (output) receivePipe(output, awaited ? value : undefined);
+          const ack = value as PresentationCommandAck | PresentationSharedAck | undefined;
+          const payload = ack && typeof ack === 'object' ? ('pptx' in ack ? ack.pptx : ack) : undefined;
+          if (payload?.change) {
+            const wire = payload.change as WireChange;
+            const expected = awaited && wire.session === wireOptions.session && wire.incarnation === wireOptions.incarnation;
+            const change = expected ? changes.read(wire) : undefined;
+            // An own `undefined` clears the state's change, which would be an older one.
+            if (expected) payload.change = change;
+            else delete payload.change;
+            wholeChanges ||= expected && !change;
+          }
         }
         listener(message);
       };
-      return svgTransport.listen((message) => {
+      const stop = svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
           const { id, ...request } = message.payload as FontFaceLoadRequest;
           const retry = () => {
@@ -178,6 +197,7 @@ async function createCommandClient(
           else void installDefaultFonts(faces, allowed).then((installed) => finish(installed ?? faces), () => finish([]));
         } catch { finish([]); }
       });
+      return stop;
     },
     onError(listener) {
       transportErrors.add(listener);
@@ -204,7 +224,8 @@ async function createCommandClient(
   try {
     const document = copyBytes(bytes);
     const transfer: Transferable[] = [document];
-    const input: PresentationCommandOpenOptions & FontPolicyOption = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+    const input: PresentationCommandOpenOptions & FontPolicyOption & { changeParts: true } = {
+      ...wireOptions, changeParts: true, ...(loadFontFace ? { hostFontFaces: true } : {}),
       ...(fontPolicy ? { fontPolicy } : {}),
       fonts: options.fonts?.map((face) => {
         const bytes = copyBytes(face.bytes);
@@ -586,7 +607,7 @@ async function createCommandClient(
       disposed = true;
       recoveryUpdate = undefined;
       pendingPipeOutputs.length = 0;
-      pipe.lose('Collaboration replica is retired');
+      pipe.lose(REPLICA_RETIRED);
       presentationCollaborationPipes.delete(client);
       unpipe();
       unack();

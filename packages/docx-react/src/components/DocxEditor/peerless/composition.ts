@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
 import type {
   PeerlessAdmissionTarget,
@@ -92,6 +93,7 @@ export function endComposition(
     return record.result;
   }
 
+  text = docxInputText(text);
   const settled: PeerlessCompositionState = { ...record.state, text, phase: 'cancelled' };
   const admissionResult = admission.settleComposition(
     settled.slot,

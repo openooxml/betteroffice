@@ -1136,6 +1136,158 @@ fn vmerge_continuation_slice_is_flagged_and_unselectable() {
 }
 
 #[test]
+fn diagonal_borders_keep_their_slope_across_a_page_break() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 1, "color": "#000000" });
+    let empty = serde_json::json!({ "blocks": [] });
+    let fragment = |row: u32| {
+        serde_json::json!({ "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [{
+            "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200, "height": 24,
+            "rowStart": row, "rowEnd": row + 1,
+            "carriedToNext": row == 0, "carriedFromPrev": row == 1
+        }] })
+    };
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 7, "rows": [
+                { "cells": [
+                    { "rowSpan": 2, "blocks": [],
+                      "borders": { "tl2br": diagonal, "tr2bl": diagonal } },
+                    empty
+                ] },
+                { "cells": [empty] }
+            ] },
+            "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 48,
+                "rows": [
+                    { "height": 24, "cells": [empty, empty] },
+                    { "height": 24, "cells": [empty] }
+                ] }
+        }],
+        "options": {},
+        "layout": { "pages": [fragment(0), fragment(1)] }
+    });
+    let json = build_display_list_json(&input.to_string()).expect("builds");
+    let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let slanted = |page: usize| -> Vec<[f64; 4]> {
+        display["pages"][page]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "line" && p["x1"] != p["x2"] && p["y1"] != p["y2"])
+            .map(|p| ["x1", "y1", "x2", "y2"].map(|key| p[key].as_f64().unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        slanted(0),
+        [[50.0, 50.0, 100.0, 74.0], [150.0, 50.0, 100.0, 74.0]]
+    );
+    assert_eq!(
+        slanted(1),
+        [[100.0, 50.0, 150.0, 74.0], [100.0, 50.0, 50.0, 74.0]]
+    );
+}
+
+#[test]
+fn a_diagonal_border_crosses_a_row_broken_inside_its_cells_once() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 1, "color": "#000000" });
+    let fragment = |height: u32, clips: [[u32; 2]; 2], edges: serde_json::Value| {
+        let mut table = serde_json::json!({
+            "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200, "height": height,
+            "rowStart": 0, "rowEnd": 1,
+            "cellClips": [
+                { "row": 0, "cell": 0, "top": clips[0][0], "bottom": clips[0][1] },
+                { "row": 0, "cell": 1, "top": clips[1][0], "bottom": clips[1][1] }
+            ]
+        });
+        table
+            .as_object_mut()
+            .unwrap()
+            .extend(edges.as_object().unwrap().clone());
+        serde_json::json!({ "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [table] })
+    };
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 7, "rows": [{ "cells": [
+                { "blocks": [] },
+                { "blocks": [], "borders": { "tl2br": diagonal, "tr2bl": diagonal } }
+            ] }] },
+            "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 100,
+                "rows": [{ "height": 100, "cells": [
+                    { "blocks": [], "height": 60 }, { "blocks": [], "height": 100 }
+                ] }] }
+        }],
+        "options": {},
+        "layout": { "pages": [
+            fragment(40, [[0, 40], [0, 30]], serde_json::json!({ "clipBottom": 40, "carriedToNext": true })),
+            fragment(40, [[40, 60], [30, 70]], serde_json::json!({
+                "clipTop": 40, "clipBottom": 80, "carriedFromPrev": true, "carriedToNext": true
+            })),
+            fragment(30, [[60, 60], [70, 100]], serde_json::json!({ "clipTop": 80, "carriedFromPrev": true }))
+        ] }
+    });
+    let json = build_display_list_json(&input.to_string()).expect("builds");
+    let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let slanted = |page: usize| -> Vec<[f64; 4]> {
+        display["pages"][page]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "line" && p["x1"] != p["x2"] && p["y1"] != p["y2"])
+            .map(|p| ["x1", "y1", "x2", "y2"].map(|key| p[key].as_f64().unwrap()))
+            .collect()
+    };
+    let pages = [slanted(0), slanted(1), slanted(2)];
+    for (line, (start, end)) in [(150.0, 250.0), (250.0, 150.0)].into_iter().enumerate() {
+        let parts = pages.each_ref().map(|page| page[line]);
+        assert_eq!((parts[0][0], parts[2][2]), (start, end), "{parts:?}");
+        assert_eq!(parts[0][2], parts[1][0], "{parts:?}");
+        assert_eq!(parts[1][2], parts[2][0], "{parts:?}");
+        assert_eq!(
+            parts.map(|part| (part[1], part[3])),
+            [(50.0, 90.0), (50.0, 90.0), (50.0, 80.0)]
+        );
+    }
+}
+
+#[test]
+fn diagonal_borders_are_clipped_to_a_cell_that_has_a_size() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 8, "color": "#000000" });
+    let lines = |width: f64, height: f64| -> Vec<serde_json::Value> {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 7, "rows": [{ "cells": [
+                    { "blocks": [], "borders": { "tl2br": diagonal, "tr2bl": diagonal } }
+                ] }] },
+                "measure": { "kind": "table", "columnWidths": [width], "totalHeight": height,
+                    "rows": [{ "height": height, "cells": [{ "blocks": [] }] }] }
+            }],
+            "options": {},
+            "layout": { "pages": [{
+                "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [{
+                    "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": width,
+                    "height": height, "rowStart": 0, "rowEnd": 1
+                }]
+            }] }
+        });
+        let json = build_display_list_json(&input.to_string()).expect("builds");
+        let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+        let line = |p: &&serde_json::Value| p["kind"] == "line";
+        primitives.iter().filter(line).cloned().collect()
+    };
+    let painted = lines(100.0, 24.0);
+    assert_eq!(painted.len(), 2);
+    for line in painted {
+        let clip = &line["clipGroup"]["clip"];
+        assert_eq!(
+            ["x", "y", "w", "h"].map(|key| clip[key].as_f64().unwrap()),
+            [50.0, 50.0, 100.0, 24.0]
+        );
+    }
+    assert!(lines(0.0, 24.0).is_empty());
+    assert!(lines(100.0, 0.0).is_empty());
+}
+
+#[test]
 fn continued_cells_paint_below_repeated_headers() {
     let paragraph = |id: u64, texts: &[&str]| {
         serde_json::json!({
@@ -2862,6 +3014,106 @@ fn centered_hf_field_line_recenters_per_page() {
         "page 10 field width {}",
         field_w(9, "10")
     );
+}
+
+/// The header of page 10, 200 px wide with an end stop at its edge, with `runs` as measured.
+fn header_of_page_ten(
+    runs: serde_json::Value,
+    advances: &[(usize, usize, f64)],
+    field_widths: serde_json::Value,
+) -> DisplayList {
+    let width: f64 = advances.iter().map(|(_, _, advance)| advance).sum();
+    let (last, end, _) = *advances.last().unwrap();
+    let advances: Vec<_> = advances
+        .iter()
+        .map(|(run, end, advance)| {
+            serde_json::json!({ "runIndex": run, "startChar": 0, "endChar": end, "advance": advance })
+        })
+        .collect();
+    build_dl(
+        &serde_json::json!({
+            "measured": [], "options": {},
+            "layout": { "pages": [{
+                "size": { "w": 200.0, "h": 300.0 },
+                "margins": { "left": 0.0, "right": 0.0, "header": 20.0 },
+                "number": 10, "fragments": []
+            }] },
+            "headersFooters": { "variants": [{
+                "rId": "rId9", "kind": "header", "type": "default", "height": 20.0,
+                "measured": [{
+                    "block": { "kind": "paragraph", "id": 1, "pmStart": 0, "pmEnd": 20, "runs": runs,
+                        "attrs": { "tabs": [{ "val": "end", "pos": 3000 }] } },
+                    "measure": { "kind": "paragraph", "totalHeight": 20.0, "lines": [
+                        { "headRun": 0, "headChar": 0, "tailRun": last, "tailChar": end, "runAdvances": advances,
+                          "width": width, "ascent": 12.0, "descent": 4.0, "lineHeight": 20.0 }] }
+                }],
+                "fieldWidths": field_widths
+            }] }
+        })
+        .to_string(),
+    )
+}
+
+fn left_of_page_ten(dl: &DisplayList) -> f64 {
+    let header = dl.pages[0].header.as_ref().expect("header region");
+    text_prims(&header.primitives)
+        .iter()
+        .find(|x| x.0 == "10")
+        .expect("page number")
+        .1
+}
+
+/// A floating picture can stand where the number would go.
+#[test]
+fn a_floating_picture_leaves_the_tabs_of_its_header_as_measured() {
+    let dl = header_of_page_ten(
+        serde_json::json!([
+            { "kind": "field", "fieldType": "NUMPAGES", "fallback": "12", "pmStart": 1 },
+            { "kind": "tab", "pmStart": 2 },
+            { "kind": "field", "fieldType": "PAGE", "fallback": "1", "pmStart": 3 },
+            { "kind": "image", "src": "", "width": 16.0, "height": 16.0, "wrapType": "square",
+              "displayMode": "float", "pmStart": 4 }
+        ]),
+        &[(0, 1, 20.0), (1, 1, 154.0), (2, 1, 10.0)],
+        serde_json::json!([
+            { "pmStart": 1, "fallbackWidth": 20.0, "perPage": [0.0] },
+            { "pmStart": 3, "fallbackWidth": 10.0, "perPage": [20.0] }
+        ]),
+    );
+    let left = left_of_page_ten(&dl);
+    assert!((left - 154.0).abs() < 0.01, "{left}");
+}
+
+/// "10 of " before a total of one digit stands where the whole line ends at the right stop, also
+/// while the total is not known and paints nothing.
+#[test]
+fn a_page_number_before_an_unknown_total_stands_where_the_known_one_leaves_it() {
+    let left_of_page = |total: f64| {
+        left_of_page_ten(&header_of_page_ten(
+            serde_json::json!([
+                { "kind": "text", "text": "T", "pmStart": 1 },
+                { "kind": "tab", "pmStart": 2 },
+                { "kind": "field", "fieldType": "PAGE", "fallback": "1", "pmStart": 3 },
+                { "kind": "text", "text": " of ", "pmStart": 4 },
+                { "kind": "field", "fieldType": "NUMPAGES", "fallback": "2", "pmStart": 8 }
+            ]),
+            &[
+                (0, 1, 10.0),
+                (1, 1, 150.0),
+                (2, 1, 10.0),
+                (3, 4, 20.0),
+                (4, 1, 10.0),
+            ],
+            serde_json::json!([
+                { "pmStart": 3, "fallbackWidth": 10.0, "perPage": [20.0] },
+                { "pmStart": 8, "fallbackWidth": 10.0, "perPage": [total] }
+            ]),
+        ))
+    };
+    for total in [0.0, 10.0] {
+        let left = left_of_page(total);
+        assert!((left - 150.0).abs() < 0.01, "total {total} wide: {left}");
+    }
 }
 
 /// PAGE paints the section label; NUMPAGES paints the document total.

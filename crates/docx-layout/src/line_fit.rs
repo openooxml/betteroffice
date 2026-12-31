@@ -1,12 +1,50 @@
 use crate::types::{
-    ParagraphAttrs, ParagraphBlock, ParagraphExtent, ParagraphFragment, Run, RunFormatting,
-    TypesetRow, UnderlineSpec,
+    BlockExtent, LayoutBlock, MeasuredBlock, ParagraphAttrs, ParagraphBlock, ParagraphExtent,
+    ParagraphFragment, Run, RunFormatting, TypesetRow, UnderlineSpec,
 };
+
+pub(crate) fn page_break_paragraph(
+    measured: &[MeasuredBlock],
+    index: usize,
+) -> Option<(&ParagraphBlock, &TypesetRow)> {
+    let MeasuredBlock {
+        block: LayoutBlock::Paragraph(block),
+        measure: BlockExtent::Paragraph(measure),
+    } = measured.get(index)?
+    else {
+        return None;
+    };
+    let [line] = measure.lines.as_slice() else {
+        return None;
+    };
+    if !block.runs.is_empty()
+        || line.float_skip_before.is_some()
+        || block.attrs.as_ref().and_then(|a| a.has_source_content) == Some(true)
+        || !matches!(measured.get(index + 1)?.block, LayoutBlock::PageBreak(_))
+    {
+        return None;
+    }
+    match measured.get(index + 2).map(|mb| &mb.block) {
+        Some(LayoutBlock::Paragraph(p))
+            if p.attrs.as_ref().and_then(|a| a.page_break_before_run) != Some(true) => {}
+        Some(LayoutBlock::Table(_) | LayoutBlock::SectionBreak(_)) | None => {}
+        _ => return None,
+    }
+    Some((block, line))
+}
+
+pub(crate) fn page_break_tail(paragraph: Option<(&ParagraphBlock, &TypesetRow)>) -> f64 {
+    paragraph.map_or(0.0, |(block, line)| line_tail(block, line, true))
+}
 
 /// Eligible: measured text, fields, breaks, font/color/bidi/spacing metadata,
 /// font-box highlights, bounded single underlines/strikes and geometric tab leaders.
 /// Other painted features require full-height fitting.
-fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option<f64> {
+fn eligible_painted_descent(
+    block: &ParagraphBlock,
+    line: &TypesetRow,
+    page_break: bool,
+) -> Option<f64> {
     let mut tabs = None;
     if let Some(attrs) = &block.attrs {
         let ParagraphAttrs {
@@ -86,6 +124,9 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
     }
 
     let mut bottom = line.descent;
+    if page_break {
+        return Some(bottom);
+    }
     for run in block.runs.get(line.head_run..=line.tail_run)? {
         let (fmt, tab) = match run {
             Run::Text(run) if run.inline_sdt_widget.is_none() => (&run.fmt, None),
@@ -196,6 +237,10 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
 }
 
 pub(crate) fn trailing_leading(block: &ParagraphBlock, line: &TypesetRow) -> f64 {
+    line_tail(block, line, false)
+}
+
+fn line_tail(block: &ParagraphBlock, line: &TypesetRow, page_break: bool) -> f64 {
     let spacing = block
         .attrs
         .as_ref()
@@ -217,7 +262,7 @@ pub(crate) fn trailing_leading(block: &ParagraphBlock, line: &TypesetRow) -> f64
     {
         return 0.0;
     }
-    let Some(painted_descent) = eligible_painted_descent(block, line) else {
+    let Some(painted_descent) = eligible_painted_descent(block, line, page_break) else {
         return 0.0;
     };
     let minimum = if rule == Some("atLeast") {

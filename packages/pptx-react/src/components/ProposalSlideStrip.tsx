@@ -58,10 +58,14 @@ export function ProposalSlideStrip({ entries, selectedSlideId, load, onSelect, r
 }) {
   const { t } = useProposalTranslation();
   return <div aria-label={t('proposals.slideStrip')} data-testid="pptx-proposal-slide-strip" style={horizontal ? { display: 'contents' } : undefined}>
-    {entries.map((entry, index) => <button key={entry.slideId} type="button"
+    {entries.map((entry, index) => {
+      const change = entry.status === 'inserted' ? t('proposals.insertedSlide')
+        : entry.status === 'deleted' ? t('proposals.deletedSlide')
+          : entry.status === 'moved' ? t('proposals.movedFrom', { number: (entry.liveIndex ?? 0) + 1 }) : null;
+      return <button key={entry.slideId} type="button"
       ref={selectedSlideId === entry.slideId ? activeButtonRef : undefined}
       data-testid={`pptx-proposal-slide-${entry.status}`} data-slide-id={entry.slideId}
-      aria-label={t('proposals.previewSlide', { number: index + 1 })}
+      aria-label={[t('proposals.previewSlide', { number: index + 1 }), change].filter(Boolean).join(', ')}
       aria-current={selectedSlideId === entry.slideId ? 'page' : undefined}
       onClick={() => onSelect(entry.slideId)}
       style={{ display: 'block', width: '100%', marginBottom: 12, padding: 4, cursor: 'pointer',
@@ -70,10 +74,11 @@ export function ProposalSlideStrip({ entries, selectedSlideId, load, onSelect, r
         background: selectedSlideId === entry.slideId ? '#e0e7ff' : '#fff', color: '#4338ca' }}>
       <span>{index + 1}</span>
       <Thumbnail slideId={entry.slideId} load={load} resolveImage={resolveImage} decodeImage={decodeImage} fontCoverage={fontCoverage} />
-      {entry.status === 'inserted' && <span aria-label={t('proposals.insertedSlide')}>+</span>}
-      {entry.status === 'deleted' && <span aria-label={t('proposals.deletedSlide')}>-</span>}
-      {entry.status === 'moved' && <span>{t('proposals.movedFrom', { number: (entry.liveIndex ?? 0) + 1 })}</span>}
-    </button>)}
+      {entry.status === 'inserted' && <span aria-hidden="true">+</span>}
+      {entry.status === 'deleted' && <span aria-hidden="true">-</span>}
+      {entry.status === 'moved' && <span>{change}</span>}
+    </button>;
+    })}
   </div>;
 }
 

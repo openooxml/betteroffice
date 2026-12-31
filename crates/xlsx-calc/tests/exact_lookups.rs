@@ -126,6 +126,29 @@ fn exact_vlookup_and_hlookup_skip_blank_keys() {
     ]);
 }
 
+/// Z9 is blank. excel stores the same answers for a key left out.
+#[test]
+fn a_blank_key_is_the_number_zero() {
+    check(&[
+        ("MATCH(Z9,F1:F5,0)", n(3.0)),
+        ("MATCH(,F1:F5,0)", n(3.0)),
+        ("MATCH(Z9,F1:F2,0)", na()),
+        ("MATCH(Z9,F4:F5,0)", na()),
+        ("MATCH(Z9,H1:H2,0)", na()),
+        ("MATCH(,{FALSE,0,7},0)", n(2.0)),
+        ("MATCH(,{FALSE,5,7},0)", na()),
+        ("MATCH(Z9,{\"\",0},0)", n(2.0)),
+        ("MATCH(Z9,{-1;0;1})", n(2.0)),
+        ("MATCH(Z9,{1;0;-1},-1)", n(2.0)),
+        ("VLOOKUP(Z9,F1:G5,2,FALSE)", n(103.0)),
+        ("VLOOKUP(,F1:G5,2,FALSE)", n(103.0)),
+        ("VLOOKUP(Z9,F1:G2,2,FALSE)", na()),
+        ("VLOOKUP(Z9,F4:G5,2,FALSE)", na()),
+        ("HLOOKUP(Z9,F3:G4,2,FALSE)", b(false)),
+        ("HLOOKUP(Z9,F4:G5,2,FALSE)", na()),
+    ]);
+}
+
 #[test]
 fn xmatch_and_xlookup_exact_skip_blank_cells() {
     check(&[
@@ -153,6 +176,8 @@ fn array_keys_skip_blank_cells_too() {
             n(202.0),
         ),
         ("SUM(MATCH({0;\"\"},F1:F5,0))", n(5.0)),
+        ("SUM(MATCH(Z8:Z9,F1:F5,0))", n(6.0)),
+        ("SUM(MATCH(Z8:Z9,{FALSE,0},0))", n(4.0)),
     ] {
         let expression = parse_formula(formula).unwrap();
         assert_eq!(

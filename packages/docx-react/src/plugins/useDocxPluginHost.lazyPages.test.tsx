@@ -110,6 +110,7 @@ async function visibleProposal(editDuringScroll: boolean): Promise<void> {
           kind: 'insertion',
           story: 'body',
           range: {
+            story: 'body',
             start: { paraId: paragraph.paraId, offset: revisionOffset },
             end: { paraId: paragraph.paraId, offset: revisionOffset + 4 },
           },

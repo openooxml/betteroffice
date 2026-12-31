@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { PipedCollaboration, type PipeHostTransport } from './main';
 import type { PipeErrorCode, PipeOp, PipeOutput, PipePeer } from './protocol';
-import { clockOrigin } from './protocol';
+import { REPLICA_RETIRED, clockOrigin } from './protocol';
 import { createCollaborationPipeHost } from './worker';
 
 type Event = Parameters<Parameters<PipeHostTransport['onEvent']>[0]>[0];
@@ -13,6 +13,7 @@ function rebasePeer(peer: PipePeer, offset: number): PipePeer {
 }
 
 function setup(options: { maxPendingBytes?: number; send?: (data: Uint8Array) => boolean } = {}) {
+  let refuse: ((reason: Error) => void) | undefined;
   const sent: Uint8Array[] = [];
   const posts: PipeOp[][] = [];
   const errors: CodedError[] = [];
@@ -31,14 +32,14 @@ function setup(options: { maxPendingBytes?: number; send?: (data: Uint8Array) =>
     open(onOut, onLost) {
       receive = onOut;
       lost = onLost;
-      return { post: (ops) => { posts.push(ops); return new Promise(() => {}); }, close() {} };
+      return { post: (ops) => { posts.push(ops); return new Promise((_, reject) => { refuse = reject; }); }, close() {} };
     },
   }, transport, { worker: {}, maxPendingBytes: options.maxPendingBytes ?? 1 << 20, hasUser: true, rebasePeer, makeError,
     normalize: (code, context) => makeError(code, context) });
   piped.onError((error) => errors.push(error));
   piped.connect();
   const emit = (event: Event) => listener!(event);
-  return { piped, sent, posts, errors, emit, receive: (out: PipeOutput[]) => receive(out), lose: (reason: string) => lost(reason),
+  return { piped, sent, posts, errors, emit, refuse: (reason: string) => refuse!(new Error(reason)), receive: (out: PipeOutput[]) => receive(out), lose: (reason: string) => lost(reason),
     disconnects: () => disconnects };
 }
 
@@ -123,6 +124,7 @@ test('received frames past maxPendingBytes while the worker is busy fail the con
   pipe.emit({ type: 'message', data: new Uint8Array(0) });
   expect(pipe.errors.map((error) => error.code)).toEqual(['backpressure']);
   expect(pipe.piped.status).toBe('disconnected');
+  expect(pipe.piped.ended).toBe('retry');
 });
 
 test('a lone received frame may use the whole maxPendingBytes', () => {
@@ -168,6 +170,96 @@ test('a retired replica sends the cached leave before handing the transport back
   pipe.lose('retired');
   expect(pipe.sent.map((frame) => frame[0])).toEqual([9]);
   expect(pipe.disconnects()).toBe(1);
+});
+
+test('closing the document is no end of the connection', async () => {
+  for (const failed of [false, true]) {
+    const pipe = setup();
+    pipe.emit({ type: 'open' });
+    if (failed) pipe.emit({ type: 'error', error: new Error('offline') });
+    expect(pipe.piped.ended).toBe(failed ? 'retry' : undefined);
+    pipe.lose(REPLICA_RETIRED);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pipe.piped.connect();
+    expect([pipe.piped.status, pipe.piped.ended]).toEqual(['disconnected', undefined]);
+    pipe.piped.destroy();
+  }
+});
+
+test('a command the worker refuses while the document stays open ends the connection', async () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  const ended: unknown[] = [];
+  pipe.piped.onStatus((change) => ended.push(change.ended));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  pipe.refuse('Collaboration pipe refused: invalid-payload');
+  // The refusal arrives in this task, its report in the next.
+  for (let task = 0; task < 2; task++) await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pipe.piped.ended).toBe('reload');
+  expect(ended).toEqual(['reload']);
+  expect(pipe.errors.map((error) => error.message)).toEqual(['Collaboration pipe refused: invalid-payload']);
+  pipe.piped.disconnect();
+  expect(pipe.piped.ended).toBeUndefined();
+  pipe.piped.connect();
+  expect(pipe.piped.ended).toBe('reload');
+  pipe.piped.destroy();
+});
+
+test('a host that disconnects before the loss is told hears no end', async () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  const ended: unknown[] = [];
+  pipe.piped.onStatus((change) => ended.push(change.ended));
+  pipe.lose('Collaboration worker failed');
+  pipe.piped.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pipe.piped.ended).toBeUndefined();
+  expect(ended).toEqual([undefined]);
+  expect(pipe.errors.map((error) => error.message)).toEqual(['Collaboration worker failed']);
+  pipe.piped.connect();
+  expect(pipe.piped.ended).toBe('reload');
+  pipe.piped.destroy();
+});
+
+test('a host that disconnects and connects before the loss is told still hears that nothing can come back', async () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  const ended: unknown[] = [];
+  pipe.piped.onStatus((change) => ended.push(change.ended));
+  pipe.lose('Collaboration worker failed');
+  pipe.piped.disconnect();
+  pipe.piped.connect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pipe.piped.ended).toBe('reload');
+  expect(ended).toEqual([undefined, 'reload']);
+  pipe.piped.destroy();
+});
+
+test('connecting again from a status listener hides the end from later listeners and keeps its error', () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  pipe.piped.onStatus(({ ended }) => { if (ended) pipe.piped.connect(); });
+  const later: unknown[] = [];
+  pipe.piped.onStatus((change) => later.push(change));
+  pipe.receive([
+    { do: 'status', status: 'disconnected', synced: false, ended: 'retry', through: 3 },
+    { do: 'error', error: { code: 'transport', message: 'offline' }, through: 3 },
+  ]);
+  expect(later).toEqual([{ status: 'connecting', synced: false }]);
+  expect(pipe.errors.map((error) => error.message)).toEqual(['offline']);
+  pipe.piped.destroy();
+});
+
+test('a new connection ignores the previous worker failure', () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  pipe.emit({ type: 'error', error: new Error('offline') });
+  expect(pipe.piped.ended).toBe('retry');
+  pipe.piped.connect();
+  pipe.receive([{ do: 'status', status: 'disconnected', synced: false, ended: 'reload', through: 3 }]);
+  expect(pipe.piped.status).toBe('connecting');
+  expect(pipe.piped.ended).toBeUndefined();
+  pipe.piped.destroy();
 });
 
 test('a transport close reports disconnected, unsynced and no peers at once, and the worker echo adds nothing', () => {
