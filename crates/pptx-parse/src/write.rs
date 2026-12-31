@@ -3218,6 +3218,166 @@ pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
     Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
 }
 
+/// Letters that stand side by side in a line, and where the file has them.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Letters {
+    pub text: String,
+    /// The line of the file and the first byte in its text; `None` for letters that came later.
+    pub place: Option<(usize, usize)>,
+}
+
+/// The lines of a text body as the file has them, for letters that stand in another line now.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+pub struct FileLines(Vec<FileLine>);
+
+struct FileLine {
+    name: String,
+    namespaces: BTreeMap<String, String>,
+    runs: Vec<XmlElement>,
+    /// Where the text of each run ends in the text of the line.
+    ends: Vec<usize>,
+}
+
+#[doc(hidden)]
+impl FileLines {
+    pub fn parse(lines: &[String]) -> Result<Self, PptxError> {
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let lines = lines.iter().map(|xml| {
+            let line = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
+            let runs: Vec<_> = line_runs(&line).cloned().collect();
+            let mut end = 0;
+            let ends = runs.iter().map(|run| {
+                end += run_text(run).len();
+                end
+            });
+            let ends = ends.collect();
+            let namespaces = line.attributes.into_iter();
+            Ok(FileLine {
+                name: line.name,
+                namespaces: namespaces.filter(|(name, _)| is_namespace(name)).collect(),
+                runs,
+                ends,
+            })
+        });
+        lines.collect::<Result<_, _>>().map(Self)
+    }
+
+    /// The markup of a line of `letters` with the properties of `template`: every letter of the
+    /// file in its run, every other one in a run without properties. It spells the line, so
+    /// writing the line over it compares place with place. `None` where the file reads otherwise.
+    pub fn line(
+        &self,
+        template: Option<&str>,
+        letters: &[Letters],
+    ) -> Result<Option<String>, PptxError> {
+        let Some((first, _)) = letters.iter().find_map(|part| part.place) else {
+            return Ok(None);
+        };
+        let Some(name) = self.0.get(first).map(|line| &line.name) else {
+            return Ok(None);
+        };
+        let prefix = name.strip_suffix('p').unwrap_or_default();
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let mut paragraph = match template {
+            Some(xml) => parse_xml(xml.as_bytes(), "paragraph", &mut budget)?,
+            None => XmlElement::new(name.clone()),
+        };
+        if line_runs(&paragraph).next().is_some() {
+            return Ok(None);
+        }
+        for part in letters {
+            let Some((line, byte)) = part.place else {
+                let text = XmlElement::new(format!("{prefix}t")).with_text(part.text.as_str());
+                let run = XmlElement::new(format!("{prefix}r")).with_child(text);
+                paragraph.children.push(XmlNode::Element(run));
+                continue;
+            };
+            let Some(runs) = self.0.get(line).and_then(|line| line.cut(byte, &part.text)) else {
+                return Ok(None);
+            };
+            paragraph
+                .children
+                .extend(runs.into_iter().map(XmlNode::Element));
+        }
+        Ok(Some(
+            String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap(),
+        ))
+    }
+}
+
+impl FileLine {
+    /// The runs of `text`, which starts at `byte`.
+    fn cut(&self, byte: usize, text: &str) -> Option<Vec<XmlElement>> {
+        let first = self.ends.partition_point(|end| *end <= byte);
+        let mut start = first.checked_sub(1).map_or(0, |before| self.ends[before]);
+        let mut left = text;
+        let mut runs = Vec::new();
+        for (run, &end) in self.runs.iter().zip(&self.ends).skip(first) {
+            if left.is_empty() {
+                break;
+            }
+            #[cfg(test)]
+            tests::RUNS_READ.with(|read| read.set(read.get() + 1));
+            let own = run_text(run);
+            let own = own.get(byte.max(start) - start..)?;
+            let own = own.get(..own.len().min(left.len()))?;
+            left = left.strip_prefix(own)?;
+            runs.push(self.moved(run, own));
+            start = end;
+        }
+        left.is_empty().then_some(runs)
+    }
+
+    /// A run for another line. Clicks stay behind, since the session knows which letters have
+    /// one, a field becomes its text, and of the paint only a plain colour comes along: that the
+    /// session compares with its own.
+    fn moved(&self, run: &XmlElement, text: &str) -> XmlElement {
+        let mut run = run.clone();
+        if run.local_name() == "fld" {
+            let prefix = run.name.strip_suffix("fld").unwrap_or_default();
+            run.name = format!("{prefix}r");
+            run.attributes.retain(|name, _| is_namespace(name));
+            run.children.retain(|child| {
+                matches!(child, XmlNode::Element(child) if matches!(child.local_name(), "rPr" | "t"))
+            });
+        }
+        if let Some(t) = run.child_mut("t") {
+            t.children = vec![XmlNode::Text(text.to_owned())];
+        }
+        let declared = run.attributes.clone();
+        if let Some(properties) = run.child_mut("rPr") {
+            let linked = properties.child("hlinkClick").is_some();
+            properties.children.retain(|child| {
+                let XmlNode::Element(child) = child else {
+                    return true;
+                };
+                match child.local_name() {
+                    "hlinkClick" | "hlinkMouseOver" => false,
+                    "uFill" => !linked,
+                    "solidFill" => child
+                        .child_elements()
+                        .flat_map(XmlElement::child_elements)
+                        .all(|change| !change.local_name().starts_with("alpha")),
+                    "noFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill" => false,
+                    _ => true,
+                }
+            });
+            let namespaces = declared.into_iter().filter(|(name, _)| is_namespace(name));
+            for (name, value) in namespaces.chain(self.namespaces.clone()) {
+                properties.attributes.entry(name).or_insert(value);
+            }
+        }
+        run
+    }
+}
+
 fn table_cell_mut(element: &mut XmlElement, row: usize, cell: usize) -> Option<&mut XmlElement> {
     element
         .child_mut("graphic")
@@ -5336,6 +5496,83 @@ mod tests {
         let end = paragraph.end_properties.unwrap();
         assert_eq!(paragraph.properties.margin_left, Some(7));
         assert_eq!((end.font_size_pt, end.language), (Some(32.0), None));
+    }
+
+    std::thread_local! {
+        pub(super) static RUNS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn letters(text: &str, place: impl Into<Option<(usize, usize)>>) -> Letters {
+        Letters {
+            text: text.to_owned(),
+            place: place.into(),
+        }
+    }
+
+    #[test]
+    fn letters_take_their_runs_along_without_clicks_fields_and_paint() {
+        let lines = [
+            concat!(
+                r#"<a:p xmlns:x="urn:x"><a:r><a:rPr lang="de-DE"><a:uFill><a:noFill/></a:uFill>"#,
+                r#"<a:hlinkClick x:id="1"/><a:hlinkMouseOver x:id="2"/></a:rPr><a:t>See</a:t></a:r>"#,
+                r#"<a:fld id="{A}" type="slidenum"><a:rPr lang="fr-FR"/><a:pPr/><a:t>7</a:t></a:fld>"#,
+                r#"</a:p>"#,
+            )
+            .to_owned(),
+            concat!(
+                r#"<a:p><a:r><a:rPr lang="en-US"><a:gradFill/><a:highlight/></a:rPr><a:t>l</a:t></a:r>"#,
+                r#"<a:r><a:rPr><a:solidFill><a:srgbClr val="1"/></a:solidFill></a:rPr><a:t>e</a:t></a:r>"#,
+                r#"<a:r><a:rPr><a:solidFill><a:srgbClr val="1"><a:alpha val="2"/></a:srgbClr></a:solidFill>"#,
+                r#"</a:rPr><a:t>ft</a:t></a:r></a:p>"#,
+            )
+            .to_owned(),
+        ];
+        let lines = FileLines::parse(&lines).unwrap();
+        let template = Some(r#"<a:p><a:pPr lvl="1"/></a:p>"#);
+        let moved = [
+            letters("e", None),
+            letters("ee7", (0, 1)),
+            letters("lef", (1, 0)),
+        ];
+        assert_eq!(
+            lines.line(template, &moved).unwrap().unwrap(),
+            concat!(
+                r#"<a:p><a:pPr lvl="1"/><a:r><a:t>e</a:t></a:r>"#,
+                r#"<a:r><a:rPr lang="de-DE" xmlns:x="urn:x"/><a:t>ee</a:t></a:r>"#,
+                r#"<a:r><a:rPr lang="fr-FR" xmlns:x="urn:x"/><a:t>7</a:t></a:r>"#,
+                r#"<a:r><a:rPr lang="en-US"><a:highlight/></a:rPr><a:t>l</a:t></a:r>"#,
+                r#"<a:r><a:rPr><a:solidFill><a:srgbClr val="1"/></a:solidFill></a:rPr><a:t>e</a:t></a:r>"#,
+                r#"<a:r><a:rPr/><a:t>f</a:t></a:r></a:p>"#,
+            )
+        );
+        for part in [
+            letters("see", (0, 0)),
+            letters("ftx", (1, 2)),
+            letters("x", (2, 0)),
+            letters("x", None),
+        ] {
+            assert_eq!(
+                lines.line(None, std::slice::from_ref(&part)).unwrap(),
+                None,
+                "{part:?}"
+            );
+        }
+        let written = Some("<a:p><a:r><a:t>own</a:t></a:r></a:p>");
+        assert_eq!(lines.line(written, &[letters("l", (1, 0))]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_thousand_new_lines_read_each_run_of_a_long_line_once() {
+        let line: String = (0..10_000)
+            .map(|_| "<a:r><a:t>word</a:t></a:r><a:br/>")
+            .collect();
+        let lines = FileLines::parse(&[format!("<a:p>{line}</a:p>")]).unwrap();
+        RUNS_READ.set(0);
+        for index in 0..1_000 {
+            let moved = [letters("word\nword\n", (0, index * 10))];
+            assert!(lines.line(None, &moved).unwrap().is_some());
+        }
+        assert_eq!(RUNS_READ.get(), 4_000);
     }
 
     #[test]

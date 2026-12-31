@@ -953,7 +953,7 @@ impl DeckSession {
         Ok(source.xml.get_or_init(|| xml))
     }
 
-    fn source_paragraph_xml_from_snapshot(
+    pub(crate) fn source_paragraph_xml_from_snapshot(
         &self,
         snapshot: &crate::DeckSnapshot,
         story_id: &str,

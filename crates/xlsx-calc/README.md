@@ -111,9 +111,10 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `WEEKDAY(serial, [type])` | Types 1 (default), 2, 3, and 11..17. |
 | `EDATE` / `EOMONTH(start, months)` | `EDATE` clamps the day to the target month length. |
 | `TODAY` / `NOW` | Read `ctx.now_serial`; absent clock keeps the cell's cached result, or returns `#VALUE!` when there is none. |
-| `HOUR` / `MINUTE` / `SECOND` | Time portion rounded to the nearest second. |
-| `TIME(h, m, s)` | Fraction of a day in [0, 1); values beyond a day wrap. |
-| `DATEDIF(start, end, unit)` | Units `Y`, `M`, `D`, `YM`, `YD`, `MD`; `end < start` → `#NUM!`. |
+| `HOUR` / `MINUTE` / `SECOND` | Time portion rounded to the nearest second, also of a date and time written as text; serial < 0 → `#NUM!`. |
+| `TIME(h, m, s)` | Fraction of a day in [0, 1), whole days left out. Each part goes down to a whole number; one over 32767 or a time below 0 → `#NUM!`. |
+| `DATEVALUE` / `TIMEVALUE` | Read a date, a time or both; the half that is missing is 0. A time from 24:00 on moves the date. |
+| `DATEDIF(start, end, unit)` | Units `Y`, `M`, `D`, `YM`, `YD`, `MD`; `end < start` or another unit → `#NUM!`. `YD` is the whole months of `YM`, counted on from the start, and the days of `MD`. |
 
 Serial ↔ calendar math is the Excel **1900 system including the deliberate leap
 bug** (serial 60 = the phantom 1900-02-29), matching `xlsx_model::date`. The

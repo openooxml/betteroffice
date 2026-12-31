@@ -6,6 +6,8 @@
     "failed": "無法編輯。請下載復原的簡報。",
     "disabled": "此編輯模式無法使用此功能。",
     "recovery": "下載復原的簡報",
+    "recoveryFailed": "無法下載復原的簡報。請再試一次。",
+    "recoveryIncomplete": "您最近的變更可能遺漏。",
     "image": "正在準備圖片"
   },
   "toolbar": {

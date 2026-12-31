@@ -1,5 +1,5 @@
-import type { Document, HeaderFooter } from '../types/document';
-import { isWrittenByCanonical } from './headerFooterAliasProjection';
+import type { Document } from '../types/document';
+import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import { parseDocumentWithRust } from './rustParseFacade';
 import type { RustSaveDeterminism } from './rustSaveFacade';
 import { isSessionRevisionInfo, withSessionRevisionIds } from './sessionRevisionIds';
@@ -42,14 +42,6 @@ function plainSaveMap<K, V>(entries: Map<K, V> | undefined): Map<K, V> | undefin
     throw new TypeError('Cannot compare custom save maps');
   }
   return entries;
-}
-
-function headerFooterSaveEntries(
-  entries: Map<string, HeaderFooter> | undefined
-): Array<[string, HeaderFooter]> {
-  return entries
-    ? [...entries].filter(([, part]) => !isWrittenByCanonical(part, entries))
-    : [];
 }
 
 function snapshot(value: unknown, active: WeakSet<object>): unknown {

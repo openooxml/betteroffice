@@ -6,6 +6,8 @@
     "failed": "Bewerken is niet beschikbaar. Download de herstelde presentatie.",
     "disabled": "Deze functie is niet beschikbaar in deze bewerkingsmodus.",
     "recovery": "Herstelde presentatie downloaden",
+    "recoveryFailed": "De herstelde presentatie kan niet worden gedownload. Probeer het opnieuw.",
+    "recoveryIncomplete": "Uw laatste wijzigingen ontbreken mogelijk.",
     "image": "Afbeelding wordt voorbereid"
   },
   "toolbar": {

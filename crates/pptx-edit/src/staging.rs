@@ -53,6 +53,7 @@ impl DeckSession {
         stage.staged = true;
         stage.collaborative.set(self.is_collaborative());
         stage.typing_link.replace(self.typing_link.borrow().clone());
+        stage.undo.borrow_mut().adopt_put_back(&self.undo.borrow());
         Ok(stage)
     }
 
