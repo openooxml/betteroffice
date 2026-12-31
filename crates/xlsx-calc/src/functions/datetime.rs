@@ -591,16 +591,42 @@ fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result
 /// when it is not a date this locale (US order) recognises or the workbook's
 /// date system cannot hold it.
 pub(crate) fn parse_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
-    let fields = date_fields(raw)?;
-    let (y, m, d) = match fields.as_slice() {
-        [a, b, c] => three_fields(a, b, c)?,
-        [a, b] => two_fields(a, b)?,
-        _ => return None,
-    };
+    let (y, m, d) = date_parts(raw)?;
     let y = match y {
         Some(y) => y,
         None => current_year(ctx)?,
     };
+    date_serial(y, m, d, ctx)
+}
+
+/// [`parse_date_text`] for a date that names its year and no time. one with
+/// dots, as `1.3.2026`, stays a text to excel in US order.
+pub(crate) fn parse_full_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
+    let (y, m, d) = date_parts(raw).filter(|_| parts_stand_apart(raw))?;
+    date_serial(y?, m, d, ctx)
+}
+
+/// whether `raw` is words and numbers with one of `/`, `-`, `,` and a space
+/// between each two, or a comma and a space.
+fn parts_stand_apart(raw: &str) -> bool {
+    raw.replace(", ", ",")
+        .split(['/', '-', ',', ' '])
+        .all(|part| {
+            !part.is_empty()
+                && (part.bytes().all(|byte| byte.is_ascii_digit())
+                    || part.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        })
+}
+
+fn date_parts(raw: &str) -> Option<(Option<i64>, i64, i64)> {
+    match date_fields(raw)?.as_slice() {
+        [a, b, c] => three_fields(a, b, c),
+        [a, b] => two_fields(a, b),
+        _ => None,
+    }
+}
+
+fn date_serial(y: i64, m: i64, d: i64, ctx: &EvalContext<'_>) -> Option<i64> {
     if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) {
         return None;
     }
@@ -1141,11 +1167,12 @@ fn holidays_arg(
         match value {
             CellValue::Number { value } => out.push(to_1900(value.floor() as i64, ctx.date_system)),
             CellValue::Error { value } => return Err(*value),
-            CellValue::Text { value } => match ctx.parse_number(value) {
-                Some(number) => out.push(to_1900(number.floor() as i64, ctx.date_system)),
-                None => return Err(ErrorValue::Value),
-            },
-            _ => {}
+            text @ CellValue::Text { .. } => {
+                let serial = super::coerce_number(text, ctx)?.floor() as i64;
+                out.push(to_1900(serial, ctx.date_system));
+            }
+            CellValue::Bool { .. } => return Err(ErrorValue::Value),
+            CellValue::Empty => {}
         }
     }
     Ok(out)
@@ -1266,7 +1293,8 @@ fn workday_core(
     holidays_index: usize,
 ) -> CellValue {
     let (start, days) = match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.trunc() as i64),
+        // excel goes down here as well, so -1.9 days are two
+        (Ok(a), Ok(b)) => (to_1900(a.floor() as i64, ctx.date_system), b.floor() as i64),
         (Err(e), _) | (_, Err(e)) => return err(e),
     };
     let holidays = match holidays_arg(args, ctx, holidays_index) {
@@ -1283,9 +1311,10 @@ fn workday_core(
     let step = if days < 0 { -1 } else { 1 };
     let mut remaining = days.abs();
     let mut current = start;
-    // whole weeks land on the same weekday, so only the remainder needs walking
+    // whole weeks land on the same weekday, which may be a weekend day the last
+    // step has to leave, so at least one day is walked
     let per_week = 7 - weekend.days() as i64;
-    let weeks = remaining / per_week;
+    let weeks = (remaining - 1).max(0) / per_week;
     if weeks > 0 && holidays.is_empty() {
         current += step * weeks * 7;
         remaining -= weeks * per_week;

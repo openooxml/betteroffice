@@ -87,6 +87,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.toolchain }}
           targets: ${{ matrix.platform.target }}
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:

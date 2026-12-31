@@ -745,6 +745,7 @@
     "cutRefused": "The selection holds objects that cannot be cut. Nothing was changed.",
     "failedToSave": "The document could not be saved. Your changes are still here.",
     "documentInput": "Document input",
+    "leaveDocument": "To move focus out of the document, press and release Escape, then press Tab, or Shift and Tab together to go back.",
     "documentPreview": "Document preview",
     "closeNote": "Close note",
     "recoverableText": "Recoverable document text",

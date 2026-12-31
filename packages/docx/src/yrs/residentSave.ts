@@ -9,7 +9,9 @@ import {
   type EditorSaveRecord,
 } from './editorSave';
 import type { YrsSession } from './index';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { workerSavedSessions } from './sessionInternals';
+import { shareWrittenFiles } from './writtenFiles';
 import { wrapOpenedEditSession } from './yrsSessionFacade';
 import type { EditSession } from './wasm/index';
 import { yrsToDocument } from './yrsToDocument';
@@ -48,6 +50,8 @@ export async function saveResidentDocument(
 ): Promise<ArrayBuffer> {
   if (yieldSave) await yieldSave();
   const opened = wrapOpenedEditSession(raw, clientId, source, hostJson);
+  if (fieldsInChangesSessions.has(raw)) fieldsInChangesSessions.add(opened.session);
+  shareWrittenFiles(raw, opened.session);
   if (yieldSave) await yieldSave();
   const base = record.base ?? opened.session.materializeDocx();
   engineProgress();

@@ -110,3 +110,23 @@ test('vertical margin markers name their value on hover and drag, and tab stops 
   fireEvent.mouseUp(document);
   expect(getByTitle('Left tab at 2.0 cm')).toBeTruthy();
 });
+
+test('a vertical ruler draws its ticks as one shape', () => {
+  const { container, rerender } = render(<VerticalRuler sectionProps={{ pageHeight: 15840 }} />);
+  const drawn = () => [...container.querySelectorAll('path')].map(path => path.getAttribute('d')!.split('M').length - 1);
+  const labels = () => [...container.querySelectorAll('text')].map(label => label.textContent);
+  expect(drawn()).toEqual([89]);
+  expect(labels()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+  expect(container.querySelector('path')!.getAttribute('d')).toStartWith('M10 0h10v1h-10zM18 12h2v1h-2z');
+  rerender(<VerticalRuler sectionProps={{ pageHeight: 5670 }} unit="cm" />);
+  expect(drawn()).toEqual([101]);
+  expect(labels()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+});
+
+test('a refused drag leaves the margin where it is', () => {
+  const change = mock((_twips: number) => {});
+  const { getByRole } = render(<VerticalRuler editable onDragStart={() => false} onTopMarginChange={change} />);
+  fireEvent.mouseDown(getByRole('slider', { name: 'Top margin' }));
+  fireEvent.mouseMove(document, { clientY: 300 });
+  expect(change).not.toHaveBeenCalled();
+});

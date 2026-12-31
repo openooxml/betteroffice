@@ -23,7 +23,7 @@ import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionS
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
-import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
+import type { DeckSnapshot, ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
   canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
@@ -47,6 +47,7 @@ import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
 } from '../../../../shared/pptxDefaultFonts';
+import { changeParts, type WireChange } from './commandChange';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -62,6 +63,7 @@ import {
   type PresentationCommandFrameTag,
   type PresentationCommandIdentity,
   type PresentationCommandMethods,
+  type PresentationCommandMotion,
   type PresentationCommandOutcome,
   type PresentationCommandRefusalReason,
   type PresentationCommandSelection,
@@ -257,7 +259,8 @@ export function registerPresentationCommandHandlers(
   let pointerRange: { group: string; selection: AnchoredSelection } | undefined;
   let readOnly = false;
   let observeChanges = false;
-  let referenceChangeMedia = false;
+  let partialChanges = false;
+  let wholeChanges = false;
   let failedSeq: number | undefined;
   const storedMarks: TextStyle = {};
   const draftStyles = new Map<string, TextStyleSnapshot>();
@@ -595,7 +598,7 @@ export function registerPresentationCommandHandlers(
     object: PresentationCommandObjectSelection;
     allowZeroAxis: boolean;
   } | null {
-    const deck = changeSnapshot(false).snapshot;
+    const deck = selectionSnapshot();
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
     const geometry = authoritativeGeometry(slideId);
@@ -703,18 +706,23 @@ export function registerPresentationCommandHandlers(
     return handle;
   }
 
-  function changeSnapshot(publish: boolean): {
-    snapshot: ReturnType<PresentationHandle['snapshot']>;
-    media?: { added: [string, string][] };
-  } {
-    const opened = presentation();
-    const context = presentationContexts.get(opened);
+  function changeSnapshotJson(publish: boolean): string | undefined {
+    const context = presentationContexts.get(presentation());
     type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(publish: boolean): string };
     const doc = context?.doc as ChangeSnapshotDocument | undefined;
-    if (!referenceChangeMedia || !context || typeof doc?.changeSnapshotJson !== 'function') {
-      return { snapshot: opened.snapshot() };
-    }
-    return context.jsonWasmCall(() => doc.changeSnapshotJson(publish));
+    if (!partialChanges || !context || typeof doc?.changeSnapshotJson !== 'function') return undefined;
+    return context.wasmCall(() => doc.changeSnapshotJson(publish));
+  }
+
+  function selectionSnapshot(): DeckSnapshot {
+    const json = changeSnapshotJson(false);
+    return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
+  }
+
+  function change(): WireChange {
+    const published = changeSnapshotJson(true);
+    return { ...identity!, throughSeq, version,
+      ...(wholeChanges || published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
   }
 
   function matches(value: PresentationCommandIdentity): boolean {
@@ -902,7 +910,7 @@ export function registerPresentationCommandHandlers(
         && cached.text.paragraphs.some((paragraph) => paragraph.paragraphId === neighbour.paragraphId
           && paragraph.editable && paragraph.fields.length === 0)) echoRun = neighbour.neighbour;
     }
-    const slide = objectSelection ? changeSnapshot(false).snapshot.slides.find((slide) => slide.id === objectSelection!.slideId) : null;
+    const slide = objectSelection ? selectionSnapshot().slides.find((slide) => slide.id === objectSelection!.slideId) : null;
     const shape = slide && slide.shapes.find((shape) => shape.id === objectSelection!.shapeId);
     const color = (value: string | null | undefined) => value && /^[#]?[0-9a-f]{6}$/i.test(value) ? `#${value.replace(/^#/, '')}` : null;
     lastEditState = { readOnly, ...(opened.isProposalsAvailable() ? { proposals: opened.listProposals() } : {}), notes: activeSlideId ? { slideId: activeSlideId, text: notes.get(activeSlideId) ?? '' } : null,
@@ -1051,7 +1059,7 @@ export function registerPresentationCommandHandlers(
     const reply = transferable<PresentationCommandAck>({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}),
       ...(observeChanges && commandOutcomes.some((outcome) => outcome.committed)
-        ? { change: { ...identity!, throughSeq, version, ...changeSnapshot(true) } } : {}),
+        ? { change: change() as PresentationCommandAck['change'] } : {}),
       selection: objectSelection ?? (selection
         ? { ...selection, canResize: stories.get(storyKey(selection))?.canResize ?? false } : null),
       editState: edit, outcomes: commandOutcomes,
@@ -1423,9 +1431,9 @@ export function registerPresentationCommandHandlers(
         typeof command.payload.extend !== 'boolean') return 'invalid-payload';
       const geometry = authoritativeGeometry(at.slideId);
       if (!geometry) return 'bad-target';
-      const moved = navigateGeometry(geometry, at,
-        command.payload.motion, command.payload.extend, story.text);
-      return moved ? { kind: 'selection', selection: moved } : 'bad-target';
+      const { motion, extend } = command.payload;
+      const moved = navigateGeometry(geometry, at, motion, extend, story.text);
+      return moved ? { kind: 'selection', selection: withinText(geometry, target(moved) ?? story, at, moved, motion, extend) } : 'bad-target';
     }
     if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment') {
       const start = Math.min(at.anchor, at.focus);
@@ -1921,6 +1929,12 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
+    if (admitted.kind === 'selection' && admitted.selection) {
+      const next = admitted.selection;
+      const text = stories.get(storyKey(next))?.text.text;
+      if (text === undefined) return refuse('bad-target');
+      if (!boundary(text, next.anchor) || !boundary(text, next.focus)) return refuse('invalid-offset');
+    }
     const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
@@ -2175,7 +2189,7 @@ export function registerPresentationCommandHandlers(
         identity = { session: input.session, incarnation: input.incarnation };
         readOnly = input.readOnly ?? false;
         observeChanges = input.observeChanges ?? false;
-        referenceChangeMedia = 'referenceChangeMedia' in input && input.referenceChangeMedia === true;
+        partialChanges = 'changeParts' in input && input.changeParts === true;
         initialUpdate = input.initialUpdate !== undefined;
         activeSlideId = openedMetadata.slides[Math.max(0, Math.min(index, openedMetadata.slides.length - 1))]?.id ?? null;
         handle.setUndoCaptureMode('manual');
@@ -2231,6 +2245,7 @@ export function registerPresentationCommandHandlers(
     },
     command(_: null, command: PresentationCommandEnvelope):
       TransferResult<PresentationCommandAck> | Promise<TransferResult<PresentationCommandAck>> {
+      wholeChanges ||= asksForWholeChanges(command);
       return runCommand(command);
     },
     previewShapeRect(_, request) {
@@ -2268,6 +2283,7 @@ export function registerPresentationCommandHandlers(
           reason: command.session !== identity!.session ? 'wrong-session' : 'stale-incarnation' }];
         return result;
       }
+      wholeChanges ||= asksForWholeChanges(command);
       const envelope = projection.envelope(command, identity!);
       if (command.seq === throughSeq + 1) {
         if (command.basis.epoch !== documentEpoch) sharedReasons.set(command.seq, 'stale-epoch');
@@ -2444,6 +2460,11 @@ export function registerPresentationCommandHandlers(
   }, drainPipe: () => pipe?.drain(), renderSlide, fontCoverage: () => slicedFonts?.coverage, dispose };
 }
 
+/** Whether the page could not continue the deck it holds, and wants every further change whole. */
+function asksForWholeChanges(command: unknown): boolean {
+  return (command as { wholeChanges?: unknown } | undefined)?.wholeChanges === true;
+}
+
 function storyKey(value: PptxStoryTarget): string {
   return JSON.stringify([value.slideId, value.shapeId, value.storyId]);
 }
@@ -2459,6 +2480,30 @@ function commonEnds(source: string, target: string): [number, number] {
   }
   if (!boundary(source, source.length - suffix) || !boundary(target, target.length - suffix)) suffix -= 1;
   return [prefix, suffix];
+}
+
+/** A slide number can be shown with more digits than the text holds: then no key passes the end of that text, and End,
+ *  Up and Down stay in their paragraph. */
+function withinText(geometry: CommandHitGeometryIndex, { text, paragraphs }: PptxStoryText, from: PresentationCommandSelection,
+  moved: PresentationCommandSelection, motion: PresentationCommandMotion, extend: boolean): PresentationCommandSelection {
+  if ((motion === 'nextCell' || motion === 'previousCell') && moved.storyId !== from.storyId) {
+    return { ...moved, focus: text.length, affinity: text.length ? 'upstream' : 'downstream' };
+  }
+  let limit = text.length;
+  if ((motion === 'lineEnd' || motion === 'up' || motion === 'down') && moved.focus !== from.focus) {
+    const entry = findLine(geometry, moved);
+    const lines = [...geometry.lines.values()].find((story) => entry && story.includes(entry));
+    if (entry && lines && lines[lines.length - 1]!.line.end > text.length) {
+      // Paragraphs are one offset apart; the lines of one paragraph follow each other without a gap.
+      const paragraph = motion === 'lineEnd' ? paragraphs.findIndex(({ end }) => from.focus <= end)
+        : lines.slice(1, lines.indexOf(entry) + 1).filter(({ line }, at) => line.start > lines[at]!.line.end).length;
+      limit = paragraphs[paragraph]?.end ?? limit;
+    }
+  }
+  let focus = Math.min(moved.focus, limit);
+  if (!boundary(text, focus)) focus -= 1;
+  if (focus === moved.focus) return moved;
+  return { ...moved, anchor: extend || moved.anchor !== moved.focus ? moved.anchor : focus, focus, affinity: 'downstream' };
 }
 
 function boundary(text: string, offset: number): boolean {

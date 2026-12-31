@@ -1,6 +1,7 @@
 //! Baseline-diff write-back: the live CRDT state is compared against the
 //! package's seeded baseline snapshot and only differences are written.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
 
 use base64::Engine as _;
@@ -58,7 +59,7 @@ impl DeckSession {
         }
         let baseline = baseline_snapshot(&self.package)?;
         let (fonts, marks) = collect_run_data(self, &current)?;
-        let colors = link_text_colors(self.package(), &current, &marks)?;
+        let colors = link_text_colors(self.package(), (&current, &baseline), &marks)?;
         if current == baseline && fonts.is_empty() && colors.is_empty() {
             let bytes = pptx_parse::write_pptx(&self.package)
                 .map_err(|error| EditError::Write(error.to_string()))?;
@@ -111,12 +112,21 @@ pub(crate) fn collect_run_data(
     Ok((fonts, marks))
 }
 
+/// The links of the lines whose text changed, and of the others those that keep a colour the
+/// source does not have.
 fn link_text_colors(
     package: &PptxPackage,
-    snapshot: &DeckSnapshot,
+    (snapshot, baseline): (&DeckSnapshot, &DeckSnapshot),
     marks: &[SlideLinks],
 ) -> EditResult<LinkColors> {
     let mut result = HashMap::new();
+    let before = LazyCell::new(|| {
+        let mut stories = HashMap::new();
+        for slide in &baseline.slides {
+            stories_by_id(&slide.shapes, &mut stories);
+        }
+        stories
+    });
     let parts: HashMap<_, _> = package
         .slides
         .iter()
@@ -137,21 +147,26 @@ fn link_text_colors(
                 let Some(links) = marks.paragraph(id, index) else {
                     continue;
                 };
-                let colors = color_ranges(links);
-                if colors.is_empty() {
+                if links.spans().is_empty() {
                     continue;
                 }
-                if paragraph.preserved_xml.is_none()
-                    && paragraph.source_paragraphs.is_empty()
-                    && let Some(source) = source.and_then(|body| {
-                        crate::paragraph::source_paragraph(body, id, &paragraph.id)
+                let source = source
+                    .filter(|_| {
+                        paragraph.preserved_xml.is_none() && paragraph.source_paragraphs.is_empty()
                     })
-                    && source
-                        .runs
-                        .iter()
-                        .flat_map(|r| r.text.bytes())
-                        .eq(paragraph.runs.iter().flat_map(|r| r.text.bytes()))
-                    && !needs_link_color(source, &colors)
+                    .and_then(|body| crate::paragraph::source_paragraph(body, id, &paragraph.id))
+                    .filter(|source| {
+                        let text = source.runs.iter().flat_map(|r| r.text.bytes());
+                        text.eq(paragraph.runs.iter().flat_map(|r| r.text.bytes()))
+                    });
+                let changed = source.is_none()
+                    && before
+                        .get(id.as_str())
+                        .and_then(|story: &&StorySnapshot| story.paragraphs.get(index))
+                        != Some(paragraph);
+                let colors = link_ranges(links, changed);
+                if colors.is_empty()
+                    || source.is_some_and(|source| !needs_link_color(source, &colors))
                 {
                     continue;
                 }
@@ -167,13 +182,25 @@ fn link_text_colors(
     Ok(result)
 }
 
-fn color_ranges(links: &ParagraphLinks) -> Vec<LinkTextColor> {
+fn stories_by_id<'a>(
+    shapes: &'a [ShapeSnapshot],
+    stories: &mut HashMap<&'a str, &'a StorySnapshot>,
+) {
+    for shape in shapes {
+        let own = shape.text_stories.iter();
+        stories.extend(own.map(|story| (story.id.as_str(), story)));
+        stories_by_id(&shape.children, stories);
+    }
+}
+
+/// The links of a line, or only those that keep their text's colour.
+fn link_ranges(links: &ParagraphLinks, all: bool) -> Vec<LinkTextColor> {
     let mut colors: Vec<LinkTextColor> = Vec::new();
     let mut offset = 0;
     for (length, link) in links.spans() {
         let start = offset;
         offset += length;
-        let Some(link) = link.as_ref().filter(|link| link.keeps_color()) else {
+        let Some(link) = link.as_ref().filter(|link| all || link.keeps_color()) else {
             continue;
         };
         let (id, action) = link.target();
@@ -181,6 +208,7 @@ fn color_ranges(links: &ParagraphLinks) -> Vec<LinkTextColor> {
             && last.range.end == start
             && last.relationship_id.as_deref() == id
             && last.action.as_deref() == action
+            && last.keeps_color == link.keeps_color()
         {
             last.range.end = offset;
         } else {
@@ -188,6 +216,7 @@ fn color_ranges(links: &ParagraphLinks) -> Vec<LinkTextColor> {
                 range: start..offset,
                 relationship_id: id.map(str::to_owned),
                 action: action.map(str::to_owned),
+                keeps_color: link.keeps_color(),
             });
         }
     }

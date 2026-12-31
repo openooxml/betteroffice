@@ -873,10 +873,10 @@ fn sorted_numbers(arg: &Expr, ctx: &EvalContext<'_>) -> Result<Vec<f64>, ErrorVa
 
 /// the exclusive percentile: rank k (n + 1), interpolated between order
 /// statistics; a rank outside 1..=n is `#NUM!`.
-fn percentile_exc(sorted: &[f64], k: f64) -> Result<f64, ErrorValue> {
+pub(crate) fn percentile_exc(sorted: &[f64], k: f64) -> Result<f64, ErrorValue> {
     let n = sorted.len() as f64;
     let rank = k * (n + 1.0);
-    if k <= 0.0 || k >= 1.0 || rank < 1.0 || rank > n {
+    if !(k > 0.0 && k < 1.0 && rank >= 1.0 && rank <= n) {
         return Err(ErrorValue::Num);
     }
     let lower = rank.floor() as usize;
@@ -901,12 +901,17 @@ pub(crate) fn quartile_exc(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     answer((|| {
         arity(args, 2, 2)?;
         let sorted = sorted_numbers(&args[0], ctx)?;
-        let quart = nth_number(args, ctx, 1)?.trunc();
-        if quart <= 0.0 || quart >= 4.0 {
-            return Err(ErrorValue::Num);
-        }
-        percentile_exc(&sorted, quart / 4.0)
+        quartile_exc_of(&sorted, nth_number(args, ctx, 1)?)
     })())
+}
+
+/// the exclusive quartile `quart`, cut to a whole number.
+pub(crate) fn quartile_exc_of(sorted: &[f64], quart: f64) -> Result<f64, ErrorValue> {
+    let quart = quart.trunc();
+    if quart <= 0.0 || quart >= 4.0 {
+        return Err(ErrorValue::Num);
+    }
+    percentile_exc(sorted, quart / 4.0)
 }
 
 /// cuts `value` down (never rounds) to `digits` decimals; a product that

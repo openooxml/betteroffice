@@ -48,6 +48,9 @@ mod style_derivation;
 mod tables;
 mod views;
 
+#[doc(hidden)]
+pub use tables::table_names_cells;
+
 /// A saved workbook's parts: generated entries are owned, entries the source
 /// package already held are borrowed from it.
 #[doc(hidden)]
@@ -686,7 +689,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         }
     }
     let chart_refreshes = patch_chart_parts(wb, package, origins, sheet_axes, &mut parts)?;
-    tables::patch_table_parts(wb, package, &changed_tables, &mut parts)?;
+    tables::patch_table_parts(wb, package, &changed_tables, sheet_axes, &mut parts)?;
 
     let shared_strings_stable = wb.shared_strings == package.original_workbook.shared_strings;
     let style_plan = style_derivation::StylePlan::new(wb, package, origins, sheet_axes)?;
@@ -1069,8 +1072,8 @@ fn patch_chart_parts(
         } else {
             source.to_vec()
         };
-        if let Some(bytes) =
-            refreshed_chart_bytes(&rewritten, &claims, wb, &package.original_workbook)
+        let file = (package, origins, sheet_axes);
+        if let Some(bytes) = refreshed_chart_bytes(&rewritten, source, &claims, wb, file)
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));
@@ -1146,14 +1149,18 @@ fn followed_drawings<'a>(
 
 fn refreshed_chart_bytes(
     source: &[u8],
+    opened: &[u8],
     claims: &[ChartClaim<'_>],
     wb: &Workbook,
-    original: &Workbook,
+    file: crate::chart::ChartFile<'_>,
 ) -> Option<Vec<u8>> {
     let plan = crate::chart::ChartRefreshPlan::new(source);
+    let opened = (source != opened).then(|| crate::chart::ChartRefreshPlan::new(opened));
+    let opened = opened.as_ref().unwrap_or(&plan);
+    let edited = claims.iter().any(|claim| claim.chart.raw_xml.is_some());
     let mut refresh = plan
-        .save_refresh(wb, original)
-        .edited(claims.iter().any(|claim| claim.chart.raw_xml.is_some()));
+        .save_refresh(wb, &file.0.original_workbook)
+        .edited(edited);
     let mut refreshed = None;
     let mut seen: BTreeMap<_, Vec<&[ChartRef]>> = BTreeMap::new();
     for claim in claims {
@@ -1176,12 +1183,16 @@ fn refreshed_chart_bytes(
             continue;
         }
         references.push(claim.original_refs.as_ref());
-        let bytes = refresh
-            .refresh_changed(
-                claim.sheet,
-                claim.original_sheet,
-                claim.original_refs.as_ref(),
-            )
+        let bytes = (!edited)
+            .then(|| plan.saved_with_gaps(opened, wb, claim.sheet, file))
+            .flatten()
+            .or_else(|| {
+                refresh.refresh_changed(
+                    claim.sheet,
+                    claim.original_sheet,
+                    claim.original_refs.as_ref(),
+                )
+            })
             .unwrap_or_else(|| source.to_vec());
         match &refreshed {
             Some(first) if *first != bytes => return None,
@@ -3983,8 +3994,8 @@ fn union_extent(a: Option<CellRange>, b: Option<CellRange>) -> Option<CellRange>
     }
 }
 
-/// Rewrites each `<sheetView>`'s pane while its zoom, selection and view flags
-/// stay on the element they were authored on.
+/// Rewrites each `<sheetView>`'s pane while its zoom, view flags and the selections of panes it
+/// still has stay on the element they were authored on.
 fn patched_sheet_views(
     template: &XmlTemplate,
     sheet: &Sheet,
@@ -4009,7 +4020,8 @@ fn patched_sheet_views(
         .transpose()?;
     let mut items = Vec::with_capacity(sources.len());
     for view in sources {
-        let view = XmlTemplate::capture(&view.bytes)?;
+        let mut view = XmlTemplate::capture(&view.bytes)?;
+        views::drop_lost_selections(&mut view, sheet.freeze_pane)?;
         items.push(view.render(vec![("pane", pane.clone())], sheet_view_child_rank)?);
     }
     views.render_repeated("sheetView", &items, &[]).map(Some)
