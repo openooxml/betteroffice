@@ -1,8 +1,8 @@
-import type { YrsLoc, YrsStorySegment } from './index';
+import type { YrsStorySegment } from './index';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 
 const LEADING_BLOCKS = new Set(['table', 'blockSdt']);
-const PLACED = new Set(['shape', 'image', 'math', 'sdt']);
+const DRAWN = new Set(['shape', 'image']);
 
 /** Whether the source part of the body holds paragraphs outside the stories, as a text box does, before its last one. @internal */
 export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySnapshot): boolean {
@@ -18,20 +18,31 @@ export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySna
 }
 
 /**
- * Whether splitting the paragraph of `segments` at `at` moves a picture, field, equation or content
- * control out of the line that ends a section. With {@link holdsUnlistedParagraphs} the save has no
- * place for that section end. @internal
+ * Whether a split of the paragraph of `segments`, after its text from `start` to `end` is replaced,
+ * leaves the end of a section to a line whose picture, field, equation or content control was
+ * split off or stands beside new text. With {@link holdsUnlistedParagraphs} the save has no place
+ * for that section end. @internal
  */
-export function splitMovesSectionEnd(at: YrsLoc, segments: readonly YrsStorySegment[]): boolean {
+export function splitMovesSectionEnd(
+  segments: readonly YrsStorySegment[],
+  start: number,
+  end: number,
+  suggesting: boolean
+): boolean {
   const mark = segments[segments.length - 1];
-  if (at.story !== 'body' || mark?.kind !== 'pilcrow' || !(mark.properties.sectPr ?? mark.properties._sectionProperties)) return false;
-  const first = segments[0]!;
-  if (at.offset === 0 && first.kind === 'embed' && LEADING_BLOCKS.has(first.embedKind)) return false;
+  if (mark?.kind !== 'pilcrow' || !(mark.properties.sectPr ?? mark.properties._sectionProperties)) return false;
+  const line = segments.slice(0, -1);
+  const size = (segment: YrsStorySegment) => segment.kind === 'text' ? segment.text.length : 1;
+  const first = line[0];
+  if (end >= line.reduce((length, segment) => length + size(segment), 0) ||
+    (end === 0 && first?.kind === 'embed' && LEADING_BLOCKS.has(first.embedKind))) return false;
+  const tracked = suggesting || line.some(({ attributes }) => attributes.ins !== undefined || attributes.del !== undefined);
   let offset = 0;
-  return segments.some((segment) => {
-    const moved = offset >= at.offset && segment.kind === 'embed' &&
-      (PLACED.has(segment.embedKind) || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex'));
-    offset += segment.kind === 'text' ? segment.text.length : 1;
-    return moved;
+  return line.some((segment) => {
+    const at = offset;
+    offset += size(segment);
+    if (segment.kind !== 'embed' || (!suggesting && at >= start && at < end)) return false;
+    if (DRAWN.has(segment.embedKind)) return tracked || at >= end;
+    return segment.embedKind === 'math' || segment.embedKind === 'sdt' || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex');
   });
 }

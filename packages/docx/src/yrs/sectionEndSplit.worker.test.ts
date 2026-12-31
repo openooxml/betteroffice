@@ -53,6 +53,11 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((text) => ({ text })) } }));
     },
+    across(from: number, to: number) {
+      const [, first, last] = engine.geometryReader.paragraphSpans('body');
+      arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
+      return execute(arm, command(arm, 'paragraphBreak', {}));
+    },
     put(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'insertImage', { image: { src: PIXEL, width: 20, height: 20 } }));
@@ -165,3 +170,24 @@ for (const [name, held] of Object.entries(HELD)) {
     } finally { session.destroy(); }
   }, TIMEOUT);
 }
+
+for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind ${name} in the line that ends a section leaves a document that saves`, async () => {
+  const page = await openPage(words('Closing ') + held + words(' line'));
+  try {
+    const before = await page.saved(), author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
+    for (const suggesting of [author, ...(held === BOX ? [] : [undefined])]) expect(page.enter(11, 11, suggesting)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    if (held === BOX) expect(page.enter(11)).toMatchObject({ status: 'applied' });
+    else page.engine.splitParagraph({ story: 'body', paraId: page.engine.geometryReader.paragraphSpans('body')[1]!.paraId, offset: 11 });
+    if (held === BOX) expect(await page.saved()).toContain('In the box');
+    else await expect(page.saved()).rejects.toThrow('section');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an earlier line up to ${name} that ends a section adds a line`, async () => {
+  const page = await openPage(words('Closing ') + held + words(' line'), { before: line(4, words('Middle')) });
+  try {
+    expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
+    expect((await page.saved()).split('</w:p>').map((text) => text.replace(/<[^>]*>/g, ''))).toEqual(expect.arrayContaining(['Mi', expect.stringMatching(/ line$/)]));
+  } finally { page.client.destroy(); }
+}, TIMEOUT);

@@ -1349,7 +1349,7 @@ export function wrapSession(
       );
     },
     splitParagraph: (at, suggesting) => {
-      if (at.story === 'body' && hasUnlistedParagraphs() && splitMovesSectionEnd(at, facade.paragraphSegments(at.story, at.paraId) ?? [])) {
+      if (at.story === 'body' && hasUnlistedParagraphs() && splitMovesSectionEnd(facade.paragraphSegments(at.story, at.paraId) ?? [], at.offset, at.offset, suggesting !== undefined)) {
         throw new DocxSectionError('unsupported', 'A split here moves a picture, field, equation or content control out of the line that ends a section, and a save has no place for that section end');
       }
       return split(at, suggesting);

@@ -1072,12 +1072,12 @@ export function preflightDocxCommand(
   }
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' &&
+  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
     (command.kind === 'paragraphBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
-    const { story, end } = resolved.range;
+    const { story, start, end } = resolved.range;
     const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
     const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    if (splitMovesSectionEnd({ story, ...end }, segments) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
+    if (splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
