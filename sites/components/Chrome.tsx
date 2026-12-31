@@ -63,8 +63,7 @@ export function Footer({ site }: { site: Site }) {
             , open-source editors for Word, Excel and PowerPoint files.
           </p>
           <p className="mt-3">
-            Not connected with EigenPal{site.key !== "xlsx" && ` or ${site.key}-editor.dev`}, and not a Microsoft product.
-            {site.key === "docx" && " Parts of our DOCX packages derive from an Apache-2.0 project by EigenPal Inc."}{" "}
+            Not connected with EigenPal{site.key !== "xlsx" && ` or ${site.key}-editor.dev`}, and not a Microsoft product.{" "}
             <a href={NOTICES} className="textlink">
               Third-party notices
             </a>
