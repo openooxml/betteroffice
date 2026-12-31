@@ -1036,11 +1036,12 @@ impl<'a, 'r> Painter<'a, 'r> {
             }
             return;
         }
-        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
+        let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-        }) {
+        });
+        let target = if allowed && !href.chars().any(char::is_control) {
             LinkTarget::Uri(href.to_owned())
         } else {
             self.warn(PdfWarningKind::LinkSchemeRejected);

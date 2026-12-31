@@ -19,6 +19,7 @@ use crate::{DisplayList, Document, Error};
 const PT: f32 = 72.0 / 96.0;
 const TEXT: &str = "Latin text";
 const LINK: &str = "https://example.com/docx";
+const LINES: &str = "mailto:a@example.com?body=1&#10;2";
 
 fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     let run = format!("<w:r><w:t>{TEXT}</w:t></w:r>");
@@ -46,7 +47,7 @@ fn document_with_styles(body: &str, header: &str, styles: &str) -> Document {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
-        ("word/_rels/document.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINK}" TargetMode="External"/><Relationship Id="head" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#)),
+        ("word/_rels/document.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINK}" TargetMode="External"/><Relationship Id="lines" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINES}" TargetMode="External"/><Relationship Id="head" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#)),
         ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr>{header}<w:pgSz w:w="10080" w:h="12960"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
         ("word/header1.xml", r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>"#.to_owned()),
     ];
@@ -361,6 +362,21 @@ fn hyperlink_has_a_run_box_and_header_has_an_artifact() {
         .map(|run| run.text.as_str())
         .collect::<String>();
     assert_eq!(header, "Header text");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn a_link_over_two_lines_stays_text_beside_a_working_one() {
+    let link = |id: &str| {
+        format!(r#"<w:p><w:hyperlink r:id="{id}"><w:r><w:t>{TEXT}</w:t></w:r></w:hyperlink></w:p>"#)
+    };
+    let document = document_with_body(&(link("lines") + &link("link")), "");
+    let export = document.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert!(pdf.contains(&format!("/URI ({LINK})")));
+    assert!(!pdf.contains("mailto:"));
+    let rejected = |w: &&super::PdfWarning| w.kind == super::PdfWarningKind::LinkSchemeRejected;
+    assert_eq!(export.warnings.iter().filter(rejected).count(), 1);
 }
 
 #[cfg(feature = "raster")]
