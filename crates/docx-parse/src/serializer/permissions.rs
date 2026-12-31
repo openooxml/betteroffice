@@ -45,9 +45,9 @@ pub(crate) fn token(prefix: &str, position: usize) -> String {
     format!("{prefix}{position}-->")
 }
 
-/// Carries the permission markers of the paragraphs of `source` into those `recorded` holds
-/// for `part` (see [`placements`]), and into `serialized`, which holds each right after its
-/// [`token`] when `source` holds a marker, and drops the tokens.
+/// Carries the permission markers and tracked mark formatting of the paragraphs of `source`
+/// into those `recorded` holds for `part` (see [`placements`]), and into `serialized`, which
+/// holds each right after its [`token`] when `source` holds either, and drops the tokens.
 pub(crate) fn keep(
     source: &str,
     part: &S13SplicedPart,
@@ -57,7 +57,8 @@ pub(crate) fn keep(
     let Some(prefix) = recorded.token_prefix.as_deref() else {
         return;
     };
-    let replacements = placements(source, part, recorded).unwrap_or_default();
+    let mut replacements = placements(source, part, recorded).unwrap_or_default();
+    let _ = super::mark_changes::carry(source, serialized, recorded, &mut replacements);
     let mut output = String::with_capacity(serialized.len() + 256);
     let mut cursor = 0;
     let mut inserted = 0;

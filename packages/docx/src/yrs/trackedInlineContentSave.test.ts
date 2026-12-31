@@ -1179,6 +1179,27 @@ describe('nested deletion in another author’s insertion', () => {
   });
 
   const markChange = '<w:rPrChange w:id="14" w:author="Alice"><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrChange>';
+  for (const [name, properties] of Object.entries({
+    'its formatting': `<w:pPr><w:rPr><w:sz w:val="24"/>${markChange}</w:rPr></w:pPr>`,
+    'no other formatting': `<w:pPr><w:jc w:val="center"/><w:rPr>${markChange}</w:rPr></w:pPr>`,
+  })) {
+    for (const edit of ['type', 'bold', 'split', 'remove break'] as const) {
+      it(`keeps the tracked formatting of a paragraph mark with ${name} on ${edit}`, async () => {
+        const session = await opened(docx(
+          numbered(1, properties + t('Head') + nested + (edit === 'remove break' ? PAGE : '')) + numbered(2, t('Two'))
+        ));
+        if (edit === 'type') session.insertText({ story: 'body', ...at(1, 0) }, 'X');
+        else if (edit === 'bold') session.toggleMark({ story: 'body', start: at(1, 0), end: at(1, 4) }, { type: 'bold' });
+        else if (edit === 'split') session.splitParagraph({ story: 'body', ...at(1, 2) });
+        else session.deleteRange({ story: 'body', start: at(1, 3), end: at(2, 1) });
+        const xml = part(await save(session), 'word/document.xml');
+        expect(xml.split(markChange)).toHaveLength(2);
+        expect(xml).toMatch(/<\/w:rPrChange><\/w:rPr>(?:<w:pPrChange|<\/w:pPr>)/);
+        if (edit === 'bold') expect(xml).toContain('<w:b/>');
+      });
+    }
+  }
+
   const marked = numbered(3, `<w:pPr><w:rPr><w:sz w:val="24"/>${markChange}</w:rPr></w:pPr>${t('Marked')}`);
   for (const [name, wrap] of Object.entries({
     'a plain': (inner: string) => inner,
