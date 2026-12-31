@@ -737,6 +737,14 @@ fn write(
     }
     let parts = &mut inspection.original.parts;
     parts.iter_mut().find(|(name, _)| name == part)?.1 = writer.output.into_bytes();
+    if let Some(plan) = inspection.fonts.take() {
+        let (_, table) = parts.iter_mut().find(|(name, _)| name == &plan.path)?;
+        let Some(fonts) = plan.write(table, options.limits.max_expanded_bytes) else {
+            diagnostics.exhausted("the compared document exceeds maxExpandedBytes".into());
+            return None;
+        };
+        expected.fonts = Some(fonts);
+    }
     ooxml_opc::rezip_parts_preserving(parts, &expected.original).ok()
 }
 
@@ -751,6 +759,7 @@ pub(super) fn compare(
     let mut expected = ComparePostconditions {
         original: original.to_vec(),
         revised: revised.map(|bytes| bytes.to_vec()),
+        fonts: None,
         document_part: inspection.original.document_part.clone(),
         author: options.author.clone(),
         date: options.date.clone(),

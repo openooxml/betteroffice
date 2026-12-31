@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::print_spill::Cuts;
 use crate::{
     DisplayList, DrawCmd, GeometryPathCommand, GridMeta, Margins, PaperSize, PrintMetrics,
     PrintPage, Rect, TEXT_COLOR, geometry, print_monochrome, scaled,
@@ -56,7 +57,17 @@ pub fn compose_print_page_with_links(
     margins: Margins,
     bands: PrintPageBands,
 ) -> (DisplayList, Vec<Option<Rect>>) {
-    compose_print_page_with_settings(page, paper_px, dpi, margins, bands, false, None)
+    let (frame, links, _) = compose_print_page_with_settings(
+        page,
+        paper_px,
+        dpi,
+        margins,
+        bands,
+        false,
+        None,
+        Default::default(),
+    );
+    (frame, links)
 }
 
 #[doc(hidden)]
@@ -66,7 +77,9 @@ pub struct PrintHeadings<'a> {
     pub styles: &'a xlsx_model::Stylesheet,
 }
 
+/// The page, link areas and cuts indexed by final command position.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn compose_print_page_with_settings(
     page: &PrintPage,
     paper_px: (u32, u32),
@@ -75,8 +88,10 @@ pub fn compose_print_page_with_settings(
     mut bands: PrintPageBands,
     black_and_white: bool,
     headings: Option<PrintHeadings<'_>>,
-) -> (DisplayList, Vec<Option<Rect>>) {
+    band_cuts: [Cuts; 4],
+) -> (DisplayList, Vec<Option<Rect>>, Cuts) {
     let mut links = Vec::new();
+    let mut cuts = Cuts::new();
     let (width, height) = (paper_px.0 as f32, paper_px.1 as f32);
     let mut frame = DisplayList {
         width,
@@ -141,12 +156,15 @@ pub fn compose_print_page_with_settings(
             scale,
         );
     }
-    for (band, col, row) in [
+    for ((band, col, row), local) in [
         (bands.corner, 0, 0),
         (bands.title_rows, 1, 0),
         (bands.title_cols, 0, 1),
         (bands.body, 1, 1),
-    ] {
+    ]
+    .into_iter()
+    .zip(band_cuts)
+    {
         let Some(band) = band else {
             continue;
         };
@@ -159,38 +177,43 @@ pub fn compose_print_page_with_settings(
         };
         if clip.w > 0.0 && clip.h > 0.0 {
             let band = scaled(band, scale);
-            frame
-                .commands
-                .extend(band.commands.into_iter().filter_map(|command| {
-                    let clip = match &command {
-                        DrawCmd::Line {
-                            x1,
-                            y1,
-                            x2,
-                            y2,
-                            width,
-                            clip: None,
-                            ..
-                        } => {
-                            // Only a line on the edge may cross it. The next track's borders stay out.
-                            let reach = width / 2.0 + 0.5;
-                            let extend = |size: f32, end: f32, limit: f32| {
-                                if end <= size + reach {
-                                    size.max(end + reach).min(limit)
-                                } else {
-                                    size
-                                }
-                            };
-                            Rect {
-                                w: extend(clip.w, x1.max(*x2), printable_right - clip.x),
-                                h: extend(clip.h, y1.max(*y2), printable_bottom - clip.y),
-                                ..clip
+            let mut local = local.into_iter().peekable();
+            for (index, command) in band.commands.into_iter().enumerate() {
+                let edges = local.next_if(|&(at, _)| at == index);
+                let clip = match &command {
+                    DrawCmd::Line {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        width,
+                        clip: None,
+                        ..
+                    } => {
+                        // Only a line on the edge may cross it. The next track's borders stay out.
+                        let reach = width / 2.0 + 0.5;
+                        let extend = |size: f32, end: f32, limit: f32| {
+                            if end <= size + reach {
+                                size.max(end + reach).min(limit)
+                            } else {
+                                size
                             }
+                        };
+                        Rect {
+                            w: extend(clip.w, x1.max(*x2), printable_right - clip.x),
+                            h: extend(clip.h, y1.max(*y2), printable_bottom - clip.y),
+                            ..clip
                         }
-                        _ => clip,
-                    };
-                    place_command(command, clip)
-                }));
+                    }
+                    _ => clip,
+                };
+                if let Some(placed) = place_command(command, clip) {
+                    if let Some((_, edges)) = edges {
+                        cuts.push((frame.commands.len(), edges.map(|edge| edge * scale)));
+                    }
+                    frame.commands.push(placed);
+                }
+            }
             links.extend(
                 band.hyperlinks
                     .iter()
@@ -207,7 +230,7 @@ pub fn compose_print_page_with_settings(
         }
     }
     frame.commands.extend(bands.header_footer);
-    (frame, links)
+    (frame, links, cuts)
 }
 
 impl PrintHeadings<'_> {

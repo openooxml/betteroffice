@@ -108,11 +108,17 @@ pub struct SheetPdfPainter {
     commands: usize,
     glyphs: usize,
     page_glyphs: usize,
+    spill_edges: xlsx_render::print_spill::Cuts,
     black_and_white: bool,
     picture_bytes: u64,
 }
 
 impl SheetPdfPainter {
+    #[doc(hidden)]
+    pub fn set_spill_edges(&mut self, edges: xlsx_render::print_spill::Cuts) {
+        self.spill_edges = edges;
+    }
+
     pub fn finish(self) -> (Document, Vec<PdfWarning>) {
         (self.document, self.warnings)
     }
@@ -153,8 +159,11 @@ impl SheetPdfPainter {
         if frame.truncated {
             self.warn(PdfWarningKind::OpUnsupported);
         }
+        let mut spill_edges = std::mem::take(&mut self.spill_edges).into_iter().peekable();
         let mut artifact_start = None;
         for (index, cmd) in frame.commands.iter().enumerate() {
+            let edges = spill_edges.next_if(|&(at, _)| at == index);
+            let edges = edges.map(|(_, edges)| edges);
             if index == frame.commands.len().saturating_sub(header_footer) {
                 artifact_start = Some(ops.len());
             }
@@ -173,7 +182,7 @@ impl SheetPdfPainter {
                 ops.push(Op::PushState);
                 ops.push(clip_rect(rect));
             }
-            self.command(ops, frame, cmd, fonts, images)?;
+            self.command(ops, frame, cmd, fonts, images, edges)?;
             if clip.is_some() {
                 ops.push(Op::PopState);
             }
@@ -235,6 +244,7 @@ impl SheetPdfPainter {
         cmd: &DrawCmd,
         fonts: &RasterFonts,
         images: &ImageMap<'_>,
+        edges: Option<[f32; 2]>,
     ) -> Result<(), String> {
         let black_and_white = self.black_and_white;
         let paint_color = |color| solid(color, black_and_white);
@@ -302,12 +312,15 @@ impl SheetPdfPainter {
                 let width = (frame.width.ceil() as u32).max(1);
                 let height = (frame.height.ceil() as u32).max(1);
                 let limit = (MAX_GLYPHS - self.glyphs).min(MAX_PAGE_GLYPHS - self.page_glyphs);
-                let placed = place_text(fonts, cmd, width, height, limit)?;
+                let placed = place_text(fonts, cmd, width, height, limit, edges)?;
                 self.glyphs += placed.cost;
                 self.page_glyphs += placed.cost;
                 for part in placed.parts {
                     match part {
                         TextPart::Glyphs(run) => self.text(ops, run)?,
+                        TextPart::Outline { path, color } => {
+                            ops.push(fill(pdf_path(&path), paint_color(color)));
+                        }
                         TextPart::Decoration {
                             rect,
                             color,

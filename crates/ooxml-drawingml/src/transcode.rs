@@ -23,21 +23,18 @@ use serde::de::{self, Deserialize, DeserializeOwned, DeserializeSeed, Visitor};
 use serde::ser::{self, Serialize};
 
 /// Convert `value` into `U` as a JSON round trip would, without the JSON.
-#[cfg(test)]
-pub(crate) fn transcode<T: Serialize + ?Sized, U: DeserializeOwned>(
-    value: &T,
-) -> Result<U, String> {
+pub fn transcode<T: Serialize + ?Sized, U: DeserializeOwned>(value: &T) -> Result<U, String> {
     Transcoder::default().convert(value)
 }
 
 /// The enum name under which [`read_by_kind`] asks for an object by its `kind`.
-pub(crate) const BY_KIND: &str = "$kind";
+pub const BY_KIND: &str = "$kind";
 
 /// The struct name under which [`Both`] asks for one object twice.
 const TWICE: &str = "$twice";
 
 /// Reads a value that only a tape can be read for from any other reader, by way of a tape.
-pub(crate) fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
+pub fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
     deserializer: D,
 ) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -50,12 +47,14 @@ pub(crate) fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
 /// looks the kind up, where a derived reader copies the object first; it is the one reader here
 /// that does not call itself human readable, and any other goes over a tape. The variants are read
 /// through a table, so that the reader of each stays a function of its own.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! read_by_kind {
     ($name:ident { $($kind:literal => $variant:ident),+ $(,)? } $(else $other:ident)?) => {
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 if deserializer.is_human_readable() {
-                    return crate::transcode::over_a_tape(deserializer);
+                    return $crate::transcode::over_a_tape(deserializer);
                 }
                 const KINDS: &[&str] = &[$($kind),+];
                 struct ByKind;
@@ -68,7 +67,7 @@ macro_rules! read_by_kind {
 
                     fn visit_enum<A: serde::de::EnumAccess<'de>>(self, object: A) -> Result<$name, A::Error> {
                         use serde::de::{Error, VariantAccess};
-                        let (kind, value) = object.variant_seed(crate::transcode::Kind(KINDS))?;
+                        let (kind, value) = object.variant_seed($crate::transcode::Kind(KINDS))?;
                         let readers: &[fn(A::Variant) -> Result<$name, A::Error>] =
                             &[$(|value| value.newtype_variant().map($name::$variant)),+];
                         match readers.get(kind) {
@@ -79,15 +78,15 @@ macro_rules! read_by_kind {
                         }
                     }
                 }
-                deserializer.deserialize_enum(crate::transcode::BY_KIND, KINDS, ByKind)
+                deserializer.deserialize_enum($crate::transcode::BY_KIND, KINDS, ByKind)
             }
         }
     };
 }
-pub(crate) use read_by_kind;
+pub use read_by_kind;
 
 /// The place of a kind in a list of kinds, or the length of the list for one it lacks.
-pub(crate) struct Kind(pub(crate) &'static [&'static str]);
+pub struct Kind(pub &'static [&'static str]);
 
 impl<'de> DeserializeSeed<'de> for Kind {
     type Value = usize;
@@ -112,7 +111,7 @@ impl Visitor<'_> for Kind {
 
 /// Two values read from one object, each of the fields it knows. A tape is read twice; a flattened
 /// field makes a derived reader copy what the other value leaves over.
-pub(crate) struct Both<A, B>(pub(crate) A, pub(crate) B);
+pub struct Both<A, B>(pub A, pub B);
 
 impl<'de, A: DeserializeOwned, B: DeserializeOwned> Deserialize<'de> for Both<A, B> {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -137,19 +136,30 @@ impl<'de, A: DeserializeOwned, B: DeserializeOwned> Deserialize<'de> for Both<A,
     }
 }
 
+#[cfg(feature = "tape-counter")]
+std::thread_local! {
+    static CONVERTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many values this thread converted since the previous call.
+#[cfg(feature = "tape-counter")]
+pub fn take_converted() -> usize {
+    CONVERTED.take()
+}
+
 /// Reusable tape for converting many values in a row.
 #[derive(Default)]
-pub(crate) struct Transcoder {
+pub struct Transcoder {
     tape: Tape,
 }
 
 impl Transcoder {
-    pub(crate) fn convert<T: Serialize + ?Sized, U: DeserializeOwned>(
+    pub fn convert<T: Serialize + ?Sized, U: DeserializeOwned>(
         &mut self,
         value: &T,
     ) -> Result<U, String> {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::work_counters::transcoded();
+        #[cfg(feature = "tape-counter")]
+        CONVERTED.with(|count| count.set(count.get() + 1));
         self.tape.clear();
         value
             .serialize(&mut self.tape)
@@ -319,7 +329,7 @@ impl Tape {
 // recording
 // ---------------------------------------------------------------------------
 
-impl<'a> ser::Serializer for &'a mut Tape {
+impl ser::Serializer for &mut Tape {
     type Ok = ();
     type Error = Error;
     type SerializeSeq = Self;

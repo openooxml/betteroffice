@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::paragraph_patch::{Attrs, PatchErrorCode, TextEditV1, UnitV1};
 
-use super::lower::{Cell, Lowered, WORD, decoded_scalars};
+use super::lower::{Cell, Lowered, WORD, decoded_scalars, unread_change};
 use super::{Failure, flatten, unit_attrs};
 
 fn mismatch(key: &str) -> Failure {
@@ -71,7 +71,7 @@ pub(super) fn markers(
         if node.span.start < drawing_end {
             continue;
         }
-        if node.word("drawing") {
+        if node.word("drawing") || unread_change(&lowered.xml, node) {
             drawing_end = node.span.end;
             continue;
         }
