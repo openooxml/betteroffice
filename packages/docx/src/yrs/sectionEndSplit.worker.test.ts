@@ -31,6 +31,7 @@ const HELD = {
   'a content control': `<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`,
 };
 const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+const PICTURE = { text: '', inlines: [{ image: { src: PIXEL, width: 20, height: 20 } }] };
 const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line(5, words('Cell'))}</w:tc></w:tr></w:tbl>`;
 
 /** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. */
@@ -49,9 +50,9 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
   const saved = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
   return { client, engine, saved,
     length: () => engine.geometryReader.paragraphSpans('body')[1]!.length,
-    paste(at: number, ...lines: string[]) {
+    paste(at: number, ...lines: (string | typeof PICTURE)[]) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
-      return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((text) => ({ text })) } }));
+      return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((line) => typeof line === 'string' ? { text: line } : line) } }));
     },
     across(from: number, to: number) {
       const [, first, last] = engine.geometryReader.paragraphSpans('body');
@@ -127,6 +128,18 @@ test('Enter over selected words before a field and as a suggestion leaves a docu
     const author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
     for (const result of [page.enter(1, 4), page.enter(3, 3, author), page.enter(2, page.length(), author), page.enter(8, 9, author)]) expect(result).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
     expect(await page.saved()).toBe(before);
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('pasted lines with a picture in the words that end a section leave a document that saves', async () => {
+  const page = await openPage(words('Closing line'));
+  try {
+    const before = await page.saved();
+    for (const at of [0, 3]) for (const lines of [[PICTURE, 'One'], ['One', PICTURE]]) expect(page.paste(at, ...lines)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    expect(page.paste(3, PICTURE)).toMatchObject({ status: 'applied' });
+    expect(page.paste(page.length(), 'One', PICTURE)).toMatchObject({ status: 'applied' });
+    expect(await page.saved()).toContain('One');
   } finally { page.client.destroy(); }
 }, TIMEOUT);
 

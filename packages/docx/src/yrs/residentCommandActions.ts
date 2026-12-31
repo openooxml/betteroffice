@@ -34,7 +34,7 @@ import { validFontEnvironment } from './residentFontEnvironment';
 import { resolveReservations, retainReservationOwners, validReservationsPayload } from './reservations';
 import { isAnchoredImagePayload, resolveResidentObject } from './residentObjectGeometry';
 import { createYrsPositionProjection, type YrsPositionProjection } from './yrsPositionProjection';
-import { applyClipboardFragment, validClipboardFragment } from './clipboardFragment';
+import { applyClipboardFragment, clipboardFragmentHasPictures, validClipboardFragment } from './clipboardFragment';
 import { MAX_BUFFERED_BYTES, MAX_FRAME_BYTES } from '../collaboration/protocol';
 import { PIPE_OPTION_KEYS, validPipeCursor, validPipePayload } from '../../../../shared/collaboration-pipe/protocol';
 import type {
@@ -1077,7 +1077,8 @@ export function preflightDocxCommand(
     const { story, start, end } = resolved.range;
     const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
     const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    if (splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
+    if (splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
+      command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);

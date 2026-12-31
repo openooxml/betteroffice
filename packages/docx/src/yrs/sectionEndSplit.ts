@@ -22,14 +22,16 @@ export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySna
  * Whether the save has no place for the end of a section once the paragraph of `segments` that ends
  * it is split where its text from `start` to `to` was, in a body that
  * {@link holdsUnlistedParagraphs}: the split moves a picture or field to a new line, or leaves an
- * equation or content control in either part. A suggestion keeps that text, behind the split.
+ * equation or content control in either part. A suggestion keeps that text, behind the split;
+ * `placesPicture` tells of a picture in the new lines.
  * @internal
  */
 export function splitMovesSectionEnd(
   segments: readonly YrsStorySegment[],
   start: number,
   to: number,
-  suggesting: boolean
+  suggesting: boolean,
+  placesPicture = false
 ): boolean {
   const mark = segments[segments.length - 1];
   if (mark?.kind !== 'pilcrow' || !(mark.properties.sectPr ?? mark.properties._sectionProperties)) return false;
@@ -39,6 +41,7 @@ export function splitMovesSectionEnd(
   const end = suggesting ? start : to;
   if (end >= line.reduce((length, segment) => length + size(segment), 0) ||
     (end === 0 && first?.kind === 'embed' && LEADING_BLOCKS.has(first.embedKind))) return false;
+  if (placesPicture) return true;
   const tracked = suggesting || line.some(({ attributes }) => attributes.ins !== undefined || attributes.del !== undefined);
   let offset = 0;
   return line.some((segment) => {
