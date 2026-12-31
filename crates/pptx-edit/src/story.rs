@@ -1613,6 +1613,19 @@ impl DeckSession {
         end: u32,
         bullet: Option<&pptx_parse::Bullet>,
     ) -> EditResult<TextReceipt> {
+        self.mark_paragraphs(context, story_id, start, end, bullet, true)
+    }
+
+    /// [`Self::set_paragraph_bullet`]; without `keep_fields` the caller looks after the fields.
+    pub(crate) fn mark_paragraphs(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+        keep_fields: bool,
+    ) -> EditResult<TextReceipt> {
         // Peers on the previous release save the marker without its indent and font.
         if self.is_collaborative() {
             return Err(EditError::CollaborativeStructureOperation);
@@ -1672,7 +1685,9 @@ impl DeckSession {
                 if line.bullet_json == json && line.margin_left.zip(line.indent) == margins {
                     continue;
                 }
-                if map_string(&pilcrow, &txn, PARA_ID).is_some_and(|id| source.fields.contains(&id))
+                if keep_fields
+                    && map_string(&pilcrow, &txn, PARA_ID)
+                        .is_some_and(|id| source.fields.contains(&id))
                     && !crate::target::keeps_fields(
                         &self.package,
                         &source.slide,

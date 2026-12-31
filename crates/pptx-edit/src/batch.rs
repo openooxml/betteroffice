@@ -1766,7 +1766,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, Strin
                 )?;
             }
             Some(Effect::Bullet { start, end, bullet }) => {
-                stage.set_paragraph_bullet(&context, story, *start, *end, bullet.as_ref())?;
+                stage.mark_paragraphs(&context, story, *start, *end, bullet.as_ref(), false)?;
             }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {

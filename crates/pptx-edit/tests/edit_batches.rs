@@ -724,6 +724,7 @@ fn paragraphs_with_empty_field_results_refuse_changes_and_keep_the_field() {
     let before = session.encode_state_as_update_v1();
     for step in [
         json!({"op": "setParagraphAlignment", "target": range(&stamp, 0, 0), "alignment": "ctr"}),
+        json!({"op": "setParagraphBullet", "target": range(&stamp, 0, 1), "bullet": {"type": "none"}}),
         json!({"op": "insertText", "target": range(&stamp, 2, 2), "at": "end", "text": "C"}),
         json!({"op": "formatText", "target": range(&stamp, 0, 1), "patch": {"bold": true}}),
     ] {
