@@ -229,6 +229,8 @@ export type ResidentEngineSession = Pick<
    * section, which the list does not, only `final` does.
    */
   namesSection(section: string): boolean;
+  /** The id the list of sections has for `section`, which may be the paragraph that closes it as well. */
+  sectionName(section: string): string;
   /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
@@ -471,7 +473,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
     const removed = !endsInBreak ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
-    if (!endsInBreak) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
+    if (!endsInBreak) for (const id of savedParts) if (!hasStory(storyOf(id))) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
       added, id => hasStory(storyOf(id))) : null;
     const missing = missingHeadersFooters(saved, opened);
@@ -890,6 +892,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return { headerReferences: inherited('headerReferences'), footerReferences: inherited('footerReferences') };
     },
     namesSection: section => !endsInBreak && (section === 'final' || sectionsTouched || !otherSections),
+    sectionName: section => sectionNames.resident.has(section) ? section : sectionNames.host.get(section) ?? section,
     storesAddedReferences: section => {
       const key = sectionNames.resident.get(section) ?? section;
       const seeded = seededSectionMarks.get(key);

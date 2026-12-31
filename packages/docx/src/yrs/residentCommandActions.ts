@@ -842,12 +842,13 @@ export function preflightDocxCommand(
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
     if (readOnly && command.kind !== 'openPart') return refuse('read-only');
     if (command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
-    const reason = partRefusal(engine, command.payload);
+    const asked = { ...command.payload, section: engine.sectionName(command.payload.section) };
+    const reason = partRefusal(engine, asked);
     if (reason) return refuse(reason);
-    if (!resolvePart(engine, command.payload)) {
-      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload, environment?.collaboration) : null;
+    if (!resolvePart(engine, asked)) {
+      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, asked, environment?.collaboration) : null;
       const listOnly = environment?.collaboration || !engine.namesSection('final');
-      if (!added || listOnly && !partFitsBesideOthers(engine, command.payload)) return refuse('unknown-part');
+      if (!added || listOnly && !partFitsBesideOthers(engine, asked)) return refuse('unknown-part');
     }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
@@ -1400,7 +1401,8 @@ function applyPreparedDocxCommand(
     return result(engine.proposalEngine.version() !== before ? 'applied' : 'noop');
   }
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
-    let target = resolvePart(engine, command.payload);
+    const asked = { ...command.payload, section: engine.sectionName(command.payload.section) };
+    let target = resolvePart(engine, asked);
     let changed = false;
     const choose = (story: string) => {
       const paragraph = engine.geometryReader.paragraphSpans(story)[0];
@@ -1412,11 +1414,11 @@ function applyPreparedDocxCommand(
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
     if (command.kind === 'ensurePart' && !target) {
-      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload, environment?.collaboration)!);
-      target = resolvePart(engine, command.payload);
+      changed = engine.setPartDocument(ensurePartDocument(engine, asked, environment?.collaboration)!);
+      target = resolvePart(engine, asked);
     }
     if (command.kind === 'removePart') {
-      const document = removePartDocument(engine, command.payload);
+      const document = removePartDocument(engine, asked);
       if (!document || !target) return { ...result('noop'), status: 'refused', reason: 'unsupported-part' };
       choose('body');
       state.activePart = null;

@@ -1409,7 +1409,46 @@ test('who joins an ordinary text that a colleague left ending in a section break
       for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
         const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']), end = xml.lastIndexOf('</w:p>');
         expect([variant, closingParagraphs(xml).flatMap(({ ids }) => ids), [...xml.matchAll(/<w:titlePg/g)].map(({ index }) => index > end)]).toEqual([variant, [], variant === 'first' ? [true] : []]);
+        const files = unzipContainer(file), related = new TextDecoder().decode(files['word/_rels/document.xml.rels']);
+        const named = [...xml.slice(end).matchAll(/<w:headerReference\b[^>]*>/g)].map(([tag]) => [/w:type="(\w+)"/.exec(tag)![1]!, /r:id="([^"]*)"/.exec(tag)![1]!] as const);
+        expect([variant, named.map(([type]) => type).sort()]).toEqual([variant, variant === 'first' ? ['default', 'first'] : ['default']]);
+        for (const [, id] of named) expect(files[`word/${new RegExp(`<Relationship\\b[^>]*Id="${id}"[^>]*>`).exec(related)![0].match(/Target="([^"]*)"/)![1]}`]).toBeDefined();
       }
+    }
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+for (const joins of [false, true]) test(`a section that an app gave a name takes a header by that name and by its paragraph, for who ${joins ? 'joins' : 'opens'}`, async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const parsed = await parsedDocument(bytes), { document } = parsed.package;
+  const named = { ...parsed, package: { ...parsed.package, document: { ...document, sections: document.sections!.map((section, index) => index ? section : { ...section, id: 'intro' }) } } };
+  const server = await openServer(bytes), page = await open(9292, joins ? server.encodeState().slice() : undefined, named, bytes);
+  try {
+    const { engine } = page, byParagraph = engine.sectionProperties().sections[0]!.section;
+    expect([engine.partDocument().package.document.sections![0]!.id, byParagraph]).toEqual(['intro', engine.paragraphs('body')[0]!.paraId]);
+    for (const [kind, section] of [['header', 'intro'], ['footer', byParagraph]] as const)
+      expect([kind, (await page.session.submit('ensurePart' as 'insertText', { kind, section, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status]).toEqual([kind, 'applied']);
+    const first = engine.partDocument().package.document.sections![0]!.properties;
+    expect([first.headerReferences?.length, first.footerReferences?.length]).toEqual([1, 1]);
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('a new header that goes while the server saves takes its part along', async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const { engine } = page, part = { kind: 'header', section: engine.paragraphs('body')[0]!.paraId, page: 0 };
+    const baseline = { bytes: (await saveYrsDocx(server)).bytes, comments: [] };
+    const act = async (kind: string) => {
+      expect((await page.session.submit(kind as 'insertText', { ...part, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+      return engine.encodeStateAsUpdate(server.encodeStateVector()).slice();
+    };
+    server.applyUpdate(await act('ensurePart'));
+    const gone = await act('removePart'), pending = saveYrsDocx(server, { commentBaseline: baseline });
+    server.applyUpdate(gone);
+    for (const [turn, saved] of [(await pending).bytes, (await saveYrsDocx(server)).bytes].entries()) {
+      const files = unzipContainer(saved), read = (name: string) => new TextDecoder().decode(files[name]);
+      expect([turn, closingParagraphs(read('word/document.xml')).flatMap(({ ids }) => ids), Object.keys(files).filter(name => /^word\/header/.test(name)), /\/header"/.test(read('word/_rels/document.xml.rels'))]).toEqual([turn, [], [], false]);
     }
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

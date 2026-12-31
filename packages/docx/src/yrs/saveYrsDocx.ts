@@ -959,6 +959,7 @@ function headerFooterChanges(session: YrsSession, source: Document, listed: Resi
   const removed = removedHeadersFooters({ headers, footers }, {
     headers: listed.headers && new Map(listed.headers), footers: listed.footers && new Map(listed.footers),
   }, () => authoredSections(source), storyOf, hasStory);
+  for (const id of added) if (!hasStory(storyOf(id))) removed.add(id);
   const lacking = added.size ? lackingReferences((session.listSections?.() ?? []).slice(0, -1),
     listedSections(listed.body), added, (rId) => hasStory(storyOf(rId))) : null;
   return removed.size || lacking ? { removed, lacking } : null;

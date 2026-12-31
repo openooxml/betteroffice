@@ -29,7 +29,7 @@ interface XmlElement {
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
 const REFERENCES = 'headerReference|footerReference';
 /** What holds sections that are none of the body, which the page does not list. */
-const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange|pPrChange|ins|del|moveFrom|moveTo';
+const OUTSIDE = 'AlternateContent|sdt|tc|txbxContent|sectPrChange|pPrChange|ins|del|moveFrom|moveTo';
 const ATTRIBUTE = /([\w.-]+(?::[\w.-]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const PLAIN_ID = /^[\w.-]+$/;
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';

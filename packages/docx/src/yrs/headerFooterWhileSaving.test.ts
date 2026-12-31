@@ -140,14 +140,16 @@ test('a footer added elsewhere while the page saves leaves the new header in its
   }
 }, TIMEOUT);
 
-test('a new header that goes while the page saves is named with its text or not at all', async () => {
+test('a new header that goes while the page saves is in the file with its text and its reference, or not at all', async () => {
   const write: Change = engine => { const story = engine.partStory(NEW); engine.insertText({ story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 }, 'Draft'); };
   const remove: Change = engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); };
   const { pauses } = await saveWith({}, write);
   for (let turn = 0; turn < pauses; turn++) {
     const { first, second } = await saveWith({ [turn]: remove }, write);
-    const named = closing(first.text('word/document.xml'))['Section one']!.includes(NEW);
-    expect([turn, named && !first.text('word/header-new.xml').includes('Draft'), unheld(first), closing(second.text('word/document.xml'))['Section one']]).toEqual([turn, false, [], []]);
+    const named = closing(first.text('word/document.xml'))['Section one']!.includes(NEW), part = first.files['word/header-new.xml'] !== undefined;
+    expect([turn, part, part && !first.text('word/header-new.xml').includes('Draft'), unheld(first)]).toEqual([turn, named, false, []]);
+    expect([turn, /header-new|rIdPartNew/.test(first.text('word/_rels/document.xml.rels') + first.text('[Content_Types].xml'))]).toEqual([turn, named]);
+    expect([turn, closing(second.text('word/document.xml'))['Section one'], second.files['word/header-new.xml'] === undefined]).toEqual([turn, [], true]);
   }
 }, TIMEOUT);
 
@@ -158,13 +160,11 @@ for (const split of [false, true]) test(`a new header ${split ? 'of two sections
   // The section in front goes as well, later in the same save.
   const join: Change = engine => { const [, zero, intro] = ids(engine); cut(engine, zero!, 12, intro!, 5); };
   const { pauses } = await saveWith({}, ready);
-  let written = 0;
   for (let turn = 0; turn < pauses; turn++) for (let later = split ? turn + 1 : pauses; later <= pauses; later++) {
     const { first, second } = await saveWith({ [turn]: remove, ...(later < pauses ? { [later]: join } : {}) }, ready);
-    written += Number(Object.keys(first.files).some(name => name.includes('header-new')));
     for (const file of [first, second]) for (const id of Object.values(closing(file.text('word/document.xml'))).flat()) expect([turn, later, file.text('word/_rels/document.xml.rels')]).toEqual([turn, later, expect.stringContaining(`"${id}"`)]);
+    for (const file of [first, second]) expect([turn, later, Object.keys(file.files).some(name => name.startsWith('word/header-new'))]).toEqual([turn, later, Object.values(closing(file.text('word/document.xml'))).flat().includes(NEW)]);
     expect([turn, later, Object.keys(second.files).filter(name => name.startsWith('word/header'))]).toEqual([turn, later, ['word/header1.xml']]);
     expect(second.text('word/document.xml') + second.text('[Content_Types].xml') + second.text('word/_rels/document.xml.rels')).not.toMatch(/header-new|rIdPartNew/);
   }
-  expect(written).toBeGreaterThan(0);
 }, TIMEOUT);

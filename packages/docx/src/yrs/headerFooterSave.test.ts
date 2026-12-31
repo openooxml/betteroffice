@@ -179,6 +179,14 @@ test('a section mark that a tracked paragraph change holds is no section of the 
   expect([endsInSectionBreak(opened(file(''), 1)), endsInSectionBreak(opened(before, 2)), endsInSectionBreak(opened(before, 1))]).toEqual([false, false, true]);
 });
 
+test('a section break in content of which a reader takes one alternative is no section of the text', () => {
+  const branch = (name: string) => `<mc:${name}${name === 'Choice' ? ' Requires="w14"' : ''}>${paragraph('Either', section(reference('rId9')))}</mc:${name}>`;
+  const both = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">${branch('Choice')}${branch('Fallback')}</mc:AlternateContent>`;
+  const file = withNew({ 'word/document.xml': document(both, paragraph('Tail'), section(reference('rId1'))) });
+  expect(namedReferences(file)).toEqual([{ headerReferences: [{ type: 'default', rId: 'rId1' }], footerReferences: [] }]);
+  expect(endsInSectionBreak({ originalBuffer: file, package: { document: { content: [], sections: [{ properties: {}, content: [] }], finalSectionProperties: {} } } } as never)).toBe(false);
+});
+
 test('the sections of the body say which headers they name themselves', () => {
   const inside = paragraph('No', section(reference('rId9')));
   const file = withNew({ 'word/document.xml': document(paragraph('One', section(reference('rI&#100;1'), '<w:footerReference r:id="rId2"/>', '<!-- ' + reference('rId8') + ' -->')),

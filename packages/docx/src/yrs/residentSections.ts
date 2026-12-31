@@ -121,7 +121,7 @@ export function withSectionIds(document: Document, closing: readonly string[]): 
 export function withTextSections(document: Document, closing: readonly { paraId: string; mark: SectionProperties }[]): Document {
   const body = document.package.document;
   const sections: Section[] = [];
-  const { headerReferences: _headers, footerReferences: _footers, ...assumed } = body.sections?.at(-1)?.properties ?? {};
+  const assumed: SectionProperties = { ...body.sections?.at(-1)?.properties, headerReferences: undefined, footerReferences: undefined };
   for (const { id, properties } of [...closing.map(({ paraId, mark }) => ({ id: paraId, properties: mark })), { id: undefined, properties: body.finalSectionProperties ?? assumed }]) {
     const before = sections.at(-1)?.properties, takenOver: Partial<SectionProperties> = {};
     for (const key of ['headerReferences', 'footerReferences'] as const) {
