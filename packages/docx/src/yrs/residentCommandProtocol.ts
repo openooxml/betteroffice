@@ -84,6 +84,8 @@ export interface DocxCommandTableContext {
   justification?: string;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+  cellDiagonals?: { down: boolean; up: boolean };
 }
 
 export type DocxEffectiveFormatting = Pick<

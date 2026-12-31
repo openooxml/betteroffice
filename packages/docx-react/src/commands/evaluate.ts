@@ -245,6 +245,8 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderBottom',
   'borderLeft',
   'borderRight',
+  'borderDiagonalDown',
+  'borderDiagonalUp',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -442,6 +444,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
       return table.hasMultiCellSelection ? null : 'multiple-cells-required';
     case 'splitCell':
       return table.canSplitCell ? null : 'cannot-split-cell';
+    case 'borderDiagonalDown':
+    case 'borderDiagonalUp':
+      return table.cellDiagonals ? null : 'unsupported-command';
     default:
       return null;
   }
@@ -650,6 +655,7 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                 }
               : null
             : undefined,
