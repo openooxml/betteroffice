@@ -187,6 +187,8 @@ pub struct SerializerContext {
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
     pub(super) in_spanning_result: bool,
+    /// Whether the header that is written still has the picture watermark its source shows.
+    pub(super) keeps_picture: bool,
     pub(crate) in_revision: bool,
     pub(crate) vmerge_continuation: u32,
     pub(crate) package_depth: usize,
@@ -259,6 +261,7 @@ impl SerializerContext {
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
             in_spanning_result: false,
+            keeps_picture: false,
             in_revision: false,
             vmerge_continuation: 0,
             package_depth: 0,

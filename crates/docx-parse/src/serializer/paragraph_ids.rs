@@ -69,7 +69,7 @@ pub struct S13WholePart {
 /// new: it is written as its source XML with only the paragraphs that changed, or whose written
 /// XML no longer agrees with their source on comments, revisions, notes or relationships,
 /// replaced, the removed ones dropped and the new ones inserted.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SplicedPart {
     pub part: String,
