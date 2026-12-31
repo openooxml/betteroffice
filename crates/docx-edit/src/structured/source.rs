@@ -3,6 +3,7 @@
 //! structure seeding does not keep in the stream, and an inventory of the content it leaves out.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +91,15 @@ impl Pin {
             .and_then(|text| sticky_index(&text, txn, unit, Assoc::After))
     }
 
+    /// The pinned unit's current story index while the story holds it, also once an undo has
+    /// brought it back.
+    pub(crate) fn live<T: ReadTxn>(&self, txn: &T) -> Option<u32> {
+        let id = *self.position.as_ref()?.id()?;
+        let at = |assoc| sticky_offset(&StickyIndex::from_id(id, assoc), txn);
+        let unit = at(Assoc::After)?.index;
+        (at(Assoc::Before)?.index == unit + 1).then_some(unit)
+    }
+
     /// The pinned unit's current story index, each position resolved once per `resolved`.
     pub(crate) fn resolve<T: ReadTxn>(
         &self,
@@ -144,6 +154,10 @@ pub(crate) struct InlineRecord {
     pub control_offset: Option<Vec<u32>>,
     pub content: InlineSource,
     pub witness: Witness,
+    /// The change a tracked break stays or goes with, as the stream stamps it; the break itself
+    /// carries no stamp there.
+    #[serde(skip)]
+    pub follows: Option<Revision>,
 }
 
 /// How a source cell takes part in a vertical merge.
@@ -253,6 +267,9 @@ pub(crate) struct Provenance {
     pub tables: HashMap<String, TableLayout>,
     /// The break embeds seeding moved out of paragraphs.
     pub relocated: Vec<Relocated>,
+    /// The tracked breaks know the change they follow; only in a document one person has open.
+    #[serde(skip)]
+    pub breaks_follow_changes: bool,
     /// The revisions of moved content, whose stream stamps read as plain insertions and
     /// deletions; see [`move_key`].
     #[serde(with = "crate::peer_bootstrap::sorted_set")]
@@ -446,6 +463,7 @@ const COMMENT_WRITES: &str = "structured-export-comment-writes";
 #[derive(Default)]
 pub(crate) struct CommentWrites {
     written: Arc<Mutex<HashSet<(String, Option<String>)>>>,
+    loaded: AtomicBool,
 }
 
 impl CommentWrites {
@@ -478,7 +496,10 @@ impl CommentWrites {
                 }
             });
         }
-        Self { written }
+        Self {
+            written,
+            loaded: AtomicBool::new(false),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> HashSet<(String, Option<String>)> {
@@ -493,6 +514,17 @@ impl CommentWrites {
             .written
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = written;
+    }
+
+    /// Notes that the comments came with the state of another session, whose writes are unknown
+    /// here where they left what an unwritten comment holds.
+    pub(crate) fn mark_loaded(&self) {
+        self.loaded.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether every write since the source was retained is known.
+    pub(crate) fn complete(&self) -> bool {
+        !self.loaded.load(Ordering::Relaxed)
     }
 
     /// Whether `key` of comment `id` was written since the source was retained.
@@ -980,8 +1012,7 @@ fn walk<'a>(
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
+    crate::sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut output, byte| {
             use std::fmt::Write as _;

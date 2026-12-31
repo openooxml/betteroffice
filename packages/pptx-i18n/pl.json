@@ -112,6 +112,12 @@
     "objectSelected": "Zaznaczono: {name}",
     "editingText": "Edytowanie: {name}"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "appLabel": "Edytor slajdów prezentacji",
     "opening": "Otwieranie prezentacji…",
@@ -125,6 +131,7 @@
     "stoppedErrorDescription": "Edycja jest niedostępna. Pobierz odzyskaną prezentację, aby zachować zmiany.",
     "loadError": "Nie udało się załadować edytora",
     "loadErrorDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "failedToSave": "Nie udało się zapisać prezentacji. Zmiany nadal tu są.",
     "reloadPage": "Odśwież stronę",
     "showDetails": "Pokaż szczegóły",
     "placeholders": {

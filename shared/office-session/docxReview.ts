@@ -120,3 +120,28 @@ function describeComments<T>(comments: readonly ReviewComment[], ranges: (id: nu
     anchors: ranges(comment.id),
   }));
 }
+
+/** The tracked changes behind or before the one at `from`, in the order in which stepping meets them, round to that one itself. */
+export function changesInTurn(order: readonly string[], from: string, direction: 'next' | 'previous'): string[] {
+  const at = order.indexOf(from);
+  if (at < 0) return [];
+  return direction === 'next' ? [...order.slice(at + 1), ...order.slice(0, at + 1)] : [...order.slice(at), ...order.slice(0, at)].reverse();
+}
+
+/** Of those, the ones that still stand in the list `now`. None when the change at `from` is gone and the list holds one its order does not know: then the place decides. */
+export function changesStillInTurn(now: readonly string[], { revisionId, order }: { revisionId: string; order: readonly string[] }, direction: 'next' | 'previous'): string[] {
+  const listed = new Set(now);
+  if (listed.has(revisionId)) return changesInTurn(now, revisionId, direction);
+  const known = new Set(order);
+  return now.every(id => known.has(id)) ? changesInTurn(order, revisionId, direction).filter(id => listed.has(id)) : [];
+}
+
+/** The tracked change behind or before a selection somebody made, round at the ends: behind a caret also the one that begins there, unless it has no length, as nothing would tell that it was reached. */
+export function changeBeside<C extends { position: number }>(changes: readonly C[], selected: { from: number; to: number } | null, direction: 'next' | 'previous', hasLength: (change: C) => boolean): C | undefined {
+  const last = changes[changes.length - 1];
+  if (!selected) return direction === 'next' ? changes[0] : last;
+  const { from, to } = selected;
+  if (direction === 'next') return changes.find(change => change.position > from || (from === to && change.position === from && hasLength(change))) ?? changes[0];
+  const before = changes.filter(({ position }) => position < from);
+  return before[before.length - 1] ?? last;
+}

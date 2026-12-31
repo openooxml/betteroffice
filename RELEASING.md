@@ -154,6 +154,9 @@ environment `npm-<format>`, refusing `NPM_TOKEN` and falling back to
 `NPM_FALLBACK_TOKEN` when it is set.
 After a successful npm release, `release.yml`'s `native-npm` job dispatches that
 workflow for formats whose root version is missing and waits for every run.
+Uploads of one format follow one another. A run that finds the version of its root
+and platform packages on npm ends green without an upload, and after a failed
+upload what npm lists decides.
 The release holds packages that need a native version missing from npm. The
 `held-npm` job publishes their tarballs once npm lists the required versions of
 each native root and all its platform packages.

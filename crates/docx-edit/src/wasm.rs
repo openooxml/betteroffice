@@ -1782,6 +1782,15 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+    /// names on every page and stops every other row repeating. Always a plain
+    /// local edit. Errors when the table has fewer rows.
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> Result<String, JsValue> {
+        self.core
+            .set_table_header_rows(table_json, count)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.
@@ -3186,6 +3195,14 @@ impl EditSession {
             inner: crate::seed::RunInheritance::new(Some(&styles)),
         })
     }
+}
+
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
 }
 
 /// Structured export of DOCX bytes as a snapshot; `options` as for

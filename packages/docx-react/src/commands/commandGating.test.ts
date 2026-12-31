@@ -71,7 +71,6 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
-  'toggleHeaderRow',
   'distributeColumns',
   'autoFitContents',
 ]);
@@ -156,7 +155,7 @@ describe('command gate', () => {
   });
 
   test('footnotes are added in the body and removed anywhere the editor can', () => {
-    for (const id of ['insertFootnote', 'removeFootnote'] as const) {
+    for (const id of ['insertFootnote', 'deleteFootnote'] as const) {
       const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));
       expect(gate()).toBeNull();
       expect(gate({ bodyStory: false })).toBe(id === 'insertFootnote' ? 'unsupported-story' : null);

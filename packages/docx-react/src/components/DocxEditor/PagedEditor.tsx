@@ -144,13 +144,16 @@ import {
   type YrsToolbarSelection,
 } from './yrsToolbar';
 import {
+  currentYrsTableContext,
   currentYrsTableTarget,
   currentYrsSelectionRange,
   setYrsTableProperty,
   setYrsSelectionInCell,
+  toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
+  keepsLinkedPageNumber,
   yrsHyperlinkAtSelection,
   yrsSelectionNearTable,
   yrsTableSelectionRange,
@@ -1329,7 +1332,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText && docxInputText(displayText)) {
+            const keepsText = existing && displayText && keepsLinkedPageNumber(session, existing, displayText);
+            if ((collapsed || existing) && displayText && !keepsText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
@@ -1418,6 +1422,14 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             session.setCellBorders(target.range, command.borders);
+          } else if (command.type === 'tableToggleHeaderRow') {
+            const target = currentYrsTableTarget(session);
+            const context = currentYrsTableContext(session);
+            if (!target || !context) return false;
+            session.setTableHeaderRows(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              toggledHeaderRows(context)
+            );
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;

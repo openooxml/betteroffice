@@ -24,10 +24,12 @@ export function mainDocument(saved: ArrayBuffer) {
   const parts = () => unpacked ??= new Map(Object.entries(unzipContainer(new Uint8Array(saved))));
   const directory = readModelSaveDirectory(saved);
   const names = new Map([...(directory ?? parts()).keys()].map(name => [name.toLowerCase(), name]));
+  const texts = new Map<string, string>();
   const text = (name: string) => {
     if (directory && !directory.has(name)) return '';
     const member = directory?.get(name);
-    return partText((member && readModelSaveMember(new DataView(saved), member)) ?? parts().get(name)) ?? '';
+    if (!texts.has(name)) texts.set(name, partText((member && readModelSaveMember(new DataView(saved), member)) ?? parts().get(name)) ?? '');
+    return texts.get(name)!;
   };
   const targetOf = (owner: string, tag: string) => {
     if (attribute(tag, 'TargetMode') === 'External') return undefined;
@@ -50,8 +52,7 @@ export function mainDocument(saved: ArrayBuffer) {
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */
-export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<string>): Set<string> {
-  const { xml, present } = mainDocument(saved);
+export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<string>, { xml, present } = mainDocument(saved)): Set<string> {
   const added = new Set([...xml.matchAll(REFERENCE_NAME)].map(([, attributes]) => attribute(attributes!, 'id')).filter(id => !opened.has(id)));
   if (added.size) for (const id of present()) added.delete(id);
   return added;

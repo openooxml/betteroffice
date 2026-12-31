@@ -234,8 +234,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
-    /// The empty paragraph written for each table cell without content, as the number of
-    /// `order` entries written before it.
+    /// The empty paragraph written for each table cell without content and every paragraph of a
+    /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
 }
 
@@ -379,6 +379,35 @@ impl SerializerContext {
         self.structure_dropped.push(dropped);
     }
 
+    /// Adds a paragraph that lost elements to what the save reports of `part`.
+    pub(crate) fn add_dropped_paragraph(&mut self, part: &str, paragraph: DroppedParagraph) {
+        let known = |entry: &DroppedStructure| entry.part == part;
+        let at = self.structure_dropped.iter().position(known);
+        let at = at.unwrap_or_else(|| {
+            self.structure_dropped.push(DroppedStructure {
+                part: part.to_owned(),
+                dropped: Vec::new(),
+                paragraphs: Vec::new(),
+            });
+            self.structure_dropped.len() - 1
+        });
+        let entry = &mut self.structure_dropped[at];
+        let add = |names: &mut Vec<String>| {
+            for name in &paragraph.dropped {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        };
+        add(&mut entry.dropped);
+        let mut paragraphs = entry.paragraphs.iter_mut();
+        if let Some(same) = paragraphs.find(|other| other.ordinal == paragraph.ordinal) {
+            add(&mut same.dropped);
+        } else if entry.paragraphs.len() < 200 {
+            entry.paragraphs.push(paragraph);
+        }
+    }
+
     /// Adds a kept paragraph's details to the save's report.
     pub(crate) fn add_kept_paragraph(&mut self, paragraph: KeptParagraph) {
         self.kept_paragraphs.push(paragraph);
@@ -507,7 +536,10 @@ impl SerializerContext {
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }
-            Some(_) if self.vmerge_continuation > 0 => return None,
+            Some(_) if self.vmerge_continuation > 0 => {
+                recorded.placeholders.push(recorded.order.len());
+                return None;
+            }
             Some(_) => {
                 recorder.conflict = true;
                 return None;

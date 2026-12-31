@@ -124,7 +124,7 @@ test('the mounted editor adds a footnote, opens it and removes it from inside th
   setMissingWorkerCapabilitiesForTests([]);
   const editor = await mountEditor();
   try {
-    expect(await editor.run('removeFootnote', null)).toMatchObject({ ok: false });
+    expect(await editor.run('deleteFootnote', null)).toMatchObject({ ok: false });
     expect(await editor.run('insertFootnote', null)).toMatchObject({ ok: true });
     expect(editor.part()).toMatchObject({ kind: 'footnote', noteId: 1 });
     expect(await editor.run('insertFootnote', null)).toMatchObject({ ok: false, failure: { code: 'unsupported-story' } });
@@ -133,7 +133,7 @@ test('the mounted editor adds a footnote, opens it and removes it from inside th
     expect(added.document).toContain('<w:footnoteReference w:id="1"/>');
     expect(added.notes).toContain('<w:footnote w:id="1">');
 
-    expect(await editor.run('removeFootnote', null)).toMatchObject({ ok: true });
+    expect(await editor.run('deleteFootnote', null)).toMatchObject({ ok: true });
     expect(editor.part()).toBeNull();
     const removed = await editor.saved();
     expect(removed.document).not.toContain('footnoteReference');

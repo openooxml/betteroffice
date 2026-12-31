@@ -96,7 +96,8 @@ fn inline_runs_follow_implicit_cell_addresses() {
         concat!(
             r#"<sheetData><row><c t="inlineStr"><is><r><rPr><b/></rPr><t>x</t></r></is></c>"#,
             r#"<c t="inlineStr"><is><r><rPr><i/></rPr><t>y</t></r></is></c></row>"#,
-            r#"<row r="3"><c/><c t="inlineStr"><is><r><rPr><u/></rPr><t>z</t></r></is></c></row></sheetData>"#,
+            r#"<row r="3"><c/><c t="inlineStr"><is><r><rPr><u/></rPr><t>z</t></r></is></c></row>"#,
+            r#"<row><c t="inlineStr"><is><r><rPr><strike/></rPr><t>w</t></r></is></c></row></sheetData>"#,
         ),
         &[],
         false,
@@ -113,6 +114,7 @@ fn inline_runs_follow_implicit_cell_addresses() {
     assert_eq!(runs(0, 0).bold, Some(true));
     assert_eq!(runs(0, 1).italic, Some(true));
     assert_eq!(runs(2, 1).underline, Some(RunUnderline::Single));
+    assert_eq!(runs(3, 0).strike, Some(true));
     assert!(
         parsed
             .package

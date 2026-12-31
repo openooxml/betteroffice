@@ -1085,7 +1085,12 @@ fn two_closing_brackets_prepended_to_greater_than_beta() -> TestResult<()> {
 #[test]
 fn cdata_terminators_in_source_and_inserted_text_are_escaped() -> TestResult<()> {
     let source = format!("{START}{END}<w:r><w:t>]]&gt;Beta</w:t></w:r>");
-    check_insert(&source, 3, "]]>", None)?;
+    check_insert(
+        &source,
+        3,
+        "]]>",
+        Some(&source.replace("Beta", "]]&gt;Beta")),
+    )?;
     check_insert(
         &source,
         4,

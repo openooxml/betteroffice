@@ -35,6 +35,7 @@ import type {
   DocxTableAction,
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
+import { tellRefusedReview } from '../reviewNotice';
 import { EditingModeDropdown } from '../DocxEditor/EditingModeDropdown';
 import { parseClipboardHtml } from '../DocxEditor/internals/clipboardHtml';
 import { clipboardFragmentPlainText } from '../DocxEditor/pasteOptions/pasteText';
@@ -184,6 +185,13 @@ function run<K extends DocxCommandId>(
   });
 }
 
+/** Tells the person whose press on a review command decided nothing. */
+function tellReview(t: TFunction, id: string, pressed: Promise<unknown>): void {
+  if (id === 'reviewAccept' || id === 'reviewReject' || id === 'reviewNext' || id === 'reviewPrevious') {
+    void pressed.then((result) => tellRefusedReview(result as DocxCommandResult, t));
+  }
+}
+
 /** Binds a command whose arguments a prompt chooses to the document and selection it opened for. */
 function prepare<K extends DocxCommandId>(store: DocxCommandStore, id: K): DocxPendingCommand<K> {
   return (
@@ -212,7 +220,7 @@ function commandItem<K extends DocxCommandId>(
     checked: state.active,
     disabled: !state.enabled,
     description: reasonOf(state),
-    onSelect: () => run(store, id, (args ?? null) as DocxCommandArgs[K]),
+    onSelect: () => tellReview(t, id, store.execute(id, (args ?? null) as DocxCommandArgs[K])),
   };
 }
 
@@ -471,6 +479,15 @@ const BORDER_ACTIONS: readonly { action: DocxTableAction; labelKey: TranslationK
   { action: 'borderNone', labelKey: 'table.borders.none' },
 ];
 
+const DIAGONAL_BORDERS: readonly {
+  action: DocxTableAction;
+  line: 'down' | 'up';
+  labelKey: TranslationKey;
+}[] = [
+  { action: 'borderDiagonalDown', line: 'down', labelKey: 'table.borders.diagonalDown' },
+  { action: 'borderDiagonalUp', line: 'up', labelKey: 'table.borders.diagonalUp' },
+];
+
 const BORDER_WIDTHS: readonly { size: number; label: string }[] = [
   { size: 4, label: '0.5 pt' },
   { size: 8, label: '1 pt' },
@@ -521,13 +538,13 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
   const description = reasonOf(state as DocxCommandState);
   const key = (action: DocxTableAction) =>
     `tableAction-${typeof action === 'string' ? action : JSON.stringify(action)}`;
-  const item = (action: DocxTableAction, label: string, checked?: boolean): OverflowMenuEntry => {
+  const item = (action: DocxTableAction, label: string, checked?: boolean, radio = true): OverflowMenuEntry => {
     const itemState = store.getState('tableAction', action);
     return {
       kind: 'item',
       id: key(action),
       label,
-      ...(checked === undefined ? {} : { radio: true, checked }),
+      ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
       onSelect: () => run(store, 'tableAction', action),
@@ -542,6 +559,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
     entries,
   });
   const value = state.value ?? null;
+  const diagonals = value?.cellDiagonals;
   const gridlines = store.getState('tableGridlines');
   return {
     kind: 'submenu',
@@ -559,7 +577,14 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       submenu(
         'borders',
         t('table.borders.tooltip'),
-        BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey)))
+        [
+          ...BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+          ...(diagonals
+            ? DIAGONAL_BORDERS.map((entry) =>
+                item(entry.action, t(entry.labelKey), diagonals[entry.line], false)
+              )
+            : []),
+        ]
       ),
       ...(gridlines.enabled || gridlines.disabledReason.code !== 'unsupported-command'
         ? [commandItem(store, t, 'tableGridlines')]
@@ -734,6 +759,7 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
 ) {
   const { id, children, label, className } = props;
   const store = useDocxCommands();
+  const { t } = useTranslation();
   const args = (props as { args?: unknown }).args;
   const command = useDocxCommand(id as DocxCommandId, args as never);
   const prepareSave = useEditorChrome()?.prepareSave;
@@ -750,7 +776,7 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
       shortcut={command.shortcut ?? undefined}
       ariaShortcut={command.ariaShortcut ?? undefined}
       className={cn(!icon && !children && 'w-auto px-2 text-sm', className)}
-      onClick={() => void command.execute()}
+      onClick={() => tellReview(t, id, command.execute())}
       onPointerEnter={id === 'save' ? prepareSave : undefined}
       onFocus={id === 'save' ? prepareSave : undefined}
     >
@@ -852,7 +878,7 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
           onChange={(family) => choose('fontFamily', { family })}
           disabled={disabled}
           description={description}
-          width={60}
+          width={120}
           placeholder="Arial"
         />
       );
@@ -1191,6 +1217,7 @@ function CommandTableControls() {
       <TableBorderPicker
         onAction={onAction}
         disabled={disabled}
+        diagonals={value?.cellDiagonals}
         gridlines={
           gridlines.enabled
             ? {

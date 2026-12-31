@@ -124,6 +124,14 @@ export function commandReason<Code extends DocxCommandFailureCode>(
   };
 }
 
+/** What the person who asked for a refused command is told. */
+export function refusalNotice(
+  { code }: CommandReason<DocxCommandFailureCode>,
+  translate: DocxCommandEnvironment['translate']
+): string {
+  return translate(REASON_KEYS[code]);
+}
+
 type Gate = DocxCommandDisabledCode | null;
 
 interface Evaluation<K extends DocxCommandId> {
@@ -205,6 +213,7 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
+  'toggleHeaderRow',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -239,6 +248,8 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderBottom',
   'borderLeft',
   'borderRight',
+  'borderDiagonalDown',
+  'borderDiagonalUp',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -436,6 +447,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
       return table.hasMultiCellSelection ? null : 'multiple-cells-required';
     case 'splitCell':
       return table.canSplitCell ? null : 'cannot-split-cell';
+    case 'borderDiagonalDown':
+    case 'borderDiagonalUp':
+      return table.cellDiagonals ? null : 'unsupported-command';
     default:
       return null;
   }
@@ -602,7 +616,7 @@ function evaluate<K extends DocxCommandId>(
     case 'insertImage':
       return { gate: bodyGate(env) };
     case 'insertFootnote':
-    case 'removeFootnote':
+    case 'deleteFootnote':
       return {
         gate:
           writeGate(env) ??
@@ -653,6 +667,7 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                 }
               : null
             : undefined,

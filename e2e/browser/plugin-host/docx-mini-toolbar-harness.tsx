@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
-import { DocxEditor, defineDocxPlugin, type DocxEditorRef, type DocxPluginGeometry } from '@betteroffice/docx-react';
+import { DocxEditor, EditorToolbar, defineDocxPlugin, type DocxEditorRef, type DocxPluginGeometry } from '@betteroffice/docx-react';
 import { DOCX_MINI_TOOLBAR_ID, docxMiniToolbar } from '@betteroffice/docx-react/mini-toolbar';
 import { setGoogleFontsEnabled } from '@betteroffice/docx/utils';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
@@ -43,7 +43,7 @@ function Harness() {
   setReadOnly = changeReadOnly;
   return state && <><DocxEditor key={state.key} ref={(editor) => { probe.editor = editor; }} documentBuffer={state.buffer}
     fonts={fonts} measurementFontProvider={measurementFontProvider} plugins={PLUGINS} pluginGrants={GRANTS}
-    readOnly={readOnly} {...editorMode} />
+    readOnly={readOnly} {...editorMode} toolbarExtra={params.has('review') ? <EditorToolbar.Review /> : undefined} />
     <input aria-label="Host field" style={{ position: 'fixed', right: 0, bottom: 40 }} />
     <div data-testid="host-area" style={{ position: 'fixed', right: 0, bottom: 80, width: 120, height: 30, background: '#eee' }}>Host area</div>
     <button type="button" style={{ position: 'fixed', right: 0, bottom: 0 }}>After the editor</button></>;

@@ -195,16 +195,17 @@ fn show_jumps_have_named_navigation_targets() {
             "",
         );
         assert!(session.slide_scope(0).unwrap().slide_part_paths.is_empty());
-        assert_eq!(
-            rendered(&session).links,
-            [link(
-                0,
-                2,
-                TextLinkTarget::Jump {
-                    jump: jump.to_owned()
-                }
-            )]
-        );
+        let target = TextLinkTarget::Jump {
+            jump: jump.to_owned(),
+        };
+        let expected = [link(0, 2, target)];
+        assert_eq!(rendered(&session).links, expected);
+        let id = &session.slide_ids().unwrap()[0];
+        session
+            .duplicate_slide(&EditCtx::local("test"), id, 0)
+            .unwrap();
+        assert!(session.slide_scope(0).unwrap().slide_part_paths.is_empty());
+        assert_links_after_save(&session, &expected);
     }
 }
 
@@ -318,6 +319,64 @@ fn slide_targets_follow_live_deck_order() {
         rendered_at(&session, 1)[0].links,
         [link(0, 5, TextLinkTarget::Slide { index: 0 })]
     );
+}
+
+fn assert_links_after_save(session: &DeckSession, expected: &[TextLink]) {
+    let saved = DeckSession::open(&session.save().unwrap(), 947).unwrap();
+    assert_eq!(rendered(&saved).links, expected);
+    assert_eq!(rendered(session).links, expected);
+}
+
+#[test]
+fn slide_link_skips_copies_on_either_side_of_the_original() {
+    let session = open(
+        &format!("<a:p>{}</a:p>", run("Go", r#"r:id="link""#)),
+        &relationship("link", "slide", "slide3.xml", false),
+    );
+    let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 948).unwrap();
+    let ctx = EditCtx::local("test");
+    let id = &session.slide_ids().unwrap()[2];
+    session.duplicate_slide(&ctx, id, 3).unwrap();
+    session.duplicate_slide(&ctx, id, 1).unwrap();
+    let expected = [link(0, 2, TextLinkTarget::Slide { index: 3 })];
+    assert_links_after_save(&session, &expected);
+    peer.apply_update_v1(&session.encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(rendered(&peer).links, expected);
+}
+
+#[test]
+fn slide_link_follows_the_first_copy_once_the_original_is_deleted() {
+    let session = open(
+        &format!("<a:p>{}</a:p>", run("Go", r#"r:id="link""#)),
+        &relationship("link", "slide", "slide3.xml", false),
+    );
+    let ctx = EditCtx::local("test");
+    let id = &session.slide_ids().unwrap()[2];
+    let copy = session.duplicate_slide(&ctx, id, 1).unwrap().slide_id;
+    session.duplicate_slide(&ctx, id, 2).unwrap();
+    session.delete_slide(&ctx, id).unwrap();
+    let to = |index| [link(0, 2, TextLinkTarget::Slide { index })];
+    assert_eq!(rendered(&session).links, to(1));
+    session.move_slide(&ctx, &copy, 3).unwrap();
+    assert_eq!(rendered(&session).links, to(1));
+}
+
+#[test]
+fn copied_self_link_still_points_to_the_original() {
+    let session = open(
+        &format!(
+            "<a:p>{}</a:p>",
+            run("Go", r#"r:id="link" action="ppaction://hlinksldjump""#)
+        ),
+        &relationship("link", "slide", "slide1.xml", false),
+    );
+    let id = &session.slide_ids().unwrap()[0];
+    session
+        .duplicate_slide(&EditCtx::local("test"), id, 0)
+        .unwrap();
+    let expected = [link(0, 2, TextLinkTarget::Slide { index: 1 })];
+    assert_links_after_save(&session, &expected);
 }
 
 #[test]
@@ -1402,9 +1461,7 @@ fn table_join(attached: bool, column: bool) {
         session = session.attach_source_if_matching(&bytes).unwrap();
     }
     let saved = DeckSession::open(&session.save().unwrap(), 922).unwrap();
-    let paragraphs = rendered_at(&saved, 0);
-    assert_eq!(paragraph_text(&paragraphs), "FreshSee docs");
-    assert!(paragraphs.iter().all(|p| p.links.is_empty()));
+    check_join(&saved);
 }
 
 #[test]
@@ -1586,17 +1643,13 @@ fn a_mark_on_a_paragraph_sign_never_links_typing_at_either_edge() {
                 .unwrap();
         }
         let saved = DeckSession::open(&deck.save().unwrap(), 954).unwrap();
-        for (view, live) in [(deck, true), (&saved, false)] {
+        for view in [deck, &saved] {
             let paragraphs = rendered_at(view, 0);
             assert_eq!(paragraph_text(&paragraphs), "aaXX😀");
             let jump = TextLinkTarget::Jump {
                 jump: "next".into(),
             };
-            if live {
-                assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
-            } else {
-                assert!(paragraphs[0].links.is_empty());
-            }
+            assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
             assert_eq!(paragraphs[1].links, [link(1, 3, jump)]);
         }
     }
@@ -1622,14 +1675,14 @@ fn concurrent_split_and_recolour_keep_both_halves_green() {
         right.apply_update_v1(&state).unwrap();
         for deck in [&left, &right] {
             let saved = DeckSession::open(&deck.save().unwrap(), 957).unwrap();
-            for (view, live) in [(deck, true), (&saved, false)] {
+            for view in [deck, &saved] {
                 let paragraphs = rendered_at(view, 0);
                 assert_eq!(paragraphs.len(), 2);
                 assert_eq!(paragraph_text(&paragraphs), "docs");
-                for (i, paragraph) in paragraphs.iter().enumerate() {
+                for paragraph in &paragraphs {
                     for run in &paragraph.runs {
                         assert_eq!(run.color, GREEN);
-                        assert_eq!(run.underline, live || i == 1);
+                        assert!(run.underline);
                     }
                 }
             }

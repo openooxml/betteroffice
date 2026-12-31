@@ -317,7 +317,7 @@ export function slideTitle(list: SlideDisplayList): string | null {
   return list.primitives.filter((primitive) => primitive.shapeId === id).flatMap(paragraphs).map((paragraph) => paragraph.text).join(' ') || null;
 }
 
-/** How an announcement names a shape: its alternative text, its name, then its text. */
+/** How an announcement names a shape: its alternative text, its name, then its text, which SmartArt draws in parts `<id>:<index>`. */
 export function slideObjectName(list: SlideDisplayList, shapeId: string, fallback: string): string {
   const entry = list.altText?.[shapeId];
   const described = entry?.decorative ? null : altLabel(entry);
@@ -325,5 +325,6 @@ export function slideObjectName(list: SlideDisplayList, shapeId: string, fallbac
   const start = entry?.primitive;
   const primitives = list.primitives.filter((primitive, index) => primitive.shapeId === shapeId || index === start);
   for (const primitive of primitives) if (primitive.kind !== 'textBox' && primitive.name) return primitive.name;
-  return primitives.flatMap(paragraphs)[0]?.text ?? fallback;
+  const parts = list.primitives.filter((primitive) => primitive.shapeId?.startsWith(`${shapeId}:`));
+  return [...primitives, ...parts].flatMap(paragraphs)[0]?.text ?? fallback;
 }

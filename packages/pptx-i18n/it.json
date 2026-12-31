@@ -112,6 +112,12 @@
     "objectSelected": "{name} selezionato",
     "editingText": "Modifica di {name}"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di diapositive di presentazione",
     "opening": "Apertura della presentazione…",
@@ -125,6 +131,7 @@
     "stoppedErrorDescription": "Modifica non disponibile. Scarica la presentazione recuperata per mantenere le modifiche.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la presentazione. Le modifiche sono ancora qui.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "placeholders": {

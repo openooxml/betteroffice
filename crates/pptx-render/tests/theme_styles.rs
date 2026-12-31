@@ -135,40 +135,39 @@ fn theme_matrix_renders_reference_colours_indices_and_explicit_line_defaults() {
 }
 
 #[test]
-fn placeholder_properties_outrank_shape_and_layout_style_references() {
+fn a_placeholders_own_style_outranks_what_it_inherits() {
     let list = render(&DeckSession::open(MATRIX, 8011).unwrap());
-    assert_eq!(shape(&list, "Placeholder50").0, solid("#334455").as_ref());
-    assert_eq!(
-        shape(&list, "Placeholder50").1,
-        Some(&Stroke {
-            color: "#667788".to_owned(),
-            width: 8.0,
-            dashed: true,
-            dash_style: Some("dash".to_owned()),
-            paint: None,
-            join: Some("bevel".to_owned()),
-            head_end: Some(StrokeEnd {
-                kind: "triangle".to_owned(),
-                width: 40.0,
-                length: 16.0,
-            }),
-            tail_end: Some(StrokeEnd {
-                kind: "oval".to_owned(),
-                width: 16.0,
-                length: 40.0,
-            }),
-        })
-    );
-    assert_eq!(shape(&list, "Placeholder51"), (None, None));
-    assert_eq!(shape(&list, "Placeholder52").0, solid("#ABCDEF").as_ref());
+    for name in ["Placeholder50", "Placeholder51", "Placeholder52"] {
+        assert_eq!(
+            shape(&list, name),
+            (solid("#12506D").as_ref(), Some(&matrix_stroke("#156082"))),
+            "{name}"
+        );
+    }
     let inherited = render_index(&DeckSession::open(MATRIX, 8014).unwrap(), 1);
     for (name, color) in [
-        ("PhOwnStyle", "#00FF00"),
+        ("PhOwnStyle", "#A02B93"),
         ("PhInheritStyle", "#4EA72E"),
         ("PhInheritFill", "#00FF00"),
     ] {
         assert_eq!(shape(&inherited, name).0, solid(color).as_ref(), "{name}");
     }
+}
+
+#[test]
+fn a_style_reference_to_slot_zero_keeps_the_inherited_paint() {
+    let mut parts = ooxml_opc::unzip_parts(MATRIX).unwrap();
+    for (path, bytes) in &mut parts {
+        if path == "ppt/slides/slide2.xml" {
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace(r#"<a:fillRef idx="1">"#, r#"<a:fillRef idx="0">"#)
+                .into_bytes();
+        }
+    }
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let list = render_index(&DeckSession::open(&bytes, 8017).unwrap(), 1);
+    assert_eq!(shape(&list, "PhOwnStyle").0, solid("#00FF00").as_ref());
 }
 
 #[test]

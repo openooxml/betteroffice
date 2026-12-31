@@ -220,6 +220,12 @@
     "moveSheetLeft": "Pindahkan ke kiri",
     "moveSheetRight": "Pindahkan ke kanan"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "appLabel": "Editor spreadsheet",
     "demoCellText": "OpenOOXML xlsx",
@@ -229,6 +235,7 @@
     "stoppedErrorDescription": "Buka kembali buku kerja untuk melanjutkan pengeditan.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "failedToSave": "Buku kerja tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "reloadPage": "Muat ulang halaman",
     "showDetails": "Tampilkan detail",
     "openPrompt": "Buka berkas XLSX",

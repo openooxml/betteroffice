@@ -112,6 +112,12 @@
     "objectSelected": "{name} geselecteerd",
     "editingText": "{name} bewerken"
   },
+  "connection": {
+    "ended": "De verbinding is verbroken.",
+    "notShared": "Anderen kunnen niet zien wat u nu typt.",
+    "saveCopy": "Sla eerst een kopie op.",
+    "connectAgain": "Opnieuw verbinden"
+  },
   "editor": {
     "appLabel": "Editor voor presentatiedia's",
     "opening": "Presentatie wordt geopend…",
@@ -125,6 +131,7 @@
     "stoppedErrorDescription": "Bewerken is niet beschikbaar. Download de herstelde presentatie om uw wijzigingen te behouden.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "failedToSave": "De presentatie kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "reloadPage": "Pagina opnieuw laden",
     "showDetails": "Details weergeven",
     "placeholders": {

@@ -452,6 +452,9 @@ impl DeckSession {
     }
 
     pub fn proposals(&self) -> ProposalResult<Vec<Proposal>> {
+        if self.proposals.borrow().pending.is_empty() {
+            return Ok(Vec::new());
+        }
         let snapshot = self.snapshot()?;
         Ok(self
             .proposals

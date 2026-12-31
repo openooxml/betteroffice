@@ -17,6 +17,9 @@ name = "docx_edit"
 # native unit tests and in-workspace crate consumers unchanged.
 crate-type = ["cdylib", "rlib"]
 
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz"]
+
 [features]
 base-latin = ["docx-layout/base-latin"]
 # The JS/wasm session boundary (src/wasm.rs). Off by default so native builds

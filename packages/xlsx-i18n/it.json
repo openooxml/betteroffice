@@ -220,6 +220,12 @@
     "moveSheetLeft": "Sposta a sinistra",
     "moveSheetRight": "Sposta a destra"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di fogli di calcolo",
     "demoCellText": "OpenOOXML xlsx",
@@ -229,6 +235,7 @@
     "stoppedErrorDescription": "Riapri la cartella di lavoro per continuare a modificarla.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la cartella di lavoro. Le modifiche sono ancora qui.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "openPrompt": "Apri un file XLSX",

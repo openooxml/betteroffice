@@ -220,6 +220,12 @@
     "moveSheetLeft": "左移",
     "moveSheetRight": "右移"
   },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
+  },
   "editor": {
     "appLabel": "电子表格编辑器",
     "demoCellText": "OpenOOXML xlsx",
@@ -229,6 +235,7 @@
     "stoppedErrorDescription": "请重新打开工作簿以继续编辑。",
     "loadError": "编辑器无法加载",
     "loadErrorDescription": "请检查网络连接，然后重新加载页面。",
+    "failedToSave": "无法保存工作簿。您的更改还在。",
     "reloadPage": "重新加载页面",
     "showDetails": "显示详细信息",
     "openPrompt": "打开 XLSX 文件",

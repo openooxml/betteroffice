@@ -112,6 +112,12 @@
     "objectSelected": "تم تحديد {name}",
     "editingText": "جارٍ تحرير {name}"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "appLabel": "محرر شرائح العرض التقديمي",
     "opening": "جارٍ فتح العرض التقديمي…",
@@ -125,6 +131,7 @@
     "stoppedErrorDescription": "التحرير غير متاح. قم بتنزيل العرض التقديمي المسترد للاحتفاظ بتغييراتك.",
     "loadError": "تعذر تحميل المحرر",
     "loadErrorDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "failedToSave": "تعذر حفظ العرض التقديمي. لا تزال تغييراتك هنا.",
     "reloadPage": "إعادة تحميل الصفحة",
     "showDetails": "إظهار التفاصيل",
     "placeholders": {

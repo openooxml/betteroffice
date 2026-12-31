@@ -2,6 +2,7 @@
 //! through byte for byte; edited slides are patched at the XML level so
 //! unmodeled markup survives.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
@@ -19,7 +20,7 @@ use crate::model::{
 use crate::timing::{drawing_ids, remove_animations};
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
-    alternate_content_branch_index, parse_xml, serialize_xml, serialize_xml_fragment,
+    alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
 };
 
 const OFFICE_RELATIONSHIPS_NS: &str =
@@ -163,17 +164,21 @@ pub struct TextWrite {
     pub paragraphs: Vec<ParagraphWrite>,
 }
 
+#[derive(PartialEq, Eq, Hash)]
 pub enum TextTarget {
     Body,
     TableCell { row: usize, cell: usize },
 }
 
+/// Linked text of a line.
 #[derive(Clone)]
 pub struct LinkTextColor {
     /// UTF-8 byte range within the paragraph.
     pub range: Range<usize>,
     pub relationship_id: Option<String>,
     pub action: Option<String>,
+    /// The linked text keeps its own colour.
+    pub keeps_color: bool,
 }
 
 impl LinkTextColor {
@@ -188,7 +193,8 @@ impl LinkTextColor {
             .iter()
             .take_while(move |c| c.range.start < start + text.len())
             .filter(move |c| {
-                run.hyperlink_text_color == Some(false)
+                c.keeps_color
+                    && run.hyperlink_text_color == Some(false)
                     && run.hyperlink_relationship_id == c.relationship_id
                     && run.hyperlink_action == c.action
             })
@@ -2372,6 +2378,14 @@ fn patch_shape(
     {
         fit_table_grid(element, width);
     }
+    let mut sources = Vec::new();
+    let mut texts = HashMap::new();
+    if !patch.link_text_colors.is_empty() {
+        texts.extend(patch.texts.iter().map(|text| (&text.target, text)));
+    }
+    for (target, _) in &patch.link_text_colors {
+        sources.push(source_lines(text_body_mut(element, target, part)?));
+    }
     for text in &patch.texts {
         let empty_runs = if patch.table_structure.is_some() {
             empty_table_runs(element, text, theme, prefixes)
@@ -2391,15 +2405,29 @@ fn patch_shape(
             }
         }
     }
-    for (target, colors) in &patch.link_text_colors {
+    for ((target, colors), (lines, links)) in patch.link_text_colors.iter().zip(&sources) {
+        let text = texts.get(target);
         let body = text_body_mut(element, target, part)?;
         let paragraphs = body.children.iter_mut().filter_map(|node| match node {
             XmlNode::Element(p) if p.local_name() == "p" => Some(p),
             _ => None,
         });
-        for (paragraph, ranges) in paragraphs.zip(colors) {
+        for (line, (paragraph, ranges)) in paragraphs.zip(colors).enumerate() {
             if !ranges.is_empty() {
-                apply_link_text_colors(paragraph, ranges, prefixes);
+                let write = text.and_then(|text| text.paragraphs.get(line));
+                if let Some(write) = write.filter(|write| write.rebuild) {
+                    let source = write.source_index.and_then(|index| lines.get(index));
+                    let is_source = write.source_paragraphs.is_empty()
+                        && source.is_some_and(|source| {
+                            *source == line_runs(paragraph).map(run_text).collect::<String>()
+                        });
+                    if !is_source {
+                        give_links(paragraph, ranges, links, prefixes);
+                    }
+                }
+                if ranges.iter().any(|range| range.keeps_color) {
+                    apply_link_text_colors(paragraph, ranges, prefixes);
+                }
             }
         }
     }
@@ -3023,9 +3051,9 @@ pub fn text_paragraph_xml(
         .collect())
 }
 
-/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
-/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
-/// properties (language, links) from text it never held.
+/// A paragraph's markup with only its properties (`a:pPr`) and its end mark kept: a template that
+/// gives a new paragraph the source's paragraph properties but none of its runs, so new text takes
+/// no language or link from text it never held.
 ///
 /// Shared with the PPTX edit crate; internal, not a stable API.
 #[doc(hidden)]
@@ -3033,9 +3061,13 @@ pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
     let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
-    paragraph.children.retain(
-        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
-    );
+    paragraph.children.retain(|child| {
+        matches!(child, XmlNode::Element(element)
+            if matches!(element.local_name(), "pPr" | "endParaRPr"))
+    });
+    if let Some(end) = paragraph.child_mut("endParaRPr") {
+        end.attributes.remove("lang");
+    }
     Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
 }
 
@@ -3435,6 +3467,221 @@ fn rebuild_paragraphs(
 
 fn is_run_element(local: &str) -> bool {
     matches!(local, "r" | "br" | "fld")
+}
+
+/// A link's relationship id and action.
+type LinkTarget = (Option<String>, Option<String>);
+
+/// The target of a run's `a:hlinkClick`, if it has one.
+fn link_target(run: &XmlElement) -> Option<LinkTarget> {
+    let link = run.child("rPr")?.child("hlinkClick")?;
+    let id = link
+        .attribute("r:id")
+        .or_else(|| link.attribute_local("id"));
+    let action = link.attribute("action");
+    Some((id.map(str::to_owned), action.map(str::to_owned)))
+}
+
+/// What a link looks like in the file, so that it can stand elsewhere in its text body.
+#[derive(Clone, PartialEq)]
+struct LinkMarkup {
+    link: XmlElement,
+    /// The `a:uFill` that hides the link's underline.
+    underline: Option<XmlElement>,
+    /// The namespaces declared on the line, the run and its properties.
+    namespaces: BTreeMap<String, String>,
+    /// Links to this target differ in the text body, in their tip for example: which of them a
+    /// letter belongs to is not known, so it gets the target alone.
+    bare: bool,
+}
+
+type Links = HashMap<LinkTarget, LinkMarkup>;
+
+fn is_namespace(name: &str) -> bool {
+    name == "xmlns" || name.starts_with("xmlns:")
+}
+
+fn line_runs(paragraph: &XmlElement) -> impl Iterator<Item = &XmlElement> {
+    let children = paragraph.child_elements();
+    children.filter(|child| is_run_element(child.local_name()))
+}
+
+/// The text of each line of a text body, and its links.
+fn source_lines(body: &XmlElement) -> (Vec<String>, Links) {
+    let mut links = Links::new();
+    let lines = body.children_named("p").map(|paragraph| {
+        let mut text = String::new();
+        for run in line_runs(paragraph) {
+            text.push_str(&run_text(run));
+            collect_link(paragraph, run, &mut links);
+        }
+        text
+    });
+    (lines.collect(), links)
+}
+
+fn collect_link(paragraph: &XmlElement, run: &XmlElement, links: &mut Links) {
+    let (Some(target), Some(properties)) = (link_target(run), run.child("rPr")) else {
+        return;
+    };
+    let Some(link) = properties.child("hlinkClick") else {
+        return;
+    };
+    let underline = properties.child("uFill");
+    let namespaces = [paragraph, run, properties]
+        .into_iter()
+        .flat_map(|element| &element.attributes)
+        .filter(|(name, _)| is_namespace(name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    match links.entry(target) {
+        Entry::Vacant(entry) => {
+            entry.insert(LinkMarkup {
+                link: link.clone(),
+                underline: underline.cloned(),
+                namespaces,
+                bare: false,
+            });
+        }
+        Entry::Occupied(mut known) => {
+            let known = known.get_mut();
+            if !known.bare
+                && (known.link != *link
+                    || known.underline.as_ref() != underline
+                    || known.namespaces != namespaces)
+            {
+                known.bare = true;
+                known.underline = None;
+                known.link.children.clear();
+                known.link.attributes.retain(|name, _| {
+                    is_namespace(name) || matches!(local_name(name), "id" | "action")
+                });
+            }
+        }
+    }
+}
+
+/// Rebuilt runs take their markup from the source run they resemble, or from none: gives letters
+/// without a link the one they have in the session. A missing mark is no removed link: what has a
+/// link or another click keeps it, and a link that the line has on a letter without a mark is not
+/// given a second time.
+fn give_links(
+    paragraph: &mut XmlElement,
+    ranges: &[LinkTextColor],
+    links: &Links,
+    prefixes: &Prefixes,
+) {
+    let within = |start: usize, end: usize| {
+        let first = ranges.partition_point(|wanted| wanted.range.end <= start);
+        let ranges = ranges[first..].iter();
+        ranges.take_while(move |wanted| wanted.range.start < end)
+    };
+    let writable = |run: &XmlElement| {
+        let click = run.child("rPr").and_then(|p| p.child("hlinkClick"));
+        run.local_name() == "r" && click.is_none()
+    };
+    let mut unmarked = HashSet::new();
+    let mut lacks = false;
+    let mut offset = 0;
+    for run in line_runs(paragraph) {
+        let start = offset;
+        offset += run_text(run).len();
+        let marked: usize = within(start, offset)
+            .map(|wanted| wanted.range.end.min(offset) - wanted.range.start.max(start))
+            .sum();
+        if marked < offset - start {
+            unmarked.extend(link_target(run));
+        }
+        lacks |= marked > 0 && writable(run);
+    }
+    if !lacks {
+        return;
+    }
+    let mut offset = 0;
+    for node in std::mem::take(&mut paragraph.children) {
+        let mut run = match node {
+            XmlNode::Element(run) if is_run_element(run.local_name()) => run,
+            other => {
+                paragraph.children.push(other);
+                continue;
+            }
+        };
+        let text = run_text(&run);
+        let start = offset;
+        offset += text.len();
+        let mut given = Vec::new();
+        for wanted in within(start, offset).filter(|_| writable(&run)) {
+            let from = wanted.range.start.saturating_sub(start);
+            let to = wanted.range.end.min(offset) - start;
+            let target = (wanted.relationship_id.clone(), wanted.action.clone());
+            if from < to
+                && !unmarked.contains(&target)
+                && text.get(from..to).is_some()
+                && let Some(markup) = links.get(&target)
+            {
+                given.push((from..to, markup));
+            }
+        }
+        if given.is_empty() {
+            paragraph.children.push(XmlNode::Element(run));
+            continue;
+        }
+        if let Some(t) = run.child_mut("t") {
+            t.children.clear();
+        }
+        let mut push = |range: Range<usize>, markup: Option<&LinkMarkup>| {
+            if range.is_empty() {
+                return;
+            }
+            let mut piece = run.clone();
+            if let Some(t) = piece.child_mut("t") {
+                t.children.push(XmlNode::Text(text[range].to_owned()));
+            }
+            if let Some(markup) = markup {
+                set_link(&mut piece, markup, prefixes);
+            }
+            paragraph.children.push(XmlNode::Element(piece));
+        };
+        let mut cursor = 0;
+        for (range, markup) in given {
+            push(cursor..range.start, None);
+            cursor = range.end;
+            push(range, Some(markup));
+        }
+        push(cursor..text.len(), None);
+    }
+}
+
+fn set_link(run: &mut XmlElement, markup: &LinkMarkup, prefixes: &Prefixes) {
+    if run.child("rPr").is_none() {
+        let properties = XmlElement::new(prefixes.drawing("rPr"));
+        run.children.insert(0, XmlNode::Element(properties));
+    }
+    let Some(properties) = run.child_mut("rPr") else {
+        return;
+    };
+    let underlined = properties.child("uFill").is_some() || properties.child("uFillTx").is_some();
+    let mut insert = |mut element: XmlElement, followers: &[&str]| {
+        for (name, value) in &markup.namespaces {
+            if !element.attributes.contains_key(name) {
+                element.set_attribute(name.clone(), value.clone());
+            }
+        }
+        let follows = |child: &XmlNode| match child {
+            XmlNode::Element(child) => followers.contains(&child.local_name()),
+            XmlNode::Text(_) => false,
+        };
+        let at = properties.children.iter().position(follows);
+        let at = at.unwrap_or(properties.children.len());
+        properties.children.insert(at, XmlNode::Element(element));
+    };
+    insert(markup.link.clone(), &["hlinkMouseOver", "rtl", "extLst"]);
+    if let Some(underline) = markup.underline.as_ref().filter(|_| !underlined) {
+        insert(
+            underline.clone(),
+            &["latin", "ea", "cs", "sym", "hlinkClick"],
+        );
+    }
 }
 
 fn apply_link_text_colors(
@@ -4896,9 +5143,19 @@ fn slide_relationships_xml(part_path: &str, layout_part_path: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::ParseLimits;
-    use crate::drawing::parse_run_properties;
+    use crate::drawing::{paragraph_without_runs, parse_run_properties};
     use crate::model::ShapeElements;
     use crate::xml::{ParseBudget, parse_xml};
+
+    #[test]
+    fn a_new_paragraph_takes_the_size_of_the_end_mark_and_not_its_language() {
+        let source = r#"<a:p xmlns:a="a"><a:pPr marL="7"/><a:r><a:t>x</a:t></a:r><a:endParaRPr lang="ja-JP" sz="3200"/></a:p>"#;
+        let paragraph = paragraph_without_runs(&paragraph_properties_template(source).unwrap());
+        let paragraph = paragraph.unwrap();
+        let end = paragraph.end_properties.unwrap();
+        assert_eq!(paragraph.properties.margin_left, Some(7));
+        assert_eq!((end.font_size_pt, end.language), (Some(32.0), None));
+    }
 
     #[test]
     fn a_labelled_ellipse_is_not_written_as_a_text_box() {

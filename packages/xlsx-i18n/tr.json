@@ -220,6 +220,12 @@
     "moveSheetLeft": "Sola taşı",
     "moveSheetRight": "Sağa taşı"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "appLabel": "E-tablo düzenleyicisi",
     "demoCellText": "OpenOOXML xlsx",
@@ -229,6 +235,7 @@
     "stoppedErrorDescription": "Düzenlemeye devam etmek için çalışma kitabını yeniden açın.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "failedToSave": "Çalışma kitabı kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "reloadPage": "Sayfayı yeniden yükle",
     "showDetails": "Ayrıntıları göster",
     "openPrompt": "XLSX dosyası aç",

@@ -185,7 +185,7 @@ fn forecast_extends_the_least_squares_line() {
 }
 
 #[test]
-fn integer_math_checks_signs_before_truncating_and_reads_blanks_as_zero() {
+fn integer_math_checks_signs_before_truncating_and_leaves_blanks_out() {
     // B1 is blank
     let wb = workbook(&[("B2", n(5.0))]);
     check_in(
@@ -198,13 +198,62 @@ fn integer_math_checks_signs_before_truncating_and_reads_blanks_as_zero() {
             ("LCM(2^53-1,2)", e(ErrorValue::Num)),
             ("LCM(100000000,100000001)", e(ErrorValue::Num)),
             ("GCD(2^53-1,2)", n(1.0)),
-            ("LCM(B1,5)", n(0.0)),
+            ("LCM(B1,5)", n(5.0)),
             ("LCM(B1:B2)", n(0.0)),
-            ("LCM(,5)", n(0.0)),
+            ("LCM(,5)", e(ErrorValue::NA)),
             ("GCD(B1,5)", n(5.0)),
             ("GCD(B1:B2)", n(5.0)),
-            ("GCD(,5)", n(5.0)),
-            ("GCD(B1)", n(0.0)),
+            ("GCD(,5)", e(ErrorValue::NA)),
+            ("GCD(B1)", e(ErrorValue::Value)),
+        ],
+    );
+}
+
+/// a blank cell of a range is a zero however little of its sheet is filled.
+#[test]
+fn a_whole_column_is_a_range_on_an_empty_sheet() {
+    for wb in [workbook(&[]), workbook(&[("C2", n(9.0))])] {
+        check_in(
+            &wb,
+            &[
+                ("LCM(4,A:A)", n(0.0)),
+                ("LCM(4,1:1)", n(0.0)),
+                ("LCM(4,A1)", n(4.0)),
+                ("GCD(4,A:A)", n(4.0)),
+            ],
+        );
+    }
+}
+
+/// what excel stored for such calls, where the function reference asks for
+/// `#VALUE!`: a text that reads as a number or a date is taken as one.
+#[test]
+fn common_divisors_and_multiples_read_numbers_written_as_text() {
+    let wb = workbook(&[
+        ("B4", t("8")),
+        ("C4", t("x")),
+        ("D4", CellValue::Bool { value: true }),
+        ("E4", t(" 10 ")),
+        ("F4", t("2024-01-10")),
+        ("G4", t(" 2024-01-10 ")),
+    ]);
+    check_in(
+        &wb,
+        &[
+            ("GCD(12,B4)", n(4.0)),
+            ("LCM(12,B4)", n(24.0)),
+            ("GCD({4,\"8\",12})", n(4.0)),
+            ("LCM({4,\"8\",12})", n(24.0)),
+            ("GCD({4,\"2024-01-10\",12})", n(1.0)),
+            ("LCM({4,\"2024-01-10\",12})", n(543_612.0)),
+            ("LCM(3,E4)", n(30.0)),
+            ("GCD(\" 1,234.56 \",2)", n(2.0)),
+            ("LCM(F4,7)", n(317_107.0)),
+            ("LCM(G4,7)", e(ErrorValue::Value)),
+            ("LCM(50,56,100,)", n(1400.0)),
+            ("GCD(12,C4)", e(ErrorValue::Value)),
+            ("LCM(12,D4)", e(ErrorValue::Value)),
+            ("LCM(4,0)", n(0.0)),
         ],
     );
 }

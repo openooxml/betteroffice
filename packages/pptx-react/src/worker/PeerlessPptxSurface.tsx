@@ -1,5 +1,7 @@
+import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
@@ -18,6 +20,7 @@ import { PresentButton } from '../components/PresentButton';
 import { ProposalsButton } from '../components/ProposalsButton';
 import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../components/EditorToolbarContext';
 import { useToolbarButtonRef } from '../components/useToolbarButtonRef';
+import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
@@ -58,6 +61,7 @@ import { usePptxPinchZoom } from '../usePptxPinchZoom';
 import { MAX_ZOOM, MIN_ZOOM } from '../commands/evaluate';
 
 const hasLinks = new WeakMap<SlideDisplayList, boolean>();
+const reloadPage = () => globalThis.location?.reload();
 
 function hasTextLink(primitive: SlidePrimitive): boolean {
   if (primitive.kind === 'textBox') return primitive.paragraphs.some((paragraph) => paragraph.links?.length);
@@ -406,7 +410,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     clearMoveCursor();
     return presentation?.store.subscribeEditState(clearMoveCursor);
   }, [presentation, props.readOnly]);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => { setSaveFailed(false); }, [presentation]);
+  useEffect(() => {
+    if (!saveFailed) return;
+    const timer = setTimeout(() => setSaveFailed(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [saveFailed]);
   const save = useCallback(async () => {
+    setSaveFailed(false);
     try {
       const value = api.current;
       if (!value || !presentation?.current) return;
@@ -415,6 +427,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       const bytes = await value.save();
       if (api.current !== value) return;
       callbacks.current.onSave?.(bytes);
+      setSaveFailed(false);
       if (!(callbacks.current.downloadOnSave ?? !callbacks.current.onSave)) return;
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {
         type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -425,7 +438,10 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       link.click();
       URL.revokeObjectURL(url);
     } catch (error: unknown) {
-      if (!presentation?.session.failure) callbacks.current.onError?.(error instanceof Error ? error : new Error(String(error)));
+      if (!presentation?.session.failure) {
+        callbacks.current.onError?.(error instanceof Error ? error : new Error(String(error)));
+        setSaveFailed(presentation?.current === true);
+      }
       throw error;
     }
   }, [presentation]);
@@ -479,6 +495,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     return () => { try { collaboration.onReplica?.(null); } finally { retirePeerlessReplica(replica); } };
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
+  const engineFailed = !presentation && isEngineLoadError(failure);
   return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
     {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
@@ -488,11 +505,14 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />}
       {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
     </EditorChromeContext.Provider></div>}
+    {props.collaboration?.presence && <ConnectionEnded provider={props.collaboration.presence}
+      readOnly={props.readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
     {!failure && (!props.file || !presentation || empty) && <div role="status" data-testid="pptx-worker-status" style={{ position: 'absolute' }}>
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')
         : props.loadingIndicator !== undefined ? props.loadingIndicator : t('worker.preparing')}
     </div>}
-    {failure && <PresentationFailure kind={presentation ? 'stopped' : 'open'} details={failure.message}>
+    {failure && <PresentationFailure kind={presentation ? 'stopped' : engineFailed ? 'load' : 'open'} details={failure.message}
+      onReload={engineFailed ? reloadPage : undefined}>
       {presentation && <PeerlessRecovery run={presentation} fileName={props.fileName} />}
     </PresentationFailure>}
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
@@ -504,7 +524,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       <div style={compact ? styles.workspaceRow : styles.contents}>
       {plugins.managed && <PluginDock host={plugins.host} placement="left" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'left')} available={available} />}
       <div ref={stage} role="application" aria-label={t('editor.appLabel')} tabIndex={0}
-        aria-readonly={Boolean(props.readOnly || failure)} style={styles.stage}
+        aria-description={props.readOnly || failure ? t('commands.reasons.readOnly') : undefined} style={styles.stage}
         onScroll={() => clearLinkCursor()}
         onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('[role="menu"], [data-testid="pptx-slide-mirror"]')) return;
@@ -664,15 +684,19 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         }} />}
       </div>
     </div>
+    {saveFailed && !failure && <div style={styles.saveFailed}>
+      <div role="alert" data-testid="pptx-save-failed" style={styles.saveFailedText}>{t('editor.failedToSave' as string as TranslationKey)}</div>
+    </div>}
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {props.showNotes !== false && presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
     {contextMenu.element}
-    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} />}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} saved={() => setSaveFailed(false)} />}
   </div></PptxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, presentation, api }: {
+function AutosaveBridge({ props, presentation, api, saved }: {
   props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+  saved(): void;
 }) {
   const postponed = useRef(false);
   useAutosave({
@@ -687,6 +711,7 @@ function AutosaveBridge({ props, presentation, api }: {
       const bytes = await value.save();
       if (api.current !== value) return null;
       props.onSave?.(bytes);
+      saved();
       return bytes.byteLength;
     },
     subscribe: (changed) => {
@@ -714,6 +739,10 @@ const noProposals: Proposal[] = [];
 const styles: Record<string, CSSProperties> = {
   editor: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
     color: '#172033', fontFamily: 'ui-sans-serif, system-ui, sans-serif' },
+  saveFailed: { position: 'relative', flex: '0 0 auto', height: 0, zIndex: 3 },
+  saveFailedText: { position: 'absolute', left: '50%', bottom: 14, transform: 'translateX(-50%)', boxSizing: 'border-box',
+    width: 'max-content', maxWidth: 'calc(100% - 32px)', padding: '9px 12px', pointerEvents: 'none',
+    color: '#8b1e2d', background: '#fff0f2', border: '1px solid #efb8c0', borderRadius: 6, fontSize: 12 },
   toolbarShell: { display: 'flex', alignItems: 'center', flex: '0 0 auto' },
   toolbar: { flex: '1 1 auto', minWidth: 0 },
   workspace: { display: 'flex', flex: 1, minHeight: 0 },

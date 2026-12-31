@@ -355,8 +355,8 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
         .find((candidate) => candidate.revisionId === String(revisionId));
       return revision
         ? selectLocRange(
-            { story: revision.story, ...revision.range.start },
-            { story: revision.story, ...revision.range.end }
+            { story: revision.range.story, ...revision.range.start },
+            { story: revision.range.story, ...revision.range.end }
           )
         : false;
     },
