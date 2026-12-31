@@ -553,7 +553,7 @@ pub(crate) fn datevalue(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         _ => return err(ErrorValue::Value),
     };
     let days = moment(&raw, |date| parse_date_text(date, ctx))
-        .map(|(date, clock)| date + clock.floor() as i64)
+        .map(|(date, clock)| date.saturating_add(clock.floor() as i64))
         .filter(|serial| *serial <= max_serial(ctx.date_system))
         // what follows the date is no time
         .or_else(|| parse_date_text(&raw, ctx));

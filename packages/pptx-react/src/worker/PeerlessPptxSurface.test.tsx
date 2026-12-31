@@ -729,9 +729,24 @@ test('p2_refused_api_proposal_rejects_to_caller_without_onError', async () => {
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', cause: failure });
 });
 
+test('a throwing onReady leaves the presentation available for saving', async () => {
+  session();
+  const failure = new Error('Host ready failed');
+  const errors = mock((_error: Error, _info?: { recoverable: boolean }) => { throw new Error('Host report failed'); });
+  const ready = mock((_api: PptxAsyncEditorApi) => { throw failure; });
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    render(<PptxEditor fonts={[]} file={file} onReady={ready} onError={errors} />);
+    await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+    expect(errors.mock.calls[0]).toHaveLength(2);
+    expect(errors.mock.calls[0]).toEqual([failure, { recoverable: true }]);
+    await expect(ready.mock.calls[0][0].save()).resolves.toBeInstanceOf(Uint8Array);
+  } finally { log.mockRestore(); }
+});
+
 test('a failed save command says that the changes are still there, unless the session has ended', async () => {
   const value = session();
-  const errors = mock((_error: Error) => {});
+  const errors = mock((_error: Error, _info?: { recoverable: boolean }) => {});
   const ready = mock((_api: PptxAsyncEditorApi) => {});
   const view = render(<PptxEditor fonts={[]} file={file} onError={errors} onReady={ready}
     onSave={() => { throw new Error('raw text'); }} />);
@@ -742,6 +757,8 @@ test('a failed save command says that the changes are still there, unless the se
   expect(view.getByTestId('pptx-save-failed').textContent)
     .toBe('The presentation could not be saved. Your changes are still here.');
   expect(errors).toHaveBeenCalledTimes(1);
+  expect(errors.mock.calls[0]).toHaveLength(2);
+  expect(errors.mock.calls[0]).toEqual([expect.any(Error), { recoverable: true }]);
   await act(async () => { value.crash(); });
   expect(view.queryByTestId('pptx-save-failed')).toBe(null);
   await save();
@@ -787,6 +804,7 @@ test('a file that never opens shows the open failure with details and no recover
   const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
   await act(async () => { value.refuse(new Error('engine refused the package: bad zip')); });
   await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+  expect(errors.mock.calls[0]).toHaveLength(1);
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed' });
   const alert = view.getByTestId('pptx-error');
   expect(alert.getAttribute('role')).toBe('alert');
@@ -838,6 +856,7 @@ test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
   let failure!: PresentationCommandFailure;
   await act(async () => { failure = value.crash(); });
   expect(errors).toHaveBeenCalledTimes(1);
+  expect(errors.mock.calls[0]).toHaveLength(1);
   expect(errors.mock.calls[0][0]).toBeInstanceOf(pptxWorker.PptxWorkerEditorFailedError);
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', cause: failure });
   expect(failure).toMatchObject({ code: 'trap', diagnostics: 'worker diagnostics' });
@@ -4110,7 +4129,11 @@ describe('peerless stage fit', () => {
       expect(Number.parseFloat(caret.style.left) * domScale(caret.parentElement)).toBeCloseTo(0.75);
       expect(Number.parseFloat(caret.style.top) * domScale(caret.parentElement)).toBeCloseTo(1);
       expect(caret.style.visibility).toBe('visible');
-      expect(await ready.mock.calls[0][0].getPositionAtPoint(0.75, 1.25)).toMatchObject({ kind: 'text', position: 1 });
+      const api = ready.mock.calls[0][0];
+      const hit = await api.getPositionAtPoint(0.75, 1.25);
+      expect(hit).toMatchObject({ kind: 'text', position: 1 });
+      expect(await api.readPositionAtPoint(0.75, 1.25)).toEqual(hit);
+      expect(await api.readPositionAtPoint(25, 1.25)).toBeNull();
       const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 1, clientY: 1.375 };
       await flushStage(() => { fireEvent.pointerDown(canvas, pointer); fireEvent.pointerUp(canvas, pointer); });
       expect(value.client.sent[0]).toMatchObject({ kind: 'selectAtPoint', payload: { x: 40, y: 55 } });

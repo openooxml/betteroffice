@@ -613,6 +613,13 @@ impl DeckSession {
             .collect()
     }
 
+    #[doc(hidden)]
+    pub fn link_part_paths(&self) -> EditResult<Vec<Option<String>>> {
+        let txn = self.doc.transact();
+        let slides = required_map(&txn, SLIDES)?;
+        live_link_part_paths(&txn, &self.package, &slides, &live_slide_ids(&txn)?)
+    }
+
     /// Snapshot one slide without materializing the rest of the deck.
     pub fn slide_scope(&self, slide_index: usize) -> EditResult<SlideScope> {
         slide_scope(&self.doc, &self.package, slide_index)
@@ -3338,6 +3345,18 @@ pub(crate) fn slide_parts<T: ReadTxn>(
     })
 }
 
+impl DeckSnapshot {
+    #[doc(hidden)]
+    pub fn link_part_paths(&self, package: &PptxPackage) -> Vec<Option<String>> {
+        let slides: Vec<_> = self
+            .slides
+            .iter()
+            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
+            .collect();
+        SlideScope::link_part_paths(package, &slides)
+    }
+}
+
 impl SlideScope {
     /// The part each live slide answers to when a link names it. A copy shares its original's
     /// part, so it answers only once the original is gone.
@@ -3363,6 +3382,28 @@ impl SlideScope {
             })
             .collect()
     }
+}
+
+fn live_link_part_paths(
+    txn: &impl ReadTxn,
+    package: &PptxPackage,
+    slides: &MapRef,
+    ids: &[String],
+) -> EditResult<Vec<Option<String>>> {
+    let paths = ids
+        .iter()
+        .map(|id| {
+            let slide =
+                live_entry(slides, txn, id).ok_or_else(|| EditError::SlideNotFound(id.clone()))?;
+            Ok(map_string(&slide, txn, "sourcePartPath"))
+        })
+        .collect::<EditResult<Vec<_>>>()?;
+    let slides: Vec<_> = ids
+        .iter()
+        .zip(&paths)
+        .map(|(id, path)| (id.as_str(), path.as_deref()))
+        .collect();
+    Ok(SlideScope::link_part_paths(package, &slides))
 }
 
 pub(crate) fn slide_scope(
@@ -3392,20 +3433,7 @@ pub(crate) fn slide_scope(
     )?;
     let marks = crate::links::SlideLinks::collect(&txn, &slide)?;
     let slide_part_paths = if crate::paragraph::slide_link_dependencies(package, &slide, &marks) {
-        let paths = ids
-            .iter()
-            .map(|id| {
-                let slide = live_entry(&slides, &txn, id)
-                    .ok_or_else(|| EditError::SlideNotFound(id.clone()))?;
-                Ok(map_string(&slide, &txn, "sourcePartPath"))
-            })
-            .collect::<EditResult<Vec<_>>>()?;
-        let slides: Vec<_> = ids
-            .iter()
-            .zip(&paths)
-            .map(|(id, path)| (id.as_str(), path.as_deref()))
-            .collect();
-        SlideScope::link_part_paths(package, &slides)
+        live_link_part_paths(&txn, package, &slides, &ids)?
     } else {
         Vec::new()
     };
