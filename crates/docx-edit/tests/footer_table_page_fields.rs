@@ -208,3 +208,20 @@ fn page_and_numpages_fields_in_a_nested_footer_table_stay_right_aligned() {
     assert_close(total_two.right, total_two.clip_right);
     assert_close(total_twelve.right, total_twelve.clip_right);
 }
+
+#[test]
+fn a_tabbed_page_field_in_a_footer_table_ends_at_the_cell_edge() {
+    for alignment in ["right", "center", "decimal"] {
+        docx_layout::clear_measure_fonts();
+        let paragraph = format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="{alignment}" w:pos="4801"/></w:tabs></w:pPr><w:r><w:t>Page</w:t></w:r><w:r><w:tab/></w:r>{}</w:p>"#,
+            field("PAGE", "1", "")
+        );
+        let display = display_list(&document(&paragraph));
+        for page in 0..PAGES {
+            let number = footer_field(&display, page);
+            assert_eq!(number.text, (page + 1).to_string());
+            assert_close(number.right, number.clip_right);
+        }
+    }
+}
