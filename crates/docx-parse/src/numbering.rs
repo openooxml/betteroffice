@@ -208,7 +208,7 @@ fn parse_abstract_numbering(
             levels.push(level);
         }
     }
-    levels.sort_by(|left, right| left.ilvl.total_cmp(&right.ilvl));
+    crate::sort::sort_by(&mut levels, &|left, right| left.ilvl.total_cmp(&right.ilvl));
     Ok(Some(AbstractNumbering {
         abstract_num_id,
         multi_level_type,

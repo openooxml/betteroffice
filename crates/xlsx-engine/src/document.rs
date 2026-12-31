@@ -365,6 +365,14 @@ impl Document {
             .map_err(message)
     }
 
+    #[cfg(feature = "pdf")]
+    pub fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.session.export_pdf(options)
+    }
+
     #[cfg(feature = "raster")]
     pub fn render_png(&self, viewport_json: &str) -> Result<Vec<u8>, EngineError> {
         self.session.render_png(viewport_json).map_err(message)

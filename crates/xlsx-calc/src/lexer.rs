@@ -862,11 +862,13 @@ impl Lexer<'_> {
         }
         let decimal = self.decimal();
         let fraction = |rest: &str| {
-            self.bare_decimal
-                || rest.starts_with(|c: char| c.is_ascii_digit())
-                || rest
-                    .strip_prefix(['e', 'E'])
-                    .is_some_and(starts_signed_digits)
+            // a comma before a letter, as in `1,E2`, ends an argument
+            !(decimal == ',' && rest.starts_with(char::is_alphabetic))
+                && (self.bare_decimal
+                    || rest.starts_with(|c: char| c.is_ascii_digit())
+                    || rest
+                        .strip_prefix(['e', 'E'])
+                        .is_some_and(starts_signed_digits))
         };
         if self.input[self.pos..]
             .strip_prefix(decimal)

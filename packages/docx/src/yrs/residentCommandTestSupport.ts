@@ -167,13 +167,18 @@ export async function openCommandEngine(
   engine.registerFont(new Uint8Array(readFileSync(resolve(
     process.cwd(), 'crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'
   ))));
+  layOutCommandBody(engine);
+  return { engine, resident: engine, native: raw, hostJson, bytes, state: stateAt(selected), version: 0, seq: 0 };
+}
+
+/** Lays the whole document out again, as the worker does after an edit. */
+export function layOutCommandBody(engine: ResidentEngineSession): void {
   engine.layoutDocumentWithRegionsRetained(JSON.stringify({
     bodyStory: 'body',
     regions: { sections: [{ sectionId: 'main', properties: {} }] },
     measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } },
     renderEnv: {},
   }));
-  return { engine, resident: engine, native: raw, hostJson, bytes, state: stateAt(selected), version: 0, seq: 0 };
 }
 
 export function command<K extends DocxCommandKind>(

@@ -315,7 +315,7 @@ fn v2_migration_converges_and_accepts_an_existing_peer_edit() {
 #[test]
 fn unmigratable_schema_versions_stay_rejected() {
     for version in [
-        0.0, 1.5, 2.05, 2.6, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+        0.0, 1.5, 2.05, 2.7, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
         16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0,
     ] {
         assert!(

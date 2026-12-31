@@ -493,6 +493,14 @@ export class EditSession {
      */
     ensure_list_definition(story: string, para_id: string, kind: string): string;
     /**
+     * The heights that paint rows `first_row` to `last_row` of the table `table_json`
+     * ([`TableLocator`]) names as high as the tallest of them: a JSON array of
+     * `[row, height, exact]` with a [`RowHeight`](crate::RowHeight) and the exact height that
+     * does the same, in twips. `undefined` while the layout is not of the current document,
+     * `null` for a table it does not hold.
+     */
+    equal_row_heights(table_json: string, first_row: number, last_row: number): string | undefined;
+    /**
      * [`EditSession::export_structured_json`] rendered as Markdown from the same read:
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
      * `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
@@ -1242,6 +1250,12 @@ export class EditSession {
      */
     set_column_width(at_json: string, width_twips: number): string;
     /**
+     * Sets the widths, in twips, of the first grid columns of the table `table_json`
+     * ([`TableLocator`]) names; `widths_json` is a JSON array of them.
+     * Always a plain local edit.
+     */
+    set_column_widths(table_json: string, widths_json: string): string;
+    /**
      * Reanchors an existing comment without changing its metadata.
      */
     set_comment_ranges(comment_id: string, ranges_json: string): void;
@@ -1348,6 +1362,12 @@ export class EditSession {
      */
     set_partial_document(partial: boolean): void;
     /**
+     * Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
+     * JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
+     * Always a plain local edit.
+     */
+    set_row_formats(table_json: string, formats_json: string): string;
+    /**
      * Sets the height, in twips, and the `w:hRule` of the row holding the cell
      * `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
      * `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.
@@ -1409,6 +1429,12 @@ export class EditSession {
      * skipped. See [`EditingDoc::settle_revisions`].
      */
     settle_revisions_json(request: string): string;
+    /**
+     * The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+     * laid out at, as a JSON array. `undefined` while the layout is not of the current
+     * document, `null` for a table it does not hold.
+     */
+    shown_column_widths(table_json: string): string | undefined;
     /**
      * Splits the cell `at_json` ([`CellLoc`]) covers into a `rows` x
      * `columns` grid; the original story stays in the top-left slot and every
@@ -1487,6 +1513,11 @@ export class EditSession {
      * tracked-change stamps. Errors on an unknown story.
      */
     story_segments(story: string): string;
+    /**
+     * Whether the style of the table `table_json` ([`TableLocator`]) names keeps each of the
+     * rows `first_row..=last_row` on one page, as a JSON array. A row's own setting comes first.
+     */
+    style_cant_split(table_json: string, first_row: number, last_row: number): string;
     /**
      * Current style and document-default language overrides as JSON.
      */
@@ -1725,46 +1756,6 @@ export function open_display_list(display_list: string): number;
 export function outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
 
 export function paragraphPatchWriterVersion(): number;
-
-/**
- * Wasm control-plane entry: safe ZIP -> bounded XML -> typed relationships.
- */
-export function parse_docx_relationships(data: Uint8Array): string;
-
-/**
- * Parses an S2 package projection.
- */
-export function parse_docx_s2(data: Uint8Array): string;
-
-/**
- * Parses an S3 package projection.
- */
-export function parse_docx_s3(data: Uint8Array): string;
-
-/**
- * Parses an S4 package projection.
- */
-export function parse_docx_s4(data: Uint8Array): string;
-
-/**
- * Parses an S5 package projection.
- */
-export function parse_docx_s5(data: Uint8Array): string;
-
-/**
- * Parses an S6 package projection.
- */
-export function parse_docx_s6(data: Uint8Array): string;
-
-/**
- * Parses an S7 package projection.
- */
-export function parse_docx_s7(data: Uint8Array): string;
-
-/**
- * Parses an S8 package projection.
- */
-export function parse_docx_s8(data: Uint8Array): string;
 
 /**
  * Parses the full document wire in one package pass.
@@ -2035,6 +2026,7 @@ export interface InitOutput {
     readonly editsession_end_shared_reads: (a: number) => void;
     readonly editsession_ensure_list_definition: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_ensure_list_definition_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly editsession_equal_row_heights: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_export_markdown_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_export_snapshot_with_private_fonts_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_export_structured_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2162,6 +2154,7 @@ export interface InitOutput {
     readonly editsession_set_cell_shading: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_cell_text_format: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_column_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_set_column_widths: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_comment_ranges: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_content_control_value: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_content_control_value_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
@@ -2180,6 +2173,7 @@ export interface InitOutput {
     readonly editsession_set_paragraph_attrs: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number];
     readonly editsession_set_part_metadata: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_partial_document: (a: number, b: number) => void;
+    readonly editsession_set_row_formats: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_row_height: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
@@ -2192,6 +2186,7 @@ export interface InitOutput {
     readonly editsession_set_update_observer: (a: number, b: any) => [number, number];
     readonly editsession_set_windowed_incremental_builds: (a: number, b: number) => void;
     readonly editsession_settle_revisions_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_shown_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly editsession_start_update_event_observation: (a: number) => [number, number];
@@ -2203,6 +2198,7 @@ export interface InitOutput {
     readonly editsession_story_segment_unit_digests: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_story_segment_units: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_style_cant_split: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
@@ -2233,14 +2229,6 @@ export interface InitOutput {
     readonly open_display_list: (a: number, b: number) => [number, number, number];
     readonly outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly paragraphPatchWriterVersion: () => number;
-    readonly parse_docx_relationships: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s2: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s3: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s4: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s5: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s6: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s7: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s8: (a: number, b: number) => [number, number, number, number];
     readonly parse_docx_s9: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly parse_relationships_xml: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly range_rects_by_handle: (a: number, b: number, c: number) => [number, number, number, number];

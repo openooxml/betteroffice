@@ -8,6 +8,7 @@ use yrs::updates::decoder::Decode;
 use yrs::{Doc, Map, ReadTxn, StateVector, Transact, Update};
 
 const DEFAULTS_SOURCE: &[u8] = include_bytes!("fixtures/deck-schema-v2.1-defaults.pptx");
+const DEMO: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const DEFAULTS_SLIDE: &str = "ppt/slides/slide1.xml";
 const META: &str = "pptx:meta";
 const STORY_COUNTS: [usize; 3] = [40, 160, 640];
@@ -150,6 +151,32 @@ fn a_selected_shape_reads_only_its_slide() {
     }
     assert_eq!(read("nobody")["slides"], serde_json::json!([]));
     assert_eq!(test_counters::take_slides_read(), 0);
+}
+
+#[test]
+fn a_save_reads_only_the_slides_changed_since_the_one_before() {
+    let context = EditCtx::local("fixture");
+    let session = DeckSession::open(DEMO, 44514).unwrap();
+    let slides = session.slide_ids().unwrap();
+    assert_eq!(slides.len(), 3);
+    let read = || {
+        test_counters::take_slides_read();
+        test_counters::take_source_slides_read();
+        session.save().unwrap();
+        (
+            test_counters::take_slides_read(),
+            test_counters::take_source_slides_read(),
+        )
+    };
+    assert_eq!(read(), (3, 3));
+    assert_eq!(read(), (0, 0));
+    session
+        .set_slide_notes(&context, &slides[1], "Notes")
+        .unwrap();
+    assert_eq!(read(), (1, 1));
+    assert_eq!(read(), (1, 1), "it still differs from the source");
+    session.duplicate_slide(&context, &slides[0], 1).unwrap();
+    assert_eq!(read(), (3, 2), "a copy is compared with its source");
 }
 
 #[test]

@@ -237,6 +237,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
             format_only: part.format_only,
+            stayed: part.stayed,
         };
         Self {
             removed_comment_ids: Vec::new(),
@@ -268,7 +269,16 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             touched_parts: plan
                 .touched_parts
                 .into_iter()
-                .map(|(part, touched)| S13TouchedPart { part, touched })
+                .map(|(part, touched)| {
+                    let unedited = plan.unedited_parts.iter().find(|(path, _)| *path == part);
+                    let lines = plan.edited_parts.iter().find(|(path, _)| *path == part);
+                    S13TouchedPart {
+                        unedited: unedited.map_or_else(Vec::new, |(_, lines)| lines.clone()),
+                        lines: lines.map(|(_, lines)| lines.clone()),
+                        part,
+                        touched,
+                    }
+                })
                 .collect(),
             page_numbers: None,
             opened_watermarks: Vec::new(),
