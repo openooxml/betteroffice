@@ -201,6 +201,26 @@ describe('prefill reservation recovery', () => {
     } };
   }
 
+  for (const [waiting, start, unknown] of [
+    ['a paste that is still read', (input) => input.clipboard(() => new Promise<never>(() => {}), () => null).result, true],
+    ['a paste behind a read', (input) => {
+      void input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read').catch(() => {});
+      return input.clipboard(async () => null, () => null).result;
+    }, true],
+    ['a save', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), true), false],
+    ['a read', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read'), false],
+  ] as [string, (input: ReturnType<typeof peerlessHarness>['coordinator']) => Promise<unknown>, boolean][]) {
+    test(`${unknown ? 'counts' : 'does not count'} ${waiting} as input that may be missing after a stop`, async () => {
+      const { coordinator, failSession } = peerlessHarness();
+      const result = start(coordinator);
+      void result.catch(() => {});
+      await Promise.resolve();
+      failSession(new SessionFailure('crash', 'Worker stopped'));
+      await Promise.allSettled([result]);
+      expect(coordinator.unsentInput).toEqual({ draft: null, incomplete: unknown, edits: unknown });
+    });
+  }
+
   test('reuses a reservation after a newer draft replaces the input barrier', async () => {
     const { coordinator, draft, failSession } = peerlessHarness();
     const entered = deferred<void>();

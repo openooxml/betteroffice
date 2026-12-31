@@ -20,7 +20,7 @@ import {
   type WorkbookReplayOp,
   type WorkbookReplayReply,
 } from './replay';
-import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures } from './testHelpers';
+import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures, numbersWorkbook } from './testHelpers';
 
 let fixture: Uint8Array;
 let chartFixture: Uint8Array;
@@ -144,6 +144,35 @@ describe('workbook edit peers', () => {
       expect(edits.state).toBe('ready');
       edits.editCell(0, 0, 0, 'typed');
       await matchingDigest(1, 'editCell', edits, peer, session);
+    } finally {
+      edits.dispose();
+      peer.dispose();
+      await session.dispose();
+    }
+  });
+
+  test('opens for an edit peer with a formula language and reads conditions in English on both sides', async () => {
+    const book = openWorkbook(await numbersWorkbook(3));
+    book.editCell(0, 0, 3, '=COUNTIF(A1:A3,">0,5")');
+    book.editCell(0, 1, 3, '=COUNTIF(A1:A3,">0.5")');
+    const bytes = book.save();
+    book.dispose();
+    const session = await createTestWorkbookSession(bytes, batchRequests, {
+      calculation, wasm: wasmBytes.buffer, retainPeerHydration: true,
+      initialViewport: { width: 800, height: 600, zoom: 1, dpr: 1, requestGeneration: 1,
+        formatConventions: { decimal: '.', group: ',', formulaLocale: 'nl' } },
+    });
+    const peer = await hydratePeer(session);
+    const edits = createWorkbookEditPeer({ session, peer, ...deterministicOptions() });
+    const read = { ranges: [target('D1:D2')] };
+    const counts = async () => [peer.readCells(read), await session.call.readCells(read)].map((result) =>
+      result.ok && result.ranges[0].cells.map(([cell]) => cell.displayText));
+    try {
+      expect(await counts()).toEqual([['0', '2'], ['0', '2']]);
+      edits.editCell(0, 0, 0, '1');
+      await matchingDigest(1, 'editCell', edits, peer, session);
+      expect(await counts()).toEqual([['0', '3'], ['0', '3']]);
+      expect(session.failure).toBeUndefined();
     } finally {
       edits.dispose();
       peer.dispose();

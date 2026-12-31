@@ -97,6 +97,13 @@ export class WorkerDraftController {
   };
   get compositionId(): string | undefined { return this.composing?.id; }
   get loadingCell(): boolean { return this.loading !== null; }
+  /** Text the draft does not hold: typed into a cell whose content has not arrived, or so far only in the browser's field. */
+  get unreadInput(): boolean {
+    if (this.composing?.loading) return true;
+    if (this.loading) return this.loading.operations.some(({ kind }) => kind === 'insert' || kind === 'delete');
+    const input = this.draft?.source === 'cell' ? this.cellInput : this.formulaInput;
+    return Boolean(this.draft && input && input.value !== this.draft.value);
+  }
   get prefillIdentity(): string { return `${this.revision}:${this.compositionRevision}`; }
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;

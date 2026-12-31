@@ -6,6 +6,7 @@ import { createSessionHost } from '@betteroffice/shared/office-session/host';
 import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import * as fontRequests from '../wasm/fontRequests';
 import * as wasm from '../wasm/loader';
+import * as recoveryUpdates from '../wasm/recoveryUpdates';
 import type { DeckSnapshot, ShapeRect } from '../types';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { PRESENTATION_COMMAND_METHODS, type PresentationCommandAck, type PresentationCommandEnvelope,
@@ -848,3 +849,39 @@ test('undo and redo ask for the fonts of the whole deck when slides came, went o
     for (const kind of ['undo', 'redo']) expect(await send(kind)).toEqual([undefined]);
   } finally { handle.historyStep = step; asked.mockRestore(); await session.dispose(); }
 });
+
+test('a recovery journal is applied in one step, one by one when that is refused, and not after a trap', async () => {
+  await wasm.initWasm(await readFile(new URL('../wasm/generated/pptx_wasm_bg.wasm', import.meta.url)));
+  const peer = wasm.openPresentation(await deck(['alpha']), { clientId: 4711 });
+  const updates: Uint8Array[] = [];
+  peer.onUpdate((update) => { updates.push(update.slice()); });
+  const storyId = peer.snapshot().slides[0]!.shapes[0]!.textStories[0]!.id;
+  for (const letter of 'xyz') peer.insertText(storyId, 0, letter);
+  peer.dispose();
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  for (const { journal, edited = false, error, steps, singles, text } of [
+    { journal: true, error: null, steps: 1, singles: 0, text: 'zyxalpha' },
+    { journal: true, error: new Error('refused'), steps: 1, singles: updates.length, text: 'zyxalpha' },
+    { journal: true, error: trap, steps: 1, singles: 0, text: null },
+    { journal: false, error: null, steps: 0, singles: updates.length, text: 'zyxalpha' },
+    { journal: true, edited: true, error: null, steps: 0, singles: updates.length, text: 'zyxalpha' },
+  ]) {
+    const session = await open();
+    const handle = session.handle();
+    const step = spyOn(recoveryUpdates, 'presentationApplyUpdates');
+    if (error) step.mockImplementation(() => { throw error; });
+    const single = spyOn(handle, 'applyUpdate');
+    try {
+      let state: PresentationCommandAck = session.state;
+      if (edited) state = await session.command(state, 1, { kind: 'invoke', payload: {
+        ...input, method: 'setSlideNotes', args: [session.story.slideId, 'Edited before'] } });
+      const applied = session.command(state, edited ? 2 : 1, { kind: 'applyRemoteUpdate', payload: {
+        ...input, bytes: updates.map((update) => update.slice().buffer), ...(journal ? { journal } : {}) } });
+      if (error === trap) await expect(applied).rejects.toThrow();
+      else expect((await applied).outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+      expect(step).toHaveBeenCalledTimes(steps);
+      expect(single).toHaveBeenCalledTimes(singles);
+      if (text !== null) expect(handle.story(storyId).paragraphs[0]!.runs.map((run) => run.text).join('')).toBe(text);
+    } finally { step.mockRestore(); single.mockRestore(); await session.dispose().catch(() => {}); }
+  }
+}, 60_000);

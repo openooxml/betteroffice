@@ -239,13 +239,6 @@ fn js_error(error: String) -> JsValue {
     JsValue::from_str(&error)
 }
 
-/// wasm wrapper over [`layout_to_json`].
-#[cfg(target_arch = "wasm32")]
-#[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
-pub fn layout_document_json(input: &str) -> Result<String, JsValue> {
-    layout_document_json_str(input).map_err(js_error)
-}
-
 /// Builds a display list from a `{ measured, options, layout }` JSON envelope,
 /// threading the measurement fonts in use. With fonts registered, runs
 /// whose font chains resolve are shaped into glyph runs; with none registered

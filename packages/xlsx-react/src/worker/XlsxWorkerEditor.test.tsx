@@ -468,6 +468,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
   const charts: xlsx.ChartRegion[] = [];
   const hidden = { rows: [] as [number, number][], cols: [] as [number, number][] };
   let throughSeq = 0;
+  let failure: SessionFailure | undefined;
   const confirmedBasis = { epoch: 1, version: 'v1' };
   let presentedThroughSeq = 0;
   let selection: xlsxWorker.WorkbookCommandSelection | undefined;
@@ -513,8 +514,9 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
     ...testSessionCommands(),
     confirmedBasis,
     state: { format: 'xlsx', stage: 'ready', version: 0, dirty: false, activeSheet: 0, sheets: editState.sheets! },
-    get editState() { return editState; }, get selection() { return selection; },
-    failure: undefined,
+    // As the real session: read-only from the moment it failed.
+    get editState() { return failure ? { ...editState, readOnly: true } : editState; }, get selection() { return selection; },
+    get failure() { return failure; },
     get throughSeq() { return throughSeq; }, get presentedThroughSeq() { return presentedThroughSeq; },
     call: { sheetView, cellInputs, cellGeometry, selectionData, frame } as unknown as WorkbookSession['call'],
     submit: mock(async (command: xlsxWorker.WorkbookCommand) => {
@@ -540,7 +542,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
       if (seq > presentedThroughSeq) await new Promise<void>((resolve) => presentations.push({ seq, resolve }));
     }),
   };
-  const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
+  const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async () => { failure = undefined; return session; });
   const hydrate = spyOn(editableWorkbookSessionBackend, 'hydrate').mockImplementation(() => { throw new Error('Peer forbidden'); });
   const attach = spyOn(editableWorkbookSessionBackend, 'attach').mockImplementation(() => { throw new Error('Edit peer forbidden'); });
   const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -640,7 +642,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
     <Profiler id="peerless" onRender={renderCount}>
       <XlsxWorkerEditor backend="peerless" file={file} readOnly={readOnly} toolbar={<Chrome />} onReady={ready} />
     </Profiler>);
-  const fail = (error: SessionFailure) => { for (const listener of failures) listener(error); };
+  const fail = (error: SessionFailure) => { failure = error; for (const listener of [...failures]) listener(error); };
   return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, hidden,
     renderCount, commands: () => commands };
 }
@@ -2989,6 +2991,111 @@ for (const decision of [true, false, undefined]) {
   });
 }
 
+describe('slow workbook saves', () => {
+  const message = 'Saving is taking longer than usual.';
+
+  function saveClock() {
+    const clock = selectionClock();
+    restorers.push(clock.restore);
+    return (ms: number) => act(async () => { await clock.tick(ms); });
+  }
+
+  it('shows a status after 30 seconds for a save command and stays quiet for api.save()', async () => {
+    const host = peerlessHarness();
+    const ready = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ onReady: ready, onSave: () => {} }));
+    await opened();
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const api = ready.mock.calls[0]![0];
+    const elapse = saveClock();
+    const direct = deferred<Uint8Array>();
+    const command = deferred<Uint8Array>();
+    const save = spyOn(host.session, 'save')
+      .mockImplementationOnce(() => direct.promise).mockImplementationOnce(() => command.promise);
+    restorers.push(() => save.mockRestore());
+    const saving = api.save();
+    await elapse(30_000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(view.queryByText(message)).toBeNull();
+    await act(async () => { direct.resolve(Uint8Array.of(1)); await saving; });
+
+    const requested = api.commands.execute('save', null);
+    await elapse(29_900);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(view.queryByText(message)).toBeNull();
+    await elapse(100);
+    expect(view.getByText(message).getAttribute('role')).toBe('status');
+    await act(async () => { command.resolve(Uint8Array.of(2)); await requested; });
+    expect(view.queryByText(message)).toBeNull();
+  });
+
+  it('keeps one deadline for repeated requests and replaces the status with the save error', async () => {
+    const host = peerlessHarness(true);
+    const decision = deferred<boolean>();
+    const onSaveRequest = mock(() => decision.promise);
+    const view = await host.mount(undefined, false, { onSaveRequest });
+    const elapse = saveClock();
+    fireEvent.click(view.getByTestId('xlsx-save'));
+    await elapse(29_900);
+    expect(fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ...mod })).toBe(false);
+    await elapse(100);
+    expect(view.getAllByText(message)).toHaveLength(1);
+    expect(onSaveRequest).toHaveBeenCalledTimes(1);
+    await act(async () => decision.reject(new Error('Upload failed')));
+    expect(view.queryByText(message)).toBeNull();
+    expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('The workbook could not be saved. Your changes are still here.');
+  });
+
+  it('leaves another failure visible while a save takes long', async () => {
+    replacePrint(() => { throw new Error('Host print failed'); });
+    const host = peerlessHarness();
+    const decision = deferred<boolean>();
+    const view = await host.mount(undefined, false, { onSaveRequest: () => decision.promise });
+    const elapse = saveClock();
+    const saving = host.commands().execute('save', null);
+    await elapse(30_000);
+    expect(view.getByText(message)).toBeTruthy();
+    await act(async () => { await host.commands().execute('print', null); });
+    expect(view.getByTestId('xlsx-input-refusal')).toBeTruthy();
+    expect(view.getByText(message)).toBeTruthy();
+    await act(async () => { decision.resolve(false); await saving; });
+  });
+
+  it('says nothing about a save of a stopped workbook', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount(undefined, false, { onSaveRequest: () => new Promise(() => {}) });
+    const elapse = saveClock();
+    await act(async () => host.fail(new SessionFailure('crash', 'Worker stopped')));
+    void host.commands().execute('save', null);
+    await elapse(30_000);
+    expect(view.queryByText(message)).toBeNull();
+  });
+
+  it('starts a fresh deadline when the file changes during a save', async () => {
+    const host = peerlessHarness();
+    const first = deferred<boolean>();
+    const next = deferred<boolean>();
+    const view = await host.mount(undefined, false, { onSaveRequest: () => first.promise });
+    const elapse = saveClock();
+    const old = host.commands().execute('save', null);
+    await elapse(29_900);
+    host.replace(view, file.slice(), { onSaveRequest: () => next.promise });
+    await opened();
+    await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
+    await elapse(30_000);
+    expect(view.queryByText(message)).toBeNull();
+    const current = host.commands().execute('save', null);
+    await elapse(29_900);
+    expect(view.queryByText(message)).toBeNull();
+    await elapse(100);
+    expect(view.getByText(message).getAttribute('role')).toBe('status');
+    await act(async () => { first.resolve(false); await old; });
+    expect(view.getByText(message)).toBeTruthy();
+    await act(async () => { next.resolve(false); await current; });
+    expect(view.queryByText(message)).toBeNull();
+  });
+});
+
 describe('peerless chrome locale', () => {
   beforeEach(() => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -3235,6 +3342,196 @@ function collaborativePeerlessHarness() {
   Object.assign(host.session.call, { collaborationStateVector, collaborationStateAsUpdate });
   return { ...host, replica, bindCollaboration };
 }
+
+function captureDownloads(url: string) {
+  const createUrl = mock((_blob: Blob) => url);
+  const revokeUrl = mock((_url: string) => {});
+  for (const [name, value] of [['createObjectURL', createUrl], ['revokeObjectURL', revokeUrl]] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(URL, name);
+    Object.defineProperty(URL, name, { configurable: true, value });
+    restorers.push(() => {
+      if (descriptor) Object.defineProperty(URL, name, descriptor);
+      else Reflect.deleteProperty(URL, name);
+    });
+  }
+  const downloads: { name: string; href: string }[] = [];
+  const click = spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ name: this.download, href: this.href });
+  });
+  restorers.push(() => click.mockRestore());
+  return { createUrl, revokeUrl, downloads };
+}
+
+describe('stopped workbook recovery', () => {
+  const label = 'Download recovered workbook';
+  const message = 'Editing is unavailable. Download the recovered workbook to keep your changes.';
+  const missing = 'The last text you typed may be missing.';
+  const stop = (host: ReturnType<typeof peerlessHarness>) =>
+    act(async () => host.fail(new SessionFailure('crash', 'Worker stopped')));
+
+  type Save = xlsx.WorkbookSessionRecovery['save'];
+  function recoverable(host: ReturnType<typeof peerlessHarness>, save: Save = async () => Uint8Array.of(1)) {
+    const saving = mock(save);
+    xlsx.workbookSessionRecovery.set(host.session, {
+      save: saving, throughSeq: 0, retainedCommands: 0, checkpointIdleMs: 150, capture: async () => false,
+    });
+    return saving;
+  }
+  const write = (view: ReturnType<typeof render>, text: string) =>
+    act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: text }); });
+  const enter = (view: ReturnType<typeof render>) =>
+    act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' }); });
+  async function edit(host: ReturnType<typeof peerlessHarness>, view: ReturnType<typeof render>) {
+    await write(view, 'x');
+    await enter(view);
+    await act(async () => host.ack(await host.commandAt(0), { paint: true }));
+  }
+
+  for (const [state, offered] of [
+    ['untouched', false], ['read-only', false], ['shared', false],
+    ['edited', true], ['edited, then read-only', true], ['with text not entered', true], ['with an edit on its way', true],
+  ] as const) {
+    it(`${offered ? 'offers' : 'does not offer'} the recovered workbook of a workbook ${state}`, async () => {
+      const host = peerlessHarness();
+      recoverable(host);
+      const view = await host.mount(undefined, state === 'read-only', state === 'shared' ? { collaboration: {} } : {});
+      if (state.startsWith('edited') || state === 'shared') await edit(host, view);
+      if (state.startsWith('with')) await write(view, 'x');
+      if (state === 'with an edit on its way') await enter(view);
+      if (state === 'edited, then read-only') await act(async () => host.setReadOnly(view, true));
+      await stop(host);
+      expect(host.session.editState.readOnly).toBe(true);
+      const banner = within(view.getByTestId('xlsx-error'));
+      expect(banner.getByText(offered ? message : en.editor.stoppedErrorDescription)).toBeTruthy();
+      expect(Boolean(banner.queryByRole('button', { name: label }))).toBe(offered);
+    });
+  }
+
+  it('downloads the recovered bytes again with the supplied or default name', async () => {
+    const host = peerlessHarness();
+    const pending = deferred<Uint8Array>();
+    const save = recoverable(host, () => pending.promise);
+    const { downloads, createUrl, revokeUrl } = captureDownloads('blob:recovered');
+    const view = await host.mount(undefined, false, { fileName: 'Budget.xlsx' });
+    await edit(host, view);
+    await stop(host);
+    const button = view.getByRole('button', { name: label }) as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    const bytes = Uint8Array.of(7, 42, 3);
+    await act(async () => pending.resolve(bytes));
+    expect(button.disabled).toBe(false);
+    expect(downloads).toEqual([{ name: 'Budget.xlsx', href: 'blob:recovered' }]);
+    expect(new Uint8Array(await createUrl.mock.calls[0]![0].arrayBuffer())).toEqual(bytes);
+    expect(revokeUrl).toHaveBeenCalledWith('blob:recovered');
+    host.replace(view, file);
+    await act(async () => fireEvent.click(view.getByRole('button', { name: label })));
+    expect(downloads[1]?.name).toBe('workbook-recovery.xlsx');
+    expect(revokeUrl).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(host.session.save).not.toHaveBeenCalled();
+  });
+
+  for (const source of ['cell', 'formula'] as const) {
+    it(`takes text along that was not entered in the ${source === 'cell' ? 'cell' : 'formula bar'}`, async () => {
+      const host = peerlessHarness();
+      const save = recoverable(host);
+      captureDownloads('blob:recovered');
+      const view = await host.mount();
+      if (source === 'cell') await write(view, 'x');
+      const input = view.getByTestId(source === 'cell' ? 'xlsx-cell-editor' : 'xlsx-formula-input');
+      await act(async () => { fireEvent.change(input, { target: { value: 'typed' } }); });
+      await stop(host);
+      await act(async () => fireEvent.click(view.getByRole('button', { name: label })));
+      expect(host.sent).toHaveLength(0);
+      expect(save.mock.calls[0]![1]).toMatchObject([{ kind: 'editCell', payload: { args: [0, 0, 0, 'typed'] } }]);
+      expect(view.getByText(message)).toBeTruthy();
+    });
+  }
+
+  for (const [reason, error] of [['refused', new xlsx.WorkbookRecoveryReplayError(1, 'sheet-protected')],
+    ['fatal to the engine', new SessionFailure('crash', 'Not a formula')]] as const) it(`downloads the rest and says so when the open text is ${reason}`, async () => {
+    const host = peerlessHarness();
+    const save = recoverable(host, async (_current, pending = []) => {
+      if (pending.length) throw error;
+      return Uint8Array.of(1);
+    });
+    const { downloads } = captureDownloads('blob:recovered');
+    const view = await host.mount();
+    await write(view, 'x');
+    await stop(host);
+    expect(view.getByText(message)).toBeTruthy();
+    await act(async () => fireEvent.click(view.getByRole('button', { name: label })));
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(downloads).toHaveLength(1);
+    expect(view.getByText(`${message} ${missing}`)).toBeTruthy();
+  });
+
+  for (const entered of [false, true]) {
+    it(`says that text typed into a loading cell may be missing${entered ? ' after Enter' : ''}`, async () => {
+      const host = peerlessHarness();
+      recoverable(host);
+      const view = await host.mount();
+      host.cellInputs.mockImplementation(() => new Promise(() => {}));
+      await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' }); });
+      const input = view.getByTestId('xlsx-cell-editor');
+      await act(async () => { input.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, inputType: 'insertText', data: 'typed' })); });
+      if (entered) await enter(view);
+      await stop(host);
+      expect(view.getByText(`${message} ${missing}`)).toBeTruthy();
+      expect(view.getByRole('button', { name: label })).toBeTruthy();
+    });
+  }
+
+  it('says that text may be missing that only the browser had while it was composed', async () => {
+    const host = peerlessHarness();
+    recoverable(host);
+    const view = await host.mount();
+    await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' }); });
+    const input = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('initial'));
+    await act(async () => { fireEvent.compositionStart(input); });
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'にほ');
+    await stop(host);
+    expect(view.getByText(`${message} ${missing}`)).toBeTruthy();
+    expect(view.getByRole('button', { name: label })).toBeTruthy();
+  });
+
+  for (const readOnly of [false, true]) {
+    it(`does not take a copy behind a jump for an edit${readOnly ? ' of a read-only workbook' : ''}`, async () => {
+      const host = peerlessHarness();
+      recoverable(host);
+      promisedClipboard();
+      const view = await host.mount(undefined, readOnly);
+      host.selectionData.mockImplementation(() => new Promise(() => {}));
+      const scroll = view.getByTestId('xlsx-scroll');
+      await act(async () => { fireEvent.keyDown(scroll, { key: 'ArrowDown', ...mod }); });
+      expect(host.selectionData).toHaveBeenCalled();
+      await act(async () => { fireEvent.keyDown(scroll, { key: 'c', ...mod }); });
+      await stop(host);
+      expect(view.getByText(en.editor.stoppedErrorDescription)).toBeTruthy();
+      expect(view.queryByRole('button', { name: label })).toBeNull();
+    });
+  }
+
+  it('returns to the reopen message if recovery fails and keeps the first reason', async () => {
+    const host = peerlessHarness();
+    recoverable(host, async () => { throw new Error('Out of memory again'); });
+    const onError = mock((_error: Error) => {});
+    const view = await host.mount(undefined, false, { onError });
+    await edit(host, view);
+    await stop(host);
+    await act(async () => fireEvent.click(view.getByRole('button', { name: label })));
+    const banner = view.getByTestId('xlsx-error');
+    expect(banner.textContent).toContain(en.editor.stoppedErrorDescription);
+    expect(view.queryByText(message)).toBeNull();
+    expect(view.queryByRole('button', { name: label })).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(banner.querySelector('details pre')?.textContent).toContain('Worker stopped');
+    expect(banner.textContent).not.toContain('Out of memory again');
+  });
+});
 
 function replacePrint(value: (() => void) | undefined) {
   const original = Object.getOwnPropertyDescriptor(window, 'print');
@@ -3488,21 +3785,7 @@ describe('XlsxEditor async API', () => {
     Object.assign(host.session, { pngExport: true });
     const renderPngFonts = mock(async (_target: xlsx.XlsxPngTarget, _options?: xlsx.XlsxPngOptions) => [] as xlsx.XlsxPngFont[]);
     Object.assign(host.session.call, { renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList });
-    const createUrl = mock((_blob: Blob) => 'blob:png');
-    const revokeUrl = mock((_url: string) => {});
-    for (const [name, value] of [['createObjectURL', createUrl], ['revokeObjectURL', revokeUrl]] as const) {
-      const descriptor = Object.getOwnPropertyDescriptor(URL, name);
-      Object.defineProperty(URL, name, { configurable: true, value });
-      restorers.push(() => {
-        if (descriptor) Object.defineProperty(URL, name, descriptor);
-        else Reflect.deleteProperty(URL, name);
-      });
-    }
-    const downloads: { name: string; href: string }[] = [];
-    const click = spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-      downloads.push({ name: this.download, href: this.href });
-    });
-    restorers.push(() => click.mockRestore());
+    const { createUrl, revokeUrl, downloads } = captureDownloads('blob:png');
     const ready = mock((_api: XlsxAsyncEditorApi) => {});
     const view = render(host.asyncEditor({ onReady: ready, fileName: 'Report.XLSX' }));
     await opened();

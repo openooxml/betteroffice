@@ -23,7 +23,6 @@ type Engine = Pick<
   | 'hit_test_regions_by_handle'
   | 'hit_test_regions_json'
   | 'install_panic_hook'
-  | 'layout_document_json'
   | 'list_docx_content_controls_json'
   | 'measure_paragraph_json'
   | 'open_display_list'
@@ -93,7 +92,6 @@ export const hit_test_json = binding.hit_test_json;
 export const hit_test_regions_by_handle = binding.hit_test_regions_by_handle;
 export const hit_test_regions_json = binding.hit_test_regions_json;
 export const install_panic_hook = binding.install_panic_hook;
-export const layout_document_json = binding.layout_document_json;
 export const list_docx_content_controls_json = binding.list_docx_content_controls_json;
 export const measure_paragraph_json = binding.measure_paragraph_json;
 export const open_display_list = binding.open_display_list;

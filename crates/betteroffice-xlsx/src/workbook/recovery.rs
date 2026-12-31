@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 9;
+const CODEC_VERSION: u8 = 10;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -324,6 +324,7 @@ struct RecoveryHeader {
     calculation_context: Option<CalculationOptions>,
     client_id: u64,
     next_sheet_id: u64,
+    formula_locale: Option<String>,
 }
 
 struct RecoveryDiagnostics {
@@ -766,6 +767,7 @@ impl Workbook {
             calculation_context,
             client_id,
             next_sheet_id,
+            formula_locale: self.model.styles.application_language().map(str::to_owned),
         };
         let projection = built.materialize().map_err(authority_error)?;
         pulse();
@@ -951,6 +953,9 @@ impl Workbook {
         };
         pulse();
         validate_chart_source(&model, workbook.source_package.is_some())?;
+        model.styles.share_text_languages(&workbook.model.styles);
+        show_formulas_in(&model.styles, header.formula_locale.as_deref());
+        authority.share_text_languages(&model.styles);
         workbook.graph = Some(DepGraph::build(&model));
         workbook.model = model;
         workbook.authority = AuthoritySlot::built(authority);

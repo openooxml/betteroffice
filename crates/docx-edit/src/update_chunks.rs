@@ -493,7 +493,7 @@ fn var_len(mut value: u64) -> usize {
     len
 }
 
-fn write_var(bytes: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn write_var(bytes: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
         bytes.push((value as u8 & 0x7f) | 0x80);
         value >>= 7;

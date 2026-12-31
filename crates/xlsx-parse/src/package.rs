@@ -1011,7 +1011,7 @@ impl PreservedSheet {
     }
 }
 
-const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
+pub(crate) const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
 const DRAWING: &[&str] = &[
     "http://schemas.openxmlformats.org/drawingml/2006/main",
     "http://purl.oclc.org/ooxml/drawingml/main",

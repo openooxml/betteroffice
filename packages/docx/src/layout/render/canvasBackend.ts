@@ -526,7 +526,8 @@ function drawGlyphRun(
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
-          const scale = run.size / upem;
+          const size = run.smallCapsScale ? (run.size * run.smallCapsScale) / 100 : run.size;
+          const scale = size / upem;
           ctx.save();
           ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
           if (italicShear) ctx.transform(1, 0, italicShear, 1, 0, 0);
