@@ -16095,6 +16095,20 @@ mod shape_style_seed_tests {
                 &format!("<w:hdr {}>{drawing}{vml}</w:hdr>", fixture::NS)).bytes()
     }
 
+    #[test]
+    fn what_opening_a_file_writes_is_nobodys_edit() {
+        let doc = EditingDoc::new(2);
+        super::seed_from_docx(&doc, &package()).unwrap();
+        super::seed_cell_edge_spacing(&doc, Some(("N", false)));
+        super::seed_opaque_sequences(&doc, &["Figure".to_owned()], None);
+        let clients = doc.yrs_doc().transact().state_vector();
+        let entries = clients
+            .iter()
+            .filter(|(client, clock)| client.get() < crate::SEED_CLIENT_START && **clock == 1);
+        assert_eq!(entries.count(), 3);
+        assert!(!doc.holds_edits_of_others());
+    }
+
     fn payloads(doc: &EditingDoc) -> Vec<(String, String)> {
         let mut result = Vec::new();
         for story in doc.list_stories().stories {

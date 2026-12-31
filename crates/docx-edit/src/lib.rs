@@ -2802,13 +2802,15 @@ impl EditingDoc {
         self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
     }
 
-    /// Whether the document holds an edit that another client made. What opening a file writes has
-    /// client ids of its own and is nobody's edit.
+    /// Whether the document holds an edit that another client made. What opening a file writes is
+    /// nobody's edit: its stories have client ids from [`SEED_CLIENT_START`] on, and each entry of
+    /// [`seed::seed_entry`] has one of its own, above the 32 bits that a session draws its id from.
     pub(crate) fn holds_edits_of_others(&self) -> bool {
         let state = self.doc.transact().state_vector();
         state.iter().any(|(client, clock)| {
             let client = client.get();
-            *clock != 0 && client != 1 && client < SEED_CLIENT_START && client != self.client_id
+            let entry = *clock == 1 && client > u64::from(u32::MAX);
+            *clock != 0 && client != self.client_id && client < SEED_CLIENT_START && !entry
         })
     }
 
