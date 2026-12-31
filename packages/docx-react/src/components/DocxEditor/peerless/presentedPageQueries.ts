@@ -39,13 +39,13 @@ export function createPresentedPageQueries() {
       caretRect(pos) {
         if (rtlRanges.some((range) => covers(range, pos))) return null;
         if (presented.length === 1) return queries.caretRect(pos);
-        const forward = queries.rangeRectsOnPages!(pos, pos + 1, index, index);
-        const first = forward[0];
-        if (first) return { ...first, pageIndex: 0, width: 0 };
-        if (pos <= 0) return null;
-        const backward = queries.rangeRectsOnPages!(pos - 1, pos, index, index);
-        const last = backward[backward.length - 1];
-        return last ? { ...last, pageIndex: 0, x: last.x + last.width, width: 0 } : null;
+        const first = queries.rangeRectsOnPages!(pos, pos + 1, index, index)[0];
+        const rect = first ?? (pos > 0 ? queries.rangeRectsOnPages!(pos - 1, pos, index, index).at(-1) : undefined);
+        if (!rect) return null;
+        const { x, y, width, height, rotationDeg } = rect as typeof rect & { rotationDeg?: number };
+        // Turned text has its caret across the line. A line turned to the left starts at the bottom.
+        if (rotationDeg) return { pageIndex: 0, x, y: (rotationDeg < 0) === Boolean(first) ? y + height : y, width, height: width / 2 };
+        return { ...rect, pageIndex: 0, x: first ? x : x + width, width: 0 };
       },
       lineAt(x, y) {
         const hit = queries.hitTestRegions(index, x, y);
@@ -53,7 +53,8 @@ export function createPresentedPageQueries() {
         const { pos } = hit;
         const caret = local.caretRect(pos);
         const level = (rect: DisplayListRect) => rect.pageIndex === 0 && rect.height > 0 && y >= rect.y && y < rect.y + rect.height;
-        if (caret && level(caret)) return { x: caret.x, y: caret.y, height: caret.height };
+        // A caret with a width lies across turned text.
+        if (caret && !(caret.width > 0) && level(caret)) return { x: caret.x, y: caret.y, height: caret.height };
         const [start = pos - 1, end = pos + 1] = rtlRanges.find((range) => covers(range, pos)) ?? [];
         const letters = queries.rangeRectsOnPages!(Math.max(0, start), end, index, index).map((rect) => ({ ...rect, pageIndex: 0 })).filter(level)
           .map((rect) => ({ x: Math.min(Math.max(x, rect.x), rect.x + rect.width), y: rect.y, height: rect.height }));

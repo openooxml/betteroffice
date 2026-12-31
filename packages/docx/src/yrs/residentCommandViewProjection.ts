@@ -136,6 +136,8 @@ export function projectCommandEchoContext(
   const snapshot = engine.residentCaretSnapshot();
   const caret = snapshot.caretRect;
   if (!caret || snapshot.frameEpoch !== layout.frame.frameEpoch) return undefined;
+  // The echo paints upright text only; a caret with a width lies across turned text.
+  if ((caret as { width?: number }).width) return undefined;
   const activePage = layout.frame.pages[caret.pageIndex];
   if (!activePage || activePage.pageId.toString() !== caret.pageId || activePage.page.unbuilt) return undefined;
   let length: number;

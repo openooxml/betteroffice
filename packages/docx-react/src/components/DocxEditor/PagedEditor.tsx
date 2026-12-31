@@ -558,6 +558,14 @@ export interface PagedEditorRef {
 // COMPONENT (module-scope helpers live in per-domain files — see imports)
 // =============================================================================
 
+/** Table commands with no revision to review, refused while suggesting. */
+const UNTRACKED_TABLE_COMMANDS: ReadonlySet<YrsEditorCommand['type']> = new Set<YrsEditorCommand['type']>([
+  'tableInsertColumn',
+  'tableDeleteColumn',
+  'tableMergeCells',
+  'tableSplitCell',
+]);
+
 /**
  * PagedEditor - Main paginated editing component.
  */
@@ -1484,6 +1492,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               { tableLayout: 'fixed' }
             );
           } else {
+            if (structuralAuthor && UNTRACKED_TABLE_COMMANDS.has(command.type)) return false;
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             const table = { story: target.focused.story, tableIndex: target.focused.tableIndex };
@@ -1514,8 +1523,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
                 setYrsSelectionInCell(session, surviving);
               }
             } else if (command.type === 'tableDelete') {
-              session.deleteTable(table);
-              if (nearTable) session.setSelection(nearTable);
+              const receipt = session.deleteTable(table, structuralAuthor);
+              if (receipt.deletedTable && nearTable) session.setSelection(nearTable);
             } else if (command.type === 'tableMergeCells') {
               if (
                 target.range.anchor.row === target.range.head.row &&
