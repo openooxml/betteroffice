@@ -253,6 +253,25 @@ for (const [name, [inner, before = '']] of Object.entries({ ...HELD, ...PLACED }
   } finally { session.destroy(); }
 });
 
+const START = '<w:bookmarkStart w:id="9" w:name="block"/>', END = '<w:bookmarkEnd w:id="9"/>';
+for (const [place, before, open] of [['behind', `${START}<w:p w14:paraId="10000008">${run('<w:rPr><w14:textOutline w14:w="9525"/></w:rPr><w:t>Eighth</w:t>')}</w:p>${END}`, ''], ['inside', '<w:p w14:paraId="10000008"/>', START]] as const)
+  for (const [act, change] of Object.entries({
+    'new margins and Enter': (session: YrsSession) => { session.setSectionProperties('10000005', { margins: { left: 1234 } }); session.splitParagraph(at(3, '10000005')); },
+    'a page break': (session: YrsSession) => { session.insertPageBreak(at(3, '10000005')); },
+  })) test(`${act} in a closing line ${place} a bookmark between lines leaves the other lines as the file has them`, async () => {
+    const session = await alone();
+    try {
+      session.seedFromDocx(await source('', `${before}${open}<w:p w14:paraId="10000005"><w:pPr>${section(1500, 'rId7', 5)}</w:pPr>${words('Closing')}</w:p>${open ? END : ''}`));
+      change(session);
+      const xml = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(xml).toContain(UNKNOWN);
+      expect(xml).toContain(before);
+      expect(xml.indexOf(START)).toBeLessThan(xml.indexOf('>Clo<'));
+      expect(xml.indexOf(END) < xml.indexOf('>Clo<')).toBe(!open);
+      expect(session.listSections()).toHaveLength(3);
+    } finally { session.destroy(); }
+  });
+
 const drawn: Array<[string, Edit]> = [
   ['a comment', s => { s.addComment([{ story: 'body', start: at(1), end: at(4) }], author.name, author.date, 'Why?'); }],
   ['a line break', s => { s.insertLineBreak(at(3)); }],

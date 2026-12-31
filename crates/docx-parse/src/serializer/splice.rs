@@ -810,7 +810,8 @@ fn splits_section_ends() -> bool {
 
 impl Edges<'_> {
     /// Whether a paragraph goes in at `anchor` exactly where the model has it: with only a
-    /// paragraph, a table, the section or the edge of its story or cell on the far side.
+    /// paragraph, a table, the section or the edge of its story or cell on the far side, or a
+    /// bookmark's tag in front of the first part of a line that holds a section's end.
     fn admit(&self, anchor: S13SpliceAnchor) -> bool {
         match anchor {
             S13SpliceAnchor::After(_) if self.field_after => false,
@@ -820,7 +821,11 @@ impl Edges<'_> {
                 None => false,
             },
             S13SpliceAnchor::Before(_) => match self.before {
-                Some((name, false)) => PARENTS.contains(&name),
+                Some((name, false)) => {
+                    PARENTS.contains(&name)
+                        || (splits_section_ends()
+                            && matches!(name, "w:bookmarkStart" | "w:bookmarkEnd"))
+                }
                 Some((name, true)) => {
                     name == "w:tcPr" || (splits_section_ends() && matches!(name, "w:p" | "w:tbl"))
                 }
