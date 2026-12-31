@@ -36,6 +36,11 @@ describe('refusal banner mapping', () => {
     }
   });
 
+  test('an edit that cannot carry a new data validation is a structural refusal', () => {
+    const message = "a data validation on sheet 'Data' cannot be rewritten for this sheet edit";
+    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+  });
+
   test('an edit that a table cannot follow names the table', () => {
     for (const message of [
       'table "Sales" covers cells this edit would move, and tables cannot be moved yet',
