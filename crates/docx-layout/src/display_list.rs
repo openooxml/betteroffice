@@ -2150,8 +2150,17 @@ struct TextRunOwnIn {
 
 impl From<Both<TextRunOwnIn, RunFormattingIn>> for TextRunIn {
     fn from(Both(own, fmt): Both<TextRunOwnIn, RunFormattingIn>) -> Self {
-        let TextRunOwnIn { text, pm_start, pm_end } = own;
-        Self { text, pm_start, pm_end, fmt }
+        let TextRunOwnIn {
+            text,
+            pm_start,
+            pm_end,
+        } = own;
+        Self {
+            text,
+            pm_start,
+            pm_end,
+            fmt,
+        }
     }
 }
 
@@ -2181,8 +2190,19 @@ struct TabRunOwnIn {
 
 impl From<Both<TabRunOwnIn, RunFormattingIn>> for TabRunIn {
     fn from(Both(own, fmt): Both<TabRunOwnIn, RunFormattingIn>) -> Self {
-        let TabRunOwnIn { pm_start, pm_end, width, leader_glyphs } = own;
-        Self { pm_start, pm_end, width, leader_glyphs, fmt }
+        let TabRunOwnIn {
+            pm_start,
+            pm_end,
+            width,
+            leader_glyphs,
+        } = own;
+        Self {
+            pm_start,
+            pm_end,
+            width,
+            leader_glyphs,
+            fmt,
+        }
     }
 }
 
@@ -2375,8 +2395,23 @@ struct FieldRunOwnIn {
 
 impl From<Both<FieldRunOwnIn, RunFormattingIn>> for FieldRunIn {
     fn from(Both(own, fmt): Both<FieldRunOwnIn, RunFormattingIn>) -> Self {
-        let FieldRunOwnIn { field_type, raw_type, instruction, fallback, pm_start, pm_end } = own;
-        Self { field_type, raw_type, instruction, fallback, pm_start, pm_end, fmt }
+        let FieldRunOwnIn {
+            field_type,
+            raw_type,
+            instruction,
+            fallback,
+            pm_start,
+            pm_end,
+        } = own;
+        Self {
+            field_type,
+            raw_type,
+            instruction,
+            fallback,
+            pm_start,
+            pm_end,
+            fmt,
+        }
     }
 }
 

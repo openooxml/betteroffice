@@ -953,11 +953,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
         self.sequence(visitor)
     }
 
-    fn deserialize_tuple<V: Visitor<'de>>(
-        self,
-        _: usize,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
+    fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, Error> {
         self.sequence(visitor)
     }
 
@@ -1467,9 +1463,11 @@ mod tests {
     impl From<Copied> for Seen {
         fn from(value: Copied) -> Self {
             match value {
-                Copied::Text(Flat { text, pm_start, look }) => {
-                    Self::Text(Twice(Own { text, pm_start }, look))
-                }
+                Copied::Text(Flat {
+                    text,
+                    pm_start,
+                    look,
+                }) => Self::Text(Twice(Own { text, pm_start }, look)),
                 Copied::List { items } => Self::List(Items {
                     items: items.into_iter().map(Self::from).collect(),
                 }),
