@@ -553,6 +553,38 @@ pub(crate) fn unanswerable(name: &str) -> Option<String> {
     Some(uncomputable(name).unwrap_or_else(|| bare_name(name).to_owned()))
 }
 
+/// the beginnings of the names of the functions that read criteria.
+const CRITERIA_FUNCTIONS: [&[u8]; 14] = [
+    b"AVERAGEIF",
+    b"COUNTIF",
+    b"DAVERAGE",
+    b"DCOUNT",
+    b"DGET",
+    b"DMAX",
+    b"DMIN",
+    b"DPRODUCT",
+    b"DSTDEV",
+    b"DSUM",
+    b"DVAR",
+    b"MAXIFS",
+    b"MINIFS",
+    b"SUMIF",
+];
+
+/// whether a formula's text may call a function that reads criteria: a cheap
+/// filter that can say yes for text that does not.
+pub fn may_read_criteria(formula: &str) -> bool {
+    let bytes = formula.as_bytes();
+    bytes.iter().enumerate().any(|(at, byte)| {
+        matches!(byte.to_ascii_uppercase(), b'A' | b'C' | b'D' | b'M' | b'S')
+            && CRITERIA_FUNCTIONS.iter().any(|name| {
+                bytes[at..]
+                    .get(..name.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(name))
+            })
+    })
+}
+
 /// whether a formula's text may call a function [`unanswerable`] names: a
 /// cheap filter that can say yes for text that does not. the parser lets
 /// whitespace stand between a name and its `(`, so this does too; text,

@@ -40,15 +40,10 @@ pub(crate) fn node_words(node: &Value, words: &mut String) {
             }
         }
         Some("complexField" | "simpleField" | "hyperlink" | "inlineSdt") => {
-            let inner = [
-                "/structuredResult/inline",
-                "/fieldResult",
-                "/structuredChildren",
-                "/children",
-                "/content",
-            ]
-            .iter()
-            .find_map(|path| node.pointer(path)?.as_array());
+            let keys = ["fieldResult", "structuredChildren", "children", "content"];
+            let inner = std::iter::once(&node["structuredResult"]["inline"])
+                .chain(keys.map(|key| &node[key]))
+                .find_map(Value::as_array);
             for node in inner.into_iter().flatten() {
                 node_words(node, words);
             }

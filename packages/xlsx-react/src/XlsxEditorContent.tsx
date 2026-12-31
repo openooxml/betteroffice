@@ -1,4 +1,4 @@
-import { inputConventions, writtenConventions, type FormatConventions } from './formatLocale';
+import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
@@ -495,7 +495,9 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const conventions = useMemo(() => inputConventions(formatLocale, formulaLocale), [formatLocale, formulaLocale]);
+  const conventions = useInputConventions(formatLocale, formulaLocale, file);
+  const conventionsRef = useRef(conventions);
+  conventionsRef.current = conventions;
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
@@ -1062,6 +1064,7 @@ export function XlsxEditorContent({
           handle = openWorkbook(file, {
             collaborative: collaborationEnabled,
             clientId: collaborationClientId,
+            ...conventionsRef.current?.formulaLocale && { formulaLocale: conventionsRef.current.formulaLocale },
           });
           if (collaborationInitialUpdate) {
             handle.applyUpdate(collaborationInitialUpdate.slice());

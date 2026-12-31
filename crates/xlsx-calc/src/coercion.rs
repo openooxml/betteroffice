@@ -3,9 +3,14 @@ use hashbrown::HashSet;
 use xlsx_model::Workbook;
 use xlsx_model::numfmt::builtin_format_code;
 
+use crate::locale::FormulaLocale;
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct CurrencyCoercion {
     currencies: Vec<char>,
+    /// the language besides English that criteria are read in, and whether it
+    /// comes before English.
+    language: Option<(&'static FormulaLocale, bool)>,
 }
 
 #[cfg(test)]
@@ -26,7 +31,15 @@ impl CurrencyCoercion {
             currencies: wb
                 .styles
                 .currency_symbols_for(&used, || Self::scan(wb, &used).currencies),
+            language: wb
+                .styles
+                .text_language()
+                .and_then(|(language, first)| Some((FormulaLocale::find(language)?, first))),
         }
+    }
+
+    pub(crate) fn language(&self) -> Option<(&'static FormulaLocale, bool)> {
+        self.language
     }
 
     pub(crate) fn symbols(&self) -> &[char] {

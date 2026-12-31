@@ -5,7 +5,6 @@ import { createEditSession, preloadEditWasm } from './edit';
 import {
   build_display_list_json,
   clear_measure_fonts,
-  layout_document_json,
   measure_paragraph_json,
   outline_glyph_json,
   register_measure_font,
@@ -45,7 +44,7 @@ test('module font exports coexist with an edit session in the same wasm instance
       margins: { top: 96, right: 96, bottom: 96, left: 96 },
       pageGap: 20,
     };
-    const layout = JSON.parse(layout_document_json(JSON.stringify({ measured: [], options })));
+    const layout = JSON.parse(session.layout_document_json(JSON.stringify({ measured: [], options })));
     expect(() => build_display_list_json(JSON.stringify({ measured: [], options, layout })))
       .not.toThrow();
 

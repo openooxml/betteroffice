@@ -1017,8 +1017,8 @@ struct Pass<'a> {
     /// the language function names may be written in besides English.
     locale: Option<&'a FormulaLocale>,
     prefer_english: bool,
-    /// every function name met, in source order and without a storage prefix,
-    /// for a pass that asks for them.
+    /// every function name met, in source order, for a pass that asks for them;
+    /// for one stored under a prefix, with a locale, the prefix alone.
     functions: Option<Vec<(Range<usize>, &'static str)>>,
 }
 
@@ -1161,14 +1161,13 @@ impl<'a> Pass<'a> {
         };
         let bare = match strip_prefix(text, FUNCTION_PREFIX) {
             Some(rest) => {
-                let rest = strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest);
                 if self.locale.is_some()
                     && let Some(functions) = &mut self.functions
-                    && let Some(name) = canonical(rest)
                 {
-                    functions.push((token.end - rest.len()..token.end, name));
+                    let prefix = token.start..token.end - rest.len();
+                    functions.push((prefix, FUNCTION_PREFIX));
                 }
-                rest
+                strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest)
             }
             None => {
                 if let Some(functions) = &mut self.functions
