@@ -2029,7 +2029,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 26 {
+        match choice % 27 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -2076,6 +2076,11 @@ mod tests {
                 drop(group.map(|group| session.ungroup_shapes(&context, slide, &group.id)));
             }
             25 => drop(session.add_table(&context, slide, &new_table())),
+            26 => {
+                let width = [9_144_000, 9_906_000, 12_192_000][choice as usize / 27 % 3];
+                let height = 6_858_000;
+                drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
+            }
             _ => {}
         }
     }
@@ -2321,6 +2326,33 @@ mod tests {
         saved(&[]);
         assert!(session.redo());
         saved(&["Q1", ""]);
+    }
+
+    #[test]
+    fn a_slide_size_changed_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let source = session.slide_size().unwrap();
+        session.save().unwrap();
+        let saved = |width: i64| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap();
+            assert_eq!(opened.slide_size().unwrap().width, width);
+        };
+        for width in [9_144_000, 9_906_000] {
+            let height = source.height;
+            let size = crate::SlideSize { width, height };
+            session.set_slide_size(&context, size).unwrap();
+            saved(width);
+        }
+        assert!(session.undo());
+        saved(9_144_000);
+        assert!(session.undo());
+        saved(source.width);
+        assert!(session.redo());
+        saved(9_144_000);
     }
 
     #[test]
