@@ -70,7 +70,7 @@ const END: char = '\u{3}';
 const SIMPLE: char = '\u{4}';
 const CLOSE: char = '\u{5}';
 
-/// A text between two tags as the parser reads it: without the comments and CDATA in it.
+/// A text between two tags as the parser reads it: without the comments in it, CDATA as text.
 fn text_in(mut xml: &str) -> String {
     let mut text = String::new();
     loop {
@@ -82,7 +82,9 @@ fn text_in(mut xml: &str) -> String {
             other if other.starts_with("<![CDATA[") => "]]>",
             _ => "?>",
         };
-        xml = other.split_once(close).map_or("", |(_, rest)| rest);
+        let (inside, rest) = other.split_once(close).unwrap_or((other, ""));
+        text.push_str(inside.strip_prefix("<![CDATA[").unwrap_or_default());
+        xml = rest;
     }
 }
 
@@ -1174,9 +1176,9 @@ mod tests {
         let source = lines(&doe("\n", "MTEx"), &doe(" ", "MjIy"));
         let written = lines("", &doe(" ", ""));
         assert_eq!(saved(&source, &written, None, &[0]).0, written);
-        // A save leaves out the comment in a text.
+        // A save leaves out the comment in a text and writes CDATA as text.
         let source = lines(
-            &cite("(1)<!--x--><![CDATA[y]]>", "MTEx"),
+            &cite("(<!--x--><![CDATA[1]]>)", "MTEx"),
             &cite("(1)", "MjIy"),
         );
         let written = lines("", &bare);
