@@ -265,6 +265,19 @@ export function createPeerlessShellController(initial: Options) {
     underWay = end;
     return way;
   };
+  /** The step to the next change that follows a decision by itself; `inputs` once it selected that change. */
+  type OwnStep = { over: boolean; end: Promise<unknown>; inputs?: number };
+  let ownStep: OwnStep | null = null;
+  /** Ends that step where the person goes to a change themselves; false when they moved the caret, wrote or opened another document meanwhile. */
+  const endOwnStep = async (): Promise<boolean> => {
+    const [step, current] = [ownStep, binding];
+    ownStep = null;
+    if (!step || !current) return true;
+    const before = caretInputsOf(current.admission);
+    step.over = true;
+    await step.end;
+    return current === binding && [before, step.inputs].includes(caretInputsOf(current.admission));
+  };
   const isListed = (revisionId: string) => revisions?.binding === binding && revisions?.value.ids.has(revisionId) === true;
   const atRevision = (admission: PeerlessEditSessionBinding['admission'], inputs: number, revisionId: string) =>
     ({ admission, inputs, revisionId, order: revisionOrder(), listed: isListed(revisionId), decided: false });
@@ -566,6 +579,10 @@ export function createPeerlessShellController(initial: Options) {
         return result;
       }
       if (id === 'reviewNext' || id === 'reviewPrevious') {
+        const current = binding;
+        if (ownStep && !await endOwnStep()) {
+          return current === binding ? { ok: true, status: 'noop' } : { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
+        }
         return walkToRevision(id === 'reviewNext' ? 'next' : 'previous');
       }
       if (id === 'strikethrough') return format({ kind: 'toggleStrike', payload: {} });
@@ -767,6 +784,15 @@ export function createPeerlessShellController(initial: Options) {
     },
     chrome: () => ({ i18n: options.i18n, isDark: options.isDark ?? false, theme: options.theme ?? null }),
     focusEditor: () => options.focus(),
+    goOnReview: () => {
+      // Not once the person has written or moved the caret since the decision.
+      if (!stoppedAt()?.decided) return;
+      const step: OwnStep = { over: false, end: Promise.resolve(null) };
+      const way = walkToRevision('next', step);
+      step.end = way.catch(() => {});
+      ownStep = step;
+      onTheWay(way, (end) => end.ok && end.status === 'executed').catch(() => {});
+    },
   };
   commands.attach(commandBinding);
   commands.pasteMerged = async () => options.pasteMerged?.() ??
@@ -1186,6 +1212,7 @@ export function createPeerlessShellController(initial: Options) {
     return onTheWay((async () => {
       let place: YrsStoryRange | null = null;
       try {
+        if (ownStep && !await endOwnStep()) return false;
         const current = await flush();
         const inputs = caretInputsOf(current.admission);
         place = await heldPlace(target, Date.now() + REVIEW_WALK_MS, readVersioned);
@@ -1198,9 +1225,9 @@ export function createPeerlessShellController(initial: Options) {
   };
   /**
    * Selects the tracked change behind or before the one the toolbar stopped at, or before or behind the selection. An edit of somebody else can overtake that; then the way to the same
-   * change is taken again, or to the one that takes its place. The person's next input ends it.
+   * change is taken again, or to the one that takes its place. The person's next input ends it. With `step`, the editor's own, the change is not selected, so that a letter typed there takes nothing away.
    */
-  const walkToRevision = async (direction: 'next' | 'previous'): Promise<DocxCommandResult> => {
+  const walkToRevision = async (direction: 'next' | 'previous', step?: OwnStep): Promise<DocxCommandResult> => {
     const { admission } = ready();
     let inputs = caretInputsOf(admission);
     const current = await flush();
@@ -1219,12 +1246,13 @@ export function createPeerlessShellController(initial: Options) {
       const target = revisionId === undefined ? null : { kind: 'revision', revisionId } as const;
       const found = target && await heldPlace(target, until);
       if (current !== binding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
-      if (caretInputsOf(admission) !== inputs) return { ok: true, status: 'noop' };
+      if (step?.over || caretInputsOf(admission) !== inputs) return { ok: true, status: 'noop' };
       if (target && found) {
         // A letter somebody types right behind the change would join the selection, so the last try only places the caret.
-        const place = last ? { ...found, end: found.start } : found;
+        const place = last || step ? { ...found, end: found.start } : found;
         const { reached, elsewhere } = await stopAt(target.revisionId, () => revealReviewTarget(target, place));
         inputs = caretInputsOf(admission);
+        if (step && !elsewhere) step.inputs = inputs;
         if (reached) return { ok: true, status: 'executed' };
         if (elsewhere) return { ok: true, status: 'noop' };
       } else {
