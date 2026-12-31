@@ -583,6 +583,7 @@ test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
 test('the_same_table_settings_again_make_no_undo_step', async () => {
   for (const values of [{ op: 'patch', patch: { justification: 'center' } }, { op: 'patch', patch: { width: null, widthType: 'auto' } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
+    { op: 'format', patch: { cells: { margins: { top: 100 }, noWrap: true, verticalAlign: 'center' } } },
     { op: 'format', patch: { table: { justification: 'center' }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
     const arm = await inCell('A', sizedTable([2000, 2000], [cell('A') + cell('B')], '<w:tblW w:w="4000" w:type="dxa"/>'));
     const before = payload(arm);
@@ -1017,6 +1018,34 @@ test('cell_format_applies_to_the_selected_cells_and_keeps_the_other_margins', as
   expect(JSON.stringify(payload(arm))).toBe(after);
 }, TIMEOUT);
 
+test('turning_off_no_wrap_that_is_off_makes_no_undo_step', async () => {
+  const arm = await inCell();
+  const before = arm.engine.encodeState();
+  expect(formatCells(arm, { noWrap: false }).status).toBe('noop');
+  expect(arm.engine.encodeState()).toEqual(before);
+  expect(projectDocxEditState(arm.engine, arm.state).canUndo).toBe(false);
+}, TIMEOUT);
+
+test('text_direction_and_margins_in_one_format_are_one_undo_step', async () => {
+  const arm = await inCell();
+  selectCells(arm, [0, 0], [0, 1]);
+  const before = JSON.stringify(payload(arm));
+  expect(formatCells(arm, { textDirection: 'btLr', margins: { top: 57 }, verticalAlign: 'center' }).status).toBe('applied');
+  const after = JSON.stringify(payload(arm));
+  expect(cellProperties(arm).map((tcPr) => [tcPr?.textDirection ?? null, tcPr?.margins ?? null]))
+    .toEqual([['btLr', { top: 57 }], ['btLr', { top: 57 }], [null, null], [null, null]]);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(projectDocxEditState(arm.engine, arm.state).canUndo).toBe(false);
+  expect(redo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(after);
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  for (const xml of cells.slice(0, 2)) {
+    expect(xml).toMatch(/<w:tcMar>.*<\/w:tcMar><w:textDirection w:val="btLr"\/>.*<w:vAlign w:val="center"\/>/);
+  }
+}, TIMEOUT);
+
 test('cell_format_reaches_every_merged_cell_the_selection_touches', async () => {
   const xml = paragraph('Before') + table([
     cell('Wide', '<w:gridSpan w:val="2"/>') + cell('B'),
@@ -1104,6 +1133,7 @@ test('no_wrap_from_the_table_style_is_shown_and_can_be_turned_off', async () => 
     await inCellOn(arm, text);
     expect([text, tableContext(arm)?.cellNoWrap]).toEqual([text, before]);
     expect(formatCells(arm, { noWrap: false }).status).toBe(before ? 'applied' : 'noop');
+    expect(formatCells(arm, { noWrap: false }).status).toBe('noop');
     expect(tableContext(arm)?.cellNoWrap).toBe(false);
   }
   const off = '<w:noWrap w:val="0"/>';
