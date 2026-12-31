@@ -55,7 +55,8 @@ pub use chart::{
 };
 pub use display_list::{
     Align, ChartA11yAttrs, ChartRegion, DisplayList, DrawCmd, GridMeta, HyperlinkRegion, ImageCrop,
-    PathStroke, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash, scaled,
+    PathStroke, PictureRegion, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash,
+    scaled,
 };
 pub use geometry::{
     GridGeometry, PrintMetrics, autofit_relevant, declared_row_height, default_col_width,
@@ -1131,6 +1132,7 @@ where
             grid: GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
             truncated: false,
         });
     };
@@ -1548,6 +1550,7 @@ where
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
     // A picture in a cell is its value: draft quality leaves out what lies over the cells.
     pictures.paint_cells(&changed_ghost_cells, &mut commands);
+    let mut picture_regions = Vec::new();
     if !draft {
         chart::render_charts(
             sheet_ref,
@@ -1560,7 +1563,7 @@ where
             &mut resolver,
             &mut |chart, commands| pictures.paint_below(chart, commands),
         )?;
-        pictures.paint_rest(&mut commands);
+        picture_regions = pictures.paint_rest(&mut charts, &mut commands);
     }
 
     if let Some(x) = cols.divider {
@@ -1597,6 +1600,7 @@ where
         grid,
         hyperlinks,
         charts,
+        pictures: picture_regions,
         truncated: rows.truncated,
     })
 }

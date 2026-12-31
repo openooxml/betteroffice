@@ -765,6 +765,16 @@ fn op(tag: u8) -> S<Op> {
             count: any::<u32>(),
             hidden: any::<bool>()
         }),
+        42 => operation!(RestoreArrayFormula {
+            sheet: sheet(),
+            anchor: at(),
+            spill: range()
+        }),
+        43 => operation!(ClipArrayFormula {
+            sheet: sheet(),
+            anchor: at(),
+            spill: range()
+        }),
         44 => operation!(SetTables {
             tables: prop::collection::vec(table(1..3, Just(None).boxed()), 1..3)
         }),
@@ -814,23 +824,47 @@ fn op(tag: u8) -> S<Op> {
                 0..4
             )
         }),
+        51 => operation!(AddPicture {
+            sheet: sheet(),
+            picture: text(),
+            anchor: anchor(),
+            content_type: text(),
+            data: prop::collection::vec(any::<u8>(), 0..64).prop_map(Arc::<[u8]>::from),
+            alt_text: opt(text()),
+            index: opt(any::<usize>())
+        }),
+        52 => operation!(SetPictureAnchor {
+            sheet: sheet(),
+            picture: text(),
+            part: text(),
+            from: anchor(),
+            to: anchor()
+        }),
+        53 => operation!(RemovePicture {
+            sheet: sheet(),
+            picture: text(),
+            part: text(),
+            from: anchor()
+        }),
         _ => unreachable!(),
     }
 }
 
 fn all_ops() -> S<Vec<Op>> {
-    (0..42).fold(Just(Vec::new()).boxed(), |ops, tag| {
-        (ops, op(tag))
-            .prop_map(|(mut ops, op)| {
-                ops.push(op);
-                ops
-            })
-            .boxed()
-    })
+    (0..=44)
+        .chain(48..=53)
+        .fold(Just(Vec::new()).boxed(), |ops, tag| {
+            (ops, op(tag))
+                .prop_map(|(mut ops, op)| {
+                    ops.push(op);
+                    ops
+                })
+                .boxed()
+        })
 }
 
 fn any_op() -> S<Op> {
-    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47), 1 => op(48), 1 => op(49), 1 => op(50)].boxed()
+    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47), 1 => op(48), 1 => op(49), 1 => op(50), 1 => op(51), 1 => op(52), 1 => op(53)].boxed()
 }
 
 fn history() -> S<Vec<Vec<Op>>> {
@@ -869,9 +903,10 @@ proptest! {
 
     #[test]
     fn every_generated_op_round_trips(ops in all_ops()) {
-        for (tag, op) in ops.into_iter().enumerate() {
+        prop_assert_eq!(ops.len(), 51);
+        for (tag, op) in (0u8..=44).chain(48..=53).zip(ops) {
             let bytes = encoded(&op);
-            prop_assert_eq!(bytes[0], tag as u8);
+            prop_assert_eq!(bytes[0], tag);
             let mut reader = Reader::new(&bytes);
             if cfg!(not(feature = "unstable-track-visibility")) && matches!(tag, 40 | 41) {
                 prop_assert!(Op::read(&mut reader).is_err());

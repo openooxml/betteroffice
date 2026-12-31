@@ -215,6 +215,7 @@ fn exact_len(iter: impl Iterator) -> SnapshotResult<usize> {
 fn global_counts(model: &Workbook) -> [usize; 10] {
     let Workbook {
         sheets,
+        picture_media: _,
         date_system: _,
         full_precision: _,
         iterate: _,
@@ -309,6 +310,7 @@ fn add_count(total: &mut usize, value: usize) -> SnapshotResult<()> {
 fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
     let Workbook {
         sheets,
+        picture_media: _,
         date_system,
         full_precision,
         iterate,
@@ -317,6 +319,11 @@ fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
         styles: _,
         tables,
     } = model;
+    if sheets.iter().any(|sheet| !sheet.pictures.is_empty()) {
+        return Err(SnapshotError::new(
+            "Use a recovery checkpoint for edited pictures.",
+        ));
+    }
     let counts = global_counts(model);
     let features = features(model);
     let mut records = 13 + features.count_ones() as usize;
@@ -3676,6 +3683,7 @@ mod tests {
             sheets: vec![sheet, Sheet::new(""), Sheet::new("Last")],
             date_system: DateSystem::V1904,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: vec![
                 DefinedName {
@@ -3808,6 +3816,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Tail")],
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
@@ -3883,6 +3892,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Gap"), tail],
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
@@ -4083,6 +4093,7 @@ mod tests {
             sheets: Vec::new(),
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: vec!["x".repeat(400)],
