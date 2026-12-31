@@ -404,6 +404,11 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
   },
   { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
+  {
+    method: 'PptxDocument.setSlideTransitionJson',
+    mutates: true,
+    call: ({ doc }) => doc.setSlideTransitionJson(json({ slideIds: [slideId(doc, 0), slideId(doc, 1)], transition: { effect: { type: 'fade' }, durationMs: 700 } })),
+  },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
     method: 'PptxDocument.setSlideNotesJson',

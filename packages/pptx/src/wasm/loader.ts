@@ -91,6 +91,8 @@ import type {
   SlideHiddenReceipt,
   SlideReceipt,
   SlideSizeReceipt,
+  SlideTransition,
+  SlideTransitionReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -276,6 +278,8 @@ export interface PresentationHandle extends CollaborationReplica {
   setSlideNotes(slideId: string, text: string): void;
   /** Leaves a slide out of the slide show, or puts it back in. */
   setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
+  /** Gives every listed slide the same transition, as one undo step; `null` removes it. */
+  setSlideTransition(slideIds: readonly string[], transition: SlideTransition | null): SlideTransitionReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
@@ -375,8 +379,8 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-  'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+  'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -1186,6 +1190,9 @@ function openPresentationInternal(
     },
     setSlideHidden(slideId, hidden): SlideHiddenReceipt {
       return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
+    },
+    setSlideTransition(slideIds, transition): SlideTransitionReceipt {
+      return jsonWasmCall(() => doc.setSlideTransitionJson(JSON.stringify({ slideIds, transition })), true);
     },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(

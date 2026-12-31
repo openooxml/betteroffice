@@ -132,6 +132,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'setSlideNotes', args: [slide, 'Replay notes'] });
   apply({ method: 'setSlideSize', args: [9_144_000, 6_858_000] });
   apply({ method: 'setSlideHidden', args: [slide, true] });
+  apply({ method: 'setSlideTransition', args: [[slide], { effect: { type: 'fade' }, durationMs: 700 }] });
   const rect = { x: 100000, y: 100000, width: 2000000, height: 900000 };
   apply({ method: 'addTextBox', args: [slide, { name: 'Replay text', rect, text: 'Hello', style: {} }] });
   const textbox = peer.snapshot().slides[0].shapes.find((shape) => shape.name === 'Replay text')!;
@@ -206,8 +207,8 @@ test('all_supported_ops_match_across_handles', async () => {
   expect(peer.save()).toEqual(finalBytes);
   expect([...seen].sort()).toEqual([
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -427,8 +428,8 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
   const peer = keep(openPresentationPeerDeck(source, identity, fonts()));
   const methods = [
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits', 'addUndoBoundary',
