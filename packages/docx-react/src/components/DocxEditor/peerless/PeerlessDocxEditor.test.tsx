@@ -762,7 +762,7 @@ async function reviewCardRenderFixture() {
 test('forty paint-only scroll frames keep real tracked change and comment card renders flat', async () => {
   const { h, view, counts, paint } = await reviewCardRenderFixture();
   const before = new Map(counts);
-  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-1']);
+  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-0']);
   for (let index = 0; index < 40; index++) {
     await paint();
     expect(counts).toEqual(before);

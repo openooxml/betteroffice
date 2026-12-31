@@ -464,7 +464,7 @@ impl Workbook {
                 .is_none_or(|scope| scope == name.local_sheet.map(|sheet| sheet.0))
         });
         let total = names.clone().count();
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let items = names
             .skip(offset)
             .take(limit)
@@ -502,7 +502,7 @@ impl Workbook {
             .model()
             .sheet(sheet)
             .ok_or_else(|| Error::InvalidOperation(format!("sheet {} not found", sheet.0)))?;
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(sheet_ref
             .conditional_formats
@@ -552,7 +552,7 @@ impl Workbook {
             )?,
             None => xlsx_parse::new_workbook_data_validations(self.model(), index)?,
         };
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(found
             .into_iter()

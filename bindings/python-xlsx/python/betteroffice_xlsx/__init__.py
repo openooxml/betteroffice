@@ -35,6 +35,8 @@ from ._betteroffice_xlsx import (
     RangeError,
     RenderError,
     StaleProposalError,
+    delocalize_formula,
+    localize_formula,
 )
 from ._betteroffice_xlsx import Workbook as _Workbook
 from ._betteroffice_xlsx import XlsxError, __version__
@@ -168,6 +170,8 @@ __all__ = [
     "__version__",
     "export_xlsx_markdown",
     "export_xlsx_structured",
+    "localize_formula",
+    "delocalize_formula",
     "render_xlsx_markdown",
 ]
 

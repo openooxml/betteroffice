@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use ooxml_drawingml::chart::ChartSpace;
 use serde::{Deserialize, Serialize};
+use xlsx_calc::FormulaLocale;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
@@ -73,7 +74,8 @@ use xlsx_ops::{
     insertion_keeps_chart_anchor_on_grid, refused_row_edits,
 };
 use xlsx_parse::{
-    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula, saves_as,
+    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
+    formula_from_locale, formula_to_locale, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -2307,7 +2309,7 @@ impl Workbook {
     }
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         self.cell_shown(sheet, cell, names.visible_from(Some(sheet)), None)
     }
 
@@ -2380,7 +2382,10 @@ impl Workbook {
     ) -> Result<Vec<Vec<CellEdit>>> {
         self.sheet(sheet)?;
         let (rows, cols) = self.validate_read_range(range)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            conventions.and_then(formula_locale),
+        );
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
         for row in range.start.row..=range.end.row {
@@ -2775,7 +2780,10 @@ impl Workbook {
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
         self.ensure_cells_writable(sheet, [cell], protection)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            formula_locale(conventions),
+        );
         let (mut state, format) = edit_cell_state_with_separators(
             &self.model,
             &names,
@@ -2942,7 +2950,7 @@ impl Workbook {
         let mut rewritten = Vec::new();
         let mut ops = Vec::with_capacity(edits.len());
         let mut preview = self.with_staged_model(WorkbookModel::clone);
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut per_op = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
             let (mut state, format) = edit_cell_state(
@@ -3374,7 +3382,7 @@ impl Workbook {
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
-        let defined = DefinedFunctionNames::new(&preview.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for op in ops.iter_mut() {
             keep_stored_formula(&mut batch, &defined, op);
@@ -4099,7 +4107,7 @@ impl Workbook {
         options: CalculationOptions,
     ) -> Result<Proposal> {
         let mut preview = self.model.clone();
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         for edit in &request.edits {
             self.validate_target(edit.sheet, edit.cell)?;
             self.ensure_cells_writable(edit.sheet, [edit.cell], ProtectedSheets::Refuse)?;
@@ -8553,6 +8561,19 @@ fn edit_cell_state_with_separators(
         now_serial,
         conventions,
     );
+    let visible = names.visible_from(Some(sheet));
+    let parsed = match (parsed, formula_locale(conventions)) {
+        (xlsx_ops::ParsedInput::Formula(text), Some(locale)) => {
+            let text = match stored_formula(workbook, sheet, cell) {
+                Some(stored) if localized_input(stored, locale, visible) == input => {
+                    stored.to_owned()
+                }
+                _ => formula_from_locale(&text, locale, visible).into_owned(),
+            };
+            xlsx_ops::ParsedInput::Formula(text)
+        }
+        (parsed, _) => parsed,
+    };
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
         _ => None,
@@ -8589,13 +8610,9 @@ fn edit_cell_state_with_separators(
             },
         },
     };
-    state.formula = state.formula.map(|typed| {
-        committed_formula(
-            typed,
-            stored_formula(workbook, sheet, cell),
-            names.visible_from(Some(sheet)),
-        )
-    });
+    state.formula = state
+        .formula
+        .map(|typed| committed_formula(typed, stored_formula(workbook, sheet, cell), visible));
     state.style = written_cell_style(workbook, sheet, cell, input.is_empty());
     let format = inferred.map(|id| {
         let mut format = workbook.styles.cell_format(Some(style.unwrap_or(0)));
@@ -8929,6 +8946,16 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+fn formula_locale(conventions: &FormatConventions) -> Option<&'static FormulaLocale> {
+    FormulaLocale::find(conventions.formula_locale.as_deref()?)
+}
+
+/// The input a cell with the formula `stored` shows for editing in `locale`.
+fn localized_input(stored: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> String {
+    let shown = display_formula(stored, names);
+    format!("={}", formula_to_locale(&shown, locale, names))
+}
+
 /// The input a cell shows for editing, and whether it is a formula.
 fn shown_input(
     model: &WorkbookModel,
@@ -8948,7 +8975,13 @@ fn shown_input_with_separators(
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
-            Some(formula) => (format!("={}", display_formula(formula, names)), true),
+            Some(formula) => {
+                let shown = match conventions.and_then(formula_locale) {
+                    Some(locale) => localized_input(formula, locale, names),
+                    None => format!("={}", display_formula(formula, names)),
+                };
+                (shown, true)
+            }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,

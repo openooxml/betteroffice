@@ -271,6 +271,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 .map(|(part, touched)| S13TouchedPart { part, touched })
                 .collect(),
             page_numbers: None,
+            opened_watermarks: Vec::new(),
         }
     }
 }
