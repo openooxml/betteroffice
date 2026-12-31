@@ -62,7 +62,7 @@ export const SITES: Site[] = [
         path: "compare",
         title: "PPTX Editor: What Is Free, What Costs Extra – BetterOffice",
         description:
-          "Collaboration, editing from code, comments and PDF export: which open-source PowerPoint editor for the web has them free, and what we do not have.",
+          "Collaboration, editing and comments from code: free in this open-source PowerPoint editor for the web, part of a paid plan elsewhere.",
         heading: "What is free, and what costs extra",
       },
       {
@@ -76,7 +76,7 @@ export const SITES: Site[] = [
         path: "examples/react",
         title: "Edit PowerPoint Slides in a React App – BetterOffice",
         description:
-          "A complete React example: load a PPTX file, edit its slides in the browser and get the saved file back. With code, a sample deck and the known limits.",
+          "A complete React example: load a PPTX file, edit its slides in the browser and get the saved file back. With code and a sample deck.",
         heading: "Edit PowerPoint slides in a React app",
         published: "2026-12-30",
       },
@@ -174,14 +174,14 @@ export const SITES: Site[] = [
         path: "compare",
         title: "DOCX Editor: What Is Free, What Costs Extra – BetterOffice",
         description:
-          "Tracked changes, comments, collaboration and PDF export: which open-source Word editor for the web has them free, and which features we do not have.",
+          "Tracked changes, comments, collaboration and editing from code: free in this open-source Word editor for the web, part of a paid plan elsewhere.",
         heading: "What is free, and what costs extra",
       },
       {
         path: "examples/accept-tracked-changes",
         title: "Accept All Tracked Changes in DOCX by Command – BetterOffice",
         description:
-          "Accept or reject the tracked changes in a Word file from the terminal, for one file or a whole folder. Commands, a sample file and the limits.",
+          "Accept or reject the tracked changes in a Word file from the terminal, for one file or a whole folder. With commands and a sample file.",
         heading: "Accept or reject all tracked changes from the command line",
         published: "2026-12-30",
       },

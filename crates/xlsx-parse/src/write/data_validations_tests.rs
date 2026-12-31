@@ -170,6 +170,11 @@ fn a_formula_stays_when_its_first_cell_does() {
     let saved = edited(&source, &[edit("C2:D4", None)]);
     assert_eq!(covered(&saved), pairs(&[("B2:B4 B5:D9", "A1=1")]));
     assert!(saved.contains("<dataValidations><"), "{saved}");
+
+    // the range its formula counts from leads, wherever it stood
+    let source = source.replace("B2:D9", "B9 B2:D4");
+    let saved = edited(&source, &[edit("D4", None)]);
+    assert_eq!(covered(&saved), pairs(&[("B2:D3 B9 B4:C4", "A1=1")]));
 }
 
 #[test]
