@@ -373,7 +373,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
       selectionQueries.layoutRevision !== layoutRevision || selectionQueries.version !== version) {
       selectionQueries = {
         frame, frameEpoch: frame.frameEpoch, layoutRevision, version,
-        queries: residentCaretQueries(engine, frame.displayList),
+        queries: residentCaretQueries(engine, frame),
       };
     }
     return selectionQueries.queries;
@@ -943,7 +943,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             if (caretPosition !== null) {
               const trailingCaretOnPage = (pageIndex: number) => {
                 const rect = focus.offset === length && caretPosition > 0
-                  ? residentDisplayListQueries(engine, retainedFrame!.displayList).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
+                  ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
                 return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
               };
@@ -954,7 +954,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 trackBuilt(finalized.delta);
                 probed = true;
               };
-              let caret = residentDisplayListQueries(engine, retainedFrame.displayList).caretRect(caretPosition);
+              let caret = residentDisplayListQueries(engine, retainedFrame).caretRect(caretPosition);
               if (!caret || caret.height <= 0 || retainedFrame.pages[caret.pageIndex]?.page.unbuilt) {
                 for (const [pageId, pageIndex] of builtPages!) {
                   const page = retainedFrame.pages[pageIndex];
@@ -972,7 +972,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 if (caret && retainedFrame.pages[caret.pageIndex]?.page.unbuilt) candidates.add(caret.pageIndex);
                 for (const index of candidates) {
                   await install(engine.buildDisplayPagesFrame([index], retainedFrame!.frameEpoch));
-                  caret = residentDisplayListQueries(engine, retainedFrame!.displayList).caretRect(caretPosition);
+                  caret = residentDisplayListQueries(engine, retainedFrame!).caretRect(caretPosition);
                   if (!caret || caret.height <= 0 || retainedFrame!.pages[caret.pageIndex]?.page.unbuilt) {
                     caret = trailingCaretOnPage(index) ?? caret;
                   }
@@ -1198,7 +1198,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     },
   });
   commandInit = init;
-  commandQueries = (frame) => residentDisplayListQueries(engine, frame.displayList);
+  commandQueries = (frame) => residentDisplayListQueries(engine, frame);
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
@@ -2477,11 +2477,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
-        let queries: ReturnType<typeof createDisplayListQueries> | undefined;
-        try {
-          value = readControlHandles(session, frame, layoutRevision,
-            frame && (() => queries ??= createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined)));
-        } finally { queries?.dispose(); }
+        value = readControlHandles(session, frame, layoutRevision,
+          frame && (() => residentDisplayListQueries(session!, frame)));
         break;
       }
       case 'fontOutlinesInstalled':

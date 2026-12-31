@@ -2662,7 +2662,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       // The card that opens is the one Accept and Reject in the toolbar mean.
       const marked = commands.markedRevision();
       for (const revision of session.listRevisions().sort((first, second) => Number(second.revisionId === marked) - Number(first.revisionId === marked))) {
-        if (revision.range.story !== head.story) continue;
+        if (revision.range.story !== head.story || (revision.story !== head.story && revision.revisionId !== marked)) continue;
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
           allowHostProposalsRef.current &&

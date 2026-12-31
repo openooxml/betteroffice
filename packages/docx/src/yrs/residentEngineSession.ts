@@ -62,7 +62,8 @@ import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
 import { residentBodyPositions } from './residentSearch';
-import type { RetainedFrame } from '../layout/render/frameDelta';
+import { frameDeltaEpoch, type RetainedFrame } from '../layout/render/frameDelta';
+import type { DrawnPages } from './residentDisplayListQueries';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
 import { withPackageMetadata, type ResidentPackageMetadata } from './residentProperties';
@@ -180,6 +181,8 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Internal: the pages the engine drew last, which the worker's queries read. */
+  drawnPages?: DrawnPages;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -625,9 +628,19 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     for (const story of stories) projectionStories.add(story);
   };
 
-  const applyResidentInput = <T>(apply: () => T): T => {
+  let drawnEpoch = 0;
+  /** Runs a call that changes the pages the engine holds and keeps the epoch of the frame that shows them. */
+  const drawing = (draw: () => Uint8Array): Uint8Array => {
+    const shown = drawnEpoch;
+    drawnEpoch = 0;
+    const frame = draw();
+    drawnEpoch = frame.length === 0 ? shown : frameDeltaEpoch(frame);
+    return frame;
+  };
+
+  const applyResidentInput = (apply: () => Uint8Array): Uint8Array => {
     ensureUndo();
-    const result = apply();
+    const result = drawing(apply);
     const selection = JSON.parse(session.selection()) as YrsSelection | null;
     projectionStories.add(selection?.head.story ?? 'body');
     return result;
@@ -756,6 +769,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
 
   const resident: ResidentEngineSession = {
     clientId,
+    drawnPages: {
+      frameEpoch: () => drawnEpoch,
+      displayHitTestRegionsJson: (pageIndex, x, y) => session.display_hit_test_regions_json(pageIndex, x, y),
+      displayVerticalMoveJson: (position, direction, goalX) => session.display_vertical_move_json(position, direction, goalX),
+      displayRangeRectsOnPagesJson: (from, to, firstPage, lastPage) =>
+        session.display_range_rects_on_pages_json(from, to, firstPage, lastPage),
+      displayRangeRectsRegionJson: (region, partId, from, to) =>
+        session.display_range_rects_region_json(region, partId, from, to),
+    },
     splitSection: (at, properties, start) => {
       ensureUndo();
       const split = splitSection(resident, session, at, () => properties, start);
@@ -1308,16 +1330,16 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       session.layout_document_with_regions_after_edit(partLayoutInput(input)),
     retainedHeadersFootersJson: () => session.retained_headers_footers_json(),
     buildDisplayListFrame: (input, expectedFrameEpoch) =>
-      session.build_display_list_frame(input, expectedFrameEpoch),
+      drawing(() => session.build_display_list_frame(input, expectedFrameEpoch)),
     setDisplayWindow: (start, end) => session.set_display_window(start, end),
     setDisplayRetainBuiltPages: (retain) => session.set_display_retain_built_pages(retain),
     setWindowedIncrementalBuilds: (enabled) => session.set_windowed_incremental_builds(enabled),
     setDirectBatches: (enabled) => session.set_direct_batches(enabled),
     directBatchesApplied: () => session.direct_batches_applied(),
     buildDisplayPagesFrame: (pages, expectedFrameEpoch) =>
-      session.build_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch),
+      drawing(() => session.build_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch)),
     releaseDisplayPagesFrame: (pages, expectedFrameEpoch) => {
-      const frame = session.release_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch);
+      const frame = drawing(() => session.release_display_pages_frame(Uint32Array.from(pages), expectedFrameEpoch));
       return frame.length === 0 ? null : frame;
     },
     residentCaretSnapshot: () =>
@@ -1407,6 +1429,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       parsedSvg = [];
       parsedFacade = undefined;
       partBase = undefined;
+      drawnEpoch = 0;
       if (dispatchingUpdates) queueMicrotask(destroyNative);
       else destroyNative();
     },

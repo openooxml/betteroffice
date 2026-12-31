@@ -8,8 +8,9 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandHooksFactory } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import { DisplayPositionIndex } from './displayPositionIndex';
-import { createDisplayListQueries, type DisplayListRect } from '../layout/render/displayListQueries';
+import type { DisplayListRect } from '../layout/render/displayListQueries';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
+import { residentDisplayListQueries } from './residentDisplayListQueries';
 
 export interface DocxPresencePeer {
   clientId: number;
@@ -143,39 +144,37 @@ export async function readResidentPresence(
   engine: ResidentEngineSession, frame: RetainedFrame, peers: readonly DocxPresencePeer[],
   pages: readonly [number, number], layoutRevision: number
 ): Promise<DocxPresenceGeometry> {
-  const native = await loadRustDisplayListQueryEngine();
-  const queries = createDisplayListQueries(frame.displayList, native);
+  await loadRustDisplayListQueryEngine();
+  const queries = residentDisplayListQueries(engine, frame);
   const index = new DisplayPositionIndex({ ...engine.geometryReader, selectionText: engine.selectionText });
   const visible = (rect: DisplayListRect) => rect.pageIndex >= pages[0] && rect.pageIndex < pages[1];
   const attach = (rect: DisplayListRect) => {
     const page = frame.pages.find(page => page.pageIndex === rect.pageIndex);
     return page ? [{ ...rect, pageId: page.pageId.toString() }] : [];
   };
-  try {
-    const found = peers.slice(0, 32).map(peer => {
-      const unresolved = { clientId: peer.clientId, clock: peer.clock, status: 'unresolved' as const, caret: null, rects: [] };
-      const cached = inferredAnchors.get(engine)?.get(peer.clientId);
-      const inferred = peer.inferred && cached?.key === inferenceKey(peer.inferred) ? engine.resolveStickyPosition(cached.sticky) : peer.inferred;
-      const anchor = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.anchor }));
-      const head = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.head }));
-      if (!anchor || !head || anchor.story !== head.story) return unresolved;
-      const root = head.story === 'body' || head.story.startsWith('body:') ? 'body' : head.story.split(':').slice(0, 2).join(':');
-      const from = index.positionOf(anchor, root), to = index.positionOf(head, root);
-      if (from === null || to === null) return unresolved;
-      const [kind, id] = root.split(':');
-      const start = Math.min(from, to), end = Math.max(from, to);
-      const rects = start === end ? [] : root === 'body' ? (queries.rangeRectsOnPages?.(start, end, pages[0], pages[1] - 1) ?? queries.rangeRects(start, end))
-        : kind === 'hf' ? [...queries.hfRangeRects('header', id!, start, end), ...queries.hfRangeRects('footer', id!, start, end)]
-        : kind === 'fn' || kind === 'en' ? queries.noteRangeRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), start, end) : [];
-      const carets = root === 'body' ? [queries.caretRect(to)]
-        : kind === 'hf' ? [...queries.hfCaretRects('header', id!, to), ...queries.hfCaretRects('footer', id!, to)]
-        : kind === 'fn' || kind === 'en' ? queries.noteCaretRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), to) : [];
-      const caret = carets.flatMap(rect => rect && visible(rect) ? attach(rect) : [])[0] ?? null;
-      return { clientId: peer.clientId, clock: peer.clock, status: 'ok' as const,
-        caret, rects: rects.filter(visible).flatMap(attach).slice(0, 64) };
-    });
-    const state = queries.sourceState();
-    if (state.status === 'error') throw new Error(`Presence layout is unavailable: ${String(state.error)}`);
-    return { version: engine.proposalEngine.version(), layoutRevision, frameEpoch: frame.frameEpoch, peers: found };
-  } finally { queries.dispose(); }
+  const found = peers.slice(0, 32).map(peer => {
+    const unresolved = { clientId: peer.clientId, clock: peer.clock, status: 'unresolved' as const, caret: null, rects: [] };
+    const cached = inferredAnchors.get(engine)?.get(peer.clientId);
+    const inferred = peer.inferred && cached?.key === inferenceKey(peer.inferred) ? engine.resolveStickyPosition(cached.sticky) : peer.inferred;
+    const anchor = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.anchor }));
+    const head = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.head }));
+    if (!anchor || !head || anchor.story !== head.story) return unresolved;
+    const root = head.story === 'body' || head.story.startsWith('body:') ? 'body' : head.story.split(':').slice(0, 2).join(':');
+    const from = index.positionOf(anchor, root), to = index.positionOf(head, root);
+    if (from === null || to === null) return unresolved;
+    const [kind, id] = root.split(':');
+    const start = Math.min(from, to), end = Math.max(from, to);
+    const rects = start === end ? [] : root === 'body' ? (queries.rangeRectsOnPages?.(start, end, pages[0], pages[1] - 1) ?? queries.rangeRects(start, end))
+      : kind === 'hf' ? [...queries.hfRangeRects('header', id!, start, end), ...queries.hfRangeRects('footer', id!, start, end)]
+      : kind === 'fn' || kind === 'en' ? queries.noteRangeRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), start, end) : [];
+    const carets = root === 'body' ? [queries.caretRect(to)]
+      : kind === 'hf' ? [...queries.hfCaretRects('header', id!, to), ...queries.hfCaretRects('footer', id!, to)]
+      : kind === 'fn' || kind === 'en' ? queries.noteCaretRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), to) : [];
+    const caret = carets.flatMap(rect => rect && visible(rect) ? attach(rect) : [])[0] ?? null;
+    return { clientId: peer.clientId, clock: peer.clock, status: 'ok' as const,
+      caret, rects: rects.filter(visible).flatMap(attach).slice(0, 64) };
+  });
+  const state = queries.sourceState();
+  if (state.status === 'error') throw new Error(`Presence layout is unavailable: ${String(state.error)}`);
+  return { version: engine.proposalEngine.version(), layoutRevision, frameEpoch: frame.frameEpoch, peers: found };
 }

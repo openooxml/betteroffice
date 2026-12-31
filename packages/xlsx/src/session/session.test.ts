@@ -1029,6 +1029,7 @@ describe('workbook sessions', () => {
         () => client.call.version(), () => client.call.readCells({ ranges: [] }),
         () => client.call.findText({ text: 'text' }),
         () => client.call.readConditionalFormats({ sheetId: 'sheet:0' }), () => client.call.listDefinedNames(),
+        () => client.call.readDataValidations({ sheetId: 'sheet:0' }),
         () => client.call.validateEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.applyEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.frame(viewport),

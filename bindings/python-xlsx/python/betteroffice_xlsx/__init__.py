@@ -759,6 +759,12 @@ class Workbook:
     def conditional_formats(self, sheet: SheetKey) -> "list[dict[str, Any]]":
         return json.loads(self._inner.conditional_formats_json(sheet))
 
+    def data_validations(
+        self, sheet: SheetKey, range: Optional[str] = None
+    ) -> "list[dict[str, Any]]":
+        """The sheet's data validation rules, or only those on an A1 ``range``."""
+        return json.loads(self._inner.data_validations_json(sheet, range))
+
     def search_text(
         self,
         query: str,

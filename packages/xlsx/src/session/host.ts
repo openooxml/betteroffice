@@ -584,6 +584,15 @@ export function createWorkbookSessionHost(
       if (sheet < 0) return { ok: false, version, rules: [] };
       return { ok: true, version, rules: opened.conditionalFormats(sheet) };
     },
+    readDataValidations(_, { sheetId, range }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      if (sheet < 0) return { ok: false, version, rules: [] };
+      return { ok: true, version, rules: opened.dataValidations(sheet, range) };
+    },
     readSheetLayout(_, { sheetId, columns, rows }) {
       const opened = workbook();
       const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
