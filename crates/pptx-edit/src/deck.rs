@@ -2998,10 +2998,14 @@ fn collect_hidden_shape_ids(slide_id: &str, path: &str, shape: &ShapeNode, ids: 
     }
 }
 
-/// Written by each step anew, so that undoing one keeps the version while another one stands.
-pub(crate) fn mark_regrouped(txn: &mut TransactionMut<'_>) -> EditResult<()> {
-    let meta = required_map(txn, META)?;
-    meta.insert(txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
+/// Raises the stored version where it is lower. No step of the undo history, which would take it
+/// back: a copy of a regrouped shape, or another replica, outlives the undo of its grouping.
+pub(crate) fn mark_regrouped(doc: &Doc) -> EditResult<()> {
+    let mut txn = doc.transact_mut_with(crate::staging::HOST_ORIGIN);
+    let meta = required_map(&txn, META)?;
+    if schema_version(&meta, &txn)? < REGROUPED_SCHEMA_VERSION {
+        meta.insert(&mut txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
+    }
     Ok(())
 }
 

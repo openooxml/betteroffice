@@ -278,7 +278,7 @@ impl DeckSession {
                         if root == META {
                             if key == "widthEmu" || key == "heightEmu" {
                                 receipt.deck_size_changed = true;
-                            } else if key != "schemaVersion" {
+                            } else {
                                 receipt
                                     .changed_slide_ids
                                     .extend(crate::deck::live_slide_ids(txn).unwrap_or_default());
@@ -433,13 +433,18 @@ impl DeckUndoManager {
 
     /// Drops every undo and redo item that changed the structure of table `shape_id`.
     pub(crate) fn drop_table(&mut self, doc: &Doc, shape_id: &str) -> EditResult<()> {
-        let Some(changes) = self.tables.remove(shape_id) else {
-            return Ok(());
-        };
+        match self.tables.remove(shape_id) {
+            Some(changes) => self.drop_touching(doc, &changes),
+            None => Ok(()),
+        }
+    }
+
+    /// Drops every undo and redo item that inserted or deleted any of `changes`.
+    pub(crate) fn drop_touching(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
         let keep = |stack: &[StackItem<()>]| -> Vec<_> {
             stack
                 .iter()
-                .filter(|item| !touches(item, &changes))
+                .filter(|item| !touches(item, changes))
                 .cloned()
                 .collect()
         };

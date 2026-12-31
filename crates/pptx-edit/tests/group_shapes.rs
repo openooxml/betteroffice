@@ -1,8 +1,8 @@
 //! Grouping and ungrouping, from the session to the saved slide and back.
 
 use pptx_edit::{
-    DeckSession, EditCtx, EditError, EditFailureCode, EditOutcome, EditRequest, EditTarget,
-    PresetShapeDraft, ProposalRequest, ShapeKind, ShapeRect, ShapeSnapshot,
+    DeckSession, EditCtx, EditError, EditFailureCode, EditOrigin, EditOutcome, EditRequest,
+    EditTarget, PresetShapeDraft, ProposalRequest, ShapeKind, ShapeRect, ShapeSnapshot,
 };
 use serde_json::{Value, json};
 use yrs::updates::decoder::Decode;
@@ -909,34 +909,98 @@ fn only_a_deck_with_regrouped_shapes_asks_for_this_release() {
     assert_eq!(again.snapshot().unwrap(), session.snapshot().unwrap());
     assert_eq!(again.save().unwrap(), session.save().unwrap());
 
-    assert!(session.undo());
-    assert_eq!(stored_version(&session), 2.6);
-    assert!(session.undo());
-    assert_eq!(stored_version(&session), 2.5);
-    assert!(session.redo());
-    assert_eq!(stored_version(&session), 2.6);
+    for step in [DeckSession::undo, DeckSession::undo, DeckSession::redo] {
+        assert!(step(&session));
+        assert_eq!(stored_version(&session), 2.6);
+    }
     let saved = open(&session.save().unwrap());
     assert_eq!(stored_version(&saved), 2.5);
 }
 
-#[test]
-fn undo_keeps_the_version_while_another_group_stands() {
-    let session = open(&deck());
-    let slide = slide_id(&session, 0);
-    let all = shapes(&session);
-    session
-        .group_shapes(&ctx(), &slide, &ids(&all, &["Alpha", "Beta"]))
-        .unwrap();
+/// One step outside the undo history that groups the shapes of these names.
+fn group_untracked(session: &DeckSession, wanted: &[&str]) {
+    let shape_ids = ids(&shapes(session), wanted);
     let request: EditRequest = serde_json::from_value(json!({
         "expectVersion": session.version(),
         "history": "none",
-        "steps": [{ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": ids(&all, &["Picture", "Gamma"]) }],
+        "steps": [{
+            "op": "groupShapes", "target": { "slideId": slide_id(session, 0) }, "shapeIds": shape_ids,
+        }],
     }))
     .unwrap();
     assert!(session.apply_edits(&request).unwrap().is_ok());
+}
+
+#[test]
+fn a_copy_of_a_regrouped_shape_keeps_the_version_after_the_undo() {
+    let bytes = deck_with(&(existing_group(PLAIN, "", ALPHA) + BETA + GAMMA), "");
+    let session = open(&bytes);
+    let slide = slide_id(&session, 0);
+    let old = ids(&shapes(&session), &["Old group"]).remove(0);
+    session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+    let agent = EditCtx {
+        origin: EditOrigin::Agent,
+        author: "agent".to_owned(),
+    };
+    session.duplicate_slide(&agent, &slide, 1).unwrap();
     assert!(session.undo());
-    assert_eq!(names(&shapes(&session)).len(), 3);
+    assert_eq!(names(&shapes(&session))[0], "Old group");
     assert_eq!(stored_version(&session), 2.6);
+    let state = session.encode_state_as_update_v1();
+    let again = DeckSession::open_from_update_with_source(&state, &bytes, 73).unwrap();
+    assert_eq!(again.snapshot().unwrap(), session.snapshot().unwrap());
+}
+
+#[test]
+fn the_undo_of_one_of_two_groupings_made_at_once_leaves_a_readable_deck() {
+    let source = deck();
+    for first in [false, true] {
+        let session = open(&source);
+        let peer = DeckSession::open(&source, 72).unwrap();
+        group(&session, &["Alpha", "Beta"]);
+        group(&peer, &["Picture", "Gamma"]);
+        sync(&session, &peer);
+        let undoing = if first { &session } else { &peer };
+        assert!(undoing.undo());
+        sync(&session, &peer);
+        for one in [&session, &peer] {
+            assert_eq!(stored_version(one), 2.6);
+            let state = one.encode_state_as_update_v1();
+            let again = DeckSession::open_from_update_with_source(&state, &source, 73).unwrap();
+            assert_eq!(again.save().unwrap(), one.save().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_regrouping_outside_the_history_is_not_undone_in_part() {
+    let far = r#"<a:xfrm><a:off x="1000000" y="0"/><a:ext cx="4000000" cy="4000000"/><a:chOff x="0" y="0"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm>"#;
+    let bytes = deck_with(
+        &(existing_group(far, "", &format!("{ALPHA}{BETA}")) + GAMMA),
+        "",
+    );
+    let session = open(&bytes);
+    let slide = slide_id(&session, 0);
+    let gamma = ids(&shapes(&session), &["Gamma"]).remove(0);
+    session
+        .set_shape_rotation(&ctx(), &slide, &gamma, 30.0)
+        .unwrap();
+    let old = ids(&shapes(&session), &["Old group"]).remove(0);
+    session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+    group_untracked(&session, &["Alpha", "Gamma"]);
+    let grouped = shapes(&session);
+    let saved = session.save().unwrap();
+    assert!(session.undo());
+    let place = |shapes: &[ShapeSnapshot]| {
+        let group = shapes.iter().find(|shape| !shape.children.is_empty());
+        let children = &group.unwrap().children;
+        children.iter().map(frame).collect::<Vec<_>>()
+    };
+    assert_eq!(place(&shapes(&session)), place(&grouped));
+    assert_eq!(names(&shapes(&session)), names(&grouped));
+    assert!(!session.undo());
+    assert!(session.redo());
+    assert_eq!(session.save().unwrap(), saved);
 }
 
 fn propose(session: &DeckSession, edits: Value) -> String {

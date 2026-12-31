@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Origin of adoptions that stay out of local undo history.
-const HOST_ORIGIN: &str = "pptx:host";
+pub(crate) const HOST_ORIGIN: &str = "pptx:host";
 
 #[cfg(test)]
 thread_local! {
@@ -42,13 +42,14 @@ impl DeckSession {
     pub(crate) fn stage(&self) -> EditResult<DeckSession> {
         let doc = session_doc(self.client_id);
         hydrate_doc(&doc, &self.state_update_v1())?;
-        let stage = DeckSession::assemble(
+        let mut stage = DeckSession::assemble(
             doc,
             self.client_id,
             self.id_counter.load(Ordering::Relaxed),
             self.package.clone(),
             0,
         )?;
+        stage.staged = true;
         stage.collaborative.set(self.is_collaborative());
         stage.typing_link.replace(self.typing_link.borrow().clone());
         Ok(stage)
@@ -64,6 +65,7 @@ impl DeckSession {
         copy.undo
             .get_mut()
             .adopt_history(&copy.doc, &self.undo.borrow())?;
+        copy.staged = self.staged;
         copy.regrouped = self.regrouped.clone();
         copy.table_edits = self.table_edits.clone();
         copy.discarded_tables = self.discarded_tables.clone();
@@ -176,8 +178,10 @@ impl DeckSession {
         .apply_update(update)
         .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.typing_link.replace(stage.typing_link.borrow().clone());
-        self.regrouped
-            .set(self.regrouped.get() || stage.regrouped.get());
+        if let Some(overwritten) = stage.regrouped.borrow().clone() {
+            self.mark_regrouped()?;
+            self.settle_regrouped(overwritten, adoption != Adoption::Untracked)?;
+        }
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
             self.table_edits

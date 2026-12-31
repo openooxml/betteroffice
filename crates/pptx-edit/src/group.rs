@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use pptx_parse::{GraphicFrameData, GroupingReader, PptxPackage, ShapeNode};
 use yrs::types::map::MapPrelim;
-use yrs::{Array, Map, Transact};
+use yrs::{Array, IdSet, Map, Transact};
 
 use crate::deck::{
     CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, mark_regrouped, required_map, shape_ref,
@@ -383,6 +383,30 @@ impl DeckSession {
         Ok(())
     }
 
+    /// The deck has regrouped shapes from now on. A stage leaves the mark in the document to the
+    /// session that adopts it.
+    pub(crate) fn mark_regrouped(&self) -> EditResult<()> {
+        self.regrouped.borrow_mut().get_or_insert_default();
+        if self.staged {
+            return Ok(());
+        }
+        mark_regrouped(&self.doc)
+    }
+
+    /// Takes what a regrouping has `overwritten` in its shapes. Outside the undo history it drops
+    /// the undo and redo steps that wrote it, which would put a shape back to a place on the
+    /// level it has left; a stage keeps it for the session that adopts it.
+    pub(crate) fn settle_regrouped(&self, overwritten: IdSet, tracked: bool) -> EditResult<()> {
+        if self.staged {
+            let mut regrouped = self.regrouped.borrow_mut();
+            regrouped.get_or_insert_default().merge_with(overwritten);
+        } else if !tracked {
+            let mut undo = self.undo.borrow_mut();
+            undo.drop_touching(&self.doc, &overwritten)?;
+        }
+        Ok(())
+    }
+
     /// Groups two or more shapes of a slide, on the layer of the topmost one.
     pub fn group_shapes(
         &self,
@@ -396,8 +420,8 @@ impl DeckSession {
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
             plan_group(&self.package, &slide, shape_ids)?
         };
-        self.regrouped.set(true);
         self.automatic_undo_barrier();
+        self.mark_regrouped()?;
         let group_id = self.next_id("shape");
         let mut txn = self.transact_for(context);
         let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;
@@ -434,11 +458,13 @@ impl DeckSession {
         group.insert(&mut txn, "textStories", string_array(&[]));
         group.insert(&mut txn, "children", string_array(&plan.shape_ids));
         order.insert(&mut txn, index, group_id.as_str());
+        let reordered = txn.delete_set().clone();
         for shape_id in &plan.shape_ids {
             shape_ref(&txn, shape_id)?.insert(&mut txn, GROUP_ID, group_id.as_str());
         }
-        mark_regrouped(&mut txn)?;
+        let overwritten = txn.delete_set().diff(&reordered);
         drop(txn);
+        self.settle_regrouped(overwritten, context.origin == EditOrigin::Local)?;
         self.automatic_undo_barrier();
         Ok(ShapeReceipt {
             slide_id: slide_id.to_owned(),
@@ -460,8 +486,8 @@ impl DeckSession {
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
             plan_ungroup(&self.package, &slide, shape_id)?
         };
-        self.regrouped.set(true);
         self.automatic_undo_barrier();
+        self.mark_regrouped()?;
         let mut txn = self.transact_for(context);
         let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;
         let index = clean_shape_order(&order, &mut txn)?
@@ -470,6 +496,7 @@ impl DeckSession {
             .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))?
             as u32;
         order.remove(&mut txn, index);
+        let reordered = txn.delete_set().clone();
         shape_ref(&txn, shape_id)?.remove(&mut txn, "id");
         for (offset, placement) in placements.iter().enumerate() {
             order.insert(&mut txn, index + offset as u32, placement.shape_id.as_str());
@@ -492,8 +519,9 @@ impl DeckSession {
                 }
             }
         }
-        mark_regrouped(&mut txn)?;
+        let overwritten = txn.delete_set().diff(&reordered);
         drop(txn);
+        self.settle_regrouped(overwritten, context.origin == EditOrigin::Local)?;
         self.automatic_undo_barrier();
         Ok(UngroupReceipt {
             slide_id: slide_id.to_owned(),

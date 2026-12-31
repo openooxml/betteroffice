@@ -126,8 +126,11 @@ pub struct DeckSession {
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
-    /// Whether shapes were grouped or ungrouped here, which undo must not repeat once shared.
-    regrouped: std::cell::Cell<bool>,
+    /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
+    /// a stage with what that has overwritten.
+    regrouped: RefCell<Option<yrs::IdSet>>,
+    /// Whether this is a private replica whose changes another session adopts.
+    staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
     /// Bumped on every committed transaction via `_epoch_observer`, so a value
     /// uniquely identifies the doc's state for memoized computations.
@@ -267,6 +270,7 @@ impl DeckSession {
             discarded_tables: Default::default(),
             collaborative: Default::default(),
             regrouped: Default::default(),
+            staged: false,
             proposals: Default::default(),
             epoch,
             version_nonce: AtomicU64::new(version_nonce),
@@ -573,7 +577,7 @@ impl DeckSession {
         for id in &tables {
             undo.drop_table(&self.doc, id)?;
         }
-        if self.regrouped.take() {
+        if self.regrouped.take().is_some() {
             undo.clear();
         }
         Ok(())
