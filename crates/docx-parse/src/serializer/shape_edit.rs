@@ -216,7 +216,8 @@ pub fn shape_properties(shape: &Shape) -> Value {
         })
     });
     json!({
-        "id": shape.id,
+        // Empty for a shape from the file that has a name only: null means inserted here.
+        "id": shape.id.as_deref().or(shape.name.as_ref().map(|_| "")),
         "preset": if shape.text_box == Some(true) { "textBox" } else { &shape.shape_type },
         "width": shape.size.width,
         "height": shape.size.height,

@@ -773,6 +773,8 @@ fn a_shape_whose_source_cannot_be_read_back_is_refused() {
         let source = package(&body().replace(ALTERNATE, &shape));
         let session = open(&source);
         let beta = key(&session, "body", "Beta");
+        let read = session.shape_properties_at("body", &beta, 18).unwrap();
+        assert!(!read.contains(r#""id":null"#), "{read}");
         let error = session
             .set_shape_at("body", &beta, 18, r#"{"width":1828800}"#)
             .unwrap_err();
@@ -792,8 +794,13 @@ fn a_shape_from_the_file_changes_only_while_nobody_else_edited() {
     let peer = EditSessionCore::new(9, host);
     peer.open_docx(&source, false, None, None).unwrap();
     peer.apply_update(&session.encode_state()).unwrap();
-    session.set_shape("7", r#"{"width":1371600}"#).unwrap();
-    peer.set_shape("7", r#"{"width":1371600}"#).unwrap();
+    for replica in [&session, &peer] {
+        replica.set_shape("7", r#"{"width":1371600}"#).unwrap();
+        let beta = key(replica, "body", "Beta");
+        replica
+            .insert_text("body", &beta, 0, "typed ", None, None)
+            .unwrap();
+    }
     for (from, to) in [(&session, &peer), (&peer, &session)] {
         to.apply_update(&from.encode_state()).unwrap();
         let error = to.set_shape("7", r#"{"width":1828800}"#).unwrap_err();
@@ -801,9 +808,9 @@ fn a_shape_from_the_file_changes_only_while_nobody_else_edited() {
             error.to_string(),
             "invalid shape: one that came with the file can be changed in a document you edit alone"
         );
-        insert_shape(to, "Epsilon", 0, 0, RECTANGLE, None).unwrap();
+        insert_shape(to, "Epsilon", 7, 7, RECTANGLE, None).unwrap();
         let epsilon = key(to, "body", "Epsilon");
-        to.set_shape_at("body", &epsilon, 0, r#"{"width":1371600}"#)
+        to.set_shape_at("body", &epsilon, 7, r#"{"width":1371600}"#)
             .unwrap();
     }
 }

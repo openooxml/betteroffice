@@ -48,7 +48,11 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function fixture(sharedHeader = false): Uint8Array {
+const HEADER_SHAPE = '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="41" name="Rectangle 1"/>' +
+  '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr>' +
+  '<a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+
+function fixture(sharedHeader = false, header = ''): Uint8Array {
   const parts = new Map<string, Uint8Array>();
   parts.set(
     '[Content_Types].xml',
@@ -76,7 +80,7 @@ function fixture(sharedHeader = false): Uint8Array {
   );
   parts.set(
     'word/header1.xml',
-    toBytes(`<w:hdr ${NS}><w:p w14:paraId="0000E001"><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>`)
+    toBytes(`<w:hdr ${NS}><w:p w14:paraId="0000E001"><w:r><w:t>Header text</w:t></w:r></w:p>${header}</w:hdr>`)
   );
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -216,6 +220,26 @@ test('editing the second section header projects and saves canonical content for
   expect(document.package.headers!.get('rIdHeader')!.content)
     .toBe(document.package.headers!.get('rIdHeaderAlias')!.content);
   expect(await saved(editorRef)).toEqual(['Body text', 'Header text edited']);
+});
+
+test('the in-page editor saves a header shape changed by its id with the caret in the body', async () => {
+  const editorRef = createRef<PagedEditorRef>();
+  const bridgeRef: { current: PagedEditorCommandBridge | null } = { current: null };
+  const coreRef: { current: YrsCoreSession | null } = { current: null };
+  render(<Harness bytes={fixture(false, HEADER_SHAPE)} editorRef={editorRef} bridgeRef={bridgeRef} coreRef={coreRef} />);
+  await until(() => !!coreRef.current?.session && !!editorRef.current?.getYrsSession() && !!bridgeRef.current);
+  const session = coreRef.current!.session!;
+  const { paraId } = session.paragraphs('body')[0]!;
+  const width = async () => {
+    const parts = unzipContainer(new Uint8Array(await act(() => repackDocx(editorRef.current!.getDocument()!))));
+    return new TextDecoder().decode(parts['word/header1.xml'] as Uint8Array).match(/<wp:extent cx="(\d+)"/)?.[1];
+  };
+  act(() => { session.setSelection({ story: 'body', paraId, offset: 0 }); });
+  expect(await width()).toBe('914400');
+  act(() => { expect(bridgeRef.current!.command({ type: 'setShape', id: '41', change: { width: 1828800 } })).toBe(true); });
+  expect(await width()).toBe('1828800');
+  act(() => { expect(editorRef.current!.undo()).toBe(true); });
+  expect(await width()).toBe('914400');
 });
 
 for (const story of ['body', 'hf:rIdHeader']) {

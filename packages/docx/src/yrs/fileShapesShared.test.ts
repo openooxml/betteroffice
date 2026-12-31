@@ -66,6 +66,7 @@ test('a shape from the file changes for each of two people until the edit of the
     for (const session of [first, second]) {
       session.setShape({ id: '41' }, { width: 1371600 });
       expect(session.shapeProperties({ id: '41' }).width).toBe(1371600);
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'Typed ');
     }
     first.applyUpdate(second.encodeState());
     second.applyUpdate(first.encodeState());

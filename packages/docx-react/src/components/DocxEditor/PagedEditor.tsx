@@ -1266,8 +1266,10 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
           }
           const before = session.version();
+          const { revision } = session.storiesChangedSince(Number.MAX_SAFE_INTEGER);
           session.setShape(target, command.change);
-          return session.version() !== before && syncYrsInputState(true);
+          // A shape given by its id can stand in another story than the caret.
+          return session.version() !== before && syncYrsInputState(true, 'local', session.storiesChangedSince(revision).stories);
         }
         if (activeYrsRootStory !== 'body') return false;
         const displaySelection = yrsInputRef.current?.displaySelection() ?? { anchor: 0, head: 0 };
