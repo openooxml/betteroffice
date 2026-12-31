@@ -4620,36 +4620,55 @@ fn nested_table_widths(
     Ok((narrowest.min(widest), widest))
 }
 
+/// The width the blocks of a cell get in a table measured at `content_width`. The lines of a
+/// rotated cell run along the stated height of its rows.
+pub fn cell_blocks_width(
+    table: &TableBlock,
+    row_index: usize,
+    cell: &crate::types::TableCell,
+    cell_width: f64,
+    content_width: f64,
+) -> f64 {
+    if !is_rotated(cell) {
+        return cell_width - cell_horizontal_padding(cell);
+    }
+    let rows = &table.rows[row_index..];
+    let height = rows[0].height.map(|_| {
+        rows.iter()
+            .take(cell.row_span.unwrap_or(1.0).max(1.0) as usize)
+            .filter_map(|row| row.height)
+            .sum::<f64>()
+    });
+    let margins = cell
+        .padding
+        .as_ref()
+        .map_or(0.0, |padding| padding.top + padding.bottom);
+    height.unwrap_or(content_width) - margins
+}
+
 /// The narrowest and the widest useful width of a cell whose content intrinsic sizing can't tell.
-/// `height` is what the rows of the cell state, which a rotated cell's lines run along.
+/// `room` is what [`cell_blocks_width`] gives a cell as wide as the text area.
 fn measured_cell_widths(
     cell: &crate::types::TableCell,
-    height: Option<f64>,
-    content_width: f64,
+    room: f64,
     config: &MeasurementConfig,
 ) -> Result<(f64, f64), String> {
     let padding = cell_horizontal_padding(cell);
     if is_rotated(cell) {
-        let margins = cell
-            .padding
-            .as_ref()
-            .map_or(0.0, |padding| padding.top + padding.bottom);
-        let length = (height.unwrap_or(content_width) - margins).max(1.0);
         let mut lines = 0.0;
         for block in &mut cell.blocks.clone() {
             let context = ParagraphMeasureContext::TABLE_CELL;
-            lines += extent_height(&measure_block_with_context(block, length, config, context)?);
+            lines += extent_height(&measure_block_with_context(block, room, config, context)?);
         }
         return Ok((lines + padding, lines + padding));
     }
-    let budget = (content_width - padding).max(1.0);
     let mut minimum = 0.0_f64;
     let mut maximum = 0.0_f64;
     for block in &cell.blocks {
         let (narrowest, widest) = match block {
             LayoutBlock::Paragraph(paragraph) => {
-                let text = paragraph_content_width(paragraph, budget, config)?;
-                let word = crate::typed_measure::min_content_width(paragraph, budget, config);
+                let text = paragraph_content_width(paragraph, room, config)?;
+                let word = crate::typed_measure::min_content_width(paragraph, room, config);
                 let floating = paragraph
                     .runs
                     .iter()
@@ -4661,7 +4680,7 @@ fn measured_cell_widths(
                 (word.unwrap_or(text).max(floating), text.max(floating))
             }
             LayoutBlock::Table(table) => {
-                let (narrowest, widest) = nested_table_widths(table, budget, config)?;
+                let (narrowest, widest) = nested_table_widths(table, room, config)?;
                 let indent = table.indent.unwrap_or(0.0).max(0.0);
                 (narrowest + indent, widest + indent)
             }
@@ -4693,13 +4712,9 @@ pub fn content_fitted_column_widths(
             let (minimum, maximum) = match cell_content_widths(cell, content_width, config) {
                 Some((minimum, maximum, _)) => (minimum, maximum),
                 None => {
-                    let height = row.height.map(|_| {
-                        let rows = table.rows.iter().skip(row_index);
-                        rows.take(cell.row_span.unwrap_or(1.0).max(1.0) as usize)
-                            .filter_map(|row| row.height)
-                            .sum()
-                    });
-                    measured_cell_widths(cell, height, content_width, config)?
+                    let room =
+                        cell_blocks_width(table, row_index, cell, content_width, content_width);
+                    measured_cell_widths(cell, room.max(1.0), config)?
                 }
             };
             // An empty cell without margins has no width, so its column gets the empty one.
