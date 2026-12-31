@@ -635,7 +635,7 @@ function evaluate<K extends DocxCommandId>(
     case 'insertImage':
       return { gate: bodyGate(env) };
     case 'insertEquation':
-      return { gate: textGate(env) };
+      return { gate: textGate(env) ?? suggestingGate(env) };
     case 'insertFootnote':
     case 'deleteFootnote':
       return {
