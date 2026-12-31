@@ -9,6 +9,9 @@ import { createYrsSession, type YrsSession } from './index';
 import { resolveYrsPointPosition } from './pointPosition';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import { createProposalRegistry } from './proposals';
+import { resolveAnchorTarget } from './proposalGeometry';
+import { readReviewTarget } from './residentReview';
+import { readAdjacentRevision, readSidebar } from './sidebarReads';
 import {
   resolveBookmarkPosition,
   resolveCommentTarget,
@@ -334,6 +337,27 @@ describe('viewer selection reads', () => {
       expect(resolveRevisionTarget(index, otherStory, revision.revisionId, version)).toBeNull();
       expect(resolveRevisionTarget(index, 'missing', revision.revisionId, version)).toBeNull();
       expect(resolveRevisionTarget(index, 'body', revision.revisionId, `${version}-stale`)).toBeNull();
+    });
+  });
+
+  test('the row of a table alone in a content control is found at its first paragraph', async () => {
+    const row = (paraId: string, marks = '') => `<w:tr>${marks}${cell(p(paraId, r('Cell')))}</w:tr>`;
+    const deleted = '<w:trPr><w:del w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"/></w:trPr>';
+    const body = p('00000001', r('Before')) + '<w:sdt><w:sdtContent><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' +
+      `${row('00000002')}${row('00000003', deleted)}</w:tbl></w:sdtContent></w:sdt>` + p('00000004', r('After'));
+    await withDocument(body, (resident, index) => {
+      const reader = resident.geometryReader;
+      const version = reader.version();
+      const [revision] = reader.listRevisions();
+      const { revisionId } = revision!;
+      const { anchor } = resolveParagraphTarget(index, 'body', '00000003', version)!;
+      const story = reader.storyIds().find((id) => reader.paragraphs(id).some(({ paraId }) => paraId === '00000003'))!;
+      const start = { paraId: '00000003', offset: 0 };
+      expect(resolveRevisionTarget(index, 'body', revisionId, version)).toEqual({ anchor, head: anchor });
+      expect(readReviewTarget(resident, { kind: 'revision', revisionId })).toEqual({ id: revisionId, ranges: [{ story, start, end: start }] });
+      expect(resolveAnchorTarget(reader, { kind: 'revision', revisionId }, version)).toMatchObject({ ok: true, ranges: [{ start: { story, ...start } }] });
+      expect(readAdjacentRevision(reader, null, 'next', new Set())).toEqual({ revisionId });
+      expect(readSidebar(reader, [], version)!.revisions).toMatchObject([{ start: { position: anchor } }]);
     });
   });
 

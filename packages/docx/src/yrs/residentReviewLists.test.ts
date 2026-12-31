@@ -13,6 +13,7 @@ const line = (value: string) => `<w:p>${value}</w:p>`;
 const newLook = (id: number) => `<w:rPr><w:b/><w:rPrChange ${info(id)}><w:rPr/></w:rPrChange></w:rPr>`;
 const row = (mark: string, value: string) => `<w:tr>${mark && `<w:trPr>${mark}</w:trPr>`}<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${line(run(value))}</w:tc></w:tr>`;
 const table = (...rows: string[]) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>${rows.join('')}</w:tbl>`;
+const alone = (content: string) => `<w:sdt><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
 const letters = 'abcdefghij'.repeat(9);
 
 /** Two people in one document, which A `opened` or `joined`; B's edits reach A, and A's reach B, only when they are sent. */
@@ -51,8 +52,8 @@ const span = (engine: Person, paragraph: number, from: number, to: number) => {
 /** The story units before `offset` of a paragraph. */
 const index = (engine: Person, paragraph: number, offset: number) =>
   engine.geometryReader.paragraphSpans('body').slice(0, paragraph).reduce((before, { length }) => before + length + 1, offset);
-const cellOf = (engine: Person, tableRow: number) => {
-  const { rows } = engine.tablePayload('body', 0) as { rows: { cells: { story: string }[] }[] };
+const cellOf = (engine: Person, tableRow: number, story = 'body') => {
+  const { rows } = engine.tablePayload(story, 0) as { rows: { cells: { story: string }[] }[] };
   return rows[tableRow]!.cells[0]!.story;
 };
 const picture = (engine: Person, paragraph: number, offset: number) => {
@@ -75,6 +76,9 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     ['writes into a cell of the suggested row', [table(row('', 'Old'), row(`<w:ins ${info(7)}/>`, 'New'))], (b) => {
       const story = cellOf(b, 1);
       b.insertText(at(b, 0, 0, story), 'x');
+    }],
+    ['writes into a cell of the suggested row of a table alone in a content control', [alone(table(row('', 'Old'), row(`<w:ins ${info(7)}/>`, 'New')))], (b) => {
+      b.insertText(at(b, 0, 0, cellOf(b, 1, 'body:sdt0')), 'x');
     }],
   ])('a change is not decided on the list that was read before somebody else %s', async (_what, body, alter) => {
     for (const kind of ['acceptRevision', 'rejectRevision'] as const) {
@@ -121,6 +125,7 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     ['starts a new paragraph in front of it', [line(run('Before ') + added(7, run('First')))], (b) => { b.splitParagraph(at(b, 1, 4)); }],
     ['deletes the paragraph before it', [line(run('Extra')), line(added(7, run('First')))], (b) => { b.deleteRange(span(b, 1, 0, 5)); }],
     ['writes into the row beside the suggested one', [table(row('', 'Old'), row(`<w:ins ${info(7)}/>`, 'New'))], (b) => { b.insertText(at(b, 0, 0, cellOf(b, 0)), 'x'); }],
+    ['writes into the row beside the suggested one of a table alone in a content control', [alone(table(row('', 'Old'), row(`<w:ins ${info(7)}/>`, 'New')))], (b) => { b.insertText(at(b, 0, 0, cellOf(b, 0, 'body:sdt0')), 'x'); }],
     ['accepts another change of the same words', [line(added(7, run('First', newLook(8))))], (b) => { b.acceptChange({ revisionId: '8' }); }],
     ['decides a change beside it', [line(added(7, run('First')) + run(' and ') + gone(9, 'gone'))], (b) => { b.rejectChange({ revisionId: '9' }); }],
   ])('a change is decided in one step although somebody else %s', async (_what, body, elsewhere) => {
