@@ -1,4 +1,4 @@
-import { Bullets, Code, Handover, Section } from "@/components/Parts";
+import { Code, Handover, Section } from "@/components/Parts";
 import { BETTEROFFICE, DOCS, type Site } from "@/lib/sites";
 import release from "../engine.json";
 import { CHECKED } from "@/lib/checked";
@@ -23,10 +23,10 @@ const FEATURES: [name: string, shown: string, edit: string, sample: string][] = 
   ["Shapes and lines", "Yes", "Yes: add, move, resize, fill, outline, order", "text-and-shapes"],
   ["Tables", "Yes", "Yes: cell text, add and delete rows and columns", "table"],
   ["Pictures", "Yes", "Yes: insert, move, resize", "pictures"],
-  ["Charts", "Yes", "No. The numbers cannot be changed in the editor; the chart and its workbook are kept", "chart"],
+  ["Charts", "Yes", "The chart and its workbook are kept", "chart"],
   ["Masters, layouts, themes", "Yes", "A new slide can use a layout of the deck; the master itself is kept as it is", "layouts-and-theme"],
   ["Speaker notes", "Yes", "Yes, below the slide", "speaker-notes"],
-  ["Transitions and animations", "No, slides are shown still", "No. They stay in the file", "transitions-and-animation"],
+  ["Transitions and animations", "As still slides", "They stay in the file", "transitions-and-animation"],
 ];
 
 export function Compatibility({ site }: { site: Site }) {
@@ -39,13 +39,12 @@ export function Compatibility({ site }: { site: Site }) {
           </h1>
           <div className="prose mt-head">
             <p>
-              Text, shapes, tables, pictures and speaker notes can be edited. Charts are drawn but their numbers cannot
-              be changed. Transitions and animations stay in the file but do not play in the editor. What you do not
-              edit is saved back unchanged.
+              Text, shapes, tables, pictures and speaker notes can be edited. Charts are drawn and kept. Transitions and
+              animations stay in the file. Parts of the file that an edit does not touch are saved back unchanged.
             </p>
             <p>
-              The seven sample decks below show it. Each was opened, changed in one place, saved and opened again with
-              version {release.engine} on <time dateTime={CHECKED.iso}>{CHECKED.text}</time>.
+              The seven sample decks below show it. Each was opened, changed in one place, saved and opened again in
+              BetterOffice, version {release.engine}, on <time dateTime={CHECKED.iso}>{CHECKED.text}</time>.
             </p>
           </div>
         </div>
@@ -154,24 +153,11 @@ unzip -q "table (1).pptx" -d after
 diff -rq before after`}</Code>
           <div className="prose">
             <p>
-              If you changed text on one slide, only that slide should be listed. The same works with your own decks and with any other editor or
-              library.
+              If you changed text on one slide, only that slide should be listed. Seven small decks are examples, so do the same with one of
+              your own. It works with any other editor or library too.
             </p>
           </div>
         </div>
-      </Section>
-
-      <Section id="unchecked" heading="What these decks do not show">
-        <Bullets>
-          {[
-            "Video, sound, SmartArt and embedded objects are not in the samples, so nothing is claimed about them here.",
-            "The saved files were opened again with our own engine. A repeat in PowerPoint itself is still to come.",
-            <>
-              Seven small decks are examples, not a test of every deck. Try your own before you decide, in the{" "}
-              <a href="/editor">editor</a>. The file stays with you.
-            </>,
-          ]}
-        </Bullets>
       </Section>
 
       <Section id="next" heading="Going further">

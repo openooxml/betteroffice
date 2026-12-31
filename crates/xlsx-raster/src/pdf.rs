@@ -88,11 +88,13 @@ pub struct PageGeometry {
     pub width_pt: f32,
     pub height_pt: f32,
     pub px_per_pt: f32,
+    pub black_and_white: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
 struct PatternKey {
     pattern: xlsx_render::PatternType,
+    black_and_white: bool,
     fg: Arc<str>,
     bg: Arc<str>,
 }
@@ -100,16 +102,23 @@ struct PatternKey {
 #[derive(Default)]
 pub struct SheetPdfPainter {
     document: Document,
-    assets: HashMap<Arc<str>, Option<ImageId>>,
+    assets: HashMap<(Arc<str>, bool), Option<ImageId>>,
     patterns: HashMap<PatternKey, ImageId>,
     warnings: Vec<PdfWarning>,
     commands: usize,
     glyphs: usize,
     page_glyphs: usize,
+    spill_edges: xlsx_render::print_spill::Cuts,
+    black_and_white: bool,
     picture_bytes: u64,
 }
 
 impl SheetPdfPainter {
+    #[doc(hidden)]
+    pub fn set_spill_edges(&mut self, edges: xlsx_render::print_spill::Cuts) {
+        self.spill_edges = edges;
+    }
+
     pub fn finish(self) -> (Document, Vec<PdfWarning>) {
         (self.document, self.warnings)
     }
@@ -126,6 +135,7 @@ impl SheetPdfPainter {
         let mut budget = PageBudget::default();
         budget.charge(&frame.commands, frame.hyperlinks.len())?;
         self.page_glyphs = 0;
+        self.black_and_white = geometry.black_and_white;
         self.commands = self.commands.saturating_add(budget.commands);
         if self.commands > MAX_COMMANDS {
             return Err("PDF document command limit exceeded".into());
@@ -149,8 +159,11 @@ impl SheetPdfPainter {
         if frame.truncated {
             self.warn(PdfWarningKind::OpUnsupported);
         }
+        let mut spill_edges = std::mem::take(&mut self.spill_edges).into_iter().peekable();
         let mut artifact_start = None;
         for (index, cmd) in frame.commands.iter().enumerate() {
+            let edges = spill_edges.next_if(|&(at, _)| at == index);
+            let edges = edges.map(|(_, edges)| edges);
             if index == frame.commands.len().saturating_sub(header_footer) {
                 artifact_start = Some(ops.len());
             }
@@ -169,7 +182,7 @@ impl SheetPdfPainter {
                 ops.push(Op::PushState);
                 ops.push(clip_rect(rect));
             }
-            self.command(ops, frame, cmd, fonts, images)?;
+            self.command(ops, frame, cmd, fonts, images, edges)?;
             if clip.is_some() {
                 ops.push(Op::PopState);
             }
@@ -231,7 +244,10 @@ impl SheetPdfPainter {
         cmd: &DrawCmd,
         fonts: &RasterFonts,
         images: &ImageMap<'_>,
+        edges: Option<[f32; 2]>,
     ) -> Result<(), String> {
+        let black_and_white = self.black_and_white;
+        let paint_color = |color| solid(color, black_and_white);
         match *cmd {
             DrawCmd::FillRect {
                 x,
@@ -241,7 +257,10 @@ impl SheetPdfPainter {
                 ref color,
                 ..
             } => {
-                ops.push(fill(rectangle(x, y, w, h), solid(parse_color(color)?)));
+                ops.push(fill(
+                    rectangle(x, y, w, h),
+                    paint_color(parse_color(color)?),
+                ));
             }
             DrawCmd::Line {
                 x1,
@@ -254,7 +273,7 @@ impl SheetPdfPainter {
                 rail,
                 ..
             } => {
-                let paint = solid(parse_color(color)?);
+                let paint = paint_color(parse_color(color)?);
                 line_segments(
                     (x1, y1, x2, y2),
                     width,
@@ -280,12 +299,12 @@ impl SheetPdfPainter {
                 ..
             } => {
                 let path = pdf_path(&build_path(commands)?);
-                ops.push(fill(path.clone(), solid(parse_color(color)?)));
+                ops.push(fill(path.clone(), paint_color(parse_color(color)?)));
                 if let Some(pen) = pen {
                     ops.push(Op::StrokePath {
                         path,
                         stroke: stroke(pen.width, None),
-                        paint: solid(parse_color(&pen.color)?),
+                        paint: paint_color(parse_color(&pen.color)?),
                     });
                 }
             }
@@ -293,12 +312,15 @@ impl SheetPdfPainter {
                 let width = (frame.width.ceil() as u32).max(1);
                 let height = (frame.height.ceil() as u32).max(1);
                 let limit = (MAX_GLYPHS - self.glyphs).min(MAX_PAGE_GLYPHS - self.page_glyphs);
-                let placed = place_text(fonts, cmd, width, height, limit)?;
+                let placed = place_text(fonts, cmd, width, height, limit, edges)?;
                 self.glyphs += placed.cost;
                 self.page_glyphs += placed.cost;
                 for part in placed.parts {
                     match part {
                         TextPart::Glyphs(run) => self.text(ops, run)?,
+                        TextPart::Outline { path, color } => {
+                            ops.push(fill(pdf_path(&path), paint_color(color)));
+                        }
                         TextPart::Decoration {
                             rect,
                             color,
@@ -307,7 +329,7 @@ impl SheetPdfPainter {
                             transformed(ops, transform, |ops| {
                                 let path =
                                     rectangle(rect.left(), rect.top(), rect.width(), rect.height());
-                                ops.push(fill(path, solid(color)));
+                                ops.push(fill(path, paint_color(color)));
                             });
                         }
                     }
@@ -383,6 +405,7 @@ impl SheetPdfPainter {
                 self.charge_picture(count.saturating_mul(size_of::<Op>() as u64))?;
                 let image = self.pattern(PatternKey {
                     pattern,
+                    black_and_white,
                     fg: Arc::clone(fg),
                     bg: Arc::clone(bg),
                 })?;
@@ -414,22 +437,26 @@ impl SheetPdfPainter {
         Ok(())
     }
 
-    fn asset(&mut self, key: &Arc<str>, images: &ImageMap<'_>) -> Result<Option<ImageId>, String> {
-        if let Some(&id) = self.assets.get(key) {
+    fn asset(&mut self, name: &Arc<str>, images: &ImageMap<'_>) -> Result<Option<ImageId>, String> {
+        let key = (Arc::clone(name), self.black_and_white);
+        if let Some(&id) = self.assets.get(&key) {
             return Ok(id);
         }
-        let Some(&bytes) = images.get(key.as_ref()) else {
+        let Some(&bytes) = images.get(name.as_ref()) else {
             return Ok(None);
         };
-        self.charge_picture((key.len() + size_of::<ImageData>()) as u64)?;
-        let id = if pass_through(bytes) {
+        self.charge_picture((name.len() + size_of::<ImageData>()) as u64)?;
+        let id = if !self.black_and_white && pass_through(bytes) {
             self.charge_picture(bytes.len() as u64)?;
             let repaired = ooxml_raster::png_with_end(bytes);
             self.charge_picture((repaired.len() - bytes.len()) as u64)?;
             Some(self.image(ImageSource::Encoded(repaired.as_ref().into())))
         } else {
             match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, 65_535) {
-                Ok(rgba) => {
+                Ok(mut rgba) => {
+                    if self.black_and_white {
+                        grayscale(&mut rgba);
+                    }
                     self.charge_picture(rgba.as_raw().len() as u64)?;
                     Some(self.image(ImageSource::Rgba8 {
                         width: rgba.width(),
@@ -443,7 +470,7 @@ impl SheetPdfPainter {
                 Err(_) => None,
             }
         };
-        self.assets.insert(Arc::clone(key), id);
+        self.assets.insert(key, id);
         Ok(id)
     }
 
@@ -451,7 +478,10 @@ impl SheetPdfPainter {
         if let Some(&id) = self.patterns.get(&key) {
             return Ok(id);
         }
-        let tile = pattern_tile(key.pattern, &key.fg, &key.bg)?.take_demultiplied();
+        let mut tile = pattern_tile(key.pattern, &key.fg, &key.bg)?.take_demultiplied();
+        if key.black_and_white {
+            grayscale(&mut tile);
+        }
         let repeat = PATTERN_SIZE as usize / 8;
         let rows = tile
             .as_chunks::<32>()
@@ -528,7 +558,7 @@ impl SheetPdfPainter {
             clusters,
             text: placed.text,
             level: u8::from(rtl),
-            paint: solid(placed.color),
+            paint: solid(placed.color, self.black_and_white),
             mode: TextMode::Fill,
             reading_index: ops.len() as u32,
         };
@@ -599,12 +629,28 @@ fn transformed(ops: &mut Vec<Op>, t: Transform, draw: impl FnOnce(&mut Vec<Op>))
     }
 }
 
-fn solid(color: tiny_skia::Color) -> Paint {
+fn luma(r: u8, g: u8, b: u8) -> u8 {
+    ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1000) as u8
+}
+
+fn grayscale(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let gray = luma(pixel[0], pixel[1], pixel[2]);
+        pixel[..3].fill(gray);
+    }
+}
+
+fn solid(color: tiny_skia::Color, black_and_white: bool) -> Paint {
     let c = color.to_color_u8();
+    let [r, g, b] = if black_and_white {
+        [luma(c.red(), c.green(), c.blue()); 3]
+    } else {
+        [c.red(), c.green(), c.blue()]
+    };
     Paint::Solid(Color {
-        r: c.red(),
-        g: c.green(),
-        b: c.blue(),
+        r,
+        g,
+        b,
         a: c.alpha(),
     })
 }

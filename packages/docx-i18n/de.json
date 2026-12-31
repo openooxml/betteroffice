@@ -353,7 +353,14 @@
         "left": "Links",
         "center": "Zentriert",
         "right": "Rechts"
-      }
+      },
+      "rowHeight": "Zeilenhöhe",
+      "heightRules": {
+        "atLeast": "Mindestens",
+        "exact": "Genau"
+      },
+      "allowRowBreak": "Zeilenwechsel auf Seiten zulassen",
+      "columnWidth": "Spaltenbreite"
     },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
@@ -634,6 +641,8 @@
     "deleteRow": "Zeile löschen",
     "deleteColumn": "Spalte löschen",
     "deleteTable": "Tabelle löschen",
+    "selectRow": "Zeile auswählen",
+    "selectColumn": "Spalte auswählen",
     "selectTable": "Ganze Tabelle auswählen",
     "mergeCells": "Zellen zusammenführen",
     "splitCell": "Zelle teilen",
@@ -687,6 +696,7 @@
     "toggleNoWrap": "Textumbruch umschalten",
     "height": "Höhe",
     "toggleHeaderRow": "Überschriftenzeile umschalten",
+    "distributeRows": "Zeilen gleichmäßig verteilen",
     "distributeColumns": "Spalten gleichmäßig verteilen",
     "autoFit": "An Inhalt anpassen",
     "tableProperties": "Tabelleneigenschaften...",
@@ -750,6 +760,7 @@
     "linkRemoved": "Link entfernt",
     "linkCopied": "Link in Zwischenablage kopiert",
     "pasteFailed": "Das Einfügen konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
+    "tableChangeFailed": "Die Tabellenänderung konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
     "cutRefused": "Die Auswahl enthält Objekte, die nicht ausgeschnitten werden können. Es wurde nichts geändert.",
     "failedToSave": "Das Dokument konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "documentInput": "Dokumenteingabe",

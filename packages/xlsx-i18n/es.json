@@ -236,6 +236,7 @@
     "recoveryDescription": "La edición no está disponible. Descargue el libro recuperado para conservar los cambios.",
     "downloadRecovery": "Descargar el libro recuperado",
     "recoveryIncomplete": "Es posible que falte el último texto que escribió.",
+    "recoveryFailed": "No se pudo descargar el libro recuperado. Inténtelo de nuevo.",
     "loadError": "No se pudo cargar el editor",
     "loadErrorDescription": "Compruebe la conexión y vuelva a cargar la página.",
     "failedToSave": "No se pudo guardar el libro. Sus cambios siguen aquí.",

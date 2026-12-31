@@ -33,6 +33,7 @@ pub(crate) mod splice;
 pub mod table;
 mod table_splice;
 mod text_box;
+mod unread;
 pub mod watermark;
 pub mod xml_writer;
 
@@ -49,6 +50,8 @@ pub use paragraph::{
     serialize_inline_sdt, serialize_paragraph, serialize_paragraph_content,
     serialize_paragraph_formatting, synthesize_sdt_properties,
 };
+#[doc(hidden)]
+pub use paragraph_ids::{S13EditedLines, S13StayedRun, S13StayedUnits, S13WrittenParagraph};
 pub use paragraph_ids::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SpliceAnchor, S13SplicedPart, S13TablePatch,
 };
@@ -86,5 +89,7 @@ pub use table::{
     serialize_table, serialize_table_cell, serialize_table_cell_formatting,
     serialize_table_formatting, serialize_table_row, serialize_table_row_formatting,
 };
+#[doc(hidden)]
+pub use unread::holds_change;
 pub use watermark::serialize_watermark;
 pub use xml_writer::{XmlWriter, escape_xml, int_attr, js_number};

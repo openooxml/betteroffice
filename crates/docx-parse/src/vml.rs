@@ -1385,7 +1385,7 @@ fn collect_vml_shapes<'a>(
         })
         .collect();
     if element.name == "v:group" {
-        children.sort_by(|(left, _), (right, _)| {
+        crate::sort::sort_by(&mut children, &|(left, _), (right, _)| {
             left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
         });
     }

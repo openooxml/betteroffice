@@ -122,23 +122,25 @@ function StoppedWorkbook({ run, details, fileName }: {
   run: PeerlessWorkbookSession | null; details: string; fileName?: string;
 }) {
   const { t } = useTranslation();
-  const [recovery, setRecovery] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [refusedInput, setRefusedInput] = useState(false);
   const incomplete = refusedInput || run?.unsentInputIncomplete;
-  const action = run && recovery !== 'failed' ? {
-    description: t('editor.recoveryDescription') + (incomplete ? ` ${t('editor.recoveryIncomplete')}` : ''),
+  const action = run ? {
+    description: failed ? t('editor.recoveryFailed')
+      : t('editor.recoveryDescription') + (incomplete ? ` ${t('editor.recoveryIncomplete')}` : ''),
     label: t('editor.downloadRecovery'),
-    disabled: recovery === 'busy',
+    disabled: busy,
     async onClick() {
-      setRecovery('busy');
+      setBusy(true);
       try {
         const rescued = await run.rescue();
         downloadWorkbook(rescued.bytes, fileName ?? 'workbook-recovery.xlsx');
         setRefusedInput(rescued.incomplete);
-        setRecovery('idle');
+        setFailed(false);
       } catch {
-        setRecovery('failed');
-      }
+        setFailed(true);
+      } finally { setBusy(false); }
     },
   } : undefined;
   return <WorkbookFailure kind="stopped" details={details} action={action} style={{

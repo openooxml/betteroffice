@@ -126,6 +126,35 @@ fn refusal(session: &EditSessionCore) -> Unsupported {
 }
 
 #[test]
+fn a_plain_save_request_still_refuses_a_text_edit_beside_a_link() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000040"><w:hyperlink w:anchor="target">"#,
+        "<w:r><w:t>Read</w:t></w:r></w:hyperlink>",
+        r#"<w:r><w:t xml:space="preserve"> before Friday.</w:t></w:r></w:p>"#
+    ));
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    doc.replace_range(&ctx, StoryRange::new("body", 12, 18), "Saturday")
+        .unwrap();
+    let options = SessionSaveOptions::default();
+    let expected = Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "hyperlink".to_owned(),
+        paragraph: 0,
+    };
+    let (_, kept) = doc
+        .save_docx_request_with_kept_markup(&options)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, [(0, expected.clone())]);
+    assert!(matches!(
+        doc.save_docx_request(&options),
+        Err(SessionSaveError::Unsupported(reason)) if reason == expected
+    ));
+}
+
+#[test]
 fn unedited_session_saves_its_source_bytes() {
     let source = package(&body());
     let saved = save(&open(&source));

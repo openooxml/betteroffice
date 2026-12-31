@@ -107,8 +107,12 @@ impl Workbook {
         let mut painter = SheetPdfPainter::default();
         let mut page_sources = Vec::new();
         self.print_frames(72, options, |page, fonts, setup| {
+            painter.set_spill_edges(page.spill_edges);
             if page.index == 0 {
                 warn_setup(&mut painter, setup);
+                if page.headings_omitted {
+                    painter.warn(PdfWarningKind::OpUnsupported);
+                }
             }
             if !fonts.substitutions().is_empty() {
                 painter.warn(PdfWarningKind::FontSubstituted);
@@ -121,6 +125,7 @@ impl Workbook {
                         width_pt: page.paper.width_pt as f32,
                         height_pt: page.paper.height_pt as f32,
                         px_per_pt: 1.0,
+                        black_and_white: setup.black_and_white,
                     },
                     &page.links,
                     page.header_footer,
@@ -194,19 +199,12 @@ fn hide_unread_pictures(document: &mut Document, warnings: &[Warning]) -> bool {
 }
 
 fn warn_setup(painter: &mut SheetPdfPainter, setup: &SheetPageSetup) {
-    if setup.black_and_white {
-        painter.warn(PdfWarningKind::BlackAndWhiteUnsupported);
-    }
-    if setup.draft {
-        painter.warn(PdfWarningKind::DraftUnsupported);
-    }
-    if setup.headings {
-        painter.warn(PdfWarningKind::HeadingsUnsupported);
-    }
     if setup.cell_comments.as_deref().is_some_and(|v| v != "none") {
         painter.warn(PdfWarningKind::CellCommentsUnsupported);
     }
-    if setup.errors.as_deref().is_some_and(|v| v != "displayed") {
+    if let Some(value) = setup.errors.as_deref()
+        && !matches!(value, "displayed" | "blank" | "dash" | "NA")
+    {
         painter.warn(PdfWarningKind::PrintErrorsUnsupported);
     }
 }
