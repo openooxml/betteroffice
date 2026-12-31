@@ -1,6 +1,6 @@
 //! Aggregated read-state queries for host UI surfaces.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use yrs::{Any, Map, Out, ReadTxn, TextRef, Transact};
@@ -230,6 +230,9 @@ pub(crate) struct RevisionLists {
     read_at: Option<u64>,
     /// Each live story's revisions as of `read_at`, for the stories that list any.
     listed: BTreeMap<String, Arc<[RevisionInfo]>>,
+    /// The stories with changes but without a paragraph: a table alone in its story has its changes
+    /// placed in its cells. Each with the stories passed in search of a place, as they hold none.
+    elsewhere: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl RevisionLists {
@@ -237,6 +240,7 @@ impl RevisionLists {
     pub(crate) fn forget(&mut self) {
         self.read_at = None;
         self.listed.clear();
+        self.elsewhere.clear();
     }
 }
 
@@ -527,6 +531,7 @@ impl EditingDoc {
     /// stories in sorted story-id order (see [`RevisionInfo`]).
     pub fn list_revisions(&self) -> OpResult<Vec<RevisionInfo>> {
         let mut lists = self.revision_lists.lock().unwrap();
+        let misplaced = self.misplaced_revisions(&lists);
         // The stories to read, named under one transaction: a story stamped after
         // it is read again by the next call.
         let (revision, stale) = {
@@ -542,7 +547,12 @@ impl EditingDoc {
                     let marked = self.stories_marked_since(read_at);
                     let changed: Vec<String> = changed
                         .into_iter()
-                        .filter(|id| lists.listed.contains_key(id) || marked.contains(id))
+                        .filter(|id| {
+                            lists.listed.contains_key(id)
+                                || lists.elsewhere.contains_key(id)
+                                || marked.contains(id)
+                        })
+                        .chain(misplaced)
                         .collect();
                     let removed = txn.get_map(crate::REMOVED_STORIES);
                     let live = |id: &str| {
@@ -553,12 +563,13 @@ impl EditingDoc {
                     };
                     for id in &changed {
                         lists.listed.remove(id);
+                        lists.elsewhere.remove(id);
                     }
                     let stale: Vec<String> = changed.into_iter().filter(|id| live(id)).collect();
                     (revision, stale)
                 }
                 None => {
-                    lists.listed.clear();
+                    lists.forget();
                     let revision = self.story_revisions.lock().unwrap().current;
                     let stale = crate::live_stories(&stories, &txn)
                         .map(|(id, _)| id.to_owned())
@@ -568,13 +579,16 @@ impl EditingDoc {
             }
         };
         for story_id in stale {
-            let listed = match self.story_revision_list(&story_id) {
+            let (listed, passed) = match self.story_revision_list(&story_id) {
                 Ok(listed) => listed,
                 Err(error) => {
                     lists.forget();
                     return Err(error);
                 }
             };
+            if let Some(passed) = passed {
+                lists.elsewhere.insert(story_id.clone(), passed);
+            }
             if !listed.is_empty() {
                 lists.listed.insert(story_id, Arc::from(listed));
             }
@@ -587,15 +601,55 @@ impl EditingDoc {
             .collect())
     }
 
+    /// The stories of [`RevisionLists::elsewhere`] that did not change themselves, but where a
+    /// place is no longer the first paragraph of its story or a story passed over did change.
+    fn misplaced_revisions(&self, lists: &RevisionLists) -> Vec<String> {
+        let Some(read_at) = lists.read_at.filter(|_| !lists.elsewhere.is_empty()) else {
+            return Vec::new();
+        };
+        let (_, changed) = self.stories_changed_since(read_at);
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        let has_changed = |story: &str| {
+            let found = changed.binary_search_by(|changed| changed.as_str().cmp(story));
+            found.is_ok()
+        };
+        let txn = self.yrs_doc().transact();
+        let leads = |place: &crate::op::Loc| {
+            crate::story_text(&txn, &place.story).is_some_and(|story| {
+                let bounds = crate::op::para_bounds(&story, &txn);
+                bounds
+                    .first()
+                    .is_some_and(|first| first.para_id == place.para)
+            })
+        };
+        let mut misplaced = Vec::new();
+        for (id, passed) in &lists.elsewhere {
+            let listed = lists.listed.get(id).map_or(&[][..], |listed| &listed[..]);
+            let mut places = listed.iter().map(|revision| &revision.change.range.start);
+            if !has_changed(id)
+                && (passed.iter().any(|story| has_changed(story))
+                    || places.any(|place| has_changed(&place.story) && !leads(place)))
+            {
+                misplaced.push(id.clone());
+            }
+        }
+        misplaced
+    }
+
     /// [`Self::list_revisions`]' entries for one story.
-    fn story_revision_list(&self, story_id: &str) -> OpResult<Vec<RevisionInfo>> {
+    fn story_revision_list(
+        &self,
+        story_id: &str,
+    ) -> OpResult<(Vec<RevisionInfo>, Option<BTreeSet<String>>)> {
         #[cfg(test)]
         REVISION_LISTS_READ.with(|read| read.set(read.get() + 1));
         let mut result = Vec::new();
+        let (changes, passed) = self.placed_changes(story_id)?;
         {
-            let changes = self.story_changes(story_id)?;
             if changes.is_empty() {
-                return Ok(result);
+                return Ok((result, passed));
             }
             let txn = self.yrs_doc().transact();
             let story = crate::story_ref(&txn, story_id)?;
@@ -625,7 +679,8 @@ impl EditingDoc {
                         | crate::ChangeKind::TableRowDeletion
                         | crate::ChangeKind::TableInsertion
                         | crate::ChangeKind::TableDeletion
-                ) {
+                ) || bounds.is_empty()
+                {
                     String::new()
                 } else {
                     let from = crate::op::global_in_bounds(&bounds, &change.range.start)?;
@@ -683,7 +738,7 @@ impl EditingDoc {
                 });
             }
         }
-        Ok(result)
+        Ok((result, passed))
     }
 }
 

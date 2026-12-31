@@ -461,13 +461,13 @@ function semanticGeometry(zoom = 1, ancestor = 1, { stableSession = false } = {}
         revisionId: 'r2',
         kind: 'insertion',
         story: 'body',
-        range: { start: { paraId: 'p', offset: 2 }, end: { paraId: 'p', offset: 4 } },
+        range: { story: 'body', start: { paraId: 'p', offset: 2 }, end: { paraId: 'p', offset: 4 } },
       },
       {
         revisionId: 'r1',
         kind: 'deletion',
         story: 'body',
-        range: { start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 1 } },
+        range: { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 1 } },
       },
     ],
   } as unknown as YrsSession;
@@ -780,7 +780,7 @@ describe('semantic anchor geometry', () => {
         revisionId,
         kind: 'deletion',
         story: 'body',
-        range: { start: { paraId: 'p', offset: start }, end: { paraId: 'p', offset: end } },
+        range: { story: 'body', start: { paraId: 'p', offset: start }, end: { paraId: 'p', offset: end } },
       })) as ReturnType<YrsSession['listRevisions']>;
     setSnapshot({
       proposals: [
@@ -1210,7 +1210,7 @@ describe('semantic anchor geometry', () => {
         }),
         'unsupported'
       );
-      const revisions = session.listRevisions().map((revision) => ({ ...revision, story }));
+      const revisions = session.listRevisions().map((revision) => ({ ...revision, story, range: { ...revision.range, story } }));
       session.listRevisions = () => revisions;
       refused(geometry.getAnchorGeometry({ kind: 'revision', revisionId: 'r1' }), 'unsupported');
     }
