@@ -15287,8 +15287,22 @@ fn visit_table_fragment(
 enum Tagged<'a, T: Serialize> {
     #[serde(rename = "table")]
     Table(&'a T),
-    #[serde(rename = "chart")]
-    Chart(&'a T),
+}
+
+/// The chart of an inline image run, written as a chart block. A `kind` the value brings along
+/// says nothing about the chart.
+struct InlineChart<'a>(&'a serde_json::Map<String, Value>);
+
+impl Serialize for InlineChart<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut block = serializer.serialize_map(None)?;
+        block.serialize_entry("kind", "chart")?;
+        for (key, value) in self.0.iter().filter(|(key, _)| *key != "kind") {
+            block.serialize_entry(key, value)?;
+        }
+        block.end()
+    }
 }
 
 /// The display mirror of a resident table and its extent.
@@ -15320,7 +15334,7 @@ pub(crate) fn table_fragment_mirror(
 /// The chart an inline image run carries.
 fn inline_chart_block(value: &Value) -> Option<Box<ChartBlockIn>> {
     let mut transcoder = crate::transcode::Transcoder::default();
-    match transcoder.convert(&Tagged::Chart(value)).ok()? {
+    match transcoder.convert(&InlineChart(value.as_object()?)).ok()? {
         BlockIn::Chart(chart) => Some(chart),
         _ => None,
     }
