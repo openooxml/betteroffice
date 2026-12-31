@@ -59,7 +59,7 @@ export type DocxTableAction =
       type: 'cellMargins';
       margins: { top?: number; bottom?: number; left?: number; right?: number };
     }
-  | { type: 'cellTextDirection'; direction: string | null }
+  | { type: 'cellTextDirection'; direction: 'btLr' | 'tbRl' | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
   | { type: 'rowCantSplit'; cantSplit: boolean }
@@ -115,6 +115,8 @@ export type DocxTableValue = {
   columnWidth?: number;
   /** The diagonals the cell holding the caret draws, when the editor can change them. */
   cellDiagonals?: { down: boolean; up: boolean };
+  /** How the text of the cell runs, as the file names it. Left out when it runs as usual. */
+  cellTextDirection?: string;
 };
 
 /**

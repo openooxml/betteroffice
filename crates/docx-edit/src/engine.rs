@@ -3327,7 +3327,7 @@ struct DisplayState {
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
     /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
-    /// the layout in that JSON.
+    /// the layout and the text in that JSON.
     #[cfg(feature = "pdf")]
     json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
@@ -3385,6 +3385,10 @@ pub struct ResidentCaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// See [`CaretRect::width`]. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -14719,7 +14723,11 @@ impl EngineSession {
         let (list, print) = {
             let input: serde_json::Value =
                 serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
-            let print = crate::page_references::pdf::layout_print(&input["layout"]);
+            let blocks = input["measured"].as_array().into_iter().flatten();
+            let print = crate::page_references::pdf::layout_print(
+                &input["layout"],
+                blocks.map(|measured| &measured["block"]),
+            );
             (docx_layout::build_display_list_from_layout(input)?, print)
         };
         #[cfg(not(feature = "pdf"))]
@@ -15409,9 +15417,14 @@ impl EngineSession {
             return false;
         };
         let current = || {
-            let json = serde_json::to_string(self.pagination.borrow().layout.as_ref()?).ok()?;
+            let pagination = self.pagination.borrow();
+            let json = serde_json::to_string(pagination.layout.as_ref()?).ok()?;
             let layout = serde_json::from_str(&json).ok()?;
-            Some(crate::page_references::pdf::layout_print(&layout))
+            let blocks = pagination.input.as_ref()?.measured.iter();
+            Some(crate::page_references::pdf::layout_print(
+                &layout,
+                blocks.map(|measured| serde_json::to_value(&measured.block).unwrap_or_default()),
+            ))
         };
         doc_epoch == self.doc_epoch()
             && layout_epoch == self.pagination.borrow().layout_epoch
@@ -15621,6 +15634,7 @@ impl EngineSession {
                     x: rect.x,
                     y: rect.y,
                     height: rect.height,
+                    width: rect.width,
                 })
             });
         Ok(ResidentCaretSnapshot {

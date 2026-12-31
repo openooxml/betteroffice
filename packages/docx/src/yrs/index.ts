@@ -133,6 +133,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
+export { storyInsideLockedBlockControl } from './lockedControls';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -1428,8 +1429,8 @@ export interface YrsSession extends CollaborationReplica {
   deleteRow(range: YrsTableRange, suggesting?: YrsAuthor): YrsTableReceipt;
   /** Deletes every column covered by an explicit rectangular cell range. */
   deleteColumn(range: YrsTableRange): YrsTableReceipt;
-  /** Removes a complete table plus its reachable cell stories. */
-  deleteTable(table: YrsTableLoc): YrsTableReceipt;
+  /** Removes a complete table plus its reachable cell stories; while suggesting, marks every row deleted instead. */
+  deleteTable(table: YrsTableLoc, suggesting?: YrsAuthor): YrsTableReceipt;
   /** Merges a rectangular range into its top-left cell. */
   mergeCells(range: YrsTableRange): YrsTableReceipt;
   /** Splits the merged cell covering `at` into one cell per grid slot. */

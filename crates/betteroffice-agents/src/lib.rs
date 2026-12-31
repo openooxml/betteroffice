@@ -1,6 +1,7 @@
 //! Agent-facing document tools, the Rust counterpart of `@betteroffice/agents`.
 //! Not published yet: names and shapes may still change.
 
+mod attribution;
 #[cfg(feature = "raster")]
 mod canvas;
 #[cfg(feature = "raster")]

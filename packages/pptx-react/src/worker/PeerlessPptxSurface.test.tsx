@@ -3508,6 +3508,21 @@ describe('peerless stage fit', () => {
     } finally { view.unmount(); value.dispose(); replacement.dispose(); }
   });
 
+  test('a_changed_slide_size_fits_the_stage_again', async () => {
+    const value = await mountedStage();
+    try {
+      const shown = () => [value.canvas.width, value.canvas.height];
+      expect(shown()).toEqual([960, 540]);
+      for (const [width, height, raster] of [[540, 960, [304, 540]], [960, 540, [960, 540]]] as const) {
+        const frame = value.client.state.frame;
+        const list = { ...pptxWorker.decodeCommandDisplayList(frame), width, height };
+        await flushStage(() => { value.client.ack(value.client.state.throughSeq, { ...frame, epoch: frame.epoch + 1,
+          displayList: new TextEncoder().encode(JSON.stringify(list)).buffer }); });
+        expect(shown()).toEqual([...raster]);
+      }
+    } finally { value.view.unmount(); }
+  });
+
   test('scaled_overlays_stay_inside_committed_viewport', async () => {
     const value = await mountedStage();
     try {

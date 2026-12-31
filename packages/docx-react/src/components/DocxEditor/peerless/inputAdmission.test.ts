@@ -1531,6 +1531,26 @@ test('admitDeferredPaste cancels cleanly on dispose without submitting after res
   expect(submitted).toEqual([]);
 });
 
+test('up and down aim at the middle of a caret that lies across turned text', async () => {
+  const { admission, snapshot, submitted, waitForSubmitted } = lane();
+  try {
+    admission.viewStore.installFrameGeometry({
+      identity: snapshot.identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1, pages: [],
+      caret: { x: 80, y: 100, width: 20, height: 1 }, selectionRects: [],
+    });
+    admitInputIntents(
+      admission,
+      normalizeInputEvent({ source: 'keydown', eventId: 1, inputTime: 1, key: 'ArrowDown', code: 'ArrowDown', shift: false, alt: false, ctrl: false, meta: false },
+        { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents,
+      { source: 'selection', fence: true }
+    );
+    await waitForSubmitted(1);
+    expect(submitted[0]!.payload).toEqual({ unit: 'line', direction: 'down', extend: false, goalX: 90 });
+  } finally {
+    admission.dispose();
+  }
+});
+
 test('admitDeferredPaste resets verticalGoal on paste and text fallback, and preserves it on passthrough', async () => {
   const { admission, snapshot, submitted, waitForSubmitted } = lane();
   const fragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 10, height: 10 } }] }] };

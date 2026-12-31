@@ -96,8 +96,11 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     setFit(token);
   }, [stage, zoom]);
   const subscribeConfirmed = useCallback((listener: () => void) => run?.store.subscribePresentation(listener) ?? (() => {}), [run]);
-  const confirmedSnapshot = useCallback(() => Boolean(run?.store.getSnapshot().confirmed?.displayList && (run?.client.state.slides.length ?? 0) > 0), [run]);
-  const hasConfirmedSlide = useSyncExternalStore(subscribeConfirmed, confirmedSnapshot, confirmedSnapshot);
+  const confirmedSnapshot = useCallback(() => {
+    const slide = run?.store.getSnapshot().confirmed?.displayList;
+    return slide && run.client.state.slides.length > 0 ? `${slide.width}x${slide.height}` : '';
+  }, [run]);
+  const confirmedSize = useSyncExternalStore(subscribeConfirmed, confirmedSnapshot, confirmedSnapshot);
   useLayoutEffect(() => {
     const element = stage.current;
     if (!element) return;
@@ -110,7 +113,7 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     window.addEventListener('resize', resize);
     return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [stage, measure]);
-  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure, hasConfirmedSlide]);
+  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure, confirmedSize]);
   const previewFit = useCallback((frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null => {
     const token = measured.current?.run === run ? measured.current.token : run.getVisualSnapshot()?.fit;
     return token ? { ...token, scale: fitSlideScale(128, Number.MAX_VALUE, frame.displayList, 0) } : null;

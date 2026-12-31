@@ -81,6 +81,7 @@ export declare class PptxDocument {
   deleteSlideJson(args: string): string
   setSlideLayoutJson(args: string): string
   setSlideNotesJson(args: string): string
+  setSlideSizeJson(args: string): string
   setSlideHiddenJson(args: string): string
   moveSlideJson(args: string): string
   addTextBoxJson(args: string): string
@@ -88,6 +89,7 @@ export declare class PptxDocument {
   addShapeJson(args: string): string
   addLineJson(args: string): string
   addPictureJson(args: string): string
+  addTableJson(args: string): string
   groupShapesJson(args: string): string
   ungroupShapesJson(args: string): string
   removeShapeJson(args: string): string

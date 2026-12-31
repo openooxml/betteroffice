@@ -23,6 +23,7 @@ import type { WorkbookSessionMethods } from '../../xlsx/src/session/methods';
 import { paintDisplayList } from '../../xlsx/src/render/canvas2d';
 import { displayListToPng } from '../../xlsx/src/render/png';
 import { engineKind, renderPng } from '../../xlsx/src/wasm/enginePng';
+import { editorExportFaces } from './useDefaultFonts';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
 import { createAsyncEditorApi } from './worker/createAsyncEditorApi';
@@ -211,6 +212,116 @@ test('session mirrors isolate scoped app and host faces and can transfer a bundl
     first.fonts.dispose();
     second.fonts.dispose();
   }
+});
+
+const bundledSource = { kind: 'bundled', packs: ['latin', 'intl', 'cjk'], profile: 'full' } satisfies
+  Parameters<typeof xlsxDefaultFontManager.prepare>[0]['source'];
+type AppFace = Parameters<typeof xlsxDefaultFontManager.prepare>[0]['faces'][number];
+
+function appFace(family: string, bold = false): AppFace {
+  return { family, key: `${family.toLowerCase()}|${bold}|false`, bold, italic: false, weight: bold ? 700 : 400, style: 'normal', data: new ArrayBuffer(2) };
+}
+
+async function appPainter(faces: AppFace[], source: typeof bundledSource | { kind: 'google' } | { kind: 'backstop' } = bundledSource,
+  onFaceError?: (error: Error) => void) {
+  const controller = new AbortController();
+  restorers.push(() => controller.abort());
+  const prepared = await xlsxDefaultFontManager.prepare({ source, loading: 'on-demand', faces }, null, controller.signal, undefined, onFaceError);
+  return { prepared, painter: createDefaultFontPainter(null, () => {}, { source, prepared }) };
+}
+
+function paintedFamily(painter: ReturnType<typeof createDefaultFontPainter>, list: DisplayList): string | undefined {
+  let painted = list;
+  painter.paint(list, (frame) => { painted = frame; });
+  return (painted.commands[0] as TextCmd & { cssFontFamily?: string }).cssFontFamily;
+}
+
+for (const source of [bundledSource, { kind: 'google' } as const]) {
+  test(`with fontSource ${source.kind}, a family the app supplies in regular draws its other styles and asks no font service`, async () => {
+    const { added } = browser();
+    const { remoteImported } = provider();
+    const { painter } = await appPainter([appFace('Tahoma')], source);
+    for (const style of [{}, { bold: true }, { italic: true }, { bold: true, italic: true }]) {
+      const list = display({ family: 'Tahoma', ...style });
+      await painter.load(list);
+      expect(paintedFamily(painter, list)).toBe(`"${added[0]!.family}", sans-serif`);
+    }
+    expect(remoteImported).not.toHaveBeenCalled();
+    expect(added).toHaveLength(1);
+    await painter.load(display({ family: 'Verdana' }));
+    expect(remoteImported).toHaveBeenCalled();
+  });
+}
+
+test('a family the app supplies in bold only draws regular text in the last resort face and asks no font service', async () => {
+  const { added } = browser();
+  const { remoteImported, lastResort } = provider();
+  const { painter } = await appPainter([appFace('Tahoma', true)]);
+  await painter.load(display({ family: 'Tahoma' }));
+  expect(remoteImported).not.toHaveBeenCalled();
+  expect(lastResort).toHaveBeenCalledWith('Tahoma', false, false, 'word');
+  expect(added).toHaveLength(2);
+});
+
+test('a bundled face of the very style stands before the app face of another style', async () => {
+  const { added } = browser();
+  provider();
+  const { painter } = await appPainter([appFace('Calibri')]);
+  const list = display({ family: 'Calibri', bold: true });
+  await painter.load(list);
+  expect(paintedFamily(painter, list)).toBe(`"${added[1]!.family}", sans-serif`);
+  expect(added[1]!.weight).toBe('700');
+});
+
+test('an app face that cannot load is reported, and its family still asks no font service', async () => {
+  browser(async (_family, _descriptors, bytes) => { if (bytes.byteLength === 2) throw new Error('damaged'); });
+  const { remoteImported } = provider();
+  await expect(appPainter([appFace('Tahoma')])).rejects.toThrow('Could not decode font "Tahoma"');
+  const onFaceError = mock((_error: Error) => {});
+  const { painter } = await appPainter([appFace('Tahoma')], bundledSource, onFaceError);
+  expect(onFaceError.mock.calls.map(([error]) => error.message)).toEqual(['Could not decode font "Tahoma"']);
+  await painter.load(display({ family: 'Tahoma' }, { family: 'Tahoma', bold: true }));
+  expect(remoteImported).not.toHaveBeenCalled();
+});
+
+const exported = (prepared: Awaited<ReturnType<typeof appPainter>>['prepared'], painter: ReturnType<typeof createDefaultFontPainter>,
+  source: Parameters<typeof appPainter>[1] & object, ...fonts: [family: string, bold: boolean][]) =>
+  editorExportFaces(fonts.map(([family, bold]) => ({ family, bold, italic: false })), null, undefined, undefined, { source, prepared, painter })
+    .then((faces) => faces?.map(({ family, bold, bytes }) => [family, bold, bytes.byteLength]));
+
+for (const source of [bundledSource, { kind: 'google' } as const]) {
+  test(`with fontSource ${source.kind}, a PNG draws bold text in the regular face the app supplies, once`, async () => {
+    browser();
+    provider();
+    const { prepared, painter } = await appPainter([appFace('Tahoma')], source);
+    expect(await exported(prepared, painter, source, ['Tahoma', true])).toEqual([['Tahoma', false, 2]]);
+    expect(await exported(prepared, painter, source, ['Tahoma', false], ['Tahoma', true])).toEqual([['Tahoma', false, 2]]);
+  });
+}
+
+test('with fontSource backstop, an app face draws its own style only, on screen and in a PNG', async () => {
+  browser();
+  provider();
+  const source = { kind: 'backstop' } as const;
+  const { prepared, painter } = await appPainter([appFace('Tahoma')], source);
+  const list = display({ family: 'Tahoma', bold: true });
+  await painter.load(list);
+  expect(paintedFamily(painter, list)).toBeUndefined();
+  expect(await exported(prepared, painter, source, ['Tahoma', true])).toEqual([]);
+});
+
+test('a style no bundled face has draws in the app face without asking for the bundled one', async () => {
+  const { added } = browser();
+  const bytes = mock(async () => { throw new Error('unreachable pack'); });
+  const { metric } = provider(bytes);
+  metric.mockImplementation((family) => family === 'MS Gothic'
+    ? { family: 'Noto Sans JP', weight: 400, style: 'normal', file: 'NotoSansJP-Regular.otf.zst', byteLength: 12 } : undefined);
+  const { prepared, painter } = await appPainter([appFace('MS Gothic')]);
+  const list = display({ family: 'MS Gothic', bold: true });
+  await painter.load(list);
+  expect(paintedFamily(painter, list)).toBe(`"${added[0]!.family}", sans-serif`);
+  expect(await exported(prepared, painter, bundledSource, ['MS Gothic', true])).toEqual([['MS Gothic', false, 2]]);
+  expect(bytes).not.toHaveBeenCalled();
 });
 
 /** `family` measures as installed on this machine; the document keeps its font set. */
