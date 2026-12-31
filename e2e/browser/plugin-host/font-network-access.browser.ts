@@ -7,7 +7,7 @@ test.use({ serviceWorkers: 'block' });
 type Format = 'docx' | 'pptx' | 'xlsx';
 /** `fallback` is the in-page editor a browser without OffscreenCanvas gets on its own. */
 type Route = 'worker' | 'page' | 'fallback' | 'legacy';
-type Setting = 'switch' | 'backstop' | 'configured-backstop' | 'app' | 'app-bold' | 'app-preload' | 'default';
+type Setting = 'switch' | 'backstop' | 'configured-backstop' | 'app' | 'app-bold' | 'app-preload' | 'app-damaged' | 'damaged-backstop' | 'default';
 const fontFile = /\.(?:zst|ttf|otf|woff2?)$|\/fontpack[^/]*\.wasm$/;
 
 async function externalRequests(page: Page, baseURL: string, format: Format, route: Route, setting: Setting): Promise<string[]> {
@@ -66,13 +66,15 @@ const cases: [Format, Route[], Setting[]][] = [
   ['docx', ['worker', 'page'], ['switch', 'backstop']],
   ['pptx', ['worker', 'page'], ['switch', 'backstop']],
   ['xlsx', ['worker', 'page', 'fallback'], ['switch', 'backstop', 'app', 'app-bold']],
-  ['xlsx', ['page', 'fallback'], ['app-preload']],
+  ['xlsx', ['worker', 'page', 'fallback'], ['app-preload', 'app-damaged', 'damaged-backstop']],
   ['xlsx', ['legacy'], ['configured-backstop']],
 ];
 const named: Record<Setting, string> = {
   switch: 'the page font sources disabled', backstop: 'fontSource "backstop"', default: 'no font option',
   'configured-backstop': 'configureFonts "backstop"', app: 'a font the app supplies',
   'app-bold': 'bold text in a font the app supplies in regular', 'app-preload': 'the app font in bold and packs that cannot preload',
+  'app-damaged': 'a damaged font the app supplies, and opens',
+  'damaged-backstop': 'a damaged font the app supplies beside fontSource "backstop", and opens',
 };
 
 for (const [format, routes, settings] of cases) for (const route of routes) for (const setting of settings) {
