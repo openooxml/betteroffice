@@ -578,9 +578,10 @@ impl DeckSession {
     }
 
     /// Marks this session as part of a shared session: adding tables, hiding slides, grouping,
-    /// ungrouping and structural table operations are refused from now on. The local undo and redo
-    /// items of hiding and of tables are dropped, or the whole local history where shapes were
-    /// grouped or ungrouped, a table was added or the slide size was changed.
+    /// ungrouping, changing the slide size or a transition and structural table operations are
+    /// refused from now on. The local undo and redo items of hiding and of tables are dropped, or
+    /// the whole local history where shapes were grouped or ungrouped, a table was added or the
+    /// slide size or a transition was changed.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();

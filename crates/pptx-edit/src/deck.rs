@@ -44,8 +44,8 @@ use crate::{
 
 const SCHEMA_VERSION: f64 = 2.5;
 /// Of a deck in which shapes were grouped or ungrouped, a slide was hidden or shown, a table was
-/// added or the slide size was changed, so that releases which would save that incompletely do not
-/// open it.
+/// added or the slide size or a transition was changed, so that releases which would save that
+/// incompletely do not open it.
 const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
@@ -1105,6 +1105,10 @@ impl DeckSession {
         slide_ids: &[S],
         transition: Option<&SlideTransition>,
     ) -> EditResult<SlideTransitionReceipt> {
+        // Peers on the previous release save a slide with the transition of its file.
+        if self.collaborative.get() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
         let after = transition.map(normalized_transition);
         let same = |other: Option<&SlideTransition>| other == transition || other == after.as_ref();
         let mut changes = Vec::new();
@@ -1131,6 +1135,7 @@ impl DeckSession {
             let json = serde_json::to_string(&after)
                 .map_err(|error| EditError::Json(error.to_string()))?;
             self.automatic_undo_barrier();
+            self.raise_version()?;
             let mut txn = self.transact_for(context);
             for (slide, restores) in changes {
                 if restores {
@@ -1141,6 +1146,7 @@ impl DeckSession {
             }
             drop(txn);
             self.automatic_undo_barrier();
+            self.drop_history_when_shared();
         }
         Ok(SlideTransitionReceipt {
             changed_slides,
@@ -4139,6 +4145,7 @@ fn unread_slide(slide: &Slide, id: String) -> SlideSnapshot {
         notes: String::new(),
         background: None,
         background_edited: false,
+        transition: None,
         shapes: Vec::new(),
     }
 }

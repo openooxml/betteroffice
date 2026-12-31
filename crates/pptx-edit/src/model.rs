@@ -750,7 +750,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "adding tables, changing the slide size, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, changing the slide size or a transition, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

@@ -273,13 +273,44 @@ fn collect_undeclared(element: &XmlElement, outer: &[&XmlElement], missing: &mut
     }
 }
 
+/// What `child` holds besides the transition: an `mc:AlternateContent` may share its branches
+/// with the slide's animations.
+fn without_transition(child: XmlNode) -> Option<XmlNode> {
+    let XmlNode::Element(mut holder) = child else {
+        return Some(child);
+    };
+    if holder.local_name() == "transition" {
+        return None;
+    }
+    for branch in &mut holder.children {
+        if let XmlNode::Element(branch) = branch {
+            branch.children.retain(|node| {
+                !matches!(node, XmlNode::Element(element) if element.local_name() == "transition")
+            });
+        }
+    }
+    let more = holder
+        .child_elements()
+        .any(|branch| branch.child_elements().next().is_some());
+    more.then_some(XmlNode::Element(holder))
+}
+
 /// Replaces or removes the slide's transition; a sound it plays stays with a replacement.
 pub(crate) fn write_transition(root: &mut XmlElement, transition: Option<&SlideTransition>) {
     let is_transition =
         |child: &XmlNode| matches!(child, XmlNode::Element(element) if declared(element).is_some());
     let existing = root.children.iter().position(is_transition);
     let Some(transition) = transition else {
-        root.children.retain(|child| !is_transition(child));
+        root.children = std::mem::take(&mut root.children)
+            .into_iter()
+            .filter_map(|child| {
+                if is_transition(&child) {
+                    without_transition(child)
+                } else {
+                    Some(child)
+                }
+            })
+            .collect();
         return;
     };
     let prefix = root.name.rsplit_once(':').map(|(prefix, _)| prefix);
@@ -336,7 +367,10 @@ pub(crate) fn write_transition(root: &mut XmlElement, transition: Option<&SlideT
     });
     let element = XmlNode::Element(element);
     if existing.is_some() {
-        root.children[position] = element;
+        let replaced = std::mem::replace(&mut root.children[position], element);
+        if let Some(rest) = without_transition(replaced) {
+            root.children.insert(position + 1, rest);
+        }
     } else {
         root.children.insert(position, element);
     }

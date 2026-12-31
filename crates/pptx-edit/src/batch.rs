@@ -1835,6 +1835,7 @@ impl DeckSession {
                 let index = index as u32;
                 let unshared = match step {
                     EditStep::SetSlideHidden { target, .. }
+                    | EditStep::SetSlideTransition { target, .. }
                     | EditStep::AddTable { target, .. }
                     | EditStep::GroupShapes { target, .. } => {
                         Some(EditTarget::Slide(target.clone()))

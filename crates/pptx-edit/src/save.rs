@@ -2029,6 +2029,18 @@ mod tests {
         }
     }
 
+    fn fade() -> crate::SlideTransition {
+        crate::SlideTransition {
+            effect: crate::TransitionEffect::Fade {
+                through_black: true,
+            },
+            speed: None,
+            duration_ms: Some(700),
+            advance_on_click: true,
+            advance_after_ms: None,
+        }
+    }
+
     /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
     fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
         let context = EditCtx::local("test");
@@ -2039,7 +2051,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 27 {
+        match choice % 28 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -2090,6 +2102,10 @@ mod tests {
                 let width = [9_144_000, 9_906_000, 12_192_000][choice as usize / 27 % 3];
                 let height = 6_858_000;
                 drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
+            }
+            27 => {
+                let transition = (choice / 28 % 3 > 0).then(fade);
+                drop(session.set_slide_transition(&context, &[slide], transition.as_ref()));
             }
             _ => {}
         }
@@ -2363,6 +2379,41 @@ mod tests {
         saved(source.width);
         assert!(session.redo());
         saved(9_144_000);
+    }
+
+    #[test]
+    fn a_transition_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let saved = |fades: [bool; 3]| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap().snapshot().unwrap();
+            let effects = opened.slides.iter().map(|slide| {
+                let transition = slide.transition.as_ref();
+                transition.is_some_and(|transition| transition.effect == fade().effect)
+            });
+            assert_eq!(effects.collect::<Vec<_>>(), fades);
+        };
+        let set = |at: usize, transition: Option<&crate::SlideTransition>| {
+            session
+                .set_slide_transition(&context, &[&slides[at]], transition)
+                .unwrap()
+        };
+        set(1, Some(&fade()));
+        saved([false, true, false]);
+        set(2, Some(&fade()));
+        set(1, None);
+        saved([false, false, true]);
+        assert!(session.undo());
+        saved([false, true, true]);
+        assert!(session.undo());
+        saved([false, true, false]);
+        assert!(session.undo());
+        saved([false; 3]);
     }
 
     #[test]

@@ -1747,6 +1747,53 @@ fn transitions_write_in_schema_order_and_read_back() {
 }
 
 #[test]
+fn only_a_deck_with_another_transition_asks_for_this_release_and_a_shared_one_refuses_it() {
+    let wipe = transition(TransitionEffect::Wipe {
+        direction: TransitionDirection::Down,
+    });
+    for batch in [false, true] {
+        let session = open_fixture();
+        let slide = session.snapshot().unwrap().slides[0].id.clone();
+        let target = serde_json::json!({"slideId": slide});
+        let step = |transition: Option<&SlideTransition>| {
+            let steps = serde_json::json!([
+                {"op": "setSlideTransition", "target": target, "transition": transition}
+            ]);
+            let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+            serde_json::from_value::<EditRequest>(request).unwrap()
+        };
+        session
+            .set_slide_transition(&context(), &[&slide], None)
+            .unwrap();
+        assert_eq!(stored_version(&session), 2.5);
+        if batch {
+            session.apply_edits(&step(Some(&wipe))).unwrap().unwrap();
+        } else {
+            session
+                .set_slide_transition(&context(), &[&slide], Some(&wipe))
+                .unwrap();
+        }
+        assert_eq!(stored_version(&session), 2.6);
+        assert!(session.undo());
+        assert_eq!(stored_version(&session), 2.6);
+        assert!(session.redo());
+        assert_eq!(stored_version(&reopen(&session)), 2.5);
+
+        session.set_collaborative().unwrap();
+        let before = session.snapshot().unwrap();
+        let refused = EditError::CollaborativeStructureOperation.to_string();
+        for other in [None, Some(&wipe)] {
+            let error = session.set_slide_transition(&context(), &[&slide], other);
+            assert_eq!(error.unwrap_err().to_string(), refused);
+            let refusal = session.apply_edits(&step(other)).unwrap().unwrap_err();
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        }
+        assert!(!session.undo() && !session.redo());
+        assert_eq!(session.snapshot().unwrap(), before);
+    }
+}
+
+#[test]
 fn an_unknown_transition_survives_other_edits_until_it_is_replaced() {
     let source = with_transition(VORTEX);
     let session = DeckSession::open(&source, 7).unwrap();
@@ -1817,6 +1864,34 @@ fn a_replaced_transition_keeps_its_sound() {
     let xml = slide_xml(&session.save().unwrap());
     assert!(xml.contains(r#"<p:transition><p:wipe dir="d"/><p:sndAc>"#));
     assert_eq!(xml.matches("chime.wav").count(), 1);
+}
+
+#[test]
+fn animations_in_one_branch_with_the_transition_stay() {
+    const SHARED: &str = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition p14:dur="700"><p:dissolve/></p:transition><p:timing><p:tnLst><p:par><p:cTn id="1"/></p:par></p:tnLst></p:timing></mc:Choice><mc:Fallback><p:transition><p:dissolve/></p:transition><p:timing><p:tnLst><p:par><p:cTn id="1"/></p:par></p:tnLst></p:timing></mc:Fallback></mc:AlternateContent>"#;
+    let source = {
+        let mut entries = ooxml_opc::unzip_parts(&with_transition(SHARED)).unwrap();
+        let (_, xml) = entries.iter_mut().find(|(path, _)| path == SLIDE).unwrap();
+        *xml = String::from_utf8(xml.clone())
+            .unwrap()
+            .replace(TIMING, "")
+            .into_bytes();
+        ooxml_opc::rezip_parts(&entries).unwrap()
+    };
+    let fade = transition(TransitionEffect::Fade {
+        through_black: false,
+    });
+    for (set, transitions) in [(Some(&fade), 1), (None, 0)] {
+        let session = DeckSession::open(&source, 7).unwrap();
+        let slide = first_slide(&session);
+        session
+            .set_slide_transition(&context(), &[slide.id], set)
+            .unwrap();
+        let xml = slide_xml(&session.save().unwrap());
+        assert_eq!(xml.matches("<p:timing>").count(), 2, "{xml}");
+        assert_eq!(xml.matches("<p:transition").count(), transitions, "{xml}");
+        assert!(!xml.contains("<p:dissolve/>"), "{xml}");
+    }
 }
 
 #[test]
