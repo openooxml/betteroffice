@@ -21,6 +21,7 @@ test-oracle = []
 [dependencies]
 memchr = "2"
 ooxml-drawingml = { workspace = true, features = ["chart"] }
+ooxml-text.workspace = true
 quick-xml = "0.41"
 serde = { version = "1", features = ["derive"] }
 xlsx-calc.workspace = true
