@@ -103,7 +103,7 @@ export function readResidentCommentLiveness(engine: ResidentEngineSession, inclu
 export function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null {
   if (target.kind === 'revision') {
     const ranges = engine.geometryReader.listRevisions().filter(revision => revision.revisionId === target.revisionId)
-      .map(({ story, range }) => ({ story, start: range.start, end: range.end }));
+      .map(({ range }) => ({ story: range.story, start: range.start, end: range.end }));
     return ranges.length ? { id: target.revisionId, ranges } : null;
   }
   const { comments, sessionIds } = reviewComments(engine);
