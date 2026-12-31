@@ -5404,7 +5404,7 @@ class SaveContext {
     let last = leading - 1;
     if (behind === undefined && live.trailing.length > 0 && live.trailing.length !== seen.length - leading) return undefined;
     for (const [offset, kind] of live.trailing.entries()) {
-      const found = behind === undefined ? { ...end, clock: end.clock + 1 + offset } : item({ story, paraId: behind, offset });
+      const found: StickyItem | undefined = behind === undefined ? { ...end, clock: end.clock + 1 + offset } : item({ story, paraId: behind, offset });
       const index = found?.client === end.client ? leading + found.clock - end.clock - 1 : -1;
       if (seen[index]?.type !== kind || index <= last) return undefined;
       kept.set(seen[index]!, stamps[offset]);
@@ -6073,6 +6073,8 @@ class SaveContext {
     let inlineStart = 0;
     let paragraphIndex = 0;
     const precedingBaseParagraphs: Paragraph[] = [];
+    /** The last base paragraph while no break stands behind it. */
+    let unbroken: Paragraph | undefined;
     let storyOffset = 0;
     let candidatesByKey: Map<string, BlockContent[]> | null = null;
 
@@ -6188,7 +6190,8 @@ class SaveContext {
         };
         const stamps = breakStamps.get(segment.paraId)!;
         // A split leaves the mark of a paragraph, with the breaks behind it, to a half that has no base.
-        let opened = openedBreaks(baseParagraph ?? precedingBaseParagraphs.at(-1), !baseParagraph || stamps.some(({ ins, del }) => ins || del));
+        unbroken = baseParagraph ?? unbroken;
+        let opened = openedBreaks(unbroken, !baseParagraph || stamps.some(({ ins, del }) => ins || del));
         if (opened) {
           liveBreaks.places = this.breakPlaces(
             opened, { story: storyId, paraId: segment.paraId, offset: storyOffset - paragraphStart },
@@ -6203,6 +6206,7 @@ class SaveContext {
             liveBreaks.places = { units, partial: false, breaks: [...(places?.breaks ?? []), ...behind] };
           }
         }
+        if (liveTrailing.length > 0) unbroken = undefined;
         const inputs = [
           segment.paraId,
           savedParaId,

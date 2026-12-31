@@ -193,6 +193,7 @@ fn mark(xml: &str) -> Option<Mark> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paragraph_identity::W14_NAMESPACE;
 
     const CARRIED: &str = "<w:rPrChange w:id=\"14\"><w:rPr><w:b/></w:rPr></w:rPrChange>";
 
@@ -231,7 +232,9 @@ mod tests {
     #[test]
     fn a_part_written_whole_takes_the_mark_changes_of_the_ids_it_still_holds_once() {
         let part = |paragraphs: &str| {
-            format!("<w:document xmlns:w=\"w\" xmlns:w14=\"w14\">{paragraphs}</w:document>")
+            format!(
+                "<w:document xmlns:w=\"w\" xmlns:w14=\"{W14_NAMESPACE}\">{paragraphs}</w:document>"
+            )
         };
         let marked = |id: &str| {
             format!("<w:p w14:paraId=\"{id}\"><w:pPr><w:rPr>{CARRIED}</w:rPr></w:pPr></w:p>")
