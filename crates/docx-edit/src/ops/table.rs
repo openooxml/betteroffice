@@ -1407,19 +1407,9 @@ fn added_cell(source: CellData) -> CellData {
         let none = None;
         merge_cell_borders(
             &mut cell,
-            diagonals.iter().map(|side| (*side, &none)),
+            diagonals.into_iter().map(|side| (side, &none)),
             false,
         );
-        if let Some(Any::Map(original)) = cell.tc_pr.get_mut("_originalFormatting") {
-            let original = Arc::make_mut(original);
-            if let Some(Any::Map(sides)) = original.get_mut("borders") {
-                let sides = Arc::make_mut(sides);
-                sides.retain(|side, _| !diagonals.contains(&side.as_str()));
-                if sides.is_empty() {
-                    original.remove("borders");
-                }
-            }
-        }
     }
     cell
 }
@@ -4001,27 +3991,6 @@ mod tests {
         }
         let doc = opened(&(first + &row("", "b")));
         doc.reorder_rows(&direct(), &table, &[1, 0]).unwrap();
-    }
-
-    #[test]
-    fn a_cell_added_beside_a_diagonal_from_the_file_keeps_only_its_other_formatting() {
-        let line = |side: &str| format!(r#"<w:{side} w:val="single" w:sz="4"/>"#);
-        for others in [String::new(), line("top")] {
-            let borders = others.clone() + &line("tl2br");
-            let doc = opened(&format!(
-                "<w:tr><w:tc><w:tcPr><w:tcBorders>{borders}</w:tcBorders></w:tcPr><w:p/></w:tc></w:tr>"
-            ));
-            doc.insert_row(&direct(), &cell(0, 0), true).unwrap();
-            let (_, _, rows) = table_value(&doc);
-            for (row, kept) in [(0, true), (1, false)] {
-                let properties = &rows[row]["cells"][0]["tcPr"];
-                let original = &properties["_originalFormatting"]["borders"];
-                for borders in [&properties["borders"], original] {
-                    assert_eq!(borders["tl2br"].is_object(), kept, "{row} {borders}");
-                }
-                assert_eq!(original["top"].is_object(), !others.is_empty(), "{row}");
-            }
-        }
     }
 
     #[test]
