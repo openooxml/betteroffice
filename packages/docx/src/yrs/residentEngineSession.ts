@@ -510,9 +510,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     endsInBreak = closing.length > 0 && closing.at(-1) === body.at(-1);
     otherSections = closing.length !== (document.package.document.sections?.length ?? 1) - 1;
     if (joined && otherSections && !endsInBreak) {
-      const asked: Promise<void> = import('./headerFooterSave').then(({ endsInSectionBreak }) => {
-        if (fileEnd === asked) endsInBreak = endsInSectionBreak(document);
-      });
+      // A file that cannot be asked counts as one: a save goes on, and new headers and footers go by their page.
+      const asked: Promise<void> = import('./headerFooterSave').then(({ endsInSectionBreak }) => endsInSectionBreak(document)).catch(() => true)
+        .then(ends => { if (fileEnd === asked) endsInBreak = ends; });
       fileEnd = asked;
     }
     for (const paragraph of closing) {

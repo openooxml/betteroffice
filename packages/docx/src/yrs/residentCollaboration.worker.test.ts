@@ -9,6 +9,7 @@ import { createDocxCommandConnection } from './residentCommandConnection';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import { createDocxWorkerEditSession } from './createDocxWorkerEditSession';
 import { mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
+import * as headerFooterSave from './headerFooterSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 import { closeCommandEngines, openCommandEngine, TIMEOUT } from './residentCommandTestSupport';
@@ -1368,6 +1369,24 @@ for (const target of ['final', 'Section one'] as const) for (const variant of ['
       expect([xml.split('<w:headerReference ').length - 1, titled]).toEqual([1, target === 'final' && variant === 'first' ? [true] : []]);
     }
   } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('who joins after a section was put in saves all the same when the file cannot be asked how its text ends', async () => {
+  const bytes = documentBytes(undefined, ['Intro text', 'Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = await openServer(bytes);
+  server.insertSectionBreak({ story: 'body', paraId: server.paragraphs('body')[0]!.paraId, offset: 5 }, 'nextPage');
+  const question = spyOn(headerFooterSave, 'endsInSectionBreak').mockImplementation(() => { throw new Error('No file'); });
+  try {
+    const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+    try {
+      const add = (at = {}) => page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'final', ...at, expectVersion: page.engine.proposalEngine.version() } as never).ack;
+      expect(await add()).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+      expect((await add({ page: 0 })).status).toBe('applied');
+      const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await page.client.save({ comments: [] })).bytes))['word/document.xml']);
+      expect(question).toHaveBeenCalled();
+      expect([closingParagraphs(xml).map(({ ids }) => ids), xml.split('<w:headerReference ').length - 1]).toEqual([[[], []], 1]);
+    } finally { page.session.dispose(); }
+  } finally { question.mockRestore(); server.destroy(); }
 }, TIMEOUT);
 
 for (const variant of ['default', 'first'] as const) for (const writes of ['nobody writes', 'the same person writes', 'somebody wrote before the other joined']) test(`a ${variant} header at the end of a text that ended in a section break stays there: ${writes} behind it`, async () => {
