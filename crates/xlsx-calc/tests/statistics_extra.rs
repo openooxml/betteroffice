@@ -273,16 +273,35 @@ fn hypgeom_dist() {
     approx("HYPGEOMDIST(45,100,500,1000)", 0.04833670252843387);
     approx("HYPGEOM.DIST(1.9,4.9,8.9,20.9,FALSE)", 0.3632610939112487);
     check(&[
-        ("HYPGEOM.DIST(5,4,8,20,TRUE)", e(ErrorValue::Num)),
         ("HYPGEOM.DIST(-1,4,8,20,TRUE)", e(ErrorValue::Num)),
-        ("HYPGEOM.DIST(0,15,10,20,FALSE)", e(ErrorValue::Num)),
-        ("HYPGEOM.DIST(1,0,8,20,FALSE)", e(ErrorValue::Num)),
         ("HYPGEOM.DIST(1,21,8,20,FALSE)", e(ErrorValue::Num)),
-        ("HYPGEOM.DIST(1,4,0,20,FALSE)", e(ErrorValue::Num)),
         ("HYPGEOM.DIST(1,4,21,20,FALSE)", e(ErrorValue::Num)),
         ("HYPGEOM.DIST(0,4,8,0,FALSE)", e(ErrorValue::Num)),
-        ("HYPGEOMDIST(5,4,8,20)", e(ErrorValue::Num)),
         ("HYPGEOM.DIST(\"x\",4,8,20,TRUE)", e(ErrorValue::Value)),
+    ]);
+}
+
+/// what excel stored, but for the last three, which follow from it.
+#[test]
+fn a_number_of_successes_that_cannot_occur_has_a_probability() {
+    check(&[
+        ("HYPGEOM.DIST(5,4,8,20,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(5,4,12,20,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(1,0,8,20,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(1,4,0,20,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(9,15,8,20,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(2,4,1,10,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(0,0.1,0.1,0.9,TRUE)", n(1.0)),
+        ("HYPGEOM.DIST(10.9,21,20,30.9,TRUE)", n(0.0)),
+        ("HYPGEOM.DIST(3,2,90,100,FALSE)", n(0.0)),
+        ("HYPGEOM.DIST(2,0,90,100,FALSE)", n(0.0)),
+        ("HYPGEOM.DIST(24,36,89,100,FALSE)", n(0.0)),
+        ("HYPGEOMDIST(5,4,8,20)", n(0.0)),
+        ("HYPGEOMDIST(1,,8,20)", n(0.0)),
+        ("HYPGEOMDIST(1,4,,20)", n(0.0)),
+        ("HYPGEOM.DIST(0,15,10,20,FALSE)", n(0.0)),
+        ("HYPGEOM.DIST(4,4,20,20,FALSE)", n(1.0)),
+        ("HYPGEOM.DIST(0,0,8,20,FALSE)", n(1.0)),
     ]);
 }
 
