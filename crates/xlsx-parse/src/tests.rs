@@ -9213,12 +9213,110 @@ fn three_point_chart() -> Vec<u8> {
     br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:cat><c:strRef><c:f>Data!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>7</c:v></c:pt><c:pt idx="2"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.to_vec()
 }
 
-/// A hole between two live points must never be projected. The shared cache
-/// parser collects points positionally and ignores `@idx`, so a sparse cache
-/// slides every later point left: the value after the hole would be drawn in
-/// the wrong slot, under the wrong category label.
+fn package_of(workbook: &Workbook) -> crate::PreservedPackage {
+    let parts = crate::serialize_workbook(workbook).unwrap();
+    parse_workbook_with_package(&parts).unwrap().package
+}
+
+/// `package` with its one sheet where the file has it.
+fn unmoved(package: &crate::PreservedPackage) -> crate::chart::ChartFile<'_> {
+    static AXES: std::sync::LazyLock<[Option<crate::SheetAxes>; 1]> =
+        std::sync::LazyLock::new(|| [Some(crate::SheetAxes::default())]);
+    (package, &[Some(0)], &*AXES)
+}
+
+/// The first series as drawn when the file held the cells of `before`.
+fn edited_series(
+    part: &[u8],
+    workbook: &Workbook,
+    before: &Workbook,
+) -> ooxml_drawingml::chart::ChartSeries {
+    let package = package_of(before);
+    let plan = crate::ChartRefreshPlan::new(part);
+    let file = || Some(unmoved(&package));
+    let refresh = plan.refresh_with_file(&plan, workbook, "Data", file);
+    let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
+    space.unwrap().plot_groups[0].series[0].clone()
+}
+
+/// A chart that stores a point for a cell the file leaves without a number stays as it is. With no
+/// such point it follows an edit, unless a formula nobody calculated yet leaves the blank.
 #[test]
-fn an_interior_hole_is_never_projected() {
+fn an_interior_hole_of_the_file_keeps_the_stored_points() {
+    let holed = holed_source(CellValue::Empty);
+    let mut uncalculated = holed.clone();
+    uncalculated.sheets[0].set_cell(
+        CellRef::parse_a1("B3").unwrap(),
+        Cell {
+            formula: Some("3+4".to_owned()),
+            ..Cell::default()
+        },
+    );
+    let mut edited = uncalculated.clone();
+    edited.sheets[0].set_cell(
+        CellRef::parse_a1("B2").unwrap(),
+        Cell {
+            value: CellValue::Number { value: 13.0 },
+            ..Cell::default()
+        },
+    );
+    let chart = three_point_chart();
+    for series in [
+        imported_series(&chart, &holed),
+        edited_series(&chart, &holed, &holed),
+        edited_series(&chart, &uncalculated, &uncalculated),
+        edited_series(&chart, &edited, &uncalculated),
+    ] {
+        assert_eq!(series.values, [12.0, 7.0, 9.0]);
+        assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+    }
+
+    let saved = |part: &[u8], workbook: &Workbook, before: &Workbook| {
+        let package = package_of(before);
+        let plan = crate::ChartRefreshPlan::new(part);
+        let part = plan.saved_with_gaps(&plan, workbook, "Data", unmoved(&package));
+        part.map(|part| String::from_utf8(part).unwrap())
+    };
+    let fitting = String::from_utf8(chart.clone()).unwrap();
+    let fitting = fitting.replace(r#"<c:pt idx="1"><c:v>7</c:v></c:pt>"#, "");
+    let fitting = fitting.as_bytes();
+    assert!(saved(&chart, &edited, &uncalculated).is_none());
+    assert!(saved(fitting, &holed, &holed).is_none());
+    assert!(saved(fitting, &edited, &uncalculated).is_none());
+    edited.sheets[0].set_cell(CellRef::parse_a1("B3").unwrap(), Cell::default());
+    assert!(saved(&chart, &edited, &holed).is_none());
+    assert!(
+        saved(fitting, &edited, &holed)
+            .unwrap()
+            .contains(r#"<c:pt idx="0"><c:v>13</c:v></c:pt><c:pt idx="2">"#)
+    );
+}
+
+/// A series that stores no points and has a hole in the file is left out until it is edited.
+#[test]
+fn an_edited_interior_hole_is_drawn_where_no_points_are_stored() {
+    let mut chart = String::from_utf8(three_point_chart()).unwrap();
+    for cache in ["strCache", "numCache"] {
+        let from = chart.find(&format!("<c:{cache}>")).unwrap();
+        let end = format!("</c:{cache}>");
+        let to = chart.find(&end).unwrap() + end.len();
+        chart.replace_range(from..to, "");
+    }
+    let holed = holed_source(CellValue::Empty);
+    let opened = edited_series(chart.as_bytes(), &holed, &holed);
+    assert!(opened.values.is_empty());
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let series = edited_series(chart.as_bytes(), &holed, &before);
+    assert_eq!(series.values.len(), 3);
+    assert!(series.values[1].is_nan());
+    assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+    assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+}
+
+/// The value after a hole keeps its slot, under its own category label.
+#[test]
+fn an_interior_hole_projects_as_a_gap() {
+    let before = holed_source(CellValue::Number { value: 7.0 });
     for (middle, reason) in [
         (CellValue::Empty, "a cleared cell"),
         (
@@ -9234,11 +9332,13 @@ fn an_interior_hole_is_never_projected() {
             "an =NA() result",
         ),
     ] {
-        let series = imported_series(&three_point_chart(), &holed_source(middle));
+        let series = edited_series(&three_point_chart(), &holed_source(middle), &before);
+        assert_eq!(series.values.len(), 3, "{reason}");
+        assert!(series.values[1].is_nan(), "{reason}");
         assert_eq!(
-            series.values,
-            vec![12.0, 7.0, 9.0],
-            "{reason} must keep the authored cache rather than slide points left"
+            [series.values[0], series.values[2]],
+            [12.0, 9.0],
+            "{reason}"
         );
         assert_eq!(
             series.categories,
@@ -9248,13 +9348,10 @@ fn an_interior_hole_is_never_projected() {
     }
 }
 
-/// A hole in the categories shifts labels under values the same way, so it
-/// declines too — and it declines the whole series, not just its own cache,
-/// because live labels over authored numbers is a pairing no version of the
-/// file ever had.
 #[test]
-fn an_interior_category_hole_declines_the_whole_series() {
-    let mut workbook = holed_source(CellValue::Number { value: 7.0 });
+fn an_interior_category_hole_leaves_its_label_blank() {
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let mut workbook = before.clone();
     workbook.sheets[0].set_cell(CellRef::parse_a1("A3").unwrap(), Cell::default());
     workbook.sheets[0].set_cell(
         CellRef::parse_a1("B2").unwrap(),
@@ -9263,12 +9360,11 @@ fn an_interior_category_hole_declines_the_whole_series() {
             ..Cell::default()
         },
     );
-    let series = imported_series(&three_point_chart(), &workbook);
-    assert_eq!(series.categories, vec!["Q1", "Q2", "Q3"]);
-    assert_eq!(series.values, vec![12.0, 7.0, 9.0]);
+    let series = edited_series(&three_point_chart(), &workbook, &before);
+    assert_eq!(series.categories, vec!["Q1", "", "Q3"]);
+    assert_eq!(series.values, vec![4242.0, 7.0, 9.0]);
 }
 
-/// A hole after the last live point shifts nothing, so it still projects.
 #[test]
 fn a_trailing_hole_still_projects() {
     let mut workbook = holed_source(CellValue::Number { value: 7.0 });

@@ -654,6 +654,8 @@
       "bottom": "Bottom border",
       "left": "Left border",
       "right": "Right border",
+      "diagonalDown": "Diagonal down border",
+      "diagonalUp": "Diagonal up border",
       "styleAriaLabel": "Border style",
       "tooltip": "Borders"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Resolved comment",
     "comment": "Comment"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "toggleCommentsSidebar": "Toggle comments sidebar",
     "showDocumentOutline": "Show document outline",
@@ -743,8 +751,9 @@
     "linkCopied": "Link copied to clipboard",
     "pasteFailed": "The paste could not be completed. Nothing was changed.",
     "cutRefused": "The selection holds objects that cannot be cut. Nothing was changed.",
-    "failedToSave": "Failed to save document",
+    "failedToSave": "The document could not be saved. Your changes are still here.",
     "documentInput": "Document input",
+    "leaveDocument": "To move focus out of the document, press and release Escape, then press Tab, or Shift and Tab together to go back.",
     "documentPreview": "Document preview",
     "closeNote": "Close note",
     "recoverableText": "Recoverable document text",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Remove item"
   },
   "commands": {
+    "insertFootnote": "Insert footnote",
+    "deleteFootnote": "Remove footnote",
     "paragraphStyle": "Paragraph style",
     "fontFamily": "Font",
     "imageWrap": "Text wrapping",

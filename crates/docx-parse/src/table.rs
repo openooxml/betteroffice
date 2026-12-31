@@ -779,13 +779,13 @@ pub fn is_floating_table(table: &Table) -> bool {
         .is_some()
 }
 
-fn row_skipped_columns(row: &TableRow) -> f64 {
+pub(crate) fn row_skipped_columns(row: &TableRow) -> f64 {
     row.formatting.as_ref().map_or(0.0, |formatting| {
         formatting.grid_before.unwrap_or(0.0) + formatting.grid_after.unwrap_or(0.0)
     })
 }
 
-fn row_grid_span(row: &TableRow) -> f64 {
+pub(crate) fn row_grid_span(row: &TableRow) -> f64 {
     row.cells
         .iter()
         .map(|cell| {

@@ -26,6 +26,8 @@ const originalProposals = {
   "geometryValues": "{before} → {after} pt",
   "layoutChanged": "Layout changed",
   "backgroundChanged": "Background changed",
+  "slideHidden": "Slide hidden",
+  "slideShown": "Slide shown",
   "rowInserted": "Row inserted",
   "rowDeleted": "Row deleted",
   "columnInserted": "Column inserted",
@@ -98,5 +100,5 @@ test('the default editor table leaves context menu names to the lazy menu table'
   expect(editorEn).not.toHaveProperty('contextMenu');
   expect(Object.keys(menuEn)).toEqual(['contextMenu']);
   expect(createT(en)('contextMenu.table')).toBe('Table menu');
-  expect(createT(editorEn as LocaleStrings)('commands.cut')).toBe('Cut');
+  expect(createT(editorEn as unknown as LocaleStrings)('commands.cut')).toBe('Cut');
 });

@@ -1,3 +1,4 @@
+import { useMemo, useRef } from 'react';
 import type { Viewport } from '@betteroffice/xlsx';
 
 export type FormatConventions = NonNullable<Viewport['formatConventions']>;
@@ -47,6 +48,30 @@ function dateConventions(locale: string): FormatConventions['dates'] {
   return dates.shortDate && dates.longDate ? dates : undefined;
 }
 
+/** The conventions of `formatLocale` with the formula language of `formulaLocale`, or undefined when both are the default. */
+export function inputConventions(formatLocale?: string, formulaLocale?: string): FormatConventions | undefined {
+  const conventions = formatConventions(formatLocale);
+  if (formulaLocale === undefined) return conventions;
+  const { baseName, language } = new Intl.Locale(formulaLocale);
+  if (language === 'en') return conventions;
+  return { ...conventions ?? { decimal: '.', group: ',' }, formulaLocale: baseName };
+}
+
+/**
+ * `inputConventions` of an editor with `file` open. Once formulas had a language in that file, English is named as
+ * well: the workbook reads conditions such as `">0,5"` in the last language it was told.
+ */
+export function useInputConventions(formatLocale?: string, formulaLocale?: string, file?: unknown): FormatConventions | undefined {
+  const named = useRef<{ file: unknown } | null>(null);
+  return useMemo(() => {
+    const conventions = inputConventions(formatLocale, formulaLocale);
+    if (conventions?.formulaLocale) named.current = { file };
+    else if (named.current?.file !== file) named.current = null;
+    else if (named.current) return { ...conventions ?? { decimal: '.', group: ',' }, formulaLocale: 'en' };
+    return conventions;
+  }, [formatLocale, formulaLocale, file]);
+}
+
 export function formatConventions(locale?: string): FormatConventions | undefined {
   if (locale === undefined) return undefined;
   if (!Intl.NumberFormat.supportedLocalesOf(locale).length) throw new RangeError('Unsupported formatLocale');
@@ -61,4 +86,9 @@ export function formatConventions(locale?: string): FormatConventions | undefine
   const dates = dateConventions(locale);
   if (dates) return { decimal, group, dates };
   return decimal === '.' && group === ',' ? undefined : { decimal, group };
+}
+
+/** Conventions to write an input with: a plugin that rewrote what was typed writes its formulas in English. */
+export function writtenConventions(conventions: FormatConventions, asTyped: boolean): FormatConventions {
+  return asTyped ? conventions : { ...conventions, formulaLocale: undefined };
 }

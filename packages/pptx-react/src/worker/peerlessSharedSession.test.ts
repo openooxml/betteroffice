@@ -41,7 +41,8 @@ async function deck(): Promise<Uint8Array> {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function open(painters: Partial<PeerlessViewPainters> = {}, echoEnabled = false, onError?: (error: Error) => void) {
+async function open(painters: Partial<PeerlessViewPainters> = {}, echoEnabled = false, onError?: (error: Error) => void,
+  file?: Uint8Array) {
   const pair = createInProcessPair();
   let disposeHost = () => {};
   const hostTransport: SessionTransport = { ...pair.host, listen(listener) {
@@ -55,7 +56,7 @@ async function open(painters: Partial<PeerlessViewPainters> = {}, echoEnabled = 
   let deliver: ((message: unknown) => void) | undefined;
   let holding = false;
   let sourceReads = 0;
-  const source = await deck();
+  const source = file ?? await deck();
   const sourceBuffer = source.buffer;
   Object.defineProperty(source, 'buffer', {
     get() {
@@ -193,6 +194,29 @@ test('rec_editor_uses_shared_tickets_without_a_second_sequence_allocator', async
     expect(value.store.getSnapshot()).toMatchObject({ waitingInputCount: 0, pending: [], echo: null,
       presentedThroughSeq: sent[1]!.seq, selection: { ...value.selection, anchor: 4, focus: 4 } });
     expect(value.store.getSnapshot().activeLine?.text).toBe('aXYZbc');
+  } finally { await value.dispose(); }
+});
+
+test('typing queued behind End inserts before the stored surrogate pair', async () => {
+  const zip = await JSZip.loadAsync(await deck());
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace('<a:t>abc</a:t>',
+    '<a:t>a</a:t></a:r><a:fld id="{11111111-1111-1111-1111-111111111111}" type="slidenum"><a:t>99</a:t></a:fld><a:r><a:t>😀</a:t>'));
+  const value = await open({}, false, undefined, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    value.hold();
+    const move = value.store.dispatch({ kind: 'moveSelection', payload: { motion: 'lineEnd', extend: false,
+      at: { source: 'confirmed', selection: value.selection }, inputTime: 99, undoGroup: 'selection' } });
+    const typed = value.store.dispatch(insert(value.selection, 'x'));
+    await value.waitForReplies(1);
+    value.release();
+    const moved = await move;
+    expect(moved.outcomes).toEqual([{ seq: value.baseSeq + 1, status: 'applied', committed: false }]);
+    expect(moved.selection).toMatchObject({ anchor: 3, focus: 3 });
+    expect((await typed).outcomes[0]?.committed).toBe(true);
+    expect(sharedWire(value.calls[1]!.envelope).afterSeq).toBe(value.baseSeq + 1);
+    const { result } = await value.client.read();
+    expect(result.ok && result.stories[0]!.text).toBe('a99x😀');
   } finally { await value.dispose(); }
 });
 

@@ -413,6 +413,18 @@ export function endDisplayListQueriesLine(line: object): void {
   lineage.handles.clear();
 }
 
+/**
+ * @internal As {@link endDisplayListQueriesLine}, with the store handles let go instead of closed: their
+ * engine trapped and is asked nothing more.
+ */
+export function abandonDisplayListQueriesLine(line: object): void {
+  for (const cell of lineages.get(line)?.handles ?? []) {
+    cell.handle = null;
+    handleFinalizers?.unregister(cell);
+  }
+  endDisplayListQueriesLine(line);
+}
+
 /** True while `queries` holds its list parsed in the Rust store, for a facade built from it to adopt. */
 export function displayListQueriesHoldParsedList(queries: DisplayListQueries): boolean {
   return facadeDeltaSeeds.get(queries)?.hasHandle() ?? false;
@@ -613,10 +625,10 @@ function pagePositionSpan(page: DisplayPage): PagePositionSpan {
 }
 
 /**
- * Pages whose body positions can answer a query over `[from, to]`, plus
+ * @internal Pages whose body positions can answer a query over `[from, to]`, plus
  * `spread` pages on either side of each (a vertical move reads neighbours).
  */
-function pagesTouchingPositions(
+export function pagesTouchingPositions(
   list: DisplayList,
   from: number,
   to: number,

@@ -26,6 +26,7 @@ from .edits import (
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideHiddenStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -118,6 +119,7 @@ __all__ = [
     "PptxShapeAdjustStep",
     "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideHiddenStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -404,6 +406,10 @@ class Presentation:
 
     def set_slide_notes(self, slide: SlideKey, text: str) -> None:
         self._inner.set_slide_notes(slide, text)
+
+    def set_slide_hidden(self, slide: SlideKey, hidden: bool = True) -> bool:
+        """Leave a slide out of the slide show, or put it back in; returns whether it changed."""
+        return self._inner.set_slide_hidden(slide, hidden)
 
     def set_slide_layout(
         self, slide: SlideKey, layout: str, mapping: Sequence[tuple[str, int]] = (),

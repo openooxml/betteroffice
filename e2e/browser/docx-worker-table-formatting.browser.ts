@@ -147,7 +147,8 @@ test('worker borders preserve sides and saved shared edges', async ({ page }, in
   const input = await open(page);
   await borderPreset(page, 'No borders');
   let saved = await savedTable(page, info, 'single-none');
-  expect(saved.cells[0]).toEqual({ top: 'none/null/null', bottom: 'none/null/null', left: 'none/null/null', right: 'none/null/null' });
+  const none = 'none/null/null';
+  expect(saved.cells[0]).toEqual({ top: none, bottom: none, left: none, right: none, tl2br: none, tr2bl: none });
   const line = 'single/4/000000';
   expect(saved.cells[1]).toEqual({ top: line, bottom: line, left: 'none/null/null', right: line });
   expect(saved.cells[2]).toEqual({ top: 'none/null/null', bottom: line, left: line, right: line });

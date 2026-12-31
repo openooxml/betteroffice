@@ -28,7 +28,7 @@ async function readOnly(page: Page, format: 'xlsx' | 'pptx', value = true, toolb
     else window.__pptxPeerlessEditor.setReadOnly(value, toolbar);
   }, { format, value, toolbar });
   if (format === 'pptx') {
-    await expect(page.getByRole('application')).toHaveAttribute('aria-readonly', String(value));
+    await expect(page.getByRole('application')).toHaveAccessibleDescription(value ? 'The presentation is read-only.' : '');
     if (value) await expect(slideInput(page)).not.toBeEditable();
     else await expect(slideInput(page)).toBeEditable();
   } else if (toolbar) {

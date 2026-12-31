@@ -214,7 +214,11 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
             ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
                 (matches!(
                     node,
-                    InlineNode::Run(_) | InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_)
+                    InlineNode::Run(_)
+                        | InlineNode::Hyperlink(_)
+                        | InlineNode::SimpleField(_)
+                        | InlineNode::ComplexField(_)
+                        | InlineNode::InlineSdt(_)
                 ) || node.has_tracked_control(false, true))
                     && has_comment_reference(node, marker.id)
             }),
@@ -465,11 +469,6 @@ pub fn serialize_paragraph_formatting(
         }
         on_off(&mut body, "w:keepNext", formatting.keep_next);
         on_off(&mut body, "w:keepLines", formatting.keep_lines);
-        on_off(
-            &mut body,
-            "w:contextualSpacing",
-            formatting.contextual_spacing,
-        );
         on_off(&mut body, "w:pageBreakBefore", formatting.page_break_before);
         write_frame(&mut body, formatting.frame.as_ref());
         on_off(&mut body, "w:widowControl", formatting.widow_control);
@@ -479,14 +478,14 @@ pub fn serialize_paragraph_formatting(
         {
             write_numbering(&mut body, formatting.num_pr.as_ref());
         }
-        write_paragraph_borders(&mut body, formatting.borders.as_ref());
-        write_shading(&mut body, formatting.shading.as_ref());
-        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressLineNumbers",
             formatting.suppress_line_numbers,
         );
+        write_paragraph_borders(&mut body, formatting.borders.as_ref());
+        write_shading(&mut body, formatting.shading.as_ref());
+        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressAutoHyphens",
@@ -499,6 +498,11 @@ pub fn serialize_paragraph_formatting(
         on_off(&mut body, "w:snapToGrid", formatting.snap_to_grid);
         write_spacing(&mut body, formatting);
         write_indentation(&mut body, formatting);
+        on_off(
+            &mut body,
+            "w:contextualSpacing",
+            formatting.contextual_spacing,
+        );
         if let Some(value) = nonempty(formatting.alignment.as_deref()) {
             empty_attr(&mut body, "w:jc", "w:val", value);
         }
@@ -735,21 +739,38 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
-/// Whether a link holds runs of text alone, so a reopened file reads its deleted text back.
+/// Whether a link holds only what a reopened file reads the deleted text of back: runs of text,
+/// and marks, fields and controls where the fields inside changes are read. A simple field is
+/// left out: whoever opens the file with others, or with an earlier version, reads its text as `w:t`.
 fn holds_only_text(link: &Hyperlink) -> bool {
+    let fields = crate::xml::reads_fields_in_changes();
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
-    children.iter().all(|child| {
-        matches!(child, InlineNode::Run(run) if run.content.iter().all(|content| {
-            matches!(
-                content,
-                RunContent::Text { .. }
-                    | RunContent::Tab
-                    | RunContent::Break { .. }
-                    | RunContent::Symbol { .. }
-                    | RunContent::SoftHyphen
-                    | RunContent::NoBreakHyphen
-            )
-        }))
+    children.iter().all(|child| match child {
+        InlineNode::Run(run) => run.content.iter().all(|content| match content {
+            RunContent::Text { .. }
+            | RunContent::Tab
+            | RunContent::Break { .. }
+            | RunContent::Symbol { .. }
+            | RunContent::SoftHyphen
+            | RunContent::NoBreakHyphen => true,
+            RunContent::CommentReference { .. }
+            | RunContent::FieldChar { .. }
+            | RunContent::InstrText { .. } => fields,
+            _ => false,
+        }),
+        InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_) | InlineNode::ComplexField(_) => {
+            fields
+        }
+        InlineNode::InlineSdt(control) => fields && !holds_simple_field(&control.content),
+        _ => false,
+    })
+}
+
+fn holds_simple_field(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InlineNode::SimpleField(_) => true,
+        InlineNode::InlineSdt(control) => holds_simple_field(&control.content),
+        _ => false,
     })
 }
 
@@ -1471,6 +1492,12 @@ fn serialize_tracked_change(
                     upcoming.look_ahead(index, context);
                     serialize_inline_node(item, context)?
                 }
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => {
+                    context.deletion = deletion;
+                    let result = serialize_inline_node(item, context);
+                    context.deletion = false;
+                    result?
+                }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
                 InlineNode::Hyperlink(link) => {
                     context.deletion = element == "w:del" && holds_only_text(link);
@@ -1900,6 +1927,36 @@ mod tests {
             now: "2000-01-01T00:00:00.000Z".to_owned(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn paragraph_settings_follow_the_schema() {
+        let formatting = serde_json::from_value(serde_json::json!({
+            "keepLines": true, "pageBreakBefore": true, "widowControl": true,
+            "suppressLineNumbers": true, "suppressAutoHyphens": true, "bidi": true,
+            "tabs": [{"position": 720, "alignment": "left"}],
+            "spaceBefore": 120, "indentLeft": 240, "contextualSpacing": true,
+            "alignment": "center", "outlineLevel": 1
+        }))
+        .unwrap();
+        let xml = serialize_paragraph_formatting(Some(&formatting), None, None, None, false, None);
+        let xml = xml.unwrap();
+        let names = [
+            "keepLines",
+            "pageBreakBefore",
+            "widowControl",
+            "suppressLineNumbers",
+            "tabs",
+            "suppressAutoHyphens",
+            "bidi",
+            "spacing",
+            "ind",
+            "contextualSpacing",
+            "jc",
+            "outlineLvl",
+        ];
+        let places = names.map(|name| xml.find(&format!("<w:{name}")).expect(name));
+        assert!(places.is_sorted(), "{xml}");
     }
 
     #[test]

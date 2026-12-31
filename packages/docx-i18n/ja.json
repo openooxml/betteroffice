@@ -654,6 +654,8 @@
       "bottom": "下罫線",
       "left": "左罫線",
       "right": "右罫線",
+      "diagonalDown": "右下がり斜め罫線",
+      "diagonalUp": "右上がり斜め罫線",
       "styleAriaLabel": "罫線のスタイル",
       "tooltip": "罫線"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "解決済みのコメント",
     "comment": "コメント"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "toggleCommentsSidebar": "コメント サイドバーの切り替え",
     "showDocumentOutline": "ドキュメントのアウトラインを表示",
@@ -743,8 +751,9 @@
     "linkCopied": "リンクがクリップボードにコピーされました",
     "pasteFailed": "貼り付けを完了できませんでした。何も変更されていません。",
     "cutRefused": "選択範囲に切り取りできないオブジェクトが含まれています。何も変更されていません。",
-    "failedToSave": "ドキュメントを保存できませんでした",
+    "failedToSave": "ドキュメントを保存できませんでした。変更内容はそのまま残っています。",
     "documentInput": "ドキュメント入力",
+    "leaveDocument": "ドキュメントの外へフォーカスを移動するには、Esc キーを押して離してから Tab キーを押すか、前に戻る場合は Shift キーを押しながら Tab キーを押します。",
     "documentPreview": "ドキュメントのプレビュー",
     "closeNote": "注を閉じる",
     "recoverableText": "回復可能なドキュメント テキスト",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "項目を削除"
   },
   "commands": {
+    "insertFootnote": "脚注を挿入",
+    "deleteFootnote": "脚注を削除",
     "paragraphStyle": "段落スタイル",
     "fontFamily": "フォント",
     "imageWrap": "文字列の折り返し",

@@ -34,6 +34,16 @@ interface CellPrefill {
   settle(value: boolean): void;
 }
 
+/** What the browser composes in the keyboard field; behind waiting keys it is one of them, with its text at the end. */
+interface FieldComposition {
+  /** Its place among the waiting keys. */
+  waits: (() => void) | null;
+  shown: boolean;
+  text: string;
+  ended: Promise<void>;
+  end(): void;
+}
+
 interface DraftControllerOptions {
   defer?(task: () => void, pendingOnly?: boolean): boolean;
   restoreCell?(sheet: number, cell: CellAddr, apply: (cell: CellAddr) => void): void;
@@ -47,6 +57,8 @@ interface DraftControllerOptions {
   target(sheet: number, row: number, col: number): XlsxRangeTarget;
   resolveSheet(sheetId: string): number | undefined;
   editable(): boolean;
+  /** Brings the active cell into view to type into it; false where typing is not allowed. */
+  begin?(): boolean;
   prefill(sheet: number, cell: InputDraft): Promise<string>;
   select(sheet: number, cell: CellAddr, move?: Direction): void;
   selectionTarget(): WorkbookCommandSelection | undefined;
@@ -56,7 +68,12 @@ interface DraftControllerOptions {
   fail(error: unknown): void;
   report(error: unknown): void;
   focus(): void;
+  /** Whether the keyboard went where the sheet must not take it back from. */
+  leaves?(to: EventTarget): boolean;
 }
+
+/** Whether `input` has the keyboard, inside a shadow root too. */
+export const focusedIn = (input: HTMLInputElement): boolean => (input.getRootNode() as Document | ShadowRoot).activeElement === input;
 
 export class WorkerDraftController {
   private coordinator: PeerlessWorkerInputCoordinator | null = null;
@@ -78,7 +95,16 @@ export class WorkerDraftController {
   private disposed = false;
   private loading: CellPrefill | null = null;
   private cellSelection: { revision: number; anchor: number; focus: number } | null = null;
+  /** The cell's input while a cell is open or composed in. */
   cellInput: HTMLInputElement | null = null;
+  /** The same input while no cell is open: empty, out of sight, and with the keyboard, so that a first key can compose. */
+  keyboardField: HTMLInputElement | null = null;
+  /** The last press was a tap: the sheet keeps the keyboard, a text field would open the one on the screen. */
+  tapped = false;
+  private deadKey = false;
+  private field: FieldComposition | null = null;
+  /** The open cell was begun by text the browser composed for the keyboard field: it is one edit, handed on when the cell closes. */
+  private begunByComposing = false;
   formulaInput: HTMLInputElement | null = null;
   focusedCellInput: { identity: string; value: string } | null = null;
 
@@ -92,18 +118,55 @@ export class WorkerDraftController {
   };
   get compositionId(): string | undefined { return this.composing?.id; }
   get loadingCell(): boolean { return this.loading !== null; }
+  /** Text the draft does not hold: typed into a cell whose content has not arrived, or so far only in the browser's field. */
+  get unreadInput(): boolean {
+    if (this.composing?.loading) return true;
+    if (this.loading) return this.loading.operations.some(({ kind }) => kind === 'insert' || kind === 'delete');
+    const input = this.draft?.source === 'cell' ? this.cellInput : this.formulaInput;
+    return Boolean(this.draft && input && input.value !== this.draft.value);
+  }
   get prefillIdentity(): string { return `${this.revision}:${this.compositionRevision}`; }
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;
     return JSON.stringify([this.options.identity(), this.options.navigation(), this.options.sheet(),
       cell?.row, cell?.col, this.options.valueRevision?.(), this.separators()]);
   }
-  isComposing(source: InputDraft['source']): boolean { return this.composing?.source === source; }
+  isComposing(source: InputDraft['source']): boolean {
+    return this.composing?.source === source || source === 'cell' && this.field !== null;
+  }
+  /** What is composed in the field stands in the cell it is for, though waiting keys have yet to open that. */
+  get showsField(): boolean { return this.field?.shown ?? false; }
+  /** Keys before what is composed in the field change the cell meanwhile, and the field shows none of it. */
+  get fieldWaits(): boolean { return this.field?.waits != null; }
+  /** The end of the composition whose turn has come, if it is still open. */
+  holdForField(run: () => void): Promise<void> | null {
+    const field = this.field;
+    if (!field || field.waits !== run) return null;
+    if (!field.shown) {
+      field.shown = true;
+      this.publish({});
+    }
+    return field.ended;
+  }
   get ownsFocus(): boolean { return this.draft !== null || this.snapshot.cell !== null || this.composing !== null; }
 
   private publish(patch: Partial<DraftSnapshot>): void {
+    if (patch.cell === null) this.begunByComposing = false;
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) listener();
+  }
+
+  /** The sheet takes the keyboard over from the cell once the text is handed on, unless another cell or somebody else has it by then. */
+  private closeCell(): void {
+    const input = this.cellInput;
+    const root = input?.getRootNode() as Document | ShadowRoot | undefined;
+    const focused = root?.activeElement === input;
+    this.publish({ cell: null });
+    if (input && root && focused) queueMicrotask(() => {
+      if (this.disposed || this.snapshot.cell) return;
+      const active = root.activeElement ?? input.ownerDocument.activeElement;
+      if (!active || active === input || active === input.ownerDocument.body) this.options.focus();
+    });
   }
 
   private setDraft(draft: WorkerNativeDraft | null): void {
@@ -117,13 +180,17 @@ export class WorkerDraftController {
     return this.heldSeparators ? this.heldSeparators.value : this.options.formatConventions?.();
   }
 
-  private defer(task: () => void, pendingOnly?: boolean): boolean {
+  private holdSeparators(task: () => void): () => void {
     const held = { value: this.separators() };
-    return this.options.defer?.(() => {
+    return () => {
       const previous = this.heldSeparators;
       this.heldSeparators = held;
       try { task(); } finally { this.heldSeparators = previous; }
-    }, pendingOnly) ?? false;
+    };
+  }
+
+  private defer(task: () => void, pendingOnly?: boolean): boolean {
+    return this.options.defer?.(this.holdSeparators(task), pendingOnly) ?? false;
   }
 
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
@@ -131,6 +198,16 @@ export class WorkerDraftController {
     return { ...formatConventions && { formatConventions }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
+  }
+
+  /** Whether the keyboard field takes this key to compose with, so that the sheet leaves it alone. */
+  composesKey(event: { key: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; nativeEvent: { isComposing?: boolean } }): boolean {
+    const dead = this.deadKey;
+    this.deadKey = false;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return true;
+    this.trailing = null;
+    if (event.key === 'Dead' || dead && ['Shift', 'Alt', 'AltGraph'].includes(event.key)) return this.deadKey = true;
+    return dead && !event.ctrlKey && !event.metaKey && [...event.key].length === 1;
   }
 
   open(seed?: string): void {
@@ -214,7 +291,7 @@ export class WorkerDraftController {
     else if (this.loading === loading) {
       this.loading = null;
       this.setDraft(null);
-      this.publish({ cell: null });
+      this.closeCell();
     }
     return { pendingInput: loading.input, restoreFocus: () => {
       if (!input || this.disposed || this.composing || this.draft || !this.options.editable()) return;
@@ -318,17 +395,55 @@ export class WorkerDraftController {
 
   cellKey(event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
     const operation = cellInputOperation(event, isMacPlatform());
+    return operation !== null && this.editCell(operation);
+  }
+
+  private editCell(operation: CellInputOperation): boolean {
     const draft = this.snapshot.cell;
-    if (!operation || !draft) return false;
+    if (!draft) return false;
     if (this.holdCellEdit(operation)) return true;
-    const selection = this.cellSelection?.revision === draft.revision ? this.cellSelection : undefined;
+    const selection = this.cellSelection?.revision === draft.revision ? this.cellSelection : this.shownSelection(draft.value);
     const replay = replayCellInput(draft.value, [operation], selection);
     if (operation.kind === 'insert' || operation.kind === 'delete') this.change('cell', replay.value, null);
     this.writeCellSelection(this.draft ?? draft, replay);
     return true;
   }
 
+  /** The caret or selection in the open cell's input, if that shows this text. */
+  private shownSelection(value: string): Pick<CellInputState, 'anchor' | 'focus'> | undefined {
+    const input = this.cellInput;
+    if (!input || input.value !== value) return undefined;
+    const start = input.selectionStart ?? value.length;
+    const end = input.selectionEnd ?? start;
+    return input.selectionDirection === 'backward' ? { anchor: end, focus: start } : { anchor: start, focus: end };
+  }
+
+  private insert(text: string): void {
+    if (!text || this.editCell({ kind: 'insert', text })) return;
+    this.change('cell', text, null);
+    this.begunByComposing = this.snapshot.cell !== null;
+  }
+
+  /** Text for the keyboard field that is not composed takes its turn behind waiting keys, as a plain letter does. */
+  typeInField(text: string): void {
+    if (this.field) return;
+    if (!this.defer(() => this.insert(text))) this.insert(text);
+    this.emptyField();
+  }
+
+  private emptyField(): void {
+    if (!this.keyboardField || this.snapshot.cell || this.isComposing('cell')) return;
+    if (this.cellInput === this.keyboardField) this.cellInput = null;
+    this.keyboardField.value = '';
+  }
+
   change(source: InputDraft['source'], value: string, input: HTMLInputElement | null): void {
+    if (source === 'cell' && input && input === this.keyboardField && !this.cellInput) {
+      // Some browsers send the text of a composition once more after its end, when the cell may be closed.
+      if (this.trailing?.input === input && this.trailing.value === value) this.emptyField();
+      else this.typeInField(value);
+      return;
+    }
     if (this.defer(() => this.change(source, value, input))) return;
     if (!this.options.editable() || !this.coordinator) return;
     if (this.trailing?.source === source && this.trailing.input === input && this.trailing.value === value) {
@@ -344,6 +459,7 @@ export class WorkerDraftController {
     if (this.draft && this.draft.source !== source && !this.composing) {
       this.commit(this.draft.source);
     }
+    if (source === 'cell' && !this.draft && !this.snapshot.cell && this.options.begin?.() === false) return;
     const base = this.draft ?? (source === 'cell' ? this.snapshot.cell : null) ??
       this.create(source, selected.anchor, value);
     const draft = { ...base, value, modified: true, revision: ++this.revision };
@@ -362,8 +478,9 @@ export class WorkerDraftController {
     if (!this.composing) this.publish(next.source === 'cell' ? { cell: next } : { formula: next.value });
   };
 
-  commit(source: InputDraft['source'], move?: Direction, queued = false): void {
-    if (!queued && this.options.defer?.(() => this.commit(source, move, true), true)) {
+  /** Hands the text on; `to` is the element that took the keyboard, if that was the reason. */
+  commit(source: InputDraft['source'], move?: Direction, queued = false, to: EventTarget | null = null): void {
+    if (!queued && this.options.defer?.(() => this.commit(source, move, true, to), true)) {
       if (source === 'formula' && move) this.options.focus();
       return;
     }
@@ -415,7 +532,7 @@ export class WorkerDraftController {
       const ticket = this.coordinator.submit(draft, { selection: this.options.selectionTarget(), after: draft.after });
       this.options.committed(ticket, draft);
     } else this.options.navigate();
-    if (move || source === 'cell') this.options.focus();
+    if (move || (source === 'cell' && !(to && to !== this.formulaInput && this.options.leaves?.(to)))) this.options.focus();
   }
 
   cancel = (): void => {
@@ -433,13 +550,40 @@ export class WorkerDraftController {
     this.options.focus();
   };
 
-  start(source: InputDraft['source']): void {
-    if (this.defer(() => this.start(source))) return;
+  setKeyboardField(input: HTMLInputElement | null): void {
+    this.keyboardField = input;
+    this.leaveField();
+  }
+
+  /** The browser never ends a composition whose field goes, so nothing may wait for it. */
+  private leaveField(): void {
+    const field = this.field;
+    this.field = null;
+    field?.end();
+  }
+
+  /** A composition begins in the keyboard field, where no cell is open. */
+  startInField(): void {
+    let end!: () => void;
+    const ended = new Promise<void>((done) => { end = done; });
+    const field: FieldComposition = { waits: null, shown: false, text: '', ended, end };
+    const insert = this.holdSeparators(() => this.insert(field.text));
+    this.field = field;
+    if (this.options.defer?.(insert)) field.waits = insert;
+    else this.start('cell', true);
+  }
+
+  start(source: InputDraft['source'], inField = false): void {
+    if (!inField && this.defer(() => this.start(source))) return;
     if (!this.options.editable() || this.composing) return;
-    if (source === 'cell') this.captureCellSelection();
     const selected = this.options.selection();
     if (!selected) return;
+    if (source === 'cell') this.captureCellSelection();
     if (this.draft && this.draft.source !== source) this.commit(this.draft.source);
+    if (inField) {
+      if (this.options.begin?.() === false) return;
+      this.cellInput = this.keyboardField;
+    }
     const input = source === 'cell' ? this.cellInput : this.formulaInput;
     const target = this.draft ?? this.create(source, selected.anchor, input?.value ?? '', false);
     this.setDraft(target);
@@ -451,15 +595,41 @@ export class WorkerDraftController {
     this.composing = { id: `${this.options.identity()}:composition:${++this.compositionRevision}`,
       source, target, done, settle, sealed: false, completed: null, loading,
       inputState: loading ? { value: input?.value ?? '', anchor: input?.selectionStart ?? 0, focus: input?.selectionEnd ?? 0 } : undefined };
+    if (!inField) return;
+    this.begunByComposing = true;
+    this.publish({ cell: target, formula: null });
   }
 
   end(result?: string, value?: string, queued = false): void {
+    const field = queued ? null : this.field;
+    if (field) {
+      field.text = result ?? value ?? '';
+      this.leaveField();
+      if (field.waits) { this.emptyField(); this.publish({}); return; }
+    }
     if (!queued && this.options.defer?.(() => this.end(result, value, true))) return;
     const composition = this.composing;
-    if (!composition) return;
+    if (!composition) { this.emptyField(); return; }
     if (result !== undefined) composition.result = result;
     if (queued && value !== undefined) composition.completedValue = value;
     queueMicrotask(() => { if (this.composing === composition) this.completeComposition(); });
+  }
+
+  /**
+   * Ends an open composition with the text it shows, then runs `act`. A press takes the keyboard from it as
+   * well, but the browser only ends it after the press. When a save takes the text along meanwhile, the press is
+   * over. False when nothing is composed.
+   */
+  afterComposition(act: () => void): boolean {
+    const composition = this.composing;
+    if (!composition) {
+      if (this.field) this.keyboardField?.blur();
+      return false;
+    }
+    (composition.source === 'cell' ? this.cellInput : this.formulaInput)?.blur();
+    this.end();
+    void composition.done.then(() => { if (!this.disposed && !composition.sealed) act(); });
+    return true;
   }
 
   private completeComposition(): void {
@@ -493,7 +663,8 @@ export class WorkerDraftController {
       modified: true, revision: ++this.revision };
     composition.completed = draft.value !== '' ? Object.freeze({ ...draft }) : null;
     this.composing = null;
-    this.setDraft(composition.sealed && draft.value !== '' ? draft : null);
+    const kept = this.begunByComposing && !composition.sealed && draft.value !== '' && input !== null && focusedIn(input);
+    this.setDraft(kept || composition.sealed && draft.value !== '' ? draft : null);
     if (input) this.trailing = { source: draft.source, input, value: draft.value };
     if (draft.value !== '') {
       const sheet = draft.target ? this.options.resolveSheet(draft.target.sheetId) : draft.sheet;
@@ -503,12 +674,19 @@ export class WorkerDraftController {
         this.formulaThroughSeq = null;
         this.publish({ formula: draft.value });
       }
-      if (!composition.sealed) {
+      if (!composition.sealed && !kept) {
         const ticket = this.coordinator.submit(draft, { compositionId: composition.id,
           selection: this.options.selectionTarget(), after: draft.after });
         this.options.committed(ticket, draft);
       }
       this.publish(draft.source === 'cell' ? { cell: draft } : { formula: draft.value });
+    } else if (draft.source === 'cell' && !composition.sealed && input && focusedIn(input)) {
+      // Some input methods end empty and insert their text right after, so the cell stays open for it.
+      const cell = { ...draft, modified: false };
+      this.publish({ cell });
+      if (this.begunByComposing) setTimeout(() => {
+        if (!this.disposed && this.snapshot.cell === cell && !this.draft && !this.composing) this.closeCell();
+      });
     } else this.publish({ cell: null, formula: null });
     composition.settle(draft.value !== '');
   }
@@ -532,7 +710,7 @@ export class WorkerDraftController {
   seal = (): PeerlessWorkerInputSeal => {
     if (this.loading && (this.loading.operations.length || this.composing?.loading === this.loading)) return this.sealPrefill(this.loading);
     if (!this.composing) {
-      if (!this.draft && this.snapshot.cell) this.publish({ cell: null });
+      if (!this.draft && this.snapshot.cell) this.closeCell();
       return {};
     }
     const composition = this.composing;
@@ -634,7 +812,7 @@ export class WorkerDraftController {
       this.draft.revision === submitted.revision;
     if (matches) this.draft = null;
     if (value.source === 'cell') {
-      if (matches) this.publish({ cell: null });
+      if (matches) this.closeCell();
     } else if (matches || this.formulaTarget?.revision === submitted.revision) {
       this.formulaTarget = { ...submitted, modified: false };
       this.formulaThroughSeq = seq;
@@ -649,6 +827,7 @@ export class WorkerDraftController {
 
   dispose(): void {
     this.disposed = true;
+    this.leaveField();
     this.cancelPrefill();
     this.composing?.settle(false);
     this.composing = null;

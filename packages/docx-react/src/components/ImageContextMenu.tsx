@@ -23,6 +23,7 @@ import { Z_INDEX } from '../styles/zIndex';
 import { useTranslation } from '../i18n';
 import { MaterialSymbol } from './ui/Icons';
 import type { TextContextAction } from './TextContextMenu';
+import { happenedIn } from '../../../../shared/react-toolbar/treeEvents';
 
 type ImageAttrsCssFloat = 'left' | 'right' | 'none' | null;
 
@@ -106,7 +107,7 @@ export const ImageContextMenu: React.FC<ImageContextMenuProps> = ({
   useLayoutEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      if (menuRef.current && !happenedIn(menuRef.current, e)) {
         onClose();
       }
     };
