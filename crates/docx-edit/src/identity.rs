@@ -1276,6 +1276,15 @@ struct StoryState {
 }
 
 impl StoryState {
+    fn ordinals<'a>(&'a self, source: &'a SourceIndex) -> impl Iterator<Item = u32> + 'a {
+        (self.units.iter()).filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+            ((_, ordinal), 0) => Some(ordinal),
+            _ => None,
+        })
+    }
+}
+
+impl StoryState {
     fn same_commented_suffix(&self, other: &Self) -> bool {
         let Some(first) = self.units.iter().position(|unit| !unit.markers.is_empty()) else {
             return false;
@@ -4923,16 +4932,28 @@ impl EditingDoc {
         source
             .seed_states()
             .get(story)
-            .map_or_else(BTreeSet::new, |state| {
-                state
-                    .units
-                    .iter()
-                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
-                        ((_, ordinal), 0) => Some(ordinal),
-                        _ => None,
-                    })
-                    .collect()
-            })
+            .map_or_else(BTreeSet::new, |state| state.ordinals(&source).collect())
+    }
+
+    /// [`Self::seeded_ordinals`] of every story, those of a block content control with the story
+    /// that holds it.
+    pub(crate) fn seeded_ordinals_by_holder(&self) -> HashMap<String, BTreeSet<u32>> {
+        let mut held: HashMap<String, BTreeSet<u32>> = HashMap::new();
+        let Some(source) = self.source_index() else {
+            return held;
+        };
+        for (story, state) in source.seed_states() {
+            let mut holder = story.as_str();
+            while let Some((outer, _)) =
+                (holder.rsplit_once(':')).filter(|(_, last)| last.starts_with("sdt"))
+            {
+                holder = outer;
+            }
+            held.entry(holder.to_owned())
+                .or_default()
+                .extend(state.ordinals(&source));
+        }
+        held
     }
 
     pub(crate) fn first_unseeded_story(&self) -> Option<String> {

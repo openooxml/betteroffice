@@ -1158,6 +1158,13 @@ fn continues_merge(cell: &CellData) -> bool {
         Some(Any::Map(original)) if original.get("vMerge") == Some(&Any::from("continue")))
 }
 
+/// Whether a content control around `story` keeps its content from being edited.
+fn in_locked_control<T: ReadTxn>(doc: &EditingDoc, txn: &T, story: &str) -> bool {
+    crate::policy::Ownership::build(doc, txn)
+        .chain(story)
+        .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
+}
+
 fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     let mut ends = vec![0; rows];
     for anchor in anchors {
@@ -2406,10 +2413,13 @@ impl EditingDoc {
         let Some(xml) = xml() else {
             return BTreeSet::new();
         };
+        let held = self.seeded_ordinals_by_holder();
         let rows: Vec<_> = (data.rows.iter())
             .map(|row| {
                 (row.cells.iter())
-                    .flat_map(|cell| self.seeded_ordinals(&cell.story))
+                    .filter_map(|cell| held.get(&cell.story))
+                    .flatten()
+                    .copied()
                     .collect()
             })
             .collect();
@@ -3844,8 +3854,9 @@ impl EditingDoc {
 
     /// Puts the rows in `order`, which lists every current row index once and keeps leading
     /// repeating header rows first. Errors when the table has merged cells or suggested rows, or
-    /// when a moved row is one of [`Self::table_rows_sharing_ranges`].
-    /// Shading that comes from the table style stays with the position, so banding is kept.
+    /// when a moved row is one of [`Self::table_rows_sharing_ranges`], or a content control around
+    /// the table is locked. Shading that comes from the table style stays with the position, so
+    /// banding is kept.
     pub fn reorder_rows(
         &self,
         ctx: &EditCtx,
@@ -3854,6 +3865,9 @@ impl EditingDoc {
     ) -> OpResult<TableReceipt> {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
+        if in_locked_control(self, &txn, &locator.story) {
+            return Err(OpError::LockedSdt);
+        }
         let mut data = read_table(&table, &txn)?;
         let columns = data.rows.first().map_or(0, |row| row.cells.len());
         let headers = (data.rows.iter())
@@ -4061,10 +4075,7 @@ impl EditingDoc {
     ) -> OpResult<TableReceipt> {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
-        if crate::policy::Ownership::build(self, &txn)
-            .chain(&locator.story)
-            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
-        {
+        if in_locked_control(self, &txn, &locator.story) {
             return Err(OpError::LockedSdt);
         }
         let mut data = read_table(&table, &txn)?;
@@ -4357,6 +4368,95 @@ mod tests {
         let before = table_value(&doc);
         assert!(doc.reorder_rows(&direct(), &table, &[0, 2, 1]).is_err());
         assert_eq!(table_value(&doc), before);
+    }
+
+    #[test]
+    fn a_range_over_rows_of_content_controls_alone_is_shared() {
+        let mark = |name: &str| format!(r#"<w:bookmark{name} w:id="4" w:name="m"/>"#);
+        let control = |inside: &str| {
+            format!("<w:sdt><w:sdtContent><w:p>{inside}</w:p></w:sdtContent></w:sdt>")
+        };
+        let row = |inside: String| format!("<w:tr><w:tc><w:tcPr/>{inside}</w:tc></w:tr>");
+        let text = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let plain = row(control(&text("C")));
+        for (first, second, shared) in [
+            (
+                text("B") + &mark("Start"),
+                text("A") + &mark("End"),
+                vec![0, 1],
+            ),
+            (text("B") + &mark("Start") + &mark("End"), text("A"), vec![]),
+        ] {
+            let rows = row(control(&first))
+                + &row(format!(
+                    "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+                    control(&second)
+                ));
+            let body = format!(
+                "<w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}{plain}</w:tbl><w:p/>"
+            );
+            let doc = EditingDoc::new(86);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            let table = TableLocator::new("body", 0);
+            assert_eq!(doc.table_rows_sharing_ranges(&table).unwrap(), shared);
+            assert_eq!(
+                doc.reorder_rows(&direct(), &table, &[1, 0, 2]).is_err(),
+                !shared.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn reorder_keeps_a_colleagues_table_properties() {
+        let baseline = seed_table();
+        let state = baseline.encode_state_as_update_v1();
+        let table = TableLocator::new("body", 0);
+        let stories = |doc: &EditingDoc| {
+            let (_, _, rows) = table_value(doc);
+            [0, 1].map(|row| rows[row]["cells"][0]["story"].clone())
+        };
+        let [first, second] = stories(&baseline);
+        for (rows_id, props_id) in [(72, 99), (99, 72)] {
+            let rows_peer = EditingDoc::new(rows_id);
+            rows_peer.apply_update_v1(&state).unwrap();
+            let props_peer = EditingDoc::new(props_id);
+            props_peer.apply_update_v1(&state).unwrap();
+            rows_peer.reorder_rows(&direct(), &table, &[1, 0]).unwrap();
+            let centered = HashMap::from([("justification".to_owned(), Any::from("center"))]);
+            (props_peer.set_table_properties(&direct(), &table, &centered)).unwrap();
+            let from_rows = rows_peer.encode_state_as_update_v1();
+            let from_props = props_peer.encode_state_as_update_v1();
+            rows_peer.apply_update_v1(&from_props).unwrap();
+            props_peer.apply_update_v1(&from_rows).unwrap();
+            for doc in [&rows_peer, &props_peer] {
+                assert_eq!(table_value(doc).0["justification"], "center");
+                assert_eq!(stories(doc), [second.clone(), first.clone()]);
+            }
+        }
+    }
+
+    #[test]
+    fn reorder_refuses_a_table_in_a_locked_control() {
+        let row = |text: &str| {
+            format!("<w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>")
+        };
+        for (lock, refused) in [
+            ("sdtContentLocked", true),
+            ("contentLocked", true),
+            ("sdtLocked", false),
+        ] {
+            let body = format!(
+                r#"<w:p/><w:sdt><w:sdtPr><w:lock w:val="{lock}"/></w:sdtPr><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{}{}</w:tbl></w:sdtContent></w:sdt><w:p/>"#,
+                row("B"),
+                row("A")
+            );
+            let doc = EditingDoc::new(87);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            let done = doc.reorder_rows(&direct(), &TableLocator::new("body:sdt0", 0), &[1, 0]);
+            assert_eq!(matches!(done, Err(OpError::LockedSdt)), refused, "{lock}");
+        }
     }
 
     #[test]

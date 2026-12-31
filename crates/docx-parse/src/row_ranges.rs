@@ -14,8 +14,9 @@ const RANGES: [&str; 5] = [
 
 /// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold, that a range
 /// with an end in one of them covers beyond that row, from its first to its last; all of them
-/// when an end sits between two rows. A range around the whole table covers none, and a marker
-/// without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
+/// when an end sits between two rows or in a row that is none of `rows`. A range around the whole
+/// table covers none, and a marker without a counterpart in `xml` is no range. `None` when `xml`
+/// cannot be scanned.
 pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet<usize>> {
     let row_of: HashMap<u32, usize> = (rows.iter().enumerate())
         .flat_map(|(row, paragraphs)| paragraphs.iter().map(move |ordinal| (*ordinal, row)))
@@ -78,13 +79,20 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
             return Some((0..rows.len()).collect());
         }
         let [start, end] = ends.each_ref().map(|at| {
-            at.iter()
-                .find_map(|(_, element)| source_rows.get(element).copied())
+            let inside = table.and_then(|table| at.iter().position(|open| *open == (false, table)));
+            inside.map(|at_table| at[at_table + 1].1)
         });
-        if start != end {
-            let (start, end) = (start.unwrap_or(0), end.unwrap_or(rows.len() - 1));
-            spans.push((start.min(end), start.max(end)));
+        if start == end {
+            continue;
         }
+        let row = |row: Option<usize>, outside| match row {
+            Some(row) => source_rows.get(&row).copied(),
+            None => Some(outside),
+        };
+        let (Some(start), Some(end)) = (row(start, 0), row(end, rows.len() - 1)) else {
+            return Some((0..rows.len()).collect());
+        };
+        spans.push((start.min(end), start.max(end)));
     }
     spans.sort_unstable();
     let mut shared = BTreeSet::new();
@@ -171,6 +179,21 @@ mod tests {
         let nested = format!("{begin}{begin}{end}{end}");
         assert_eq!(shared([&nested, "", ""], ""), [0; 0]);
         assert_eq!(shared(["", &format!("{begin}{nested}"), end], ""), [1, 2]);
+    }
+
+    #[test]
+    fn a_range_with_an_end_in_an_unknown_row_covers_all_and_one_within_that_row_none() {
+        let start = "<w:bookmarkStart w:id=\"1\"/>";
+        let end = "<w:bookmarkEnd w:id=\"1\"/>";
+        let whole = format!("{start}{end}");
+        let known = [BTreeSet::new(), BTreeSet::new(), BTreeSet::from([2])];
+        let found = |rows: [&str; 3]| {
+            let rows = rows.map(|p| format!("<w:tr><w:tc><w:p>{p}</w:p></w:tc></w:tr>"));
+            rows_sharing_ranges(&format!("<w:tbl>{}</w:tbl>", rows.concat()), &known).unwrap()
+        };
+        assert_eq!(found([start, end, ""]), BTreeSet::from([0, 1, 2]));
+        assert_eq!(found(["", start, end]), BTreeSet::from([0, 1, 2]));
+        assert_eq!(found(["", &whole, ""]), BTreeSet::new());
     }
 
     #[test]
