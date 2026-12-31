@@ -146,6 +146,27 @@ test('the current change holds every paragraph of a multi-paragraph suggestion, 
   expect(current(middle!, 1)).toBeUndefined();
 }, TIMEOUT);
 
+test('a host proposal at the start of a deleted row is not the current change, also in a table alone in a content control', async () => {
+  const bodyXml = '<w:p/><w:sdt><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr>' +
+    '<w:trPr><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:trPr><w:tc><w:tcPr/><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>' +
+    '</w:tr><w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl></w:sdtContent></w:sdt><w:p/>';
+  const arm = await openCommandEngine([], { bodyXml });
+  const story = 'body:sdt0:t0:r0c0';
+  const start = { story, paraId: arm.engine.paragraphs(story)[0]!.paraId, offset: 0 };
+  const current = () => {
+    execute(arm, command(arm, 'select', { selection: { anchor: start, focus: start } }));
+    return projectDocxEditState(arm.engine, arm.state).currentRevisionId;
+  };
+  expect(current()).toBeUndefined();
+  expect(execute(arm, command(arm, 'insertText', { text: 'New ', suggesting: { name: 'Host', date: '2026-01-02' } })).status).toBe('applied');
+  const revisions = arm.engine.geometryReader.listRevisions();
+  const proposed = revisions.find(({ kind }) => kind === 'insertion')!.revisionId;
+  expect(revisions.map(({ kind, range }) => [kind, range.story]).sort()).toEqual([['insertion', story], ['trDel', story]]);
+  expect(current()).toBe(proposed);
+  arm.state.proposals = { snapshot: () => ({ proposals: [{ revisionIds: [proposed] }] }) } as never;
+  expect(current()).toBeUndefined();
+}, TIMEOUT);
+
 test('review navigation steps from the selection in document order and wraps like the hybrid editor', async () => {
   const insertion = (id: number, author: string, text: string) =>
     `<w:ins w:id="${id}" w:author="${author}" w:date="2026-01-0${id}T00:00:00Z"><w:r><w:t>${text}</w:t></w:r></w:ins>`;
