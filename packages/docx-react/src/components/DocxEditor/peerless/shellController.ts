@@ -761,7 +761,7 @@ export function createPeerlessShellController(initial: Options) {
   let commentTail: Promise<unknown> = Promise.resolve();
   let hadLiveAnchor = new Set<number>();
   /** The comments of the opened document as the worker writes them; the page may show them as the file does. */
-  let openedComments: Comment[] | undefined;
+  let openedComments: { version: number | undefined; comments: Comment[] } | undefined;
   const delisted = new Set<number>();
   const emptyComments: Comment[] = [];
   let displayed: { comments: Comment[]; filtered: Comment[] } | undefined;
@@ -788,7 +788,8 @@ export function createPeerlessShellController(initial: Options) {
     void options.read({ kind: 'commentLiveness', includeComments: true }).then(({ value }) => {
       if (!valid()) return;
       for (const id of value.live) known.add(id);
-      openedComments = value.comments;
+      const still = current.viewStore.getSnapshot().version === view.version;
+      openedComments = value.comments && { version: still ? view.version : undefined, comments: value.comments };
     }).catch((error: unknown) => {
       if (!valid()) return;
       if (transientCommentRead(current, error)) scheduleCommentCleanup(current.viewStore.getSnapshot());
@@ -993,13 +994,15 @@ export function createPeerlessShellController(initial: Options) {
     return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)) && held.has(kept(comment)));
   };
   /**
-   * Changes comments in turn, the root of their thread last. Tried again, or behind the first of them, one changes only while the thread
-   * holds nothing the page did not show. An app that holds the comments itself may show others: there each gets its one try.
+   * Changes comments in turn, the root of their thread last. Tried again, behind the first of them, or with a list from before the last
+   * edit, one changes only while the thread holds nothing the page did not show. An app that holds the comments itself may show others:
+   * there each gets its one try.
    */
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
     change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> => {
     const shown = options.hostComments ? null : engineComments();
-    let written = snapshot.view && commentsMatch(snapshot.view) ? commentList!.comments : openedComments;
+    const list = snapshot.view && commentsMatch(snapshot.view) ? commentList! : openedComments;
+    let written = list?.comments;
     const root = commentIds.at(-1)!;
     return commentRound(refusedComment, async current => {
       let receipt: { comments: Comment[] } | undefined;
@@ -1008,12 +1011,9 @@ export function createPeerlessShellController(initial: Options) {
         let id: string | undefined;
         const step = await untilCurrent(async (again): Promise<Awaited<ReturnType<typeof commentTicket>>> => {
           let version = '';
-          let listed: string | undefined;
           if (shown && !written) {
-            const first = await options.read({ kind: 'commentLiveness', includeComments: true });
+            written = (await options.read({ kind: 'commentLiveness', includeComments: true })).value.comments ?? [];
             if (current !== binding) return { result: replacedComment, comment: undefined };
-            written = first.value.comments ?? [];
-            listed = first.version;
           }
           if (id === undefined) {
             const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
@@ -1021,9 +1021,7 @@ export function createPeerlessShellController(initial: Options) {
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
-          // What changed since the list was read is compared before it is decided.
-          version = listed ?? version;
-          if (shown && written && (again || index > 0)) {
+          if (shown && written && (again || index > 0 || current.viewStore.getSnapshot().version !== list?.version)) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];

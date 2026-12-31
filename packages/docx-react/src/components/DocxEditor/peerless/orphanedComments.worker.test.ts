@@ -324,6 +324,45 @@ test('worker prunes a thread after remote deletion and respects explicit deletio
   } finally { peer.destroy(); await editor.dispose(); }
 }, 20_000);
 
+/** Lets a second person edit the document, and waits until the page has the edit but not yet a new list of comments. */
+async function editElsewhere(editor: Awaited<ReturnType<typeof open>>, edit: (peer: Awaited<ReturnType<typeof createYrsSession>>) => void) {
+  const peer = await createYrsSession({ clientId: ++clientId });
+  try {
+    const { version } = editor.viewStore.getSnapshot();
+    peer.loadState(editor.engine.encodeState());
+    edit(peer);
+    await editor.merge(peer);
+    await waitFor(() => editor.viewStore.getSnapshot().version > version);
+  } finally { peer.destroy(); }
+}
+
+test.each(['delete', 'resolve'] as const)('a press to %s a comment that somebody has just changed is about the new version', async kind => {
+  const editor = await open({ collaboration: true });
+  const { controller, events, reads } = editor;
+  const body = [{ type: 'paragraph', formatting: {}, content: [{ type: 'run', formatting: {}, content: [{ type: 'text', text: 'Somebody else' }] }] }];
+  try {
+    await waitFor(() => reads.length === 1);
+    await editElsewhere(editor, peer => peer.updateComment('0', { body }));
+    expect(await controller.comment({ kind, id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(events).toEqual([]);
+    expect(controller.displayComments().find(({ id }) => id === 0)!.content).toMatchObject(body);
+    expect(await controller.comment({ kind, id: 0 })).toEqual({ ok: true, status: 'executed' });
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('typing by somebody else stops no press on a comment, and a quiet document reads no list for one', async () => {
+  for (const typed of [true, false]) {
+    const editor = await open({ collaboration: true });
+    const { controller, body, reads } = editor;
+    try {
+      await waitFor(() => reads.length === 1);
+      if (typed) await editElsewhere(editor, peer => peer.insertText(body, 'x'));
+      expect({ typed, ...await controller.comment({ kind: 'resolve', id: 0 }) }).toEqual({ typed, ok: true, status: 'executed' });
+      expect({ typed, reads: reads.length }).toEqual({ typed, reads: typed ? 2 : 1 });
+    } finally { await editor.dispose(); }
+  }
+}, 20_000);
+
 test('comments first learned from a review snapshot lose and regain their place with their anchor', async () => {
   const editor = await open({ collaboration: true, listed: false });
   const { controller, comments, events, reads } = editor;
