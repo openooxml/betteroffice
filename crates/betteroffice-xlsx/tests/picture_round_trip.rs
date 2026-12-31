@@ -708,6 +708,10 @@ fn expected_rects(case: Case, op: Option<&Op>, source: &Parts) -> Check<Vec<Rect
     if case.layout == BetweenCharts {
         rects = vec![rects[1]];
     }
+    if case.layout == Alternate {
+        // The choice and the fallback hold the same picture, drawn once.
+        rects.truncate(1);
+    }
     Ok(rects)
 }
 
@@ -715,7 +719,7 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
     let removed = matches!(op, Some(Op::RemoveSheet { .. }));
     let count = match case.layout {
         _ if removed && case.layout != SharedDrawing => 0,
-        Hidden | Linked | Group | Alternate => 0,
+        Hidden | Linked | Group => 0,
         SharedMedia => 2,
         Three => 3,
         _ => 1,

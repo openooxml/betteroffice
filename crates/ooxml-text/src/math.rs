@@ -588,7 +588,11 @@ impl Layouter {
             Some(())
         };
         for c in chars {
-            let italic = !plain && (c.is_ascii_alphabetic() || ('α'..='ω').contains(&c));
+            // The bundled fonts have no glyph for the italic mathematical alphabets.
+            let (letter, style) = latex::plain_letter(c);
+            let mapped = style.is_none() && letter != c;
+            let c = if mapped { letter } else { c };
+            let italic = mapped || !plain && (c.is_ascii_alphabetic() || ('α'..='ω').contains(&c));
             let gap = if !spaced {
                 0.0
             } else if is_relation(c) {
@@ -1293,6 +1297,21 @@ mod tests {
         }
         let xml = r#"<m:oMath><m:d><m:dPr><m:begChr m:val='>x'/></m:dPr><m:e><m:r><m:t>z</m:t></m:r></m:e></m:d></m:oMath>"#;
         assert_eq!(glyphs(&layout_omml(xml, 12.0, false).unwrap())[0].0, ">");
+    }
+
+    #[test]
+    fn italic_mathematical_letters_are_drawn_as_italic_plain_letters() {
+        for (text, drawn) in [("𝑥ℎ𝑁", "xhN"), ("𝜋𝛩", "πΘ")] {
+            for properties in ["", r#"<m:rPr><m:sty m:val="p"/></m:rPr>"#] {
+                let xml = format!("<m:oMath><m:r>{properties}<m:t>{text}</m:t></m:r></m:oMath>");
+                let layout = layout_omml(&xml, 12.0, false).unwrap();
+                assert!(
+                    matches!(&layout.items[..], [MathItem::Glyph { text, italic: true, .. }] if text == drawn),
+                    "{:?}",
+                    glyphs(&layout)
+                );
+            }
+        }
     }
 
     #[test]

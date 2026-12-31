@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ooxml_drawingml::SymbolFont;
 use xlsx_model::numfmt::FormattedValue;
 use xlsx_model::styles::DifferentialFormat;
-use xlsx_model::{Cell, CellRef, CellValue, RichRun, SheetId};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, ErrorValue, RichRun, SheetId};
 use xlsx_render::{CellFormats, CellTextRuns};
 
 use super::Workbook;
@@ -308,6 +308,43 @@ impl Workbook {
         if let Some(invalidated) = &mut self.invalidated_text_sources {
             invalidated.insert((source_sheet, source_cell.row, source_cell.col));
         }
+    }
+
+    /// Ends the pictures in the cells of `range`, but for those in `kept`, after an edit that wrote
+    /// them. All such cells hold the same value, so no op tells of one put over another.
+    pub(super) fn end_overwritten_pictures(
+        &mut self,
+        sheet: SheetId,
+        range: CellRange,
+        kept: Option<CellRange>,
+    ) {
+        let shown = CellValue::Error {
+            value: ErrorValue::Value,
+        };
+        let Some(cells) = self.model.sheet(sheet) else {
+            return;
+        };
+        let written: Vec<CellRef> = cells
+            .cells_in_range(range)
+            .filter(|(at, cell)| {
+                cell.value == shown
+                    && cell.formula.is_none()
+                    && kept.is_none_or(|kept| !kept.contains(*at))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        for at in written {
+            self.invalidate_text_source(sheet, at);
+        }
+    }
+
+    /// Whether this session knows that no write reached source cell `cell`.
+    pub(super) fn keeps_source_content(&self, source_sheet: usize, cell: CellRef) -> bool {
+        !self.is_collaborative()
+            && self
+                .invalidated_text_sources
+                .as_ref()
+                .is_some_and(|written| !written.contains(&(source_sheet, cell.row, cell.col)))
     }
 
     /// Whether `cell` was added to a source sheet without one of its strings.
