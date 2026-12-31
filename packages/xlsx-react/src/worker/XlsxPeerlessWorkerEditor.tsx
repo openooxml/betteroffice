@@ -1,5 +1,6 @@
-import { formatConventions } from '../formatLocale';
+import { inputConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
+import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
@@ -263,7 +264,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const conventions = useMemo(() => formatConventions(props.formatLocale), [props.formatLocale]);
+  const conventions = useMemo(() => inputConventions(props.formatLocale, props.formulaLocale),
+    [props.formatLocale, props.formulaLocale]);
   const conventionsRef = useRef(conventions);
   conventionsRef.current = conventions;
   const heldSeparators = useRef<{ value: typeof conventions } | null>(null);
@@ -2478,6 +2480,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           minWidth: 0, color: '#202124', background: '#ffffff', fontFamily: 'ui-sans-serif, system-ui, sans-serif', ...props.style }}>
         <PeerlessSelectionEffect store={presentation} onChange={applySelectionFormat} />
         {toolbar != null && <div data-testid="xlsx-toolbar" style={{ flex: '0 0 auto' }}>{toolbar}</div>}
+        {props.collaboration?.provider && <ConnectionEnded provider={props.collaboration.provider}
+          readOnly={props.readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
         <div ref={dockAreaRef} data-testid="xlsx-workspace" style={{ position: 'relative', display: 'flex', flex: 1, minHeight: 0 }}>
           {renderDock('left')}
           <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>

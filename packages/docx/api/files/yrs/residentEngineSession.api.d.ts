@@ -104,6 +104,12 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
     storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
+    /** The ids of every footnote in the opened package, the separators included, and of those with a mark of their own; empty until `loadFootnotes` has run. */
+    readonly openedFootnotes: {
+        ids: readonly number[];
+        ownMarks: readonly number[];
+    };
+    loadFootnotes(): Promise<void>;
     partStory(relationshipId: string): string;
     partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
     propertyDocument(): Document;

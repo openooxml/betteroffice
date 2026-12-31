@@ -23,6 +23,7 @@ mod fmath;
 pub mod functions;
 pub mod graph;
 pub mod lexer;
+mod locale;
 pub mod parser;
 pub mod printer;
 mod rebase;
@@ -37,7 +38,8 @@ pub use engine::{
 };
 pub use eval::{EvalContext, evaluate};
 pub use graph::UnevaluatedCell;
-pub use lexer::{ParseError, TokKind, Token, lex, lex_for_rewrite};
+pub use lexer::{ParseError, TokKind, Token, lex, lex_for_rewrite, lex_localized};
+pub use locale::{FormulaLocale, FormulaSeparators};
 pub use parser::{BinaryOp, Expr, MAX_DEPTH, UnaryOp, parse_formula};
 #[doc(hidden)]
 pub use rebase::rebased_formula;

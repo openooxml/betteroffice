@@ -14,6 +14,35 @@ import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import * as peerlessEditorApi from './worker/createPeerlessEditorApi';
 import { resetPptxEngineWarningsForTests } from './engineWarnings';
 
+for (const worker of [true, false]) {
+  test(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing ends`, async () => {
+    let notify!: (event: { status: string; ended?: 'reload' }) => void;
+    const plain = { peers: [], setCursor() {}, onPresence: () => () => {}, ended: 'retry' };
+    const source = {
+      ...plain,
+      onStatus(listener: typeof notify) { notify = listener; return () => {}; },
+      connect() { notify({ status: 'connecting' }); },
+    };
+    const ui = (presence: typeof plain, readOnly = false) => <PptxEditor fonts={[]} experimentalWorkerOpen={worker}
+      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, presence }} />;
+    const view = render(ui(source));
+    const line = await view.findByTestId('connection-ended');
+    expect(line.getAttribute('role')).toBe('status');
+    expect(line.textContent).toContain('What you type now');
+    act(() => view.getByRole('button', { name: 'Connect again' }).click());
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+    act(() => notify({ status: 'disconnected', ended: 'reload' }));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    view.rerender(ui(source, true));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+    view.rerender(ui(plain));
+    expect(view.getByRole('application', { name: 'Presentation slide editor' })).toBeTruthy();
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+  });
+}
+
 test('default readiness uses one worker engine and no eager main-thread engine', async () => {
   const hybrid = spyOn(workerEditorSessionOpener, 'open');
   const engines = spyOn(wasm, 'openPresentation');

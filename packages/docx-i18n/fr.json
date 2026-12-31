@@ -731,6 +731,12 @@
     "resolvedComment": "Commentaire résolu",
     "comment": "Commentaire"
   },
+  "connection": {
+    "ended": "La connexion a été interrompue.",
+    "notShared": "Les autres ne verront pas ce que vous écrivez maintenant.",
+    "saveCopy": "Enregistrez d’abord une copie.",
+    "connectAgain": "Se reconnecter"
+  },
   "editor": {
     "toggleCommentsSidebar": "Afficher/masquer les commentaires",
     "showDocumentOutline": "Afficher le plan",
@@ -833,6 +839,8 @@
     "removeRepeatingItem": "Supprimer l’élément"
   },
   "commands": {
+    "insertFootnote": "Insérer une note de bas de page",
+    "deleteFootnote": "Supprimer la note de bas de page",
     "paragraphStyle": "Style de paragraphe",
     "fontFamily": "Police",
     "imageWrap": "Habillage du texte",

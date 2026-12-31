@@ -731,6 +731,12 @@
     "resolvedComment": "Çözülen yorum",
     "comment": "Yorum"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "toggleCommentsSidebar": "Yorum kenar çubuğunu aç/kapa",
     "showDocumentOutline": "Belge ana hattını göster",
@@ -833,6 +839,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "imageWrap": "Metin Kaydırma",

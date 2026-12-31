@@ -46,3 +46,7 @@ required-features = ["test-counters"]
 [[test]]
 name = "edit_wire_golden"
 required-features = ["engine"]
+
+[[test]]
+name = "strikethrough"
+required-features = ["engine"]

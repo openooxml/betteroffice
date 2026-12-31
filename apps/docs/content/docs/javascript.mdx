@@ -59,6 +59,10 @@ The BCP-47 tag selects number separators and date conventions independently of t
 Typed amounts with a unit after the number and numbers grouped with an ordinary space stay text.
 Formula syntax, chart labels, search, find and replace (also the replacement text), proposal previews, clipboard data, API reads and PNG export stay unchanged. They are read and shown with en-US separators and date formats, and a `beforeCellCommit` plugin receives the text as the user typed it.
 
+Pass `formulaLocale="nl"` to type and show formulas in Dutch in the cell editor and formula bar: `=ALS(A1>0,5;"ja";"nee")`. It is separate from `formatLocale`, which sets how numbers and dates in cells are written: a Dutch user usually needs both.
+The workbook, API reads and collaboration keep `=IF(A1>0.5,"ja","nee")`. English formulas such as `=IF(A1>0,1)` are accepted too.
+Structured reference keywords such as `[#Headers]` stay English. A language without translations shows English formulas. `localizeFormula(formula, locale)` and `delocalizeFormula(formula, locale)` from `@betteroffice/xlsx` translate a formula either way after `initWasm`.
+
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook
@@ -221,6 +225,18 @@ is `input-failed`, `document-replaced`, `target-changed` or `editor-unavailable`
 document and selection they opened with. At narrow widths, groups move into an
 accessible More menu that keeps every built-in choice; wrap other host content
 in `ToolbarOverflow` to give it an entry there.
+
+`insertFootnote` adds a footnote after the selection and puts the caret in the
+empty note; `deleteFootnote` removes the one the caret is in or whose number it
+touches. Only the worker-based editor runs them, outside suggesting mode:
+
+```ts
+await ref.commands.execute("insertFootnote", null);
+await ref.commands.execute("deleteFootnote", null);
+```
+
+Footnotes are numbered in document order, and saving leaves out a note whose
+number was deleted from the text.
 
 ## Host DOCX editor plugins
 

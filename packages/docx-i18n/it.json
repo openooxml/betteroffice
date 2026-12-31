@@ -731,6 +731,12 @@
     "resolvedComment": "Commento risolto",
     "comment": "Commento"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "toggleCommentsSidebar": "Attiva/disattiva barra laterale dei commenti",
     "showDocumentOutline": "Mostra struttura del documento",
@@ -833,6 +839,8 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
     "imageWrap": "Testo a capo",

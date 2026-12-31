@@ -1,5 +1,6 @@
-import { formatConventions, type FormatConventions } from './formatLocale';
+import { inputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
+import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
@@ -457,6 +458,7 @@ function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: n
 
 export function XlsxEditorContent({
   formatLocale,
+  formulaLocale,
   file,
   fileName,
   onSave,
@@ -493,7 +495,7 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const conventions = useMemo(() => formatConventions(formatLocale), [formatLocale]);
+  const conventions = useMemo(() => inputConventions(formatLocale, formulaLocale), [formatLocale, formulaLocale]);
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
@@ -1630,7 +1632,8 @@ export function XlsxEditorContent({
       if (!handle) return false;
       if (readOnlyRef.current) return true;
       try {
-        const current = () => editableCell(handle, draft.sheet, draft.row, draft.col, draft.formatConventions).input;
+        const current = (conventions = draft.formatConventions) =>
+          editableCell(handle, draft.sheet, draft.row, draft.col, conventions).input;
         if (current() === draft.value) return true;
         const source = draft.source === 'cell' ? 'cell-editor' : 'formula-bar';
         const gated = gateOutcome(gateWrites(editGate, handle, draft.sheet,
@@ -1638,9 +1641,10 @@ export function XlsxEditorContent({
           t('commands.reasons.hostStarting')));
         if (!Array.isArray(gated)) return gated;
         const [{ input }] = gated;
-        if (current() !== input) {
-          const options = draft.formatConventions && { formatConventions: draft.formatConventions };
-          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input, options));
+        const conventions = draft.formatConventions && writtenConventions(draft.formatConventions, input === draft.value);
+        if (current(conventions) !== input) {
+          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input,
+            conventions && { formatConventions: conventions }));
         }
         return true;
       } catch (e) {
@@ -3135,6 +3139,8 @@ export function XlsxEditorContent({
           {toolbarContent}
         </div>
       )}
+      {asyncHostRef && collaborationProvider && <ConnectionEnded provider={collaborationProvider}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <div ref={dockAreaRef} data-testid="xlsx-workspace" style={workspaceStyles.workspace}>
         {renderDock('left')}
         <div style={workspaceStyles.center}>

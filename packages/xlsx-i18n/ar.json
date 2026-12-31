@@ -220,6 +220,12 @@
     "moveSheetLeft": "نقل إلى اليسار",
     "moveSheetRight": "نقل إلى اليمين"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "appLabel": "محرر جدول البيانات",
     "demoCellText": "OpenOOXML xlsx",

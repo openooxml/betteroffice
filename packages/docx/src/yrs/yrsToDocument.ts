@@ -11,6 +11,7 @@ import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
+import { addedFootnoteIds } from './addedFootnotes';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -1347,8 +1348,8 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
 }
 
 /**
- * What a field's code or its `result` may hold of `content`. A result holds tracked changes too,
- * which the public type does not name; a comment's reference stands beside them.
+ * What a field's code or its `result` may hold of `content`. Only a result holds tracked changes;
+ * a comment's reference stands beside them.
  */
 function fieldInlineContent(content: ParagraphContent[], result: boolean): FieldInlineContent[] {
   const parts = result ? content.flatMap(withReferencesBeside) : content;
@@ -1465,6 +1466,8 @@ function inlineContentForItem(
       const endnote = item.payload.endnoteRefId;
       return {
         type: 'run',
+        // A reference from the file is written bare; one to an added note keeps its style.
+        ...(footnote !== undefined && recovery.addedNotes.has(Number(footnote)) ? { formatting: format(item.attributes) } : {}),
         content: [
           footnote !== undefined
             ? { type: 'footnoteRef', id: revisionId(footnote) }
@@ -3957,6 +3960,14 @@ function restoreNoteMarks(
   return restored;
 }
 
+/** The number mark of a note added in this session. */
+function addedNoteMark(document: Document, type: 'footnote' | 'endnote'): Paragraph {
+  const footnote = type === 'footnote';
+  const named = document.package.styles?.styles.find(style => style.name?.toLowerCase() === `${type} reference`)?.styleId;
+  return { type: 'paragraph', content: [{ type: 'run', formatting: { styleId: named ?? (footnote ? 'FootnoteReference' : 'EndnoteReference') },
+    content: [{ type: footnote ? 'footnoteRefMark' : 'endnoteRefMark' }] }] };
+}
+
 /**
  * The session key of a base paragraph, the `index`th of its story: the key a projection recorded,
  * else the key seeding gives a source paragraph (its `paraId` unless an earlier paragraph holds
@@ -4079,8 +4090,9 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story. */
+/** Chart placements recoverable from the base document, keyed per story, and the footnotes its file does not have. */
 interface ChartRecovery {
+  addedNotes: ReadonlySet<number>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -5123,6 +5135,7 @@ class SaveContext {
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
+  private readonly addedNotes: ReadonlySet<number>;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
   /** Per comment, whether this save writes its source range across stories whole. */
   private readonly whole = new Map<number, boolean>();
@@ -5192,6 +5205,7 @@ class SaveContext {
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
+    this.addedNotes = addedFootnoteIds(base);
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
     const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
     this.repliedWithoutRange = new Set(
@@ -5799,6 +5813,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
+      addedNotes: this.addedNotes,
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),
@@ -6356,7 +6371,8 @@ function projectStories(
       return context.storyIds.has(storyId) && shouldProject(storyId)
         ? {
             ...note,
-            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content, storyId),
+            content: restoreNoteMarks(context.storyToBlocks(storyId),
+              note.content.length ? note.content : [addedNoteMark(base, note.type)], storyId),
             verbatimXml: undefined,
           }
         : note;

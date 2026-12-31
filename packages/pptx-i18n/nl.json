@@ -112,6 +112,12 @@
     "objectSelected": "{name} geselecteerd",
     "editingText": "{name} bewerken"
   },
+  "connection": {
+    "ended": "De verbinding is verbroken.",
+    "notShared": "Anderen kunnen niet zien wat u nu typt.",
+    "saveCopy": "Sla eerst een kopie op.",
+    "connectAgain": "Opnieuw verbinden"
+  },
   "editor": {
     "appLabel": "Editor voor presentatiedia's",
     "opening": "Presentatie wordt geopend…",

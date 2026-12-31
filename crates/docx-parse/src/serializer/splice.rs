@@ -328,6 +328,44 @@ pub fn holds_counted_marks(xml: &str) -> bool {
     })
 }
 
+/// Whether a page or column break stands in `xml`.
+#[doc(hidden)]
+pub fn holds_break(xml: &str) -> bool {
+    let typed = |value| {
+        xml.match_indices(value).any(|(at, _)| {
+            xml[..at]
+                .strip_suffix(['"', '\''])
+                .and_then(|before| before.trim_end().strip_suffix('='))
+                .is_some_and(|name| name.trim_end().ends_with("type"))
+        })
+    };
+    ["page", "column"].into_iter().any(typed)
+}
+
+/// Whether more than one changed paragraph holds a page or column break, in the source or as the
+/// model writes it: a break the model moved out of one of them then has no place beside a patched
+/// one that keeps its own.
+fn several_breaks_change(
+    source: &str,
+    recorded: &RecordedParagraphs,
+    part: &S13SplicedPart,
+) -> Option<bool> {
+    let occurrences = paragraph_occurrences(source)?;
+    let mut held = 0;
+    for &ordinal in &part.changed {
+        let occurrence = occurrences
+            .get(ordinal as usize)
+            .filter(|occurrence| occurrence.ordinal == ordinal)?;
+        let written = recorded.written.get(&ordinal);
+        if holds_break(&source[paragraph_span(source, occurrence)?])
+            || written.is_some_and(|xml| holds_break(xml))
+        {
+            held += 1;
+        }
+    }
+    Some(held > 1)
+}
+
 fn marks(xml: &str) -> Option<Marks> {
     let mut marks = Marks::default();
     let mut offset = 0;
@@ -3086,6 +3124,8 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 
 struct SpliceOptions<'a> {
     sections: bool,
+    /// Whether a patched paragraph keeps the field characters its source holds.
+    patched_fields: bool,
     /// Whether a paragraph written from the model may hold fields with data in its source, and a
     /// removed one whole fields without `w:fldData`: with it, a kept paragraph that reads like it
     /// may be the one that went.
@@ -3126,6 +3166,7 @@ pub(crate) fn splice_story_part(
         patched,
         SpliceOptions {
             sections: false,
+            patched_fields: false,
             field_data: false,
             replace_reasons,
             comments,
@@ -3266,6 +3307,7 @@ pub(crate) fn splice_modeled_story_part(
         &BTreeMap::new(),
         SpliceOptions {
             sections: false,
+            patched_fields: false,
             field_data: true,
             replace_reasons,
             comments,
@@ -3293,6 +3335,7 @@ pub(crate) fn splice_section_story_part(
     replace_reasons: &mut Vec<String>,
     comments: SavedComments<'_>,
 ) -> Option<String> {
+    let patched_fields = !several_breaks_change(source, recorded, part)?;
     let (source, _) = source_with_gained_breaks(source, recorded, part, patched)?;
     let source: &str = &source;
     let spliced = splice_story_part_inner(
@@ -3304,6 +3347,7 @@ pub(crate) fn splice_section_story_part(
         patched,
         SpliceOptions {
             sections: true,
+            patched_fields,
             field_data: false,
             replace_reasons,
             comments,
@@ -3571,7 +3615,7 @@ fn splice_story_part_inner(
                         &without_field_characters(paragraph, false, false)?,
                         &without_field_characters(xml, false, false)?,
                     )?
-                } else if legacy || options.sections && patched.contains_key(ordinal) {
+                } else if legacy || options.patched_fields && patched.contains_key(ordinal) {
                     // Beside a section change no other way is left to write a patched line alone.
                     keeps_local_field_ranges(paragraph, xml, options.field_data)?
                 } else {

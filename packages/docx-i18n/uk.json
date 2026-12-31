@@ -731,6 +731,12 @@
     "resolvedComment": "Вирішений коментар",
     "comment": "Коментар"
   },
+  "connection": {
+    "ended": "Підключення перервано.",
+    "notShared": "Інші учасники не бачитимуть того, що ви зараз вводите.",
+    "saveCopy": "Спочатку збережіть копію.",
+    "connectAgain": "Підключитися знову"
+  },
   "editor": {
     "toggleCommentsSidebar": "Показати або приховати бічну панель коментарів",
     "showDocumentOutline": "Показати структуру документа",
@@ -833,6 +839,8 @@
     "removeRepeatingItem": "Видалити елемент"
   },
   "commands": {
+    "insertFootnote": "Вставити виноску",
+    "deleteFootnote": "Видалити виноску",
     "paragraphStyle": "Стиль абзацу",
     "fontFamily": "Шрифт",
     "imageWrap": "Обтікання текстом",

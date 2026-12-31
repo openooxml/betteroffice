@@ -1,10 +1,177 @@
 //! S10 legacy VML watermark serializer.
 
-use crate::vml::Watermark;
+use std::ops::Range;
+
+use crate::paragraph_identity::tags;
+use crate::vml::{Watermark, extract_watermark};
+use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::xml_writer::{XmlWriter, js_number};
 
 const EMU_PER_PT: f64 = 12_700.0;
+
+/// `content`, the blocks of a header, with the `watermark` its model names. A text watermark that a
+/// drawing in the blocks shows is not written again. Where the header `had` another text watermark,
+/// the drawing of that one goes when it is named as a watermark. Every other drawing stays.
+pub(super) fn with_watermark(
+    watermark: Option<&Watermark>,
+    had: Option<&Watermark>,
+    mut content: String,
+    part: impl Fn(&str) -> String,
+) -> String {
+    let (gone, place, is_shown) = {
+        let elements = Elements::of(&content);
+        let shown: Vec<(usize, Watermark)> = elements
+            .shapes()
+            .filter_map(|shape| {
+                let mark = text_watermark_of(&part(&content[elements.range(shape)]))?;
+                Some((shape, mark))
+            })
+            .collect();
+        let gone: Vec<usize> = shown
+            .iter()
+            .filter(|(_, mark)| Some(mark) == had && Some(mark) != watermark)
+            .map(|(shape, _)| *shape)
+            .filter(|&shape| elements.is_named_watermark(&content, shape))
+            .collect();
+        let place = gone.first().map(|&shape| elements.drawing_start(shape));
+        let is_shown = shown.iter().any(|(_, mark)| Some(mark) == watermark);
+        (elements.emptied(&gone), place, is_shown)
+    };
+    for range in gone.into_iter().rev() {
+        content.replace_range(range, "");
+    }
+    if let Some(mark) = watermark.filter(|_| !is_shown) {
+        let own = serialize_watermark(mark);
+        match place.filter(|_| is_text(mark)) {
+            Some(start) => content.insert_str(start, drawing_of(&own)),
+            None => content.insert_str(0, &own),
+        }
+    }
+    content
+}
+
+/// The watermark a reader finds in a header part, when it is a text.
+pub(super) fn text_watermark_of(part: &str) -> Option<Watermark> {
+    if !part.contains("textpath") {
+        return None;
+    }
+    let limits = ParseLimits::default();
+    let document = parse_xml(part.as_bytes(), "header", &mut ParseBudget::new(&limits)).ok()?;
+    extract_watermark(document.root(), None, None).filter(is_text)
+}
+
+pub(super) fn is_text(mark: &Watermark) -> bool {
+    matches!(mark, Watermark::Text { .. })
+}
+
+struct Element<'a> {
+    name: &'a str,
+    range: Range<usize>,
+    id: Option<Range<usize>>,
+    parent: Option<usize>,
+}
+
+/// The elements of the blocks of a part, in document order.
+struct Elements<'a>(Vec<Element<'a>>);
+
+impl<'a> Elements<'a> {
+    fn of(content: &'a str) -> Self {
+        let mut elements: Vec<Element<'a>> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        for tag in tags(content).unwrap_or_default() {
+            if tag.end {
+                let Some(index) = open.pop() else {
+                    return Self(Vec::new());
+                };
+                elements[index].range.end = tag.range.end;
+                continue;
+            }
+            let id = tag.attributes.iter().find(|(name, _)| *name == "id");
+            elements.push(Element {
+                name: tag.name,
+                id: id.map(|(_, value)| value.clone()),
+                parent: open.last().copied(),
+                range: tag.range,
+            });
+            if !tag.empty {
+                open.push(elements.len() - 1);
+            }
+        }
+        if open.is_empty() {
+            Self(elements)
+        } else {
+            Self(Vec::new())
+        }
+    }
+
+    fn shapes(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.0.len()).filter(|&index| self.0[index].name == "v:shape")
+    }
+
+    fn range(&self, index: usize) -> Range<usize> {
+        self.0[index].range.clone()
+    }
+
+    fn is_named_watermark(&self, content: &str, shape: usize) -> bool {
+        let id = self.0[shape].id.clone().map(|id| &content[id]);
+        id.is_some_and(|id| id.to_ascii_lowercase().contains("watermark"))
+    }
+
+    fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.0[index].parent, |&index| self.0[index].parent)
+    }
+
+    fn children(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        let end = self.0[index].range.end;
+        (index + 1..self.0.len())
+            .take_while(move |&child| self.0[child].range.start < end)
+            .filter(move |&child| self.0[child].parent == Some(index))
+    }
+
+    /// Where the drawing that holds `shape` starts, with the alternatives it stands in.
+    fn drawing_start(&self, shape: usize) -> usize {
+        let drawing = self
+            .ancestors(shape)
+            .take_while(|&index| self.0[index].name != "w:r")
+            .last();
+        self.0[drawing.unwrap_or(shape)].range.start
+    }
+
+    /// What goes with the `gone` shapes: the drawing around them too where it holds nothing else.
+    fn emptied(&self, gone: &[usize]) -> Vec<Range<usize>> {
+        let mut gone = gone.to_vec();
+        for (index, element) in self.0.iter().enumerate().rev() {
+            let mut children = self
+                .children(index)
+                .filter(|&child| !matches!(self.0[child].name, "v:shapetype" | "mc:Fallback"))
+                .peekable();
+            if matches!(element.name, "w:pict" | "mc:Choice" | "mc:AlternateContent")
+                && children.peek().is_some()
+                && children.all(|child| gone.contains(&child))
+            {
+                gone.push(index);
+            }
+        }
+        let inside = |index: usize| self.ancestors(index).any(|outer| gone.contains(&outer));
+        let mut ranges: Vec<_> = gone
+            .iter()
+            .filter(|&&index| !inside(index))
+            .map(|&index| self.range(index))
+            .collect();
+        ranges.sort_by_key(|range| range.start);
+        ranges
+    }
+}
+
+/// The `w:pict` of a watermark's own paragraph.
+fn drawing_of(paragraph: &str) -> &str {
+    let end = "</w:pict>";
+    match (paragraph.find("<w:pict"), paragraph.find(end)) {
+        (Some(start), Some(at)) => &paragraph[start..at + end.len()],
+        _ => "",
+    }
+}
 
 /// Serialize a text or resolved picture watermark as the header paragraph Word
 /// expects. An unresolved picture relationship intentionally emits nothing.
@@ -278,6 +445,89 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
+
+    fn header(content: &str) -> String {
+        format!(
+            r#"<w:hdr xmlns:w="w" xmlns:v="v" xmlns:o="o" xmlns:mc="mc" xmlns:r="r">{content}</w:hdr>"#
+        )
+    }
+
+    fn shape(id: &str, text: &str) -> String {
+        format!(
+            r##"<w:pict><v:shape id="{id}" style="rotation:315" fillcolor="silver"><v:textpath style="font-family:Arial" string="{text}"/></v:shape></w:pict>"##
+        )
+    }
+
+    #[test]
+    fn a_header_holds_the_watermark_of_its_model_once() {
+        let run =
+            |drawing: &str| format!("<w:p><w:r>{drawing}</w:r><w:r><w:t>Text</w:t></w:r></w:p>");
+        let write = |mark: Option<&Watermark>, had: Option<&Watermark>, content: &str| {
+            with_watermark(mark, had, content.to_owned(), header)
+        };
+        let text = |text: &str| text_watermark_of(&header(&shape("", text))).unwrap();
+        let (draft, last, art) = (text("DRAFT"), text("FINAL"), text("Letterhead"));
+        let own = serialize_watermark(&last);
+        let drawn = drawing_of(&own);
+        let mark = shape("PowerPlusWaterMarkObject7", "DRAFT");
+        let word_art = shape("WordArt 1", "Letterhead");
+        let choice = format!(
+            "<mc:AlternateContent><mc:Choice>{mark}</mc:Choice><mc:Fallback><w:t>DRAFT</w:t></mc:Fallback></mc:AlternateContent>"
+        );
+        for drawing in [&mark, &choice] {
+            let content = run(drawing);
+            assert_eq!(write(Some(&draft), Some(&draft), &content), content);
+            assert_eq!(write(Some(&draft), None, &content), content);
+            assert_eq!(write(Some(&last), Some(&draft), &content), run(drawn));
+            assert_eq!(write(None, Some(&draft), &content), run(""));
+            assert_eq!(write(None, None, &content), content);
+            assert_eq!(write(Some(&last), None, &content), own.clone() + &content);
+        }
+        let both = mark.replace("</w:pict>", "") + word_art.strip_prefix("<w:pict>").unwrap();
+        assert_eq!(write(None, Some(&draft), &run(&both)), run(&word_art));
+        let beside = run(&(drawn.to_owned() + &word_art));
+        assert_eq!(write(Some(&last), Some(&draft), &run(&both)), beside);
+        assert_eq!(
+            write(None, Some(&draft), &run(&(mark.clone() + &mark))),
+            run("")
+        );
+        for content in [run(&word_art), run(&(word_art.clone() + &mark))] {
+            assert_eq!(write(Some(&art), Some(&art), &content), content);
+            assert_eq!(write(None, Some(&art), &content), content);
+            assert_eq!(
+                write(Some(&last), Some(&art), &content),
+                own.clone() + &content
+            );
+        }
+        // A picture always stands in front of the blocks, whatever they hold.
+        let picture = Watermark::Picture {
+            relationship_id: Some("rId5".to_owned()),
+            media_path: None,
+            content_type: None,
+            data_url: None,
+            scale: 1.0,
+            washout: true,
+            width_emu: None,
+            height_emu: None,
+        };
+        let front = serialize_watermark(&picture);
+        let drawn = r#"<w:pict><v:shape id="WordPictureWatermark9"><v:imagedata r:id="rId5" gain="1"/></v:shape></w:pict>"#;
+        for content in [run(&mark), run(&word_art), run(drawn), String::new()] {
+            assert_eq!(
+                write(Some(&picture), None, &content),
+                front.clone() + &content
+            );
+        }
+        assert_eq!(
+            write(Some(&picture), Some(&draft), &run(&mark)),
+            front + &run("")
+        );
+        assert_eq!(write(None, None, &run(drawn)), run(drawn));
+        assert_eq!(
+            text_watermark_of(&header(&(drawn.to_owned() + &mark))),
+            None
+        );
+    }
 
     #[test]
     fn text_watermark_has_pinned_geometry_and_order() {

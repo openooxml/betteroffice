@@ -1,4 +1,5 @@
 import { XlsxCommandAdmissionError, XlsxHostRefusalError } from './createXlsxCommandStore';
+import { writtenConventions } from '../formatLocale';
 import type { InputCoordinatorHooks, InputDraft, InputSeal } from './inputCoordinator';
 import type { WorkbookCalculationContext, WorkbookSession, XlsxRangeTarget } from '@betteroffice/xlsx';
 import type {
@@ -44,7 +45,8 @@ function deferred<T>() {
   };
 }
 
-function inputConventions({ formatConventions }: InputDraft, input: string) {
+function inputConventions(draft: InputDraft, input: string) {
+  const formatConventions = draft.formatConventions && writtenConventions(draft.formatConventions, input === draft.value);
   if (!formatConventions?.dates) return formatConventions ? { formatConventions } : {};
   const { language, shortDate, longDate, time, months, monthsGenitive, monthsShort } = formatConventions.dates;
   const names = /\p{L}/u.test(input) && /\d/.test(input) ? { months, monthsGenitive, monthsShort } : {};
