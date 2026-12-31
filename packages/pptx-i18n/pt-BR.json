@@ -112,6 +112,12 @@
     "objectSelected": "{name} selecionado",
     "editingText": "Editando {name}"
   },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
+  },
   "editor": {
     "appLabel": "Editor de slides da apresentação",
     "opening": "Abrindo apresentação…",

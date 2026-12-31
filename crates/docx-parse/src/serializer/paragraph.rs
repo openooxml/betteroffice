@@ -469,11 +469,6 @@ pub fn serialize_paragraph_formatting(
         }
         on_off(&mut body, "w:keepNext", formatting.keep_next);
         on_off(&mut body, "w:keepLines", formatting.keep_lines);
-        on_off(
-            &mut body,
-            "w:contextualSpacing",
-            formatting.contextual_spacing,
-        );
         on_off(&mut body, "w:pageBreakBefore", formatting.page_break_before);
         write_frame(&mut body, formatting.frame.as_ref());
         on_off(&mut body, "w:widowControl", formatting.widow_control);
@@ -483,14 +478,14 @@ pub fn serialize_paragraph_formatting(
         {
             write_numbering(&mut body, formatting.num_pr.as_ref());
         }
-        write_paragraph_borders(&mut body, formatting.borders.as_ref());
-        write_shading(&mut body, formatting.shading.as_ref());
-        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressLineNumbers",
             formatting.suppress_line_numbers,
         );
+        write_paragraph_borders(&mut body, formatting.borders.as_ref());
+        write_shading(&mut body, formatting.shading.as_ref());
+        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressAutoHyphens",
@@ -503,6 +498,11 @@ pub fn serialize_paragraph_formatting(
         on_off(&mut body, "w:snapToGrid", formatting.snap_to_grid);
         write_spacing(&mut body, formatting);
         write_indentation(&mut body, formatting);
+        on_off(
+            &mut body,
+            "w:contextualSpacing",
+            formatting.contextual_spacing,
+        );
         if let Some(value) = nonempty(formatting.alignment.as_deref()) {
             empty_attr(&mut body, "w:jc", "w:val", value);
         }
@@ -1927,6 +1927,36 @@ mod tests {
             now: "2000-01-01T00:00:00.000Z".to_owned(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn paragraph_settings_follow_the_schema() {
+        let formatting = serde_json::from_value(serde_json::json!({
+            "keepLines": true, "pageBreakBefore": true, "widowControl": true,
+            "suppressLineNumbers": true, "suppressAutoHyphens": true, "bidi": true,
+            "tabs": [{"position": 720, "alignment": "left"}],
+            "spaceBefore": 120, "indentLeft": 240, "contextualSpacing": true,
+            "alignment": "center", "outlineLevel": 1
+        }))
+        .unwrap();
+        let xml = serialize_paragraph_formatting(Some(&formatting), None, None, None, false, None);
+        let xml = xml.unwrap();
+        let names = [
+            "keepLines",
+            "pageBreakBefore",
+            "widowControl",
+            "suppressLineNumbers",
+            "tabs",
+            "suppressAutoHyphens",
+            "bidi",
+            "spacing",
+            "ind",
+            "contextualSpacing",
+            "jc",
+            "outlineLvl",
+        ];
+        let places = names.map(|name| xml.find(&format!("<w:{name}")).expect(name));
+        assert!(places.is_sorted(), "{xml}");
     }
 
     #[test]

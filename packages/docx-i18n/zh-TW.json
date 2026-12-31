@@ -654,6 +654,8 @@
       "bottom": "下框線",
       "left": "左框線",
       "right": "右框線",
+      "diagonalDown": "左斜框線",
+      "diagonalUp": "右斜框線",
       "styleAriaLabel": "框線樣式",
       "tooltip": "框線"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "已解決的註解",
     "comment": "註解"
+  },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
   },
   "editor": {
     "toggleCommentsSidebar": "切換註解側邊欄",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "移除項目"
   },
   "commands": {
+    "insertFootnote": "插入註腳",
+    "deleteFootnote": "移除註腳",
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
     "imageWrap": "文繞圖",

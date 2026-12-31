@@ -220,6 +220,12 @@
     "moveSheetLeft": "Nach links verschieben",
     "moveSheetRight": "Nach rechts verschieben"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "appLabel": "Editor für Tabellen",
     "demoCellText": "OpenOOXML xlsx",

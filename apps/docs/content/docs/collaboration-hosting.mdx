@@ -181,6 +181,20 @@ function readyToCoordinateSave(
 Recompute this when either `onStatus` or the relay's peer count changes. Reset the count to `null`
 when the connection closes.
 
+## Know when a connection has ended
+
+A transport may close and open again on its own; the provider reports `disconnected` and carries on.
+When the provider stops for good, `onStatus` also reports `ended`, and `provider.ended` holds the
+same value:
+
+| `ended` | What helps |
+| --- | --- |
+| `"retry"` | Call `provider.connect()`. Edits made in the meantime are sent. |
+| `"reload"` | Save a copy, then load the page again. |
+
+`connect()` and `disconnect()` clear it. The editors show a line above the document with a button for it when you pass
+the provider as `collaboration.presence` in Word and PowerPoint, or `collaboration.provider` in Excel.
+
 ## Who writes the file
 
 Choose one owner for writing the file.

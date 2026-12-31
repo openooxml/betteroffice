@@ -217,8 +217,12 @@ fn crate_save_report_matches_the_product_save() {
         }
         let crate_report = report_json(&report);
         let product = with_word_ids(read("report.json"), &read("ids.json"));
-        if name == "structure-dropped" && product.get("structureDropped").is_none() {
+        let dropped = product.get("structureDropped").is_some();
+        if name == "structure-dropped" && !dropped {
             failures.push(format!("{name}: the product reports no dropped structure"));
+        }
+        if name == "structure-kept" && dropped {
+            failures.push(format!("{name}: the product reports dropped structure"));
         }
         if crate_report != product {
             failures.push(format!(
