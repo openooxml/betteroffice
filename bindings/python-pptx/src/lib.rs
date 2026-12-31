@@ -2011,6 +2011,16 @@ impl PyPresentation {
         Ok(PySlideEdit::from_core(receipt))
     }
 
+    fn set_slide_hidden(&self, slide: &Bound<'_, PyAny>, hidden: bool) -> PyResult<bool> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_slide_hidden(
+            &self.edit_ctx(),
+            &slide_id,
+            hidden,
+        ))?;
+        Ok(receipt.before != Some(receipt.after))
+    }
+
     fn set_slide_notes(&self, slide: &Bound<'_, PyAny>, text: &str) -> PyResult<()> {
         let slide_id = self.resolve_slide_id(slide)?;
         self.committed(

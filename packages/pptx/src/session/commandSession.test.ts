@@ -606,6 +606,7 @@ test('every change gives the deck as it is through random edits', async () => {
           insertSlide: () => ({ kind: 'insertSlide', payload: { ...base, index: random(now.slides.length + 1) } }),
           deleteSlide: () => now.slides.length > 1 ? invoke('deleteSlide', slide!.id) : undefined,
           moveSlide: () => slide && invoke('moveSlide', slide.id, random(now.slides.length)),
+          hideSlide: () => slide && invoke('setSlideHidden', slide.id, random(2) === 0),
           duplicateSlide: () => slide && invoke('duplicateSlide', slide.id, random(now.slides.length + 1)),
           notes: () => slide && invoke('setSlideNotes', slide.id, `notes ${step}`),
           picture: () => slide && invoke('addPicture', slide.id, { name: 'Picture', rect, contentType: 'image/png',
@@ -691,8 +692,8 @@ test('every change gives the deck as it is through random edits', async () => {
   if (process.env.PPTX_CHANGE_SEQUENCES) console.log('CHANGES', JSON.stringify({ first, sequences, partial, whole, committed: Object.fromEntries(committed) }));
   expect(whole).toBe(0);
   expect(partial).toBeGreaterThan(sequences);
-  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'duplicateSlide', 'notes',
-    'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
+  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'duplicateSlide',
+    'notes', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
     expect(committed.get(name) ?? 0, name).toBeGreaterThan(0);
   }
 }, Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25) * 2000);
@@ -1191,6 +1192,29 @@ test('command frames reuse metadata until activation or topology changes', async
     expect(metadata).toHaveBeenCalledTimes(2);
     expect(activated.outcomes[0]?.status).toBe('applied');
   } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('a hidden slide is marked in the slide list, by a command, a batch and undo', async () => {
+  const host = await open();
+  try {
+    const slideId = host.state.slides[1]!.id;
+    const none = host.state.slides.map(() => false);
+    const only = host.state.slides.map((slide) => slide.id === slideId);
+    const hidden = (reply: PresentationCommandAck) => reply.slides?.map((slide) => slide.hidden === true);
+    const command = (basis: Parameters<typeof envelope>[0], seq: number, intent: PresentationCommandIntent) =>
+      host.rpc.call.command(envelope(basis, seq, intent));
+    const hide: PresentationCommandIntent = {
+      kind: 'invoke', payload: { ...input, method: 'setSlideHidden', args: [slideId, true] },
+    };
+    const invoked = await command(host.state, 1, hide);
+    expect(hidden(invoked)).toEqual(only);
+    const undone = await command(invoked, 2, { kind: 'undo', payload: input });
+    expect(hidden(undone)).toEqual(none);
+    const batched = await command(undone, 3, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: undone.version, steps: [{ op: 'setSlideHidden', target: { slideId }, hidden: true }],
+    } } });
+    expect(hidden(batched)).toEqual(only);
+  } finally { await host.dispose(); }
 });
 
 test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {

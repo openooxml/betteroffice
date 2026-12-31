@@ -29,14 +29,15 @@ use crate::comments::{
 use crate::inherit::{
     SlideContext, inherited_transform, layout_geometry, layout_transform, record_inherited,
 };
+use crate::paragraph::slide_hidden;
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
     ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
     MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot,
-    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
+    SlideSnapshot, TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
@@ -58,6 +59,9 @@ pub(crate) struct SlideMetadata {
     index: usize,
     name: Option<String>,
     layout_part_path: Option<String>,
+    /// Left out of the slide show; only written when it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -544,17 +548,27 @@ impl DeckSession {
         let txn = self.doc.transact();
         let meta = required_map(&txn, META)?;
         let slides = required_map(&txn, SLIDES)?;
+        let declared = self.package.slides.iter();
+        let hidden_parts: HashSet<&str> = declared
+            .filter(|slide| slide.hidden == Some(true))
+            .map(|slide| slide.part_path.as_str())
+            .collect();
         let mut summaries = Vec::new();
         for slide_id in live_slide_ids(&txn)? {
             let slide = slides
                 .get(&txn, &slide_id)
                 .and_then(|value| value.cast::<MapRef>().ok())
                 .ok_or_else(|| EditError::InvalidState(format!("missing slide {slide_id}")))?;
+            let source = map_string(&slide, &txn, "sourcePartPath");
+            let hidden = map_bool(&slide, &txn, "hidden").unwrap_or_else(|| {
+                source.is_some_and(|source| hidden_parts.contains(source.as_str()))
+            });
             summaries.push(SlideMetadata {
                 id: slide_id,
                 index: summaries.len(),
                 name: map_string(&slide, &txn, "name"),
                 layout_part_path: map_string(&slide, &txn, "layoutPartPath"),
+                hidden,
             });
         }
         let layouts = self
@@ -591,10 +605,8 @@ impl DeckSession {
             .map(|id| {
                 let slide = slide_ref(&txn, &id)?;
                 let path = map_string(&slide, &txn, "sourcePartPath");
-                Ok(crate::paragraph::slide_hidden(
-                    &self.package,
-                    path.as_deref(),
-                ))
+                let edit = map_bool(&slide, &txn, "hidden");
+                Ok(slide_hidden(&self.package, path.as_deref(), edit))
             })
             .collect()
     }
@@ -980,6 +992,43 @@ impl DeckSession {
             slide_id: slide_id.to_owned(),
             before,
             after: background,
+        })
+    }
+
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> EditResult<SlideHiddenReceipt> {
+        // peers on the previous release would save the slide as the file shows it
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let read = self.doc.transact();
+        let slide = slide_ref(&read, slide_id)?;
+        let source = map_string(&slide, &read, "sourcePartPath");
+        let declared = slide_hidden(&self.package, source.as_deref(), None);
+        let before = map_bool(&slide, &read, "hidden").or(declared);
+        drop(read);
+        if before != Some(hidden) {
+            self.automatic_undo_barrier();
+            let mut txn = self.transact_for(context);
+            if declared == Some(hidden) {
+                slide.remove(&mut txn, "hidden");
+            } else {
+                slide.insert(&mut txn, "hidden", hidden);
+            }
+            let changes = txn.insert_set().merge(txn.delete_set());
+            drop(txn);
+            self.undo.borrow_mut().track_structure(slide_id, changes);
+            self.automatic_undo_barrier();
+        }
+        Ok(SlideHiddenReceipt {
+            slide_id: slide_id.to_owned(),
+            before,
+            after: hidden,
         })
     }
 
@@ -3046,6 +3095,10 @@ fn snapshot_slide<T: ReadTxn>(
         snapshot.source_part_path.as_deref(),
         snapshot.layout_part_path.as_deref(),
     );
+    snapshot.hidden = snapshot
+        .hidden_edit
+        .unwrap_or(context.hidden)
+        .then_some(true);
     let source_nodes = context.source_nodes_by_id();
     for shape_id in shape_ids {
         snapshot.shapes.push(snapshot_shape(
@@ -3062,7 +3115,8 @@ fn snapshot_slide<T: ReadTxn>(
     Ok(snapshot)
 }
 
-/// A slide's own fields, without its notes or shapes, and the ids of its live top-level shapes.
+/// A slide's own fields, without its notes, shapes and visibility, and the ids of its live
+/// top-level shapes.
 pub(crate) struct SlideParts {
     pub snapshot: SlideSnapshot,
     pub shape_ids: Vec<String>,
@@ -3085,12 +3139,14 @@ pub(crate) fn slide_parts<T: ReadTxn>(
         layout_part_path.as_deref(),
     );
     let shape_order = slide_shape_order(&slide, txn)?;
+    let hidden_edit = map_bool(&slide, txn, "hidden");
     Ok(SlideParts {
         shape_ids: live_shape_order(&shape_order, txn)?,
         snapshot: SlideSnapshot {
             header_footer: None,
             title: None,
             hidden: None,
+            hidden_edit,
             layout: None,
             id: slide_id.to_owned(),
             source_part_path,
@@ -3801,7 +3857,8 @@ fn baseline_slide(
     Ok(SlideSnapshot {
         header_footer: None,
         title: None,
-        hidden: None,
+        hidden: slide.hidden.filter(|hidden| *hidden),
+        hidden_edit: None,
         layout: None,
         id: slide_id,
         source_part_path: Some(slide.part_path.clone()),
@@ -6208,12 +6265,16 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, slide)| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": slide.id,
                     "index": index,
                     "name": slide.name,
                     "layoutPartPath": slide.layout_part_path,
-                })
+                });
+                if let Some(hidden) = slide.hidden {
+                    entry["hidden"] = hidden.into();
+                }
+                entry
             })
             .collect();
         let layouts: Vec<_> = session

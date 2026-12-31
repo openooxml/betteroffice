@@ -258,8 +258,12 @@ pub struct SlideSnapshot {
     pub header_footer: Option<SlideHeaderFooter>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Left out of the slide show, as `read_content` reports it; elsewhere only `Some(true)`.
     #[serde(default)]
     pub hidden: Option<bool>,
+    /// The visibility an edit gave the slide, where the source part has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_edit: Option<bool>,
     #[serde(default)]
     pub layout: Option<SlideLayoutSnapshot>,
     pub id: String,
@@ -586,6 +590,15 @@ pub struct SlideBackgroundReceipt {
     pub after: Option<ShapeFill>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideHiddenReceipt {
+    pub slide_id: String,
+    /// `None` when the deck was stored before slide visibility was read.
+    pub before: Option<bool>,
+    pub after: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
@@ -661,7 +674,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "structural table operations are unavailable in collaborative mode; edit cell text instead, or change the table structure outside the shared session"
+        "hiding a slide and changing table rows or columns are unavailable in collaborative mode; edit the slide and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

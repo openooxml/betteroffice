@@ -11,7 +11,7 @@ export interface SlideTextChange {
     start: number;
     oldText: string;
     newText: string;
-    kind?: 'content' | 'inserted' | 'deleted' | 'moved';
+    kind?: 'content' | 'inserted' | 'deleted' | 'moved' | 'hidden' | 'shown';
     slideId?: string;
     beforeIndex?: number | null;
     afterIndex?: number | null;
