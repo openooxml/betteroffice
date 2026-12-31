@@ -2118,8 +2118,26 @@ impl StoryParts<'_> {
                 .map(|part| part.touched.clone())
                 .unwrap_or_default(),
         };
+        let xml = self.with_mark_changes(package, path, xml);
         self.report_dropped(package, path, &xml, &touched, context);
         Ok(xml)
+    }
+
+    /// `xml`, the whole write of `path`, with the tracked mark formatting its source holds.
+    fn with_mark_changes(&self, package: &Package, path: &str, xml: String) -> String {
+        let assigned = self.assignments.get(path);
+        package
+            .original_bytes(path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|source| {
+                super::mark_changes::carry_by_id(source, &xml, |occurrence| {
+                    assigned
+                        .and_then(|ids| ids.get(&occurrence.ordinal))
+                        .or(occurrence.para_id.as_ref())
+                        .cloned()
+                })
+            })
+            .unwrap_or(xml)
     }
 
     /// As [`Self::write`], with `keep` given the XML of a part written whole before what that
@@ -2147,6 +2165,7 @@ impl StoryParts<'_> {
                 (Some(source), Some(part)) => super::unread::keep_unedited(source, part, xml),
                 _ => xml,
             };
+            let xml = self.with_mark_changes(package, path, xml);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
@@ -2194,7 +2213,7 @@ impl StoryParts<'_> {
                 return Ok(written.xml);
             }
             let xml = if written.whole {
-                keep(written.xml)
+                self.with_mark_changes(package, path, keep(written.xml))
             } else {
                 written.xml
             };
@@ -2231,7 +2250,7 @@ impl StoryParts<'_> {
                 if let (Some(source), Some(mut written)) = (source, written) {
                     super::unread::keep(source, part, &mut written, &mut xml);
                 }
-                let xml = keep(xml);
+                let xml = self.with_mark_changes(package, path, keep(xml));
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
                 Ok(xml)

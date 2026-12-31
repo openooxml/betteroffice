@@ -6,7 +6,6 @@ export const markers: readonly ProjectionAllowance[] = [
   { kind: 'commentRanges', path: 'deferred', reason: 'Comment ranges await native lowering.' },
   { kind: 'bookmarks', path: 'deferred', reason: 'Bookmarks await native lowering.' },
   { kind: 'del', path: 'deferred', reason: 'Deletion marks await native lowering.' },
-  { kind: 'trackedMoves', path: 'deferred', reason: 'Tracked move marks and range anchors await native lowering.' },
   { kind: 'rPrChange', path: 'deferred', reason: 'Run property revisions await native lowering.' },
   { kind: 'pPrChange', path: 'deferred', reason: 'Paragraph property revisions await native lowering.' },
   { kind: 'field', path: 'blocks[].content[].content[]', reason: 'Comment reference lowering is deferred.' },

@@ -5360,8 +5360,9 @@ class SaveContext {
   /**
    * Where the breaks of `opened` stand now, by the ids of the units beside them: opening numbers
    * the units of a paragraph, its mark and the breaks behind it in one row. `stamps` are the marks
-   * of the live breaks behind it. Undefined unless every live break is one from opening, and
-   * `partial` when only the breaks the story does not hold have a clear place.
+   * of the live breaks behind it. Undefined unless every live break is one from opening, which at
+   * the end of the story takes that none is gone, and `partial` when only the breaks the story
+   * does not hold have a clear place.
    */
   private breakPlaces(
     { text, breaks }: OpenedBreaks,
@@ -5401,8 +5402,9 @@ class SaveContext {
     const kept = new Map<OpenedBreaks['breaks'][number], Attrs | undefined>();
     if (live.leadingPage) kept.set(seen[0]!, undefined);
     let last = leading - 1;
+    if (behind === undefined && live.trailing.length > 0 && live.trailing.length !== seen.length - leading) return undefined;
     for (const [offset, kind] of live.trailing.entries()) {
-      const found = behind === undefined ? undefined : item({ story, paraId: behind, offset });
+      const found = behind === undefined ? { ...end, clock: end.clock + 1 + offset } : item({ story, paraId: behind, offset });
       const index = found?.client === end.client ? leading + found.clock - end.clock - 1 : -1;
       if (seen[index]?.type !== kind || index <= last) return undefined;
       kept.set(seen[index]!, stamps[offset]);
@@ -6185,12 +6187,21 @@ class SaveContext {
           leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true,
         };
         const stamps = breakStamps.get(segment.paraId)!;
-        const opened = openedBreaks(baseParagraph, stamps.some(({ ins, del }) => ins || del));
+        // A split leaves the mark of a paragraph, with the breaks behind it, to a half that has no base.
+        let opened = openedBreaks(baseParagraph ?? precedingBaseParagraphs.at(-1), !baseParagraph || stamps.some(({ ins, del }) => ins || del));
         if (opened) {
           liveBreaks.places = this.breakPlaces(
             opened, { story: storyId, paraId: segment.paraId, offset: storyOffset - paragraphStart },
             behindBreaks.get(segment.paraId), items, liveBreaks, stamps, lengths
           );
+          const { places } = liveBreaks;
+          if (!baseParagraph && !places) opened = undefined;
+          // The next paragraph can stay as its source, without the breaks behind this one.
+          if (!baseParagraph && (!places || places.partial) && liveTrailing.length > 0) {
+            const units = items.reduce((sum, item) => sum + (item.kind === 'text' ? item.text.length : isBlockBreak(item) ? 0 : 1), 0);
+            const behind = liveTrailing.map((type): BreakPlace => ({ at: units, type, holders: [], unseen: false }));
+            liveBreaks.places = { units, partial: false, breaks: [...(places?.breaks ?? []), ...behind] };
+          }
         }
         const inputs = [
           segment.paraId,

@@ -1,10 +1,10 @@
 //! The tracked formatting of paragraph marks, which the model does not keep, carried from the
 //! paragraphs of a story part into those a save writes for them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use crate::paragraph_identity::{paragraph_occurrences, tags};
+use crate::paragraph_identity::{ParagraphOccurrence, paragraph_occurrences, tags};
 
 use super::context::RecordedParagraphs;
 use super::splice::{paragraph_span, required_prefixes, root_binds};
@@ -66,16 +66,73 @@ pub(crate) fn carry(
             Some(written) => written,
             None => recorded.written.get(ordinal)?,
         };
-        let target = mark(written)?;
-        if target.change.is_some() {
-            continue;
+        if let Some(output) = with_change(written, change) {
+            replacements.insert(position, output);
         }
-        let (at, before, after) = target.end;
-        let mut output = written.clone();
-        output.replace_range(at, &format!("{before}{change}{after}"));
-        replacements.insert(position, output);
     }
     Some(())
+}
+
+/// `written`, a part written whole, with the tracked mark formatting of the paragraphs of
+/// `source` that `id_of` gives the id of one in it.
+pub(crate) fn carry_by_id(
+    source: &str,
+    written: &str,
+    id_of: impl Fn(&ParagraphOccurrence) -> Option<String>,
+) -> Option<String> {
+    if !has_changes(source) {
+        return None;
+    }
+    let mut changes = HashMap::new();
+    for occurrence in paragraph_occurrences(source)? {
+        let Some(id) = id_of(&occurrence) else {
+            continue;
+        };
+        let paragraph = &source[paragraph_span(source, &occurrence)?];
+        let change = has_changes(paragraph)
+            .then(|| mark(paragraph))
+            .flatten()
+            .and_then(|mark| mark.change)
+            .map(|range| &paragraph[range]);
+        // An id of several paragraphs tells nothing about any of them.
+        changes
+            .entry(id)
+            .and_modify(|change| *change = None)
+            .or_insert(change);
+    }
+    let mut output = String::with_capacity(written.len() + 256);
+    let mut cursor = 0;
+    for occurrence in paragraph_occurrences(written)? {
+        let change = occurrence
+            .para_id
+            .as_ref()
+            .and_then(|id| changes.remove(id));
+        let Some(change) = change.flatten() else {
+            continue;
+        };
+        let span = paragraph_span(written, &occurrence)?;
+        let target = mark(&written[span.clone()]).filter(|mark| mark.change.is_none());
+        let Some((at, before, after)) = target.map(|mark| mark.end) else {
+            continue;
+        };
+        if !root_binds(source, written, &required_prefixes(change)?, false)? {
+            continue;
+        }
+        output.push_str(&written[cursor..span.start + at.start]);
+        output.extend([before, change, after]);
+        cursor = span.start + at.end;
+    }
+    output.push_str(&written[cursor..]);
+    Some(output)
+}
+
+/// `paragraph` with `change` in the properties of its mark, unless they hold one.
+fn with_change(paragraph: &str, change: &str) -> Option<String> {
+    let target = mark(paragraph).filter(|mark| mark.change.is_none())?;
+    let (at, before, after) = target.end;
+    let mut output = paragraph.to_owned();
+    output.replace_range(at, &format!("{before}{change}{after}"));
+    Some(output)
 }
 
 /// The tracked formatting of a paragraph's mark, and the range that takes one at the end of the
@@ -164,12 +221,33 @@ mod tests {
                 "<w:p><w:pPr><w:jc/><w:rPr>@</w:rPr><w:pPrChange><w:pPr/></w:pPrChange></w:pPr></w:p>",
             ),
         ] {
-            let (at, before, after) = mark(written).unwrap().end;
-            let mut output = written.to_owned();
-            output.replace_range(at, &format!("{before}{CARRIED}{after}"));
+            let output = with_change(written, CARRIED).unwrap();
             assert_eq!(output, expected.replace('@', CARRIED));
             let found = mark(&output).unwrap().change.unwrap();
             assert_eq!(&output[found], CARRIED);
         }
+    }
+
+    #[test]
+    fn a_part_written_whole_takes_the_mark_changes_of_the_ids_it_still_holds_once() {
+        let part = |paragraphs: &str| {
+            format!("<w:document xmlns:w=\"w\" xmlns:w14=\"w14\">{paragraphs}</w:document>")
+        };
+        let marked = |id: &str| {
+            format!("<w:p w14:paraId=\"{id}\"><w:pPr><w:rPr>{CARRIED}</w:rPr></w:pPr></w:p>")
+        };
+        let plain = |id: &str| format!("<w:p w14:paraId=\"{id}\"/>");
+        let source = part(&["1", "2", "3", "3"].map(marked).concat());
+        let carried = carry_by_id(
+            &source,
+            &part(&["9", "1", "1", "3"].map(plain).concat()),
+            |at| at.para_id.clone(),
+        );
+        assert_eq!(
+            carried,
+            Some(part(
+                &[plain("9"), marked("1"), plain("1"), plain("3")].concat()
+            ))
+        );
     }
 }
