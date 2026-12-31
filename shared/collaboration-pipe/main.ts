@@ -539,7 +539,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     const errors = this.release(active);
     setTimeout(() => {
       if (this.isDestroyed) return;
-      this.setStatus('disconnected', false, floor === this.floor && (active || this.connectionEnded) ? ended : undefined);
+      this.setStatus('disconnected', false, this.connectionEnded || (active && floor === this.floor) ? ended : undefined);
       this.report(this.options.makeError('replica', reason));
       for (const error of errors) this.report(error);
     }, 0);

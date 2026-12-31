@@ -466,7 +466,8 @@ test('the editor shows how to reconnect when sharing ends', async () => {
   expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
   expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
   view.rerender(ui(source, true));
-  expect(view.getByTestId('connection-ended').textContent).not.toContain('Save a copy first.');
+  expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+  expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
   view.rerender(ui(plain));
   expect(view.getByTestId('docx-editor')).toBeTruthy();
   expect(view.queryByTestId('connection-ended')).toBeNull();

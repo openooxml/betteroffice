@@ -48,13 +48,13 @@ async function commit(page: Page, format: Format, step: 0 | 1 | 2) {
   await expect.poll(() => text(page)).toEqual(expected);
 }
 
-async function checkNarrowLine(page: Page, message: string) {
+async function checkNarrowLine(page: Page, message: string, reloads = true) {
   const line = page.getByTestId('connection-ended');
   await expect(line.locator('span')).toBeVisible();
   await expect(line.locator('span')).toHaveText(message);
   const reload = line.getByRole('button', { name: 'Reload page', exact: true });
-  await expect(reload).toBeVisible();
-  await expect(line.getByRole('button')).toHaveCount(1);
+  await expect(reload).toBeVisible({ visible: reloads });
+  await expect(line.getByRole('button')).toHaveCount(reloads ? 1 : 0);
   await expect.poll(() => line.evaluate(element => {
     const textRects = (node: Element) => {
       const range = document.createRange();
@@ -62,7 +62,7 @@ async function checkNarrowLine(page: Page, message: string) {
       return [...range.getClientRects()].filter(rect => rect.width > 0);
     };
     const lines = textRects(element.querySelector('span')!);
-    const button = element.querySelector('button')!;
+    const button = element.querySelector('button');
     const editor = element.parentElement!.getBoundingClientRect();
     const bounds = element.getBoundingClientRect();
     const inside = (rect: DOMRect, container: DOMRect) => rect.width > 0 && rect.height > 0 &&
@@ -70,7 +70,7 @@ async function checkNarrowLine(page: Page, message: string) {
       rect.top >= container.top && rect.bottom <= container.bottom;
     return innerWidth === 360 && inside(bounds, new DOMRect(0, 0, innerWidth, innerHeight)) &&
       inside(bounds, editor) && lines.length > 0 &&
-      [...lines, button.getBoundingClientRect(), ...textRects(button)].every(rect => inside(rect, bounds));
+      [...lines, ...(button ? [button.getBoundingClientRect(), ...textRects(button)] : [])].every(rect => inside(rect, bounds));
   })).toBe(true);
 }
 
@@ -143,6 +143,10 @@ for (const format of ['docx', 'xlsx', 'pptx'] as const) {
     await page.evaluate(() => window.__connectionEnded.end(true));
     await checkNarrowLine(page, warning + ' Save a copy first.');
     await page.evaluate(() => window.__connectionEnded.readOnly());
-    await checkNarrowLine(page, first);
+    await checkNarrowLine(page, first + ' Save a copy first.', false);
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.getByTestId('connection-ended')).toBeHidden();
+    await page.emulateMedia({ media: null });
+    await expect(page.getByTestId('connection-ended')).toBeVisible();
   });
 }

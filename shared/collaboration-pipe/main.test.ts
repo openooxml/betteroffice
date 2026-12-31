@@ -221,6 +221,20 @@ test('a host that disconnects before the loss is told hears no end', async () =>
   pipe.piped.destroy();
 });
 
+test('a host that disconnects and connects before the loss is told still hears that nothing can come back', async () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  const ended: unknown[] = [];
+  pipe.piped.onStatus((change) => ended.push(change.ended));
+  pipe.lose('Collaboration worker failed');
+  pipe.piped.disconnect();
+  pipe.piped.connect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pipe.piped.ended).toBe('reload');
+  expect(ended).toEqual([undefined, 'reload']);
+  pipe.piped.destroy();
+});
+
 test('connecting again from a status listener hides the end from later listeners and keeps its error', () => {
   const pipe = setup();
   pipe.emit({ type: 'open' });

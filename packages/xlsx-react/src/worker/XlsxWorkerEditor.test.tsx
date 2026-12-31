@@ -3266,7 +3266,8 @@ for (const worker of [true, false]) {
     expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
     expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
     view.rerender(ui(source, true));
-    expect(view.getByTestId('connection-ended').textContent).not.toContain('Save a copy first.');
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
     view.rerender(ui(plain));
     expect(view.getByTestId('xlsx-workspace')).toBeTruthy();
     expect(view.queryByTestId('connection-ended')).toBeNull();
