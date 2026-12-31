@@ -423,8 +423,8 @@ impl EditingDoc {
     /// A paragraph that closes a section swaps the identities: its mark, now on
     /// the second half, keeps the section and both IDs, and the first half is
     /// the new paragraph. While a suggested change of the section is pending, `at`
-    /// at the end leaves all of it with the first half. Only a paragraph of nothing but
-    /// text swaps them, see [`EditingDoc::splits_section_end`].
+    /// at the end leaves all of it with the first half. [`EditingDoc::splits_section_end`]
+    /// says which paragraphs swap them.
     ///
     /// Paragraph borders are cleared in every case, because Word never
     /// propagates `w:pBdr` across a split. Suggesting mode stamps the inserted
@@ -491,7 +491,8 @@ impl EditingDoc {
             && self.splits_section_end(
                 txn,
                 (&at.story, &story),
-                (&original, &orig_map, orig_index),
+                (&original, &orig_map),
+                (at.index, orig_index),
             );
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));

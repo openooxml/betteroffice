@@ -232,6 +232,21 @@ for (const [name, [inner, before = '']] of Object.entries(HELD)) test(`Enter beh
   } finally { session.destroy(); }
 });
 
+for (const [name, [inner, before = '']] of Object.entries(HELD)) test(`Enter in front of a closing line with ${name} leaves that line as the file has it`, async () => {
+  const held = `<w:p w14:paraId="10000005"><w:pPr>${section(1500, 'rId7', 5)}</w:pPr>${inner}</w:p>`;
+  const session = await alone();
+  try {
+    session.seedFromDocx(await source('', before + held));
+    const { firstParaId, secondParaId } = session.splitParagraph(at(0, '10000005'));
+    const { bytes } = await saveYrsDocx(session);
+    expect(await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string')).toContain(held);
+    if (inner.startsWith(page)) return expect(firstParaId).toBe('10000005');
+    expect(secondParaId).toBe('10000005');
+    expect(session.listSections()).toHaveLength(3);
+    expect((await lines(bytes)).filter(line => line.includes('#1500'))).toHaveLength(1);
+  } finally { session.destroy(); }
+});
+
 const drawn: Array<[string, Edit]> = [
   ['a comment', s => { s.addComment([{ story: 'body', start: at(1), end: at(4) }], author.name, author.date, 'Why?'); }],
   ['a line break', s => { s.insertLineBreak(at(3)); }],

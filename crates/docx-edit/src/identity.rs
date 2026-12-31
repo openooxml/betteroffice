@@ -1084,23 +1084,21 @@ impl SourceIndex {
             })
     }
 
-    /// Whether the paragraph `key` can be split in front of the section's end it holds: the save
-    /// writes the first part anew, so the file may hold only text there.
-    pub(crate) fn splits_section_end(&self, key: &str) -> bool {
+    /// Whether the file holds only text in the paragraph `key`, or no such paragraph.
+    pub(crate) fn holds_only_text(&self, key: &str) -> bool {
         let source = self.seeded.get(key);
         let source = source.and_then(|seed| seed.part.zip(seed.ordinal));
-        self.keeps_section_ends()
-            && source.is_none_or(|(part, ordinal)| {
-                self.holds_only_text(&self.parts[part], ordinal)
-                    .unwrap_or_default()
-            })
+        source.is_none_or(|(part, ordinal)| {
+            self.source_paragraph(&self.parts[part], ordinal)
+                .is_some_and(|xml| holds_only_text(&xml))
+        })
     }
 
-    fn holds_only_text(&self, part: &SourcePart, ordinal: u32) -> Option<bool> {
+    fn source_paragraph(&self, part: &SourcePart, ordinal: u32) -> Option<String> {
         let start = part.occurrence(ordinal)?.tag.start;
         let xml = self.part_xml(part)?;
         let span = docx_parse::element_span(&xml[start..], &[])?;
-        Some(holds_only_text(&xml[start..][span]))
+        Some(xml[start..][span].to_owned())
     }
 
     fn simple_table_paragraphs(part: &SourcePart, xml: &str) -> Option<BTreeSet<u32>> {
