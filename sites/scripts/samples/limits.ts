@@ -50,7 +50,7 @@ const outdated = Object.entries(limits).filter(([, holds]) => !holds).map(([sent
 book.dispose();
 
 const total = Object.keys(limits).length;
-console.log(`limits stated on /formulas: ${total - outdated.length} of ${total} still true`);
+console.log(`checks behind the advice on /formulas: ${total - outdated.length} of ${total} still true`);
 if (outdated.length) {
   console.error('No longer true, change the page:', outdated);
   process.exit(1);

@@ -1,4 +1,4 @@
-import { Bullets, Handover, Section } from "@/components/Parts";
+import { Handover, Section } from "@/components/Parts";
 import { DOCS, type Site } from "@/lib/sites";
 import type { SaveTest } from "@/lib/docx-save-tests";
 import { SaveTests } from "@/pieces/docx/SaveTests";
@@ -38,17 +38,13 @@ export function DocxCompatibility({ site }: { site: Site }) {
           </p>
         </div>
       </Section>
-      <Section id="limits" heading="What this test does not show">
-        <Bullets>
-          {[
-            "It counts elements in the text of the document. It does not compare their order or every setting inside them.",
-            "It does not open the result in Word. Do that with your own file before you decide.",
-            `Five small documents of ours are examples, not proof for every file. Version ${release.engine} of the packages was used.`,
-            <>
-              Old .doc files do not open. Page breaks can differ from Word&rsquo;s; the <a href="/#proof">front page has the figures</a>.
-            </>,
-          ]}
-        </Bullets>
+      <Section id="about" heading="About this test">
+        <div className="prose">
+          <p>
+            Five small documents of ours, saved with version {release.engine} of the packages. The test counts the elements in the text. It does
+            not compare their order or every setting inside them, so run it on a file that matters to you, and open the result in Word too.
+          </p>
+        </div>
       </Section>
       <Section id="next" heading="Going further">
         <Handover site={site} />
