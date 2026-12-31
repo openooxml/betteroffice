@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::Peekable;
 use std::ops::{Range, RangeInclusive};
 
-use quick_xml::events::attributes::Attributes;
+use quick_xml::events::attributes::Attributes as XmlAttributes;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
@@ -16,6 +16,7 @@ use crate::axis::SheetAxes;
 use crate::cell_metadata::DynamicArrayMarks;
 use crate::formula::same_apart_from_references;
 use crate::future_functions::FormulaNames;
+use crate::ordinary_rows::{self, Attributes, LocatedRow, Position};
 use crate::package::{XmlAttribute, attributes, remove_attribute, set_attribute};
 use crate::read::{SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy};
 use crate::write::{
@@ -34,6 +35,8 @@ mod oracle;
 mod oracle_tests;
 #[cfg(test)]
 mod regeneration_tests;
+#[cfg(test)]
+mod scan_tests;
 mod style_match;
 #[cfg(test)]
 mod style_match_tests;
@@ -74,12 +77,14 @@ pub(crate) struct SheetPatch<'a> {
     pub(crate) names: FormulaNames<'a>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SourceElement {
     prefix: Vec<u8>,
     suffix: Vec<u8>,
     content: Range<usize>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SourceRow {
     before: Range<usize>,
     span: Range<usize>,
@@ -99,6 +104,7 @@ impl SourceRow {
     }
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SourceCell {
     before: Range<usize>,
     span: Range<usize>,
@@ -110,6 +116,7 @@ struct SourceCell {
 }
 
 /// The `<f>` attributes that tie a formula to where it sits.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct FormulaMarkup {
     tag: Range<usize>,
     empty: bool,
@@ -151,12 +158,14 @@ struct WidthPiece {
     style: Option<Option<u32>>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SourceSheetData {
     element: SourceElement,
     rows: Vec<SourceRow>,
     alternates: Vec<SourceAlternate>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SourceAlternate {
     before: usize,
     end: usize,
@@ -1730,7 +1739,7 @@ fn keeps_error(data: &[u8], source: &SourceCell, cell: &Cell, original: &Cell) -
 fn tag_attribute<'d>(tag: &'d [u8], name: &str) -> Option<&'d str> {
     let tag = std::str::from_utf8(tag).ok()?.strip_prefix('<')?;
     let tag = tag.trim_end_matches(['/', '>']);
-    let mut attributes = Attributes::new(tag, tag.find(|c: char| c.is_ascii_whitespace())?);
+    let mut attributes = XmlAttributes::new(tag, tag.find(|c: char| c.is_ascii_whitespace())?);
     let found = attributes
         .with_checks(false)
         .filter_map(Result::ok)
@@ -1997,6 +2006,12 @@ pub(crate) fn sheet_data_regeneration_loss(data: &[u8]) -> Result<Option<String>
 
 /// Rows and cells of a `<sheetData>`; `None` when unpatchable cell by cell.
 fn scan_sheet_data(data: &[u8]) -> Result<Option<SourceSheetData>, ParseError> {
+    scan_sheet_data_with::<true>(data)
+}
+
+fn scan_sheet_data_with<const ORDINARY: bool>(
+    data: &[u8],
+) -> Result<Option<SourceSheetData>, ParseError> {
     let mut reader = Reader::from_reader(data);
     reader.config_mut().expand_empty_elements = false;
     reader.config_mut().check_end_names = true;
@@ -2009,6 +2024,8 @@ fn scan_sheet_data(data: &[u8]) -> Result<Option<SourceSheetData>, ParseError> {
     let mut cell: Option<SourceCell> = None;
     let mut alternates = Vec::new();
     let mut alternate: Option<(usize, Option<RangeInclusive<u32>>)> = None;
+    let mut runs = ordinary_rows::RowRuns::default();
+    let mut sheet_data = false;
     loop {
         let before = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(xml_err)?;
@@ -2041,6 +2058,7 @@ fn scan_sheet_data(data: &[u8]) -> Result<Option<SourceSheetData>, ParseError> {
                 }
                 match depth {
                     0 => {
+                        sheet_data = element.local_name().as_ref() == b"sheetData";
                         prefix = data[before..after].to_vec();
                         content_start = after;
                         cursor = after;
@@ -2192,7 +2210,77 @@ fn scan_sheet_data(data: &[u8]) -> Result<Option<SourceSheetData>, ParseError> {
             }
             _ => {}
         }
+        // The cursor catches up after the opening tag, a row or a row alternate.
+        if ORDINARY
+            && depth == 1
+            && sheet_data
+            && alternate.is_none()
+            && cursor == after
+            && runs.ready(reader.decoder())
+        {
+            let consumed =
+                ordinary_rows::consume_positions(reader.get_ref(), |source, position| {
+                    let Some(row) = ordinary_row(source, position, after, cursor, rows.last())?
+                    else {
+                        return Ok(false);
+                    };
+                    #[cfg(test)]
+                    scan_tests::ORDINARY_ROWS.with(|count| count.set(count.get() + 1));
+                    cursor = row.span.end;
+                    rows.push(row);
+                    Ok(true)
+                })?;
+            runs.advance(&mut reader, consumed);
+        }
     }
+}
+
+fn ordinary_row(
+    source: &LocatedRow<'_>,
+    position: Position,
+    base: usize,
+    cursor: usize,
+    previous: Option<&SourceRow>,
+) -> Result<Option<SourceRow>, ParseError> {
+    let Some(index) = row_index(source, previous)? else {
+        return Ok(None);
+    };
+    let start = base + position.start;
+    let mut row = SourceRow {
+        before: cursor..start,
+        span: start..base + position.end,
+        tag: start..base + position.tag_end,
+        empty: position.tag_end == position.end,
+        index,
+        cells: Vec::with_capacity(source.cells.len()),
+        alternates: Vec::new(),
+    };
+    for cell in &source.cells {
+        let Some(at) = cell_address(&cell.attrs, &row)? else {
+            return Ok(None);
+        };
+        let shared_string = cell.attrs.value(b"t")?.as_deref() == Some("s");
+        let position = &cell.position;
+        let start = base + position.start;
+        let tag_end = base + position.tag_end;
+        let formula = if let Some((tag, empty)) = cell.formula {
+            let end = tag_end + tag.len() + 2 + usize::from(empty);
+            let element = BytesStart::from_content(tag, 1);
+            Some(formula_markup(&element, tag_end..end, empty)?)
+        } else {
+            None
+        };
+        row.cells.push(SourceCell {
+            before: row.content_start()..start,
+            span: start..base + position.end,
+            tag: start..tag_end,
+            empty: position.tag_end == position.end,
+            at,
+            shared_string,
+            formula,
+        });
+    }
+    Ok(Some(row))
 }
 
 pub(crate) fn patchable_alternate_grid(
@@ -2248,19 +2336,25 @@ pub(crate) fn patchable_alternate_grid(
         }))
 }
 
-fn row_index(
-    element: &BytesStart<'_>,
+fn row_index<'a>(
+    element: &impl Attributes<'a>,
     previous: Option<&SourceRow>,
 ) -> Result<Option<u32>, ParseError> {
-    let index = attr(element, b"r")?
+    let index = element
+        .value(b"r")?
         .and_then(|value| value.trim().parse::<u32>().ok())
         .filter(|value| (1..=MAX_ROWS).contains(value))
         .map(|value| value - 1);
     Ok(index.filter(|index| previous.is_none_or(|previous| previous.index < *index)))
 }
 
-fn cell_address(element: &BytesStart<'_>, row: &SourceRow) -> Result<Option<CellRef>, ParseError> {
-    let at = attr(element, b"r")?.and_then(|value| CellRef::parse_a1(&value).ok());
+fn cell_address<'a>(
+    element: &impl Attributes<'a>,
+    row: &SourceRow,
+) -> Result<Option<CellRef>, ParseError> {
+    let at = element
+        .value(b"r")?
+        .and_then(|value| CellRef::parse_a1(&value).ok());
     Ok(at.filter(|at| {
         at.row == row.index
             && row
@@ -2375,6 +2469,19 @@ fn formula_markup(
     tag: Range<usize>,
     empty: bool,
 ) -> Result<FormulaMarkup, ParseError> {
+    if element
+        .attributes_raw()
+        .iter()
+        .all(|&b| quick_xml::utils::is_whitespace(b))
+    {
+        return Ok(FormulaMarkup {
+            tag,
+            empty,
+            group: None,
+            reference: None,
+            positional: false,
+        });
+    }
     let shared = attr(element, b"t")?.as_deref() == Some("shared");
     let group = shared
         .then(|| attr(element, b"si"))
