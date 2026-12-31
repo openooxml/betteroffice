@@ -158,6 +158,8 @@ pub(crate) struct TableRowChange {
     pub author: String,
     pub date: String,
     pub start: u32,
+    /// The first row that carries the change; none for a change of the whole table.
+    pub row: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -1957,6 +1959,30 @@ pub(crate) fn table_row_changes<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Tab
     changes
 }
 
+/// The stories of the cells of each row of `table`.
+pub(crate) fn row_stories<T: ReadTxn>(table: &MapRef, txn: &T) -> Vec<Vec<String>> {
+    let Some(Out::Any(Any::Array(rows))) = table.get(txn, "rows") else {
+        return Vec::new();
+    };
+    let stories = |row: &Any| {
+        let Any::Map(row) = row else {
+            return Vec::new();
+        };
+        let Some(Any::Array(cells)) = row.get("cells") else {
+            return Vec::new();
+        };
+        let story = |cell: &Any| match cell {
+            Any::Map(cell) => match cell.get("story") {
+                Some(Any::String(story)) => Some(story.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        cells.iter().filter_map(story).collect()
+    };
+    rows.iter().map(stories).collect()
+}
+
 /// [`table_row_changes`] of the one embed `map` at story index `offset`, if it is a table.
 pub(crate) fn push_table_row_changes<T: ReadTxn>(
     map: &MapRef,
@@ -1982,11 +2008,12 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
             TableRowChangeKind::TableDeletion,
         ),
     ] {
-        let revisions: Vec<(String, String, String)> = data
+        let (at, revisions): (Vec<usize>, Vec<(String, String, String)>) = data
             .rows
             .iter()
-            .filter_map(|row| row.tr_pr.get(key).and_then(row_revision_parts))
-            .collect();
+            .enumerate()
+            .filter_map(|(at, row)| Some((at, row.tr_pr.get(key).and_then(row_revision_parts)?)))
+            .unzip();
         let whole_table = revisions.len() == data.rows.len()
             && revisions
                 .first()
@@ -1999,10 +2026,11 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
                 author,
                 date,
                 start: offset,
+                row: None,
             });
             continue;
         }
-        for (revision_id, author, date) in revisions {
+        for (row, (revision_id, author, date)) in at.into_iter().zip(revisions) {
             if changes.iter().any(|change: &TableRowChange| {
                 change.start == offset
                     && change.kind == row_kind
@@ -2016,6 +2044,7 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
                 author,
                 date,
                 start: offset,
+                row: Some(row),
             });
         }
     }
@@ -3652,6 +3681,171 @@ mod tests {
 
     fn cell(row: u32, column: u32) -> CellLoc {
         CellLoc::new("body", 0, row, column)
+    }
+
+    fn held_alone(cells: &[&str]) -> EditingDoc {
+        let cells: String = cells
+            .iter()
+            .map(|cell| format!("<w:tc><w:tcPr/>{cell}</w:tc>"))
+            .collect();
+        let body = format!(
+            "<w:p/><w:sdt><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl></w:sdtContent></w:sdt><w:p/>"
+        );
+        let doc = EditingDoc::new(84);
+        let bytes = crate::seed::fixture::Package::new(&body).bytes();
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        doc
+    }
+
+    #[test]
+    fn a_row_of_a_lone_table_has_its_change_listed_in_the_row() {
+        for below in [false, true] {
+            let doc = held_alone(&["<w:p/>"]);
+            let only = CellLoc::new("body:sdt0", 0, 0, 0);
+            let added = doc.insert_row(&suggesting(), &only, below).unwrap();
+            let listed = doc.list_revisions().unwrap();
+            assert_eq!(listed.len(), 1);
+            let place = &listed[0].change.range.start;
+            assert_eq!([place.story.as_str()], added.created_story_ids[..]);
+        }
+    }
+
+    #[test]
+    fn the_change_of_a_lone_table_has_its_place_again_after_an_undo() {
+        let nested = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>";
+        for (cells, left) in [
+            (&[nested][..], &[][..]),
+            (&[nested, "<w:p/>"][..], &["body:sdt0:t0:r0c1"][..]),
+        ] {
+            let doc = held_alone(cells);
+            let row = TableRange::cell(CellLoc::new("body:sdt0", 0, 0, 0));
+            doc.delete_row(&suggesting(), &row).unwrap();
+            let places = || {
+                let listed = doc.list_revisions().unwrap().into_iter();
+                let places: Vec<_> = listed.map(|entry| entry.change.range.start).collect();
+                assert!(places.iter().all(|place| doc.locate(place).is_ok()));
+                places
+            };
+            let first = places();
+            assert_eq!(first.len(), 1);
+            let mut undo = doc.undo_manager();
+            doc.delete_table(&direct(), &TableLocator::new("body:sdt0:t0:r0c0", 0))
+                .unwrap();
+            let now = places();
+            let stories: Vec<_> = now.iter().map(|place| place.story.as_str()).collect();
+            assert_eq!(stories, left);
+            assert!(undo.undo());
+            assert_eq!(places(), first);
+        }
+    }
+
+    #[test]
+    fn the_change_of_a_whole_lone_table_is_listed_in_the_first_row_with_a_paragraph() {
+        let row = |content: &str| {
+            let deleted = r#"<w:del w:id="7" w:author="Lin" w:date="2025-03-04T05:06:07Z"/>"#;
+            format!("<w:tr><w:trPr>{deleted}</w:trPr><w:tc><w:tcPr/>{content}</w:tc></w:tr>")
+        };
+        let grid = "<w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>";
+        let nested = format!("<w:tbl>{grid}<w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>");
+        let rows = row(&nested) + &row("<w:p/>");
+        let body = format!(
+            "<w:p/><w:sdt><w:sdtContent><w:tbl>{grid}{rows}</w:tbl></w:sdtContent></w:sdt><w:p/>"
+        );
+        let doc = EditingDoc::new(85);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.delete_table(&direct(), &TableLocator::new("body:sdt0:t0:r0c0", 0))
+            .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].change.kind, crate::ChangeKind::TableDeletion);
+        assert_eq!(listed[0].change.range.start.story, "body:sdt0:t0:r1c0");
+    }
+
+    #[test]
+    fn a_row_of_a_lone_table_merged_into_the_row_above_has_its_change_listed_there() {
+        let doc = held_alone(&["<w:p/>"]);
+        let at = |row| CellLoc::new("body:sdt0", 0, row, 0);
+        doc.insert_row(&suggesting(), &at(0), true).unwrap();
+        doc.merge_cells(&direct(), &TableRange::new(at(0), at(1)))
+            .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        let place = &listed[0].change.range.start;
+        assert!(doc.locate(place).is_ok());
+        assert_eq!(place.story, "body:sdt0:t0:r0c0");
+    }
+
+    #[test]
+    fn the_place_of_a_lone_tables_change_follows_the_paragraphs_of_its_cell() {
+        let mark = r#"<w:pPr><w:rPr><w:del w:id="5" w:author="Lin" w:date="2025-03-04T05:06:07Z"/></w:rPr></w:pPr>"#;
+        let two = format!("<w:p>{mark}<w:r><w:t>One</w:t></w:r></w:p><w:p/>");
+        let doc = held_alone(&[&two]);
+        let lone = TableLocator::new("body:sdt0", 0);
+        let row = TableRange::cell(CellLoc::new(&lone.story, 0, 0, 0));
+        doc.delete_row(&suggesting(), &row).unwrap();
+        let place = |doc: &EditingDoc| {
+            let listed = doc.list_revisions().unwrap();
+            let of_table = listed.iter().find(|entry| entry.story == lone.story);
+            of_table.unwrap().change.range.start.clone()
+        };
+        let first = place(&doc);
+        assert!(doc.locate(&first).is_ok());
+        let mut undo = doc.undo_manager();
+        let joined = crate::ChangeTarget::Revision("5".to_owned());
+        doc.accept_change(&direct(), &joined).unwrap();
+        assert!(doc.locate(&place(&doc)).is_ok());
+        assert!(undo.undo());
+        assert_eq!(place(&doc), first);
+    }
+
+    #[test]
+    fn a_tracked_row_of_a_table_alone_in_a_content_control_is_listed() {
+        let row = |marks: &str, content: &str| {
+            format!("<w:tr><w:trPr>{marks}</w:trPr><w:tc><w:tcPr/>{content}</w:tc></w:tr>")
+        };
+        let deleted = r#"<w:del w:id="7" w:author="Lin" w:date="2025-03-04T05:06:07Z"/>"#;
+        let held = |rows: String| {
+            format!(
+                "<w:sdt><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl></w:sdtContent></w:sdt>"
+            )
+        };
+        let control = "<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt>".to_owned();
+        for content in [
+            "<w:p/>".to_owned(),
+            control.clone(),
+            held(row("", &control)),
+        ] {
+            let table = held(row(deleted, &content) + &row("", &content));
+            let body = format!("<w:p/>{table}<w:p/>");
+            let doc = EditingDoc::new(82);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            let listed = doc.list_revisions().unwrap();
+            assert_eq!(listed.len(), 1, "{content}");
+            assert_eq!(listed[0].change.author, "Lin");
+            let place = &listed[0].change.range.start;
+            assert!(doc.locate(place).is_ok(), "{content}: {place:?}");
+        }
+    }
+
+    #[test]
+    fn a_suggested_row_deletion_in_a_table_alone_in_a_cell_is_listed_and_rejected() {
+        let inner = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl><w:p/>"
+        );
+        let doc = EditingDoc::new(83);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let row = TableRange::cell(CellLoc::new("body:t0:r0c0", 0, 0, 0));
+        let marked = doc.delete_row(&suggesting(), &row).unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        let place = &listed[0].change.range;
+        assert_eq!(place.start.story, "body:t0:r0c0:t0:r0c0");
+        assert_eq!(place.start, place.end);
+        let target = crate::ChangeTarget::Revision(marked.revision_ids[0].clone());
+        doc.reject_change(&direct(), &target).unwrap();
+        assert!(doc.list_revisions().unwrap().is_empty());
     }
 
     #[test]

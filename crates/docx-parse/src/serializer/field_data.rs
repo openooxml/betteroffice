@@ -239,6 +239,34 @@ impl Groups {
     }
 }
 
+/// Whether `written` plainly holds all field data of `source`: the same paragraphs by their IDs
+/// and in each the same fields in a row, with the same data or with none. It does not say so of a
+/// paragraph without an ID, which could be another one, nor of a part with a comment or CDATA,
+/// where a tag may be text.
+pub(super) fn all_there(source: &str, written: &str) -> bool {
+    const UNSURE: (&str, Option<&str>) = ("p", None);
+    fn row(xml: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+        xml.split('<').filter_map(|tag| {
+            let name = tag.split([' ', '>', '\n', '\r', '\t']).next()?;
+            match local_name(name.trim_end_matches('/')) {
+                _ if tag.starts_with('!') => Some(UNSURE),
+                "p" if name.starts_with("w:") => {
+                    let id = tag.split_once("paraId=").and_then(|(_, id)| id.get(1..9));
+                    Some(("p", id))
+                }
+                "p" if name.starts_with("/w:") => Some(("end", None)),
+                "fldData" if !name.starts_with('/') => {
+                    Some(("data", tag.split_once('>').map(|(_, data)| data)))
+                }
+                "fldChar" | "fldSimple" if !name.starts_with('/') => Some(("field", None)),
+                _ => None,
+            }
+        })
+    }
+    let mut now = row(written);
+    row(source).all(|was| was != UNSURE && now.next() == Some(was)) && now.next().is_none()
+}
+
 /// `written` with the field data of `source` in each paragraph nobody touched: the one that has
 /// its ID, which the save may have `assigned`, or without IDs its place among the `ordinals` of
 /// the written body, that `edited` does not name and that reads as before. The ones beside it
@@ -905,6 +933,56 @@ mod tests {
         ]);
         let lost = vec![(1, true)];
         assert_eq!(saved(&source, &written, None, &[0, 1]), (written, lost));
+    }
+
+    #[test]
+    fn data_that_is_all_there_is_not_looked_for() {
+        let (one, two) = (cite("[1]", "MTEx"), cite("[2]", "MjIy"));
+        let source = part(&[(1, one.clone()), (2, two.clone()), (3, text("Three"))]);
+        let written = |lines: &[(u32, String)]| all_there(&source, &part(lines));
+        assert!(written(&[
+            (1, one.clone()),
+            (2, two.clone()),
+            (3, text("Threex"))
+        ]));
+        // One stands bare, two changed places, and a copy makes up for the one that is bare.
+        assert!(!written(&[(1, one.clone()), (2, cite("[2]", ""))]));
+        assert!(!written(&[(1, two.clone()), (2, one.clone())]));
+        assert!(!written(&[(1, one), (2, cite("[2]", "")), (4, two)]));
+
+        // A copy with the same data takes the place of a page number, and the first is bare.
+        let simple = |code: &str, data: &str| {
+            format!(r#"<w:fldSimple w:instr="{code}">{data}<w:r><w:t>1</w:t></w:r></w:fldSimple>"#)
+        };
+        let whole = simple(CITE, "<w:fldData>MTEx</w:fldData>");
+        let source = part(&[(1, whole.clone()), (2, whole.clone() + &simple("PAGE", ""))]);
+        let written = part(&[(1, simple(CITE, "")), (2, whole.clone() + &whole)]);
+        assert!(!all_there(&source, &written));
+        // The page number in front of it is deleted, and a copy stands behind the bare one.
+        let source = part(&[
+            (1, simple("PAGE", "")),
+            (2, whole.clone()),
+            (3, text("Three")),
+        ]);
+        let written = part(&[(1, text("One")), (2, simple(CITE, "")), (3, whole.clone())]);
+        assert!(!all_there(&source, &written));
+        // The copy stands right behind the text box that holds the bare one.
+        let boxed = |inside: &str, behind: &str| {
+            let inner = paragraph(&(2, inside.to_owned()));
+            let content = format!("<w:txbxContent>{inner}</w:txbxContent>{behind}");
+            part(&[(1, content)])
+        };
+        let page = simple("PAGE", "");
+        let written = boxed(&simple(CITE, ""), &whole);
+        assert!(!all_there(&boxed(&format!("{page}{whole}"), ""), &written));
+        for text in [format!("<!--{page}-->"), format!("<![CDATA[{page}]]>")] {
+            let source = boxed(&format!("{text}{whole}"), "");
+            assert!(!all_there(&source, &written) && !all_there(&source, &source));
+        }
+        // Without IDs a paragraph may be another one.
+        let source = part(&[(1, whole.clone()), (2, whole)]);
+        let nameless = source.replace("w14:paraId", "w:rsidR");
+        assert!(all_there(&source, &source) && !all_there(&nameless, &nameless));
     }
 
     #[test]
