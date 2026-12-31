@@ -744,6 +744,8 @@ impl Lexer<'_> {
             ';'
         } else if c == locale.decimal
             && self.input[self.pos + c.len_utf8()..].starts_with(|next: char| next.is_ascii_digit())
+            // `A1,5` holds two arguments: English would read `A1.5` as a name
+            && !self.input[..self.pos].ends_with(|before| self.in_word(before))
         {
             '.'
         } else if matches!(c, '.' | ',' | ';') {

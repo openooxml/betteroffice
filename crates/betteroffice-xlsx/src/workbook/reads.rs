@@ -554,7 +554,7 @@ impl Workbook {
             )?,
             None => xlsx_parse::new_workbook_data_validations(self.model(), index)?,
         };
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(found
             .into_iter()

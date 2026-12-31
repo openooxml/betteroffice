@@ -53,7 +53,7 @@ pub fn formula_from_locale<'a>(
         let text = english_punctuation(text, locale, bare_decimal)?;
         rename(&text, &function_names(&text, names, Some(locale), false))
     };
-    let (mut only_english, mut only_local) = (false, false);
+    let (mut only_english, mut only_local) = (text.contains("_xlfn."), false);
     for (span, name) in &functions {
         let typed = &text[span.clone()];
         if !typed.eq_ignore_ascii_case(name) {
@@ -113,8 +113,7 @@ fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> O
 }
 
 /// `text` with the separators, numbers and errors of `locale` in English, or
-/// `None` when they do not read as such. In Dutch `A1,1` holds the number
-/// `,1`, which in English would join the reference as the name `A1.1`.
+/// `None` when they do not read as such.
 fn english_punctuation(text: &str, locale: &FormulaLocale, bare_decimal: bool) -> Option<String> {
     let tokens = lex_localized(text, locale, bare_decimal).ok()?;
     let decimal = locale.separators().decimal;
@@ -133,9 +132,7 @@ fn english_punctuation(text: &str, locale: &FormulaLocale, bare_decimal: bool) -
         };
         Some((token.start..token.end, replacement))
     });
-    let english = splice(text, edits);
-    let same = lex(&english).ok()?.len() == tokens.len();
-    same.then_some(english)
+    Some(splice(text, edits))
 }
 
 type Edit<'a> = (Range<usize>, Cow<'a, str>);

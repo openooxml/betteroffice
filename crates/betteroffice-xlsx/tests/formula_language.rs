@@ -197,6 +197,7 @@ fn the_function_names_say_which_language_a_formula_is_in() {
         "=LOG(SUM(A1)+1,10)",
         "=MAX(A1=TRUE,10,2)",
         "=IF(MAX(1,5)>2,3)",
+        "=_xlfn.CONCAT(A1*2,0)",
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), typed);
     }
@@ -213,6 +214,11 @@ fn the_function_names_say_which_language_a_formula_is_in() {
         ("=MAX(10,-2)", "=MAX(10,-2)"),
         ("=LOG(A1+1,10)", "=LOG(A1+1.10)"),
         ("=LOG(A1,10)", "=LOG(A1,10)"),
+        ("=INDEX(A1:A9,3)-MAX(B1,0)", "=INDEX(A1:A9,3)-MAX(B1,0)"),
+        ("=MAX(B2,0)/MAX(B2:B9,1)", "=MAX(B2,0)/MAX(B2:B9,1)"),
+        ("=SOM(A1:A3,5)-MAX(A1,2)", "=SUM(A1:A3,5)-MAX(A1,2)"),
+        ("=MAX(1:1,5)", "=MAX(1:1,5)"),
+        ("=MAX({1\\,5})", "=MAX({1,.5})"),
         ("=GEMIDDELDE(1,)", "=AVERAGE(1.)"),
         ("=GEMIDDELDE(10,-2)", "=AVERAGE(10.-2)"),
         ("=SOM(1,;2)", "=SUM(1.,2)"),
@@ -294,7 +300,10 @@ fn every_function_keeps_its_english_arguments() {
             "1,A1,2", "A1>0,1,5", ",1,2", "1,2+3,4", "{1,2},3",
         ];
         let both_languages = english == dutch || ["NORM.INV", "GAMMA.INV"].contains(english);
-        for arguments in both.iter().chain(only_english.iter().filter(|_| !both_languages)) {
+        for arguments in both
+            .iter()
+            .chain(only_english.iter().filter(|_| !both_languages))
+        {
             let typed = format!("={english}({arguments})");
             assert_eq!(delocalize_formula(&typed, "nl"), typed);
             assert_eq!(
@@ -372,16 +381,16 @@ fn a_cell_or_a_bound_name_before_a_spaced_bracket_is_no_call() {
         "=XNPV (A1,B1:B3,C1:C3)",
     ] {
         assert_eq!(delocalize_formula(text, "nl"), text);
-        assert_eq!(delocalize_formula(&localize_formula(text, "nl"), "nl"), text);
+        assert_eq!(
+            delocalize_formula(&localize_formula(text, "nl"), "nl"),
+            text
+        );
     }
     assert_eq!(
         delocalize_formula("=LET(norm.inv;1;norm.inv (2))", "nl"),
         "=LET(norm.inv,1,norm.inv (2))"
     );
-    both_ways(
-        "=LET(sum,A1:B2,sum (A1:A2))",
-        "=LET(sum;A1:B2;sum (A1:A2))",
-    );
+    both_ways("=LET(sum,A1:B2,sum (A1:A2))", "=LET(sum;A1:B2;sum (A1:A2))");
     both_ways("=XNPV(A1,B1:B3,C1:C3)", "=NHW2(A1;B1:B3;C1:C3)");
 }
 
