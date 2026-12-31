@@ -220,6 +220,12 @@
     "moveSheetLeft": "बाईं ओर ले जाएँ",
     "moveSheetRight": "दाईं ओर ले जाएँ"
   },
+  "connection": {
+    "ended": "कनेक्शन टूट गया है।",
+    "notShared": "अब आप जो भी टाइप करेंगे, वह दूसरों को नहीं दिखेगा।",
+    "saveCopy": "पहले एक कॉपी सहेजें।",
+    "connectAgain": "फिर से कनेक्ट करें"
+  },
   "editor": {
     "appLabel": "स्प्रेडशीट संपादक",
     "demoCellText": "OpenOOXML xlsx",

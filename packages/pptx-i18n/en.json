@@ -112,6 +112,12 @@
     "objectSelected": "{name} selected",
     "editingText": "Editing {name}"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "appLabel": "Presentation slide editor",
     "opening": "Opening presentation…",

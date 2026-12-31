@@ -654,6 +654,8 @@
       "bottom": "下框线",
       "left": "左框线",
       "right": "右框线",
+      "diagonalDown": "斜下框线",
+      "diagonalUp": "斜上框线",
       "styleAriaLabel": "边框样式",
       "tooltip": "边框"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "已解决的批注",
     "comment": "批注"
+  },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
   },
   "editor": {
     "toggleCommentsSidebar": "切换批注侧边栏",

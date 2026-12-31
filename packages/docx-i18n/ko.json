@@ -654,6 +654,8 @@
       "bottom": "아래쪽 테두리",
       "left": "왼쪽 테두리",
       "right": "오른쪽 테두리",
+      "diagonalDown": "하향 대각선 테두리",
+      "diagonalUp": "상향 대각선 테두리",
       "styleAriaLabel": "테두리 스타일",
       "tooltip": "테두리"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "해결된 메모",
     "comment": "메모"
+  },
+  "connection": {
+    "ended": "연결이 끊어졌습니다.",
+    "notShared": "지금부터 입력하는 내용은 다른 사용자와 공유되지 않습니다.",
+    "saveCopy": "먼저 복사본을 저장하세요.",
+    "connectAgain": "다시 연결"
   },
   "editor": {
     "toggleCommentsSidebar": "메모 사이드바 설정/해제",

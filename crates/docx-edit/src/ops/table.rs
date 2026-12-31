@@ -428,6 +428,12 @@ fn default_edge() -> Any {
 }
 
 fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
+    map.insert(txn, "tblPr", to_any_map(data.tbl_pr.clone()));
+    map.insert(txn, "grid", to_any_array(data.grid.clone()));
+    write_rows(txn, map, data);
+}
+
+fn write_rows(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
     let rows = data
         .rows
         .iter()
@@ -448,8 +454,6 @@ fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
             ]))
         })
         .collect();
-    map.insert(txn, "tblPr", to_any_map(data.tbl_pr.clone()));
-    map.insert(txn, "grid", to_any_array(data.grid.clone()));
     map.insert(txn, "rows", to_any_array(rows));
 }
 
@@ -1342,6 +1346,28 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
     cell.tc_pr.remove("_originalFormatting");
+    cell
+}
+
+/// A cell that an edit adds beside `source`: its look without the diagonals it draws,
+/// which cross out that one cell.
+fn added_cell(source: CellData) -> CellData {
+    let mut cell = reset_cell_spans(source);
+    let Some(Any::Map(borders)) = cell.tc_pr.get("borders") else {
+        return cell;
+    };
+    let drawn = |side: &&str| match borders.get(*side) {
+        Some(Any::Map(line)) => !matches!(
+            line.get("style"),
+            Some(Any::String(style)) if matches!(style.as_ref(), "none" | "nil")
+        ),
+        _ => false,
+    };
+    let diagonals: Vec<&str> = ["tl2br", "tr2bl"].into_iter().filter(drawn).collect();
+    if !diagonals.is_empty() {
+        let none = None;
+        merge_cell_borders(&mut cell, diagonals.into_iter().map(|side| (side, &none)));
+    }
     cell
 }
 
@@ -2688,7 +2714,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row_slot, column, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted_anchors.push(CellAnchor {
                 row: boundary,
@@ -2782,7 +2808,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row, column_slot, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted.push(CellAnchor {
                 row,
@@ -3175,7 +3201,7 @@ impl EditingDoc {
                     continue;
                 }
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let mut cell = reset_cell_spans(target.cell.clone());
+                let mut cell = added_cell(target.cell.clone());
                 cell.story = story_id.clone();
                 next_anchors.push(CellAnchor {
                     row,
@@ -3307,8 +3333,9 @@ impl EditingDoc {
     /// Merges the supplied border sides into every selected cell's
     /// `tcPr.borders`. `insideH`/`insideV` resolve per cell to the physical
     /// edges interior to the selection, the same mapping seeding uses to push
-    /// `tblBorders` down. An omitted side is left untouched, `style: "none"`
-    /// authors an explicit no-border, and JSON `null` drops the authored side.
+    /// `tblBorders` down. `tl2br`/`tr2bl` are the diagonals of each selected
+    /// cell. An omitted side is left untouched, `style: "none"` authors an
+    /// explicit no-border, and JSON `null` drops the authored side.
     pub fn set_cell_borders(
         &self,
         ctx: &EditCtx,
@@ -3339,6 +3366,7 @@ impl EditingDoc {
                     anchor.column + anchor.colspan == rect.right,
                 )
                 .into_iter()
+                .chain([("tl2br", "tl2br"), ("tr2bl", "tr2bl")])
                 .filter_map(|(edge, source)| {
                     let value = borders.get(source)?;
                     Some(match value {
@@ -3490,6 +3518,56 @@ impl EditingDoc {
         row.tr_pr.insert("heightRule".to_owned(), Any::from(rule));
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Repeats the first `count` rows at the top of every page the table runs
+    /// onto (`w:tblHeader`) and stops every other row repeating. A cell merged
+    /// down from these rows adds the rows it covers.
+    pub fn set_table_header_rows(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        count: u32,
+    ) -> OpResult<TableReceipt> {
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        if crate::policy::Ownership::build(self, &txn)
+            .chain(&locator.story)
+            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
+        {
+            return Err(OpError::LockedSdt);
+        }
+        let mut data = read_table(&table, &txn)?;
+        let mut count = count as usize;
+        if count > data.rows.len() {
+            return Err(invalid(format!(
+                "{count} header rows exceed the table's {} rows",
+                data.rows.len()
+            )));
+        }
+        for anchor in anchors(&data)?.0 {
+            if anchor.row < count {
+                count = count.max(anchor.row + anchor.rowspan);
+            }
+        }
+        let mut changed = false;
+        for (index, row) in data.rows.iter_mut().enumerate() {
+            let header = index < count;
+            if matches!(row.tr_pr.get("isHeader"), Some(Any::Bool(true))) != header {
+                row.tr_pr.insert("isHeader".to_owned(), Any::Bool(header));
+                changed = true;
+            }
+        }
+        if changed {
+            write_rows(&mut txn, &table, &data);
+        }
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
@@ -4825,6 +4903,99 @@ mod tests {
     }
 
     #[test]
+    fn set_table_header_rows_marks_only_the_leading_rows() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let headers = |doc: &EditingDoc| {
+            let (_, _, rows) = table_value(doc);
+            [0, 1].map(|row: usize| rows[row]["trPr"]["isHeader"] == true)
+        };
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(headers(&doc), [true, false]);
+        let state = doc.encode_state_as_update_v1();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(doc.encode_state_as_update_v1(), state);
+        doc.set_table_header_rows(&direct(), &table, 2).unwrap();
+        assert_eq!(headers(&doc), [true, true]);
+        assert!(doc.set_table_header_rows(&direct(), &table, 3).is_err());
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        assert_eq!(headers(&doc), [false, false]);
+
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(1, 0)))
+            .unwrap();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(headers(&doc), [true, true]);
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        assert_eq!(headers(&doc), [false, false]);
+    }
+
+    #[test]
+    fn set_table_header_rows_keeps_a_colleagues_table_properties() {
+        let baseline = seed_table();
+        let state = baseline.encode_state_as_update_v1();
+        let table = TableLocator::new("body", 0);
+        for (rows_id, props_id) in [(72, 99), (99, 72)] {
+            let rows_peer = EditingDoc::new(rows_id);
+            rows_peer.apply_update_v1(&state).unwrap();
+            let props_peer = EditingDoc::new(props_id);
+            props_peer.apply_update_v1(&state).unwrap();
+            rows_peer
+                .set_table_header_rows(&direct(), &table, 1)
+                .unwrap();
+            props_peer
+                .set_table_properties(
+                    &direct(),
+                    &table,
+                    &HashMap::from([("justification".to_owned(), Any::from("center"))]),
+                )
+                .unwrap();
+            let from_rows = rows_peer.encode_state_as_update_v1();
+            let from_props = props_peer.encode_state_as_update_v1();
+            rows_peer.apply_update_v1(&from_props).unwrap();
+            props_peer.apply_update_v1(&from_rows).unwrap();
+            for doc in [&rows_peer, &props_peer] {
+                let (tbl_pr, _, rows) = table_value(doc);
+                assert_eq!(tbl_pr["justification"], "center");
+                assert_eq!(rows[0]["trPr"]["isHeader"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn set_table_header_rows_refuses_a_table_in_a_locked_control() {
+        for (lock, refused) in [
+            ("contentLocked", true),
+            ("sdtContentLocked", true),
+            ("sdtLocked", false),
+        ] {
+            let doc = seed_table();
+            doc.create_story("body:sdt0", "", "Normal", "left").unwrap();
+            let held = doc
+                .insert_table(&direct(), Position::new("body:sdt0", 0), 2, 2)
+                .unwrap()
+                .table;
+            doc.apply_raw_ops(
+                "body",
+                vec![RawOp::InsertEmbed {
+                    index: 0,
+                    kind: "blockSdt".to_owned(),
+                    payload: vec![
+                        ("story".to_owned(), Any::from("body:sdt0")),
+                        ("lock".to_owned(), Any::from(lock)),
+                    ],
+                    attrs: Default::default(),
+                }],
+                &direct(),
+            )
+            .unwrap();
+            let state = doc.encode_state_as_update_v1();
+            let result = doc.set_table_header_rows(&direct(), &held, 1);
+            assert_eq!(result.is_err(), refused, "{lock}");
+            assert_eq!(doc.encode_state_as_update_v1() == state, refused, "{lock}");
+        }
+    }
+
+    #[test]
     fn set_table_properties_does_not_rewrite_rows_or_grid() {
         let baseline = seed_table();
         let state = baseline.encode_state_as_update_v1();
@@ -5125,6 +5296,108 @@ mod tests {
             }
         }
         assert_eq!(rule_counts(&doc), (6, 6));
+    }
+
+    /// The painted rules that are neither horizontal nor vertical.
+    fn slanted(doc: &EditingDoc) -> Vec<(f64, f64, f64, f64, String)> {
+        rules(doc)
+            .into_iter()
+            .filter(|rule| rule.0 != rule.2 && rule.1 != rule.3)
+            .collect()
+    }
+
+    #[test]
+    fn diagonal_borders_stay_in_the_cell_and_paint_corner_to_corner() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        for (side, falls_right) in [("tl2br", true), ("tr2bl", false)] {
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &line("FF0000")))
+                .unwrap();
+            let (_, _, rows) = table_value(&doc);
+            assert_eq!(
+                rows[0]["cells"][0]["tcPr"]["borders"][side]["style"],
+                "single"
+            );
+            for (row, column) in [(0, 1), (1, 0), (1, 1)] {
+                assert!(rows[row]["cells"][column]["tcPr"]["borders"][side].is_null());
+            }
+            let painted = slanted(&doc);
+            assert_eq!(painted.len(), 1, "{painted:?}");
+            assert!(painted[0].1 < painted[0].3);
+            assert_eq!(painted[0].0 < painted[0].2, falls_right);
+            assert_eq!(rule_counts(&doc), (6, 6));
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &Any::Null))
+                .unwrap();
+            assert!(slanted(&doc).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_diagonal_survives_other_border_and_shading_changes() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        doc.set_cell_borders(&direct(), &first, &sides(&["tl2br"], &line("FF0000")))
+            .unwrap();
+        let before = slanted(&doc);
+        assert_eq!(before.len(), 1);
+        doc.set_cell_borders(&direct(), &whole_table(), &sides(ALL, &line("0000FF")))
+            .unwrap();
+        doc.set_cell_shading(&direct(), &first, Some("AABBCC"))
+            .unwrap();
+        assert_eq!(slanted(&doc), before);
+    }
+
+    #[test]
+    fn a_cell_added_beside_a_diagonal_has_the_other_sides_only() {
+        let first = TableRange::cell(cell(0, 0));
+        for (edit, added) in [
+            ("row below", (1, 0)),
+            ("row above", (0, 0)),
+            ("column", (0, 1)),
+            ("split", (0, 1)),
+        ] {
+            let doc = grid_table();
+            let both = sides(&["tl2br", "tr2bl"], &line("FF0000"));
+            doc.set_cell_borders(&direct(), &first, &both).unwrap();
+            let receipt = match edit {
+                "row below" => doc.insert_row(&direct(), &cell(0, 0), true),
+                "row above" => doc.insert_row(&direct(), &cell(0, 0), false),
+                "column" => doc.insert_column(&direct(), &cell(0, 0), true),
+                _ => doc.split_cell_grid(&direct(), &cell(0, 0), Some(2), Some(2)),
+            };
+            receipt.unwrap();
+            let (_, _, rows) = table_value(&doc);
+            let crossed = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|row| row["cells"].as_array().unwrap())
+                .map(|cell| &cell["tcPr"]["borders"])
+                .filter(|borders| !borders["tl2br"].is_null() || !borders["tr2bl"].is_null())
+                .count();
+            assert_eq!(crossed, 1, "{edit}");
+            assert_eq!(slanted(&doc).len(), 2, "{edit}");
+            let others = edges(&doc, added.0, added.1);
+            assert_eq!(others, authored(["single"; 4]), "{edit}");
+        }
+    }
+
+    #[test]
+    fn a_row_without_a_height_paints_no_diagonal() {
+        let red = |hidden: &str| {
+            let side = r#"w:val="single" w:sz="4" w:color="FF0000""#;
+            let body = format!(
+                "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>\
+                 <w:tcBorders><w:tl2br {side}/><w:tr2bl {side}/></w:tcBorders>{hidden}</w:tcPr>\
+                 <w:p/></w:tc></w:tr></w:tbl>"
+            );
+            let doc = EditingDoc::new(76);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            rules(&doc).iter().filter(|r| r.4 == "#FF0000").count()
+        };
+        assert_eq!(red(""), 2);
+        assert_eq!(red("<w:hideMark/>"), 0);
     }
 
     #[test]

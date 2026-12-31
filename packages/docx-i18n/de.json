@@ -654,6 +654,8 @@
       "bottom": "Unterer Rahmen",
       "left": "Linker Rahmen",
       "right": "Rechter Rahmen",
+      "diagonalDown": "Diagonale Rahmenlinie nach unten",
+      "diagonalUp": "Diagonale Rahmenlinie nach oben",
       "styleAriaLabel": "Rahmenart",
       "tooltip": "Rahmen"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Aufgelöster Kommentar",
     "comment": "Kommentar"
+  },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
   },
   "editor": {
     "toggleCommentsSidebar": "Kommentarleiste umschalten",

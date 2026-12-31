@@ -654,6 +654,8 @@
       "bottom": "Bottom border",
       "left": "Left border",
       "right": "Right border",
+      "diagonalDown": "Diagonal down border",
+      "diagonalUp": "Diagonal up border",
       "styleAriaLabel": "Border style",
       "tooltip": "Borders"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Resolved comment",
     "comment": "Comment"
+  },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
   },
   "editor": {
     "toggleCommentsSidebar": "Toggle comments sidebar",

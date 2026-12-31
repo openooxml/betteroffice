@@ -1,3 +1,4 @@
+import { withEngineLoadReason } from '../../../../shared/office-session/engineLoad';
 import { WorkerInputNotReadyError } from '../commands/workerInputErrors';
 import { LEGACY_SYNC_API } from '../runtimeOptions';
 import { asError } from './asError';
@@ -21,9 +22,12 @@ export class XlsxWorkerEditorCollaborationError extends Error {
 
 export class XlsxWorkerSessionFailedError extends Error {
   readonly code = 'worker-session-failed';
+  /** Set when the engine could not be loaded. */
+  declare readonly reason?: 'engine-load-failed';
   constructor(readonly cause: unknown) {
     super(`Workbook worker session failed: ${asError(cause).message}`);
     this.name = 'XlsxWorkerSessionFailedError';
+    withEngineLoadReason(this);
   }
 }
 

@@ -654,6 +654,8 @@
       "bottom": "Alt kenarlık",
       "left": "Sol kenarlık",
       "right": "Sağ kenarlık",
+      "diagonalDown": "Aşağı çapraz kenarlık",
+      "diagonalUp": "Yukarı çapraz kenarlık",
       "styleAriaLabel": "Kenarlık stili",
       "tooltip": "Kenarlıklar"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Çözülen yorum",
     "comment": "Yorum"
+  },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
   },
   "editor": {
     "toggleCommentsSidebar": "Yorum kenar çubuğunu aç/kapa",

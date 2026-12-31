@@ -654,6 +654,8 @@
       "bottom": "Batas Bawah",
       "left": "Batas Kiri",
       "right": "Batas Kanan",
+      "diagonalDown": "Batas Diagonal ke Bawah",
+      "diagonalUp": "Batas Diagonal ke Atas",
       "styleAriaLabel": "Gaya Batas",
       "tooltip": "Batas"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Komentar Diselesaikan",
     "comment": "Komentar"
+  },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
   },
   "editor": {
     "toggleCommentsSidebar": "Tampilkan/Sembunyikan Panel Komentar",
