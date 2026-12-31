@@ -129,6 +129,8 @@ pub struct DeckSession {
     /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
     /// a stage with what that has overwritten.
     regrouped: RefCell<Option<yrs::IdSet>>,
+    /// Whether an edit was made here that the previous release would not save.
+    newer: std::cell::Cell<bool>,
     /// Whether this is a private replica whose changes another session adopts.
     staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
@@ -270,6 +272,7 @@ impl DeckSession {
             discarded_tables: Default::default(),
             collaborative: Default::default(),
             regrouped: Default::default(),
+            newer: Default::default(),
             staged: false,
             proposals: Default::default(),
             epoch,

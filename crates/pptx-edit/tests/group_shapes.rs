@@ -1056,6 +1056,71 @@ fn the_update_that_brings_a_grouping_brings_its_version() {
     }
 }
 
+#[test]
+fn a_deck_with_a_slide_hidden_here_asks_for_this_release_too() {
+    for batched in [false, true] {
+        let bytes = deck();
+        let session = open(&bytes);
+        let state = session.encode_state_as_update_v1();
+        let peer = DeckSession::open_from_update_with_source(&state, &bytes, 74).unwrap();
+        let updates = Rc::new(RefCell::new(Vec::new()));
+        let sent = updates.clone();
+        let _watch = session
+            .observe_update_v1(move |event| sent.borrow_mut().push(event.update))
+            .unwrap();
+        let slide = slide_id(&session, 0);
+        if batched {
+            let step =
+                json!({ "op": "setSlideHidden", "target": { "slideId": slide }, "hidden": true });
+            assert!(batch(&session, json!([step])).unwrap().applied);
+        } else {
+            session.set_slide_hidden(&ctx(), &slide, true).unwrap();
+        }
+        for update in updates.borrow().iter() {
+            let shown = peer.apply_update_v1(update).unwrap().slides[0]
+                .hidden
+                .is_none();
+            assert!(shown || stored_version(&peer) == 2.6);
+        }
+        assert_eq!(peer.snapshot().unwrap(), session.snapshot().unwrap());
+        assert_eq!(stored_version(&session), 2.6);
+        let saved = open(&session.save().unwrap());
+        assert_eq!(saved.snapshot().unwrap().slides[0].hidden, Some(true));
+        assert_eq!(stored_version(&saved), 2.5);
+        assert!(session.undo());
+        assert_eq!(stored_version(&session), 2.6);
+        assert_eq!(session.save().unwrap(), open(&bytes).save().unwrap());
+    }
+}
+
+#[test]
+fn a_visibility_that_does_not_change_asks_for_nothing() {
+    for file in [None, Some(false), Some(true)] {
+        let mut parts = ooxml_opc::unzip_parts(&deck()).unwrap();
+        let (_, xml) = parts.iter_mut().find(|(path, _)| path == SLIDE).unwrap();
+        if let Some(hidden) = file {
+            let marked = format!(r#"<p:sld show="{}" "#, u8::from(!hidden));
+            let source = String::from_utf8(xml.clone()).unwrap();
+            assert!(source.contains("<p:sld "));
+            *xml = source.replacen("<p:sld ", &marked, 1).into_bytes();
+        }
+        let session = open(&ooxml_opc::rezip_parts(&parts).unwrap());
+        let slide = slide_id(&session, 0);
+        let hidden = file == Some(true);
+        assert_eq!(
+            session.snapshot().unwrap().slides[0].hidden == Some(true),
+            hidden
+        );
+        session.set_slide_hidden(&ctx(), &slide, hidden).unwrap();
+        let step =
+            json!({ "op": "setSlideHidden", "target": { "slideId": slide }, "hidden": hidden });
+        assert!(!batch(&session, json!([step])).unwrap().applied);
+        assert_eq!(stored_version(&session), 2.5, "{file:?}");
+        session.set_slide_hidden(&ctx(), &slide, !hidden).unwrap();
+        assert_eq!(stored_version(&session), 2.6, "{file:?}");
+    }
+}
+
 /// One step outside the undo history that groups the shapes of these names.
 fn group_untracked(session: &DeckSession, wanted: &[&str]) {
     let shape_ids = ids(&shapes(session), wanted);

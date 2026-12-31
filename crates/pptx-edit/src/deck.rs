@@ -41,9 +41,9 @@ use crate::{
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
-/// Of a deck in which shapes were grouped or ungrouped, so that releases which would save such
-/// shapes incompletely do not open it.
-const REGROUPED_SCHEMA_VERSION: f64 = 2.6;
+/// Of a deck in which shapes were grouped or ungrouped or a slide was hidden or shown, so that
+/// releases which would save that incompletely do not open it.
+const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
     1.0,
@@ -53,7 +53,7 @@ const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
     2.3,
     2.4,
     SCHEMA_VERSION,
-    REGROUPED_SCHEMA_VERSION,
+    NEWER_SCHEMA_VERSION,
 ];
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
@@ -1030,6 +1030,7 @@ impl DeckSession {
         drop(read);
         if before != Some(hidden) {
             self.automatic_undo_barrier();
+            self.raise_version()?;
             let mut txn = self.transact_for(context);
             if declared == Some(hidden) {
                 slide.remove(&mut txn, "hidden");
@@ -3036,13 +3037,13 @@ fn collect_hidden_shape_ids(slide_id: &str, path: &str, shape: &ShapeNode, ids: 
 }
 
 /// Raises the stored version where it is lower, and tells what that wrote. No step of the undo
-/// history may hold it, which would take it back: a copy of a regrouped shape, or another
-/// replica, outlives the undo of its grouping.
-pub(crate) fn mark_regrouped(txn: &mut TransactionMut<'_>) -> EditResult<IdSet> {
+/// history may hold it, which would take it back: a copy of a regrouped shape or hidden slide, or
+/// another replica, outlives the undo.
+pub(crate) fn raise_schema_version(txn: &mut TransactionMut<'_>) -> EditResult<IdSet> {
     let earlier = txn.insert_set().merge(txn.delete_set());
     let meta = required_map(&*txn, META)?;
-    if schema_version(&meta, &*txn)? < REGROUPED_SCHEMA_VERSION {
-        meta.insert(txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
+    if schema_version(&meta, &*txn)? < NEWER_SCHEMA_VERSION {
+        meta.insert(txn, "schemaVersion", NEWER_SCHEMA_VERSION);
     }
     Ok(txn.insert_set().merge(txn.delete_set()).diff(&earlier))
 }

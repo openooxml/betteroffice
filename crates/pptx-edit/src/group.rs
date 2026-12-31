@@ -7,8 +7,8 @@ use yrs::types::map::MapPrelim;
 use yrs::{Array, IdSet, Map, Transact};
 
 use crate::deck::{
-    CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, mark_regrouped, required_map, shape_ref,
-    slide_ref, slide_shape_order, slide_snapshot, string_array, validate_shape_rect,
+    CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, raise_schema_version, required_map,
+    shape_ref, slide_ref, slide_shape_order, slide_snapshot, string_array, validate_shape_rect,
 };
 use crate::inherit::node_transform;
 use crate::staging::HOST_ORIGIN;
@@ -418,14 +418,14 @@ impl DeckSession {
         Ok(())
     }
 
-    /// The deck has regrouped shapes from now on. A stage leaves the mark in the document to the
-    /// session that adopts it.
-    pub(crate) fn mark_regrouped(&self) -> EditResult<()> {
-        self.regrouped.borrow_mut().get_or_insert_default();
+    /// The deck asks for this release from now on. A stage leaves the mark in the document to
+    /// the session that adopts it.
+    pub(crate) fn raise_version(&self) -> EditResult<()> {
+        self.newer.set(true);
         if self.staged {
             return Ok(());
         }
-        mark_regrouped(&mut self.doc.transact_mut_with(HOST_ORIGIN))?;
+        raise_schema_version(&mut self.doc.transact_mut_with(HOST_ORIGIN))?;
         Ok(())
     }
 
@@ -457,7 +457,8 @@ impl DeckSession {
             plan_group(&self.package, &slide, shape_ids)?
         };
         self.automatic_undo_barrier();
-        self.mark_regrouped()?;
+        self.regrouped.borrow_mut().get_or_insert_default();
+        self.raise_version()?;
         let group_id = self.next_id("shape");
         let mut txn = self.transact_for(context);
         let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;
@@ -523,7 +524,8 @@ impl DeckSession {
             plan_ungroup(&self.package, &slide, shape_id)?
         };
         self.automatic_undo_barrier();
-        self.mark_regrouped()?;
+        self.regrouped.borrow_mut().get_or_insert_default();
+        self.raise_version()?;
         let mut txn = self.transact_for(context);
         let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;
         let index = clean_shape_order(&order, &mut txn)?
