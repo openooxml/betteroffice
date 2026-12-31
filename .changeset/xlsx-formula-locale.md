@@ -6,4 +6,4 @@
 '@betteroffice/python-xlsx': minor
 ---
 
-**New:** The async `XlsxEditor` accepts an optional `formulaLocale` to type and show formulas in another language, starting with Dutch (`nl`). Files keep English formulas. `localizeFormula` and `delocalizeFormula` translate a formula either way.
+**New:** The async `XlsxEditor` accepts `formulaLocale` to type and show formulas in another language, starting with Dutch (`nl`); files keep English. `localizeFormula` and `delocalizeFormula` (Rust, Python: `localize_formula`, `delocalize_formula`) translate formulas. **Breaking:** Rust's `FormatConventions` gains `formula_locale`.

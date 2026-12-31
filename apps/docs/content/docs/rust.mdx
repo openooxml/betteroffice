@@ -188,7 +188,8 @@ error and changes nothing.
 `compare_docx(original, revised, &CompareOptions::new(author, date))` tracks body paragraphs,
 text and supported run formatting changes between two DOCX files. Moves and paragraph
 replacements appear as deletions and insertions. Each group of consecutive paragraphs
-must keep its last paragraph mark and its properties. For text-only changes,
+must keep its last paragraph mark and its properties.
+The redline lists the fonts of both files. For text-only changes,
 the native writer refuses comparisons that require writing unsourced tabs or body stories
 with comment ranges. JavaScript `compareDocx` can redline these cases.
 The result is `CompareResult::Compared` with the redlined bytes, text and paragraph edits and diagnostics,

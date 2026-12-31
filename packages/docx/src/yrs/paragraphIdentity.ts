@@ -144,7 +144,12 @@ export type DocxParagraphAnchorResult =
  */
 export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedParts' | 'wholeParts'> {
   /** The paragraphs edits changed or removed in parts with no splice plan: parts sorted by path in byte order (`header10` before `header2`), each part's ordinals ascending. */
-  touchedParts?: Array<{ part: string; touched: number[] }>;
+  touchedParts?: Array<{
+    part: string;
+    touched: number[];
+    unedited?: Array<[number, string]>;
+    lines?: { stayed: NonNullable<NonNullable<RustParagraphIds['splicedParts']>[number]['stayed']>; edited: Array<[number, string]>; made: string[] };
+  }>;
   /** Parts written from the model whose changes are all run formatting: kept as their source when writing them would drop structure. */
   wholeParts?: Array<{ part: string; sha256: string; paragraphs: Array<[number, string]>; changed: number[] }>;
   sectionSplicedParts?: DocxParagraphSavePlan['splicedParts'];
@@ -162,5 +167,6 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
     replaced?: Array<[number, string]>;
     /** The changed paragraphs whose run formatting alone changed. */
     formatOnly?: number[];
+    stayed?: NonNullable<RustParagraphIds['splicedParts']>[number]['stayed'];
   }>;
 }

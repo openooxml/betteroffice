@@ -4844,6 +4844,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let assignments = assignments
             .iter()
@@ -5039,6 +5040,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let none = BTreeMap::new();
         [splice_story_part, replace_story_part].map(|splice| {
@@ -5269,6 +5271,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         assert_eq!(
             splice_source_direct(
@@ -5339,6 +5342,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         splice_source_direct(
             source,
@@ -5379,6 +5383,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         assert!(crate::xml::reads_as_written(source.as_bytes()));
         assert!(
@@ -5496,6 +5501,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         assert_eq!(
             splice_source_direct(
@@ -5933,6 +5939,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         assert_eq!(
             splice_story_part(
@@ -6128,6 +6135,7 @@ mod tests {
                 legacy_paragraphs: Vec::new(),
                 replaced: Vec::new(),
                 table_patches: Vec::new(),
+                stayed: Vec::new(),
             };
             for edge in [cell, table.as_str()] {
                 let added = if after {
@@ -6213,6 +6221,7 @@ mod tests {
                 legacy_paragraphs: Vec::new(),
                 replaced: Vec::new(),
                 table_patches: Vec::new(),
+                stayed: Vec::new(),
             };
             assert!(
                 splice_source_direct(
@@ -6253,6 +6262,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let mut reasons = Vec::new();
         let saved = splice_source_direct(
@@ -6296,6 +6306,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let mut reasons = Vec::new();
         let saved = splice_source_direct(
@@ -8015,6 +8026,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let patched: BTreeMap<u32, String> = patched
             .iter()
@@ -8759,6 +8771,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         [
             splice(&source, &numbered, &[changed]),
@@ -9850,6 +9863,7 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             replaced: Vec::new(),
             table_patches: Vec::new(),
+            stayed: Vec::new(),
         };
         let none = BTreeMap::new();
         [

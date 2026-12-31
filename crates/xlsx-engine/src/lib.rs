@@ -2,6 +2,10 @@ pub mod document;
 pub mod session;
 
 pub use betteroffice_xlsx::PngFontFace;
+#[cfg(feature = "pdf")]
+pub use betteroffice_xlsx::{
+    Error as WorkbookError, PdfOptions, PdfWarningKind, SheetId, pdf_warning_kind_name,
+};
 pub use document::{Document, Host, SnapshotBuilder, display_list_cell_limit};
 pub use session::Session;
 
