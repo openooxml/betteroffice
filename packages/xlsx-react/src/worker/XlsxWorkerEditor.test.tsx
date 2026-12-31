@@ -4006,7 +4006,7 @@ describe('worker editor open and empty states', () => {
     expect(failure.textContent).toContain('Check your connection, then reload the page.');
     expect(within(failure).getByRole('button', { name: 'Reload page' })).toBeTruthy();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0]![0]).toMatchObject({ name: 'XlsxWorkerSessionFailedError', cause });
+    expect(onError.mock.calls[0]![0]).toMatchObject({ name: 'XlsxWorkerSessionFailedError', code: 'engine-load-failed', cause });
   });
 
   it('shows a styled, localized open failure with the technical details and reports it once', async () => {

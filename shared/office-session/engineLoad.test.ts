@@ -1,8 +1,9 @@
 import { expect, it } from 'bun:test';
 import { createSessionClient } from './client';
-import { isEngineLoadError, markEngineLoadError } from './engineLoad';
+import { isEngineLoadError, markEngineLoadError, withEngineLoadCode } from './engineLoad';
 import { createSessionHost } from './host';
 import { createInProcessPair } from './testing/inProcessTransport';
+import { SessionFailure } from './types';
 
 type Methods = { open(): string; edit(): string };
 
@@ -26,6 +27,17 @@ it('a reply tells a failed engine load from a failed file without showing hosts 
   expect(refused).toHaveProperty('code', 'refused');
   expect(isEngineLoadError(refused)).toBe(false);
   await client.dispose();
+});
+
+it('gives the error for the host a code and leaves the failure it wraps as it is', () => {
+  const cause = markEngineLoadError(new SessionFailure('silence', 'Session received no message'));
+  const outer = Object.assign(new Error('Editor failed'), { cause, code: 'editor-failed' });
+  expect(withEngineLoadCode(outer)).toBe(outer);
+  expect(outer).toMatchObject({ code: 'engine-load-failed', cause: { code: 'silence' } });
+  const other = Object.assign(new Error('Editor failed'), { cause: new Error('Damaged'), code: 'editor-failed' });
+  expect(withEngineLoadCode(other).code).toBe('editor-failed');
+  const frozen = Object.freeze(markEngineLoadError(new Error('Load failed')));
+  expect(withEngineLoadCode(frozen)).toBe(frozen);
 });
 
 it('marks what cannot carry a mark without throwing', () => {

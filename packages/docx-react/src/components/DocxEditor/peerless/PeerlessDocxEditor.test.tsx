@@ -3111,8 +3111,7 @@ test('an engine that could not be loaded is not blamed on the file', async () =>
   expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
   expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
   expect(onError).toHaveBeenCalledTimes(1);
-  expect(onError.mock.calls[0]![0].message).toBe('Load failed');
-  expect(onError.mock.calls[0]![0]).not.toHaveProperty('code');
+  expect(onError.mock.calls[0]![0]).toMatchObject({ message: 'Load failed', code: 'engine-load-failed' });
 });
 
 // The worker does not answer 'warm' with outOfMemory yet; this covers the editor's side only.

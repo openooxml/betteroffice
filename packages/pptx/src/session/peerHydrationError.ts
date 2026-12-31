@@ -1,3 +1,5 @@
+import { ENGINE_LOAD_FAILED, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
+
 export class PptxPeerHydrationError extends Error {
   readonly refusal: { code: string };
   constructor(readonly code: string, message: string, readonly cause?: unknown) {
@@ -16,9 +18,11 @@ export class PptxPeerNotReadyError extends Error {
 }
 
 export class PptxWorkerEditorFailedError extends Error {
-  readonly code = 'editor-failed';
+  /** `engine-load-failed` when the engine could not be loaded. */
+  readonly code: 'editor-failed' | 'engine-load-failed';
   constructor(readonly cause: unknown) {
     super(`Presentation worker editor failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.code = isEngineLoadError(cause) ? ENGINE_LOAD_FAILED : 'editor-failed';
     this.name = 'PptxWorkerEditorFailedError';
   }
 }

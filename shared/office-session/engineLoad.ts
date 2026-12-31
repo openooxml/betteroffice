@@ -1,6 +1,6 @@
 const ENGINE_LOAD_ERROR = Symbol.for('betteroffice.engineLoadError');
 
-/** The reply code that carries the mark out of a worker. */
+/** The reply code that carries the mark out of a worker, and the `code` of the error that a host gets. */
 export const ENGINE_LOAD_FAILED = 'engine-load-failed';
 
 /**
@@ -9,7 +9,7 @@ export const ENGINE_LOAD_FAILED = 'engine-load-failed';
  */
 export const ENGINE_SILENCE_MS = 300_000;
 
-/** Marks a failure to load the engine, so that an editor does not blame the file. Hosts do not see the mark. */
+/** Marks a failure to load the engine, so that an editor does not blame the file. Hosts do not see the mark but the code. */
 export function markEngineLoadError<T>(error: T): T {
   if (error instanceof Error && Object.isExtensible(error)) {
     Object.defineProperty(error, ENGINE_LOAD_ERROR, { value: true });
@@ -24,4 +24,10 @@ function marked(error: unknown): boolean {
 /** Whether the engine could not be loaded, for the error itself or the one it wraps. */
 export function isEngineLoadError(error: unknown): boolean {
   return marked(error) || (error instanceof Error && marked((error as { cause?: unknown }).cause));
+}
+
+/** `error` for the host: its `code` says when the engine could not be loaded. */
+export function withEngineLoadCode<T extends Error>(error: T): T {
+  return isEngineLoadError(error) && Object.isExtensible(error)
+    ? Object.assign(error, { code: ENGINE_LOAD_FAILED }) : error;
 }
