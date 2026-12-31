@@ -654,6 +654,8 @@
       "bottom": "아래쪽 테두리",
       "left": "왼쪽 테두리",
       "right": "오른쪽 테두리",
+      "diagonalDown": "하향 대각선 테두리",
+      "diagonalUp": "상향 대각선 테두리",
       "styleAriaLabel": "테두리 스타일",
       "tooltip": "테두리"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "해결된 메모",
     "comment": "메모"
   },
+  "connection": {
+    "ended": "연결이 끊어졌습니다.",
+    "notShared": "지금부터 입력하는 내용은 다른 사용자와 공유되지 않습니다.",
+    "saveCopy": "먼저 복사본을 저장하세요.",
+    "connectAgain": "다시 연결"
+  },
   "editor": {
     "toggleCommentsSidebar": "메모 사이드바 설정/해제",
     "showDocumentOutline": "문서 개요 표시",
@@ -743,8 +751,9 @@
     "linkCopied": "링크가 클립보드에 복사되었습니다",
     "pasteFailed": "붙여넣기를 완료할 수 없습니다. 변경된 내용이 없습니다.",
     "cutRefused": "선택 영역에 잘라낼 수 없는 개체가 있습니다. 변경된 내용이 없습니다.",
-    "failedToSave": "문서를 저장하지 못했습니다",
+    "failedToSave": "문서를 저장할 수 없습니다. 변경 내용은 그대로 남아 있습니다.",
     "documentInput": "문서 입력",
+    "leaveDocument": "포커스를 문서 밖으로 이동하려면 Esc 키를 눌렀다가 놓은 다음 Tab 키를 누르거나, 이전으로 이동하려면 Shift 키를 누른 채 Tab 키를 누르세요.",
     "documentPreview": "문서 미리 보기",
     "closeNote": "각주/미주 닫기",
     "recoverableText": "복구 가능한 문서 텍스트",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "항목 제거"
   },
   "commands": {
+    "insertFootnote": "각주 삽입",
+    "deleteFootnote": "각주 제거",
     "paragraphStyle": "단락 스타일",
     "fontFamily": "글꼴",
     "imageWrap": "텍스트 줄 바꿈",

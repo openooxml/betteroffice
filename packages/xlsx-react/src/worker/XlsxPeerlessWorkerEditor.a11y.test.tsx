@@ -218,9 +218,12 @@ describe('peerless grid screen reader support', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'F6' });
     expect(toolbar.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: 'F6' });
-    expect(document.activeElement).toBe(grid);
+    expect(grid.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Data');
     await heard(view, 'A1, 21');
-    fireEvent.keyDown(grid, { key: 'F6', shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    await heard(view, 'B1, 42, has formula');
+    fireEvent.keyDown(document.activeElement!, { key: 'F6', shiftKey: true });
     expect(toolbar.contains(document.activeElement)).toBe(true);
   });
 

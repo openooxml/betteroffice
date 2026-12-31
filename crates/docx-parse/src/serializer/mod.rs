@@ -4,6 +4,7 @@ mod code_spans;
 pub(crate) mod comment_references;
 mod comment_splice;
 pub mod context;
+mod field_data;
 mod field_spans;
 pub mod foundation;
 mod note_parts;
@@ -12,6 +13,7 @@ mod page_numbers;
 pub mod paragraph;
 pub mod paragraph_ids;
 pub(crate) mod paragraph_patch;
+mod paragraph_settings;
 mod part_links;
 pub mod parts;
 mod permissions;
@@ -77,6 +79,8 @@ pub use s13::{
 };
 pub use sdt::{serialize_block_content, serialize_block_sdt};
 pub use section::serialize_section_properties;
+#[doc(hidden)]
+pub use splice::{holds_break, holds_counted_marks};
 pub use table::{
     serialize_table, serialize_table_cell, serialize_table_cell_formatting,
     serialize_table_formatting, serialize_table_row, serialize_table_row_formatting,

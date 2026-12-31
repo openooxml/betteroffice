@@ -98,6 +98,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   readDocument: 'await',
   getEditorRef: 'sync',
   flushPendingInput: 'await',
+  version: 'independent',
   save: 'independent',
   setZoom: 'independent',
   getZoom: 'independent',
@@ -128,6 +129,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   setProposalStates: 'await',
   withdrawProposals: 'await',
   getProposals: 'await',
+  readProposals: 'independent',
   exportStructuredWithPages: 'await',
   getPositionAtPoint: 'sync',
   readPositionAtPoint: 'independent',
@@ -156,6 +158,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   onContentChange: 'independent',
   onSelectionChange: 'independent',
   readSelectionInfo: 'independent',
+  clearSelection: 'await',
   findParagraphs: 'independent',
   scrollToParagraph: 'independent',
   scrollToComment: 'independent',
@@ -625,6 +628,7 @@ export function useDocxEditorRefApi({
   historyStateRef,
   pagedEditorRef: hostEditorRef,
   handleSave,
+  stopAtRevision,
   zoom,
   setZoom,
   scrollPageInfo,
@@ -659,6 +663,8 @@ export function useDocxEditorRefApi({
   historyStateRef: React.RefObject<Document | null>;
   pagedEditorRef: React.RefObject<PagedEditorRef | null>;
   handleSave: () => Promise<ArrayBuffer | null>;
+  /** Told which tracked change a program went to. */
+  stopAtRevision?: (revisionId: string | number) => void;
   zoom: number;
   setZoom: (zoom: number) => void;
   scrollPageInfo: { currentPage: number; totalPages: number; visible: boolean };
@@ -844,6 +850,7 @@ export function useDocxEditorRefApi({
       flushPendingInput: async () => {
         await flushedSession(pagedEditorRef, experimentalWorkerOpen);
       },
+      version: async () => (await api.readParagraphs({ view: 'accepted', paraIds: [] })).version,
       save: async () => (experimentalWorkerOpen || !opening() ? handleSave() : null),
       setZoom,
       getZoom: () => zoom,
@@ -967,6 +974,7 @@ export function useDocxEditorRefApi({
         if (!session || !hasEditorWorkerProposalRounds(session)) return proposalAuthority()?.getProposals(main) ?? main();
         return roundAuthority()?.getProposals(main, roundAdmission(false)) ?? main();
       },
+      readProposals: async () => ({ ...await api.getProposals(), ok: true as const }),
 
       exportStructuredWithPages: (options) => {
         const peer = !viewer() ? pagedEditorRef.current?.getYrsSession() : null;
@@ -1024,6 +1032,16 @@ export function useDocxEditorRefApi({
         if (viewer()) return (await pagedEditorRef.current?.readViewerSelectionInfo()) ?? null;
         await flush();
         return api.getSelectionInfo();
+      },
+      clearSelection: async () => {
+        const { editor, session } = await flushedSession(pagedEditorRef, experimentalWorkerOpen);
+        if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while clearing the selection');
+        if (viewer()) return editor.collapseViewerSelection();
+        const head = session.selection()?.head;
+        if (!head) return;
+        session.setSelection(head, head);
+        session.clearCellSelection();
+        editor.syncYrsInputState(false, undefined, { keepInPlace: true });
       },
       findParagraphs: async (query, options) => {
         const main = async () => { await flush(); return api.findInDocument(query, options); };
@@ -1260,8 +1278,11 @@ export function useDocxEditorRefApi({
         pagedEditorRef.current?.scrollToParaId(paraId, options) ?? false,
       scrollToCommentId: (commentId) =>
         pagedEditorRef.current?.scrollToCommentId(commentId) ?? false,
-      scrollToChangeId: (revisionId) =>
-        pagedEditorRef.current?.scrollToChangeId(revisionId) ?? false,
+      scrollToChangeId: (revisionId) => {
+        const reached = pagedEditorRef.current?.scrollToChangeId(revisionId) ?? false;
+        if (reached) stopAtRevision?.(revisionId);
+        return reached;
+      },
       highlightRange: (from, to) => pagedEditorRef.current?.highlightRange(from, to),
 
       findInDocument: (query, options) => {

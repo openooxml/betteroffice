@@ -1,5 +1,32 @@
 # @betteroffice/docx
 
+## 0.8.1
+
+### Patch Changes
+
+- d2a0bfd: Text formatted as capitals in DOCX documents is drawn in the same font as the rest of the page. On computers without the document's font, such as Calibri, its letters no longer run into each other. Text set to no outline no longer gets one.
+- 67bc0a0: A field whose code runs over several paragraphs, such as an IF field, keeps that code when another edit makes the save write the whole document text again.
+- 098ceb6: The first bold or italic text in a DOCX file no longer throws the line out of place while its font loads. Text typed with bold or italic already on now loads that font too.
+- 37a375e: Suggested edits in the first line of a table of contents or another field over several paragraphs, and inside a citation or cross-reference that is a link, are no longer lost on saving.
+- 451a8d0: Typing in a paragraph, above all one with tracked changes, no longer drops settings the editor does not know, such as hanging punctuation, East Asian line breaking and the height of letters in a line. The second half after Enter still goes without them.
+- 2e3a28b: Deleting the end of a line ahead of a suggested or struck page or column break leaves the line as it is, as ahead of any other break. It no longer stops the editor.
+- c7d8208: Text typed at the start of a paragraph behind a table, a page or column break or a content control takes the formatting of that paragraph.
+- aa71ffd: When somebody changes margins or page size in the editor, a new picture is now in every later save too, not only in the first. This covers pictures in the text, table cells, headers, footers and notes, in the editor as it runs by default.
+- 0d9e677: A save no longer fails when an edit stands between emoji, for example after the first of two emoji with different formatting was deleted, or after typing in a paragraph with an emoji beside a page break.
+- 33ab437: `saveYrsDocx` keeps a header or footer that somebody added to the last section of a shared document; its text was lost.
+- 0bb29d8: In shared documents, accepting or rejecting a suggestion while somebody still writes in it no longer turns the rest of the document into part of that suggestion. What was written meanwhile, and the piece behind it, can stay suggested until somebody decides it.
+- 33ab437: A picture put into a table cell is in every file `saveYrsDocx` writes in a session, not only in the first.
+- d1cea51: Selection highlights, row resize handles and the insert row button now line up with the rows of a table whose top borders differ in width. One cell with a thicker top border used to move them all up by a row.
+- 67bc0a0: Text typed behind a table or content control that ends the document is saved there, no longer inside its last cell or inside the control.
+- cb6652d: Typing before a shape, text box or chart in a DOCX document no longer draws all pages again when a program asks for all of them. After typing in a hidden paragraph, a click on an earlier page lands in the right place.
+- 7116b2a: In a shared DOCX document, undo and redo work while a comment has arrived before its text.
+- c4e48f7: A suggested deletion of table rows keeps the mark of a person who suggested deleting one of them earlier. Before, the later suggestion replaced it.
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- a019540: On a line behind a table, selecting words by mouse or keys no longer takes the table along unseen. Backspace at the start of a line behind a block content control, such as a table of contents, no longer deletes the control.
+- cb113ff: The editor now waits up to five minutes for its engine to download instead of one, so that files also open on a slow line. If the engine does not come, the message says so and no longer blames the file.
+- Updated dependencies [90d5fe4]
+  - @betteroffice/fonts@0.6.2
+
 ## 0.8.0
 
 ### Minor Changes

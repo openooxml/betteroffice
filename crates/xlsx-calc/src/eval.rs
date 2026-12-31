@@ -18,8 +18,10 @@ use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_wor
 use crate::fmath;
 use crate::functions::Func;
 use crate::functions::criteria_index::CriteriaCache;
+use crate::functions::math::fifteen;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
+use crate::locale::FormulaLocale;
 use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
 use crate::reference::table_rect;
 
@@ -234,6 +236,12 @@ pub(crate) trait HeldCells {
 }
 
 impl<'a> EvalContext<'a> {
+    /// the language besides English that criteria are read in, and whether it
+    /// comes before English.
+    pub(crate) fn text_language(&self) -> Option<(&'static FormulaLocale, bool)> {
+        self.currency_coercion.language()
+    }
+
     #[cfg(test)]
     pub(crate) fn criteria_index_enabled(&self) -> bool {
         self.shared_budget
@@ -697,6 +705,11 @@ impl<'a> EvalContext<'a> {
     pub(crate) fn array_scope(&self) -> ArrayScope<'_> {
         self.array_depth.set(self.array_depth.get() + 1);
         ArrayScope(&self.array_depth)
+    }
+
+    /// whether an array formula, or a function that takes arrays, is evaluated.
+    pub(crate) fn in_array(&self) -> bool {
+        self.array_depth.get() > 0
     }
 
     fn intersects(&self) -> bool {
@@ -1485,9 +1498,14 @@ pub(crate) fn coerced(
 
 /// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
 /// of zero, where ieee arithmetic gives 1, and `#DIV/0!` for a negative power
-/// that is too large, as every negative power of zero is.
+/// that is too large, as every negative power of zero is. an odd root of a
+/// negative number is negative, as in `(-8)^(1/3)`.
 pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
-    let power = fmath::pow(base, exponent);
+    let power = if base < 0.0 && is_odd_root(exponent) {
+        -fmath::pow(-base, exponent)
+    } else {
+        fmath::pow(base, exponent)
+    };
     if power.is_infinite() && exponent < 0.0 {
         err(ErrorValue::Div0)
     } else if power.is_finite() && (base != 0.0 || exponent != 0.0) {
@@ -1495,6 +1513,12 @@ pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
     } else {
         err(ErrorValue::Num)
     }
+}
+
+/// whether `exponent` is one over an odd whole number.
+fn is_odd_root(exponent: f64) -> bool {
+    let root = (1.0 / exponent).round();
+    (root % 2.0).abs() == 1.0 && 1.0 / root == exponent
 }
 
 fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
@@ -1514,9 +1538,12 @@ fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
     }
 }
 
-fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
+pub(crate) fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
     use std::cmp::Ordering::*;
-    let ord = cmp_values(lv, rv);
+    let ord = match (lv, rv) {
+        (CellValue::Number { value: x }, CellValue::Number { value: y }) => cmp_numbers(*x, *y),
+        _ => cmp_values(lv, rv),
+    };
     let result = match op {
         BinaryOp::Eq => ord == Equal,
         BinaryOp::Ne => ord != Equal,
@@ -1527,6 +1554,17 @@ fn compare(op: BinaryOp, lv: &CellValue, rv: &CellValue) -> CellValue {
         _ => unreachable!("non-comparison op"),
     };
     CellValue::Bool { value: result }
+}
+
+/// the comparison operators take both numbers at fifteen significant digits,
+/// so 0.1 * 3 = 0.3; lookups and criteria compare every bit. two numbers more
+/// than one unit of that digit apart keep their order without the digits.
+fn cmp_numbers(x: f64, y: f64) -> std::cmp::Ordering {
+    let exact = x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal);
+    if exact.is_ne() && (x - y).abs() <= 1e-14 * x.abs() && fifteen(x) == fifteen(y) {
+        return std::cmp::Ordering::Equal;
+    }
+    exact
 }
 
 /// excel cross-type ordering: number < text < bool; blanks adopt the other
@@ -1625,14 +1663,17 @@ pub(crate) fn to_bool(v: &CellValue) -> Result<bool, ErrorValue> {
 }
 
 pub(crate) fn parse_num(s: &str) -> Option<f64> {
-    let s = s.trim();
-    if let Ok(value) = s.parse::<f64>() {
-        return value.is_finite().then_some(value);
+    let mut body = s.trim();
+    let mut percents = 0;
+    while let Some(rest) = body.strip_suffix('%') {
+        body = rest.trim_end();
+        percents += 1;
     }
-    if let Some(rest) = s.strip_suffix('%') {
-        return parse_num(rest).map(|value| value / 100.0);
-    }
-    parse_mixed_fraction(s).or_else(|| parse_clock(s))
+    let value = match body.parse::<f64>() {
+        Ok(value) => value.is_finite().then_some(value),
+        Err(_) => parse_mixed_fraction(body).or_else(|| parse_clock(body)),
+    };
+    value.map(|value| (0..percents).fold(value, |value, _| value / 100.0))
 }
 
 /// a mixed number — `"1 1/4"` — as excel coerces it. a bare `"1/4"` is not
@@ -1652,12 +1693,15 @@ fn parse_mixed_fraction(s: &str) -> Option<f64> {
     let whole = digits(whole)?;
     let numerator = digits(numerator)?;
     let denominator = digits(denominator).filter(|value| *value != 0.0)?;
-    Some(sign * (whole + numerator / denominator))
+    Some(sign * (whole + numerator / denominator)).filter(|value| value.is_finite())
 }
 
 /// a text time — `"0:15"`, `"12:30:45"`, either with a meridiem — as the
 /// fraction of a day excel coerces it to.
 pub(crate) fn parse_clock(s: &str) -> Option<f64> {
+    if !s.contains(':') {
+        return None;
+    }
     let (body, pm) = match s.to_ascii_uppercase() {
         upper if upper.ends_with("AM") => (s[..s.len() - 2].trim_end(), Some(false)),
         upper if upper.ends_with("PM") => (s[..s.len() - 2].trim_end(), Some(true)),
@@ -1682,7 +1726,7 @@ pub(crate) fn parse_clock(s: &str) -> Option<f64> {
         Some(false) if hour == 12.0 => 0.0,
         _ => hour,
     };
-    Some((hour * 3600.0 + minute * 60.0 + second) / 86400.0)
+    Some((hour * 3600.0 + minute * 60.0 + second) / 86400.0).filter(|day| day.is_finite())
 }
 
 /// the longest plain form, sign excluded, excel writes for a number in text;
@@ -2112,6 +2156,10 @@ mod tests {
         assert_eq!(parse_num("1:60"), None);
         assert_eq!(parse_num("1:2:3:4"), None);
         assert_eq!(parse_num("13:00 PM"), None);
+        let huge = format!("{:.0}", f64::MAX);
+        assert_eq!(parse_num(&format!("1 {huge}/1")), Some(f64::MAX));
+        assert_eq!(parse_num(&format!("1 {huge}0/1")), None);
+        assert_eq!(parse_num(&format!("{huge}:00")), None);
     }
     use super::*;
     use crate::parse_formula;

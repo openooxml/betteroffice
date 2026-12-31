@@ -385,7 +385,7 @@ fn export_within(
         inspection: budgets.inspection,
         content,
         failures: failure_cells(source.calculation),
-        names: DefinedFunctionNames::new(&source.model.defined_names),
+        names: DefinedFunctionNames::for_locale(&source.model.defined_names, None),
     };
     let mut windows = Vec::new();
     let finished = walk

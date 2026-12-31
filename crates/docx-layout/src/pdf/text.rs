@@ -28,6 +28,7 @@ struct Segment {
 struct EmitText<'a> {
     segments: Vec<Segment>,
     text: &'a str,
+    field_levels: &'a [u8],
     baseline: f32,
     level: u8,
     is_leader: bool,
@@ -120,7 +121,17 @@ impl Painter<'_, '_> {
             placement.emit(event)
         })
         .map_err(Error::Render)?;
-        let segments = placement.segments;
+        let mut segments = placement.segments;
+        if !prepared.field_levels.is_empty() {
+            segments.sort_by_key(|segment| {
+                segment
+                    .glyphs
+                    .first()?
+                    .source
+                    .as_ref()
+                    .map(|range| range.start)
+            });
+        }
         self.text_warnings(
             run.text_shadow.is_some(),
             run.text_outline
@@ -154,6 +165,7 @@ impl Painter<'_, '_> {
         let (pdf_text, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
+            field_levels: &prepared.field_levels,
             baseline,
             level,
             is_leader: leader.is_some(),
@@ -232,8 +244,8 @@ impl Painter<'_, '_> {
                 || run.attrs.leader_glyphs.is_some(),
         );
         let level = run
-            .attrs
-            .bidi_level
+            .field_level_override()
+            .or(run.attrs.bidi_level)
             .unwrap_or(u8::from(run.rtl == Some(true)));
         let painted = segments
             .iter()
@@ -244,6 +256,7 @@ impl Painter<'_, '_> {
         let (_, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
+            field_levels: &[],
             baseline,
             level,
             is_leader: false,
@@ -318,6 +331,7 @@ impl Painter<'_, '_> {
         let EmitText {
             segments,
             text,
+            field_levels,
             baseline,
             level,
             is_leader,
@@ -441,6 +455,7 @@ impl Painter<'_, '_> {
                 }
             };
             let source_len = run_text.len();
+            let level = field_levels.get(source_start).copied().unwrap_or(level);
             let is_written = source_start != usize::MAX
                 && (level & 1 != 0 || !glyphs.iter().all(|glyph| glyph.id == 0));
             if run_text.contains('\u{ad}') {

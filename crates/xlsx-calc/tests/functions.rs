@@ -301,6 +301,28 @@ fn math_functions() {
         ("NETWORKDAYS(45303,45292)", n(-10.0)),
         ("WORKDAY(45292,5)", n(45299.0)),
         ("WORKDAY(45292,-1)", n(45289.0)),
+        // from a saturday; as excel gives them
+        ("WORKDAY(DATE(2014,11,1),5)", n(41950.0)),
+        ("WORKDAY(DATE(2014,11,1),-5)", n(41939.0)),
+        ("WORKDAY(DATE(2014,11,1),5,\"2014-11-05\")", n(41953.0)),
+        (
+            "WORKDAY(DATE(2014,11,1),5,{\"2014-11-2\";\"2014-11-3\";\"2014-11-4\"})",
+            n(41954.0),
+        ),
+        (
+            "NETWORKDAYS(DATE(2014,11,1),DATE(2014,11,30),\"2014-11-11\")",
+            n(19.0),
+        ),
+        ("WORKDAY.INTL(DATE(2012,1,1),90,11)", n(41013.0)),
+        ("WORKDAY(1000,-1.9)", n(998.0)),
+        ("WORKDAY(1000,-0.9)", n(999.0)),
+        // the same rules from a sunday, over several weeks and for no days
+        ("WORKDAY(DATE(2014,11,2),10)", n(41957.0)),
+        ("WORKDAY(DATE(2014,11,2),-10)", n(41932.0)),
+        ("WORKDAY(DATE(2014,11,3),5)", n(41953.0)),
+        ("WORKDAY(DATE(2014,11,1),0)", n(41944.0)),
+        ("WORKDAY(1000,1,TRUE)", e(ErrorValue::Value)),
+        ("WORKDAY(1000,1,\"soon\")", e(ErrorValue::Value)),
         ("NETWORKDAYS(45292)", e(ErrorValue::Value)),
         // week 1 holds jan 1, so the count depends on which weekday that is:
         // 2005-01-01 is a saturday, 2023-01-01 a sunday, 2024-01-01 a monday
@@ -1203,7 +1225,7 @@ fn datevalue_reads_written_dates() {
         ("DATEVALUE(\"hello\")", e(ErrorValue::Value)),
         ("DATEVALUE(\"13/1/2001\")", e(ErrorValue::Value)),
         ("DATEVALUE(\"2/30/2001\")", e(ErrorValue::Value)),
-        ("DATEVALUE(\"12:00\")", e(ErrorValue::Value)),
+        ("DATEVALUE(\"12:00\")", n(0.0)),
         ("DATEVALUE(\"1/1/1899\")", e(ErrorValue::Value)),
         ("DATEVALUE(43831)", e(ErrorValue::Value)),
         ("DATEVALUE(\"1/1/2020\", 1)", e(ErrorValue::Value)),
@@ -1540,7 +1562,7 @@ fn timevalue_reads_a_written_clock() {
         ("TIMEVALUE(\"12:00 PM\")", n(0.5)),
         ("TIMEVALUE(\"12:00 AM\")", n(0.0)),
         ("TIMEVALUE(\"hello\")", e(ErrorValue::Value)),
-        ("TIMEVALUE(\"1/1/2020\")", e(ErrorValue::Value)),
+        ("TIMEVALUE(\"1/1/2020\")", n(0.0)),
         ("TIMEVALUE(\"13:00 PM\")", e(ErrorValue::Value)),
         ("TIMEVALUE(0.5)", e(ErrorValue::Value)),
         ("TIMEVALUE(\"2:24 AM\", 1)", e(ErrorValue::Value)),

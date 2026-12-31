@@ -8,7 +8,7 @@ mod tests;
 use std::sync::PoisonError;
 
 use betteroffice_fonts::{FontPolicy, FontSubstitution};
-use docx_layout::pdf::{PdfAdapterError, PdfPainter};
+use docx_layout::pdf::{Navigation, PdfAdapterError, PdfPainter};
 
 use crate::font::BackstopFonts;
 use crate::render_layout::display_font_chains;
@@ -38,9 +38,9 @@ impl Document {
     #[doc(hidden)]
     pub fn pdf_agreement_data(&self, options: &PdfOptions) -> Result<PdfAgreementData> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            self.with_pdf_display_list(options, |list, aliases, report| {
+            self.with_pdf_display_list(options, |list, aliases, report, navigation| {
                 let (document, _, agreement, unmapped_runs, unmapped_pages, text_counts) =
-                    self.pdf_model(list, options, aliases, report, true)?;
+                    self.pdf_model(list, options, aliases, report, navigation, true)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
                 Ok((
@@ -57,9 +57,9 @@ impl Document {
     /// Exports pages using the document's native layout and font registry.
     pub fn export_pdf(&self, options: &PdfOptions) -> Result<PdfExport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            self.with_pdf_display_list(options, |list, aliases, report| {
+            self.with_pdf_display_list(options, |list, aliases, report, navigation| {
                 let (document, mut warnings, ..) =
-                    self.pdf_model(list, options, aliases, report, false)?;
+                    self.pdf_model(list, options, aliases, report, navigation, false)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
                 let pages: Vec<_> = (0..list.pages.len())
@@ -88,20 +88,34 @@ impl Document {
     fn with_pdf_display_list<T>(
         &self,
         options: &PdfOptions,
-        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+        consume: impl FnOnce(
+            &DisplayList,
+            BackstopFonts,
+            Vec<FontSubstitution>,
+            Navigation,
+        ) -> Result<T>,
     ) -> Result<T> {
         options.validate_selection()?;
         let policy = FontPolicy::default();
         if self.renders_from_model() {
-            let (display, aliases, report) =
-                self.model_display_list(policy, &|index| options.selects(index))?;
-            if let Some((display, unreadable)) = display
-                && unreadable.is_empty()
-            {
-                return consume(&display, aliases, report);
+            let (display, aliases, report) = self.with_model_layout(policy, |engine, chains| {
+                let display = engine
+                    .retained_pages_display_list(chains, &|index| options.selects(index))
+                    .ok()
+                    .filter(|(_, unreadable)| unreadable.is_empty())
+                    .map(|(list, _)| {
+                        let navigation = engine.pdf_navigation(&list);
+                        (list, navigation)
+                    });
+                Ok(display)
+            })?;
+            if let Some((display, navigation)) = display {
+                return consume(&display, aliases, report, navigation);
             }
         }
-        self.with_saved_display_list(policy, consume)
+        self.with_saved_display_list(policy, |list, aliases, report, engine| {
+            consume(list, aliases, report, engine.pdf_navigation(list))
+        })
     }
 
     fn pdf_model(
@@ -110,6 +124,7 @@ impl Document {
         options: &PdfOptions,
         aliases: BackstopFonts,
         report: Vec<FontSubstitution>,
+        navigation: Navigation,
         collect_agreement: bool,
     ) -> Result<PdfModel> {
         options.validate(list.pages.len())?;
@@ -128,6 +143,7 @@ impl Document {
             registered_images,
             raster,
         );
+        painter.set_navigation(navigation);
         if collect_agreement {
             painter.collect_agreement();
         }

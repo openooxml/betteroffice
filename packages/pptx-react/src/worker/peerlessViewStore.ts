@@ -13,9 +13,12 @@ import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
 import { hitEditable } from '../../../../shared/pptxEditableHit';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
-import { PptxCommandRefusedError, takenBack } from '../commands/PptxCommandRefusedError';
+import { PptxCommandRefusedError } from '../commands/createPptxCommandStore';
 
 export { PptxCommandRefusedError };
+
+/** An undo or redo that would have broken a shape, so that nothing of it is left. The version has moved. */
+export const takenBack = ({ status, reason }: PresentationCommandOutcome): boolean => status === 'noop' && reason !== undefined;
 
 export const PEERLESS_ACTIVE_CONTEXT_BYTES = 16 * 1024;
 export const PEERLESS_PENDING_INTENTS = 256;
@@ -999,7 +1002,7 @@ function isLocalSelection(intent: PresentationCommandIntent): boolean {
 
 function preservesSelection(intent: PresentationCommandIntent): boolean {
   if (intent.kind === 'collabPipe') return !isTextMutation(intent);
-  return intent.kind === 'invoke' && ['setSlideNotes', 'addComment', 'replyToComment', 'setCommentStatus',
+  return intent.kind === 'invoke' && ['setSlideNotes', 'setSlideHidden', 'addComment', 'replyToComment', 'setCommentStatus',
     'setCommentPosition', 'removeComment', 'setCommentFlavor'].includes(intent.payload.method);
 }
 

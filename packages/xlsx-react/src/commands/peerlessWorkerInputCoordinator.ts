@@ -1,4 +1,5 @@
 import { XlsxCommandAdmissionError, XlsxHostRefusalError } from './createXlsxCommandStore';
+import { writtenConventions } from '../formatLocale';
 import type { InputCoordinatorHooks, InputDraft, InputSeal } from './inputCoordinator';
 import type { WorkbookCalculationContext, WorkbookSession, XlsxRangeTarget } from '@betteroffice/xlsx';
 import type {
@@ -44,7 +45,8 @@ function deferred<T>() {
   };
 }
 
-function inputConventions({ formatConventions }: InputDraft, input: string) {
+function inputConventions(draft: InputDraft, input: string) {
+  const formatConventions = draft.formatConventions && writtenConventions(draft.formatConventions, input === draft.value);
   if (!formatConventions?.dates) return formatConventions ? { formatConventions } : {};
   const { language, shortDate, longDate, time, months, monthsGenitive, monthsShort } = formatConventions.dates;
   const names = /\p{L}/u.test(input) && /\d/.test(input) ? { months, monthsGenitive, monthsShort } : {};
@@ -153,10 +155,22 @@ export interface PeerlessWorkerInputCoordinatorHooks
   selectionRevision?(): number;
   onEvent?(event: PeerlessWorkerInputEvent, publish?: () => void): void;
   onError?(error: unknown): void;
+  /** Typed text no draft or entry holds yet, as behind a cell that still loads. */
+  unreadInput?(): boolean;
   maxOutstanding?: number;
   maxQueued?: number;
   readOnly?(): boolean;
   allowHostProposals?(): boolean;
+}
+
+/** What the page still held when the worker stopped, beyond the commands to replay. */
+export interface PeerlessWorkerUnsentInput {
+  /** The text of the open cell or formula bar, not entered yet. */
+  draft: PeerlessWorkerCommandInput | null;
+  /** Typed text is among it that nobody can replay. */
+  incomplete: boolean;
+  /** Edits were waiting, on their way or still being typed. */
+  edits: boolean;
 }
 
 export interface PeerlessWorkerInputCoordinator {
@@ -170,6 +184,7 @@ export interface PeerlessWorkerInputCoordinator {
   readonly throughSeq: number;
   readonly submittedThroughSeq: number;
   readonly recoveryCommands: readonly PeerlessWorkerCommandInput[];
+  readonly unsentInput: PeerlessWorkerUnsentInput;
   setDraft(draft: InputDraft | null): void;
   discardRejected(draft: InputDraft): void;
   submit(draft: InputDraft, options?: PeerlessWorkerCommandOptions): PeerlessWorkerCommandTicket;
@@ -224,13 +239,19 @@ interface PeerlessGate {
   settled: Promise<unknown>;
   run(): void | Promise<void>;
   reject(error: unknown): void;
-  recoveryInput?(): PeerlessWorkerCommandInput | null;
+  /** `undefined`: text was typed, but it is not known which. */
+  recoveryInput?(): PeerlessWorkerCommandInput | null | undefined;
 }
 
 type PeerlessSent = Pick<PeerlessEntry, 'ticket'> & Partial<Pick<PeerlessEntry, 'input'>>;
 
 /** A change of cell or sheet: it carries nothing of the user's own. */
 const isMove = (input?: PeerlessWorkerCommandInput | null) => input?.kind === 'select' || input?.kind === 'setActiveSheet';
+
+/** Commands that leave the workbook as it is. */
+const isEdit = (input: PeerlessWorkerCommandInput | null) => !input || !isMove(input) && input.kind !== 'setReadOnly' &&
+  !isWorkbookCalculationContextCommand(input.kind) && !(input.kind === 'applyOps' && 'toolbar' in input.payload &&
+    ['refreshProposals', 'paintFormat'].includes(input.payload.toolbar.id));
 
 /** Whether the worker refused this very entry, rather than cancelling it with another. */
 const refusedItself = ({ ticket }: PeerlessSent, error: PeerlessWorkerCommandRefusal) =>
@@ -270,6 +291,7 @@ export function createPeerlessWorkerInputCoordinator(
   let cycle = deferred<never>();
   let queue: (PeerlessEntry | PeerlessGate)[] = [];
   let recoveryCommands: PeerlessWorkerCommandInput[] = [];
+  let unsentInput: PeerlessWorkerUnsentInput = { draft: null, incomplete: false, edits: false };
   let outstanding = new Map<number, PeerlessEntry>();
   const acknowledgements = new Map<number, PeerlessTicket>();
   let draft: InputDraft | null = null;
@@ -281,7 +303,8 @@ export function createPeerlessWorkerInputCoordinator(
   let suspended = false;
   let nextSeq = 1;
   let throughSeq = 0;
-  let presentationSeq = 0;
+  /** The last command that was applied and those not answered yet: a print waits for the newest to be drawn. */
+  let presentationSeqs = [0];
   let calculationContextSeq = 0;
   let inputBarrier: PeerlessInputBarrier | undefined;
   let boundary: PeerlessWorkerCommandTicket | undefined;
@@ -383,6 +406,7 @@ export function createPeerlessWorkerInputCoordinator(
     pendingDrain = undefined;
     acknowledgements.clear();
     recoveryCommands = [];
+    unsentInput = { draft: null, incomplete: false, edits: false };
     blocked = null;
     cycle = deferred<never>();
     boundary = undefined;
@@ -408,7 +432,7 @@ export function createPeerlessWorkerInputCoordinator(
     failure = null;
     localReadOnly = hooks.readOnly?.() ?? false;
     throughSeq = session?.throughSeq ?? 0;
-    presentationSeq = throughSeq;
+    presentationSeqs = [throughSeq];
     nextSeq = throughSeq + 1;
     const lease = cycle;
     offAck = session?.onAck((ack) => {
@@ -435,14 +459,33 @@ export function createPeerlessWorkerInputCoordinator(
     }) ?? (() => {});
     if (session?.failure) fail(session.failure);
   };
+  const editCommand = (value: InputDraft, target: XlsxRangeTarget, input = value.value): PeerlessWorkerCommandInput => ({
+    kind: 'editCell', payload: { ...inputConventions(value, input), args: [value.sheet, value.row, value.col, input], target },
+  });
+  /** The open draft as a command; `undefined` when it cannot be written without asking a plugin or finding its cell. */
+  const draftCommand = (): PeerlessWorkerCommandInput | null | undefined => {
+    if (!draft || draft.generation !== generation || 'modified' in draft && draft.modified === false) return null;
+    try {
+      const target = hooks.draftTarget?.(draft) ?? hooks.target(draft.sheet, draft.row, draft.col);
+      return hooks.gateCommit?.(draft, target) ? undefined : editCommand(draft, target);
+    } catch { return undefined; }
+  };
   const fail = (error: unknown) => {
     if (failure || retired) return;
     const pending = blocked && !('ticket' in blocked) ? [blocked, ...queue] : queue;
+    let incomplete = !localReadOnly && (hooks.unreadInput?.() ?? false);
+    let edits = [...outstanding.values()].some((entry) => !entry.ticket.failure && isEdit(entry.input));
     recoveryCommands = pending.flatMap((entry) => {
       if ('ticket' in entry && (entry.ticket.failure || dependencyFailed(entry))) return [];
-      const input = 'ticket' in entry ? entry.input : entry.recoveryInput?.();
+      const input = 'ticket' in entry ? entry.input ?? (entry.draft || entry.prepare || entry.gate ? undefined : null)
+        : entry.recoveryInput?.();
+      if (input === undefined && ('ticket' in entry || entry.recoveryInput)) incomplete = true;
+      if (input && isEdit(input)) edits = true;
       return input ? [structuredClone(input)] : [];
     });
+    const open = draftCommand();
+    if (open === undefined) incomplete = true;
+    unsentInput = { draft: open ?? null, incomplete, edits: edits || incomplete || Boolean(open) };
     failure = { error };
     localReadOnly = true;
     cycle.reject(error);
@@ -465,11 +508,14 @@ export function createPeerlessWorkerInputCoordinator(
     if (!entry) return;
     outstanding.delete(status.seq);
     entry.ticket.outcome = status;
+    const presentation = presentationSeqs.indexOf(status.seq);
     if (status.status === 'applied' || status.status === 'noop') {
+      if (presentation > 0) presentationSeqs.splice(0, presentation);
       if (entry.draft) rejected = rejected.filter((value) => !sameCell(value, entry.draft!));
       entry.result.resolve(status);
       emit({ type: 'accepted', seq: status.seq, target: entry.target, draft: entry.draft, status });
     } else {
+      if (presentation > 0) presentationSeqs.splice(presentation, 1);
       const error = new PeerlessWorkerCommandRefusal(status, entry.target, entry.draft, entry.input);
       entry.ticket.failure = { error };
       if (boundary === entry.ticket) boundary = undefined;
@@ -576,7 +622,7 @@ export function createPeerlessWorkerInputCoordinator(
             if (setsCalculationContext) calculationContextSeq = seq;
             if (entry.frame || !setsCalculationContext &&
               !(entry.input?.kind === 'applyOps' && 'toolbar' in entry.input.payload &&
-                entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeq = seq;
+                entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeqs.push(seq);
             Object.defineProperty(entry.ticket, 'seq', { value: seq, configurable: true });
             const command = { ...structuredClone(entry.input!), ...session!.commandIdentity, seq,
               basis: { ...session!.confirmedBasis }, ...(afterSeq ? { afterSeq } : {}),
@@ -709,10 +755,7 @@ export function createPeerlessWorkerInputCoordinator(
     } else {
       try {
         const target = options.target ?? hooks.draftTarget?.(value) ?? hooks.target(value.sheet, value.row, value.col);
-        const edit = (input: string): PeerlessWorkerCommandInput => ({ kind: 'editCell', payload: {
-          ...inputConventions(value, input),
-          args: [value.sheet, value.row, value.col, input], target,
-        } });
+        const edit = (input: string) => editCommand(value, target, input);
         const gated = hooks.gateCommit?.(value, target) ?? null;
         ticket = accept(gated ? null : edit(value.value), value,
           { ...options, after: options.after === undefined ? hooks.dependency?.(value) ?? null : options.after },
@@ -802,7 +845,9 @@ export function createPeerlessWorkerInputCoordinator(
       }
       const sent: PeerlessEntry[] = [];
       const queued = queue.slice(0, insertion ?? queue.length);
-      const gates = [blocked, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
+      // What the operation that starts this entry sends afterwards stands behind it.
+      const running = nested && blocked && !('ticket' in blocked) ? { ...blocked, sent: [...blocked.sent] } : blocked;
+      const gates = [running, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
       const ahead: PeerlessSent[] =
         [...outstanding.values(), ...queued.filter((entry): entry is PeerlessEntry => 'ticket' in entry)];
       if (input.ticket) ahead.push({ ticket: input.ticket });
@@ -863,18 +908,19 @@ export function createPeerlessWorkerInputCoordinator(
         await completion;
       };
       enqueue({ preservesMerges, sent, settled: result.promise, reject: result.reject, recoveryInput: () => {
-        if (!composition || compositionSubmitted || readOnly ||
+        // What a waiting operation would have written is not known; a fence only lets reads and saves wait.
+        if (!composition || compositionSubmitted) return fence === false && !preservesMerges && !readOnly ? undefined : null;
+        if (readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
         const finished = snapshot?.();
-        if (!finished || finished.generation !== generation || finished.value === '' && !seal.pendingInput ||
+        // Without a snapshot the text is the open draft, which goes along by itself.
+        if (!finished) return snapshot ? undefined : null;
+        if (finished.generation !== generation || finished.value === '' && !seal.pendingInput ||
           'modified' in finished && finished.modified === false) return null;
         const captured = captureComposition(finished);
         const target = hooks.draftTarget?.(captured) ?? hooks.target(captured.sheet, captured.row, captured.col);
-        return { kind: 'editCell', payload: {
-          ...inputConventions(captured, captured.value),
-          args: [captured.sheet, captured.row, captured.col, captured.value], target,
-        } };
+        return editCommand(captured, target);
       }, run: () => {
         if (composition || fence) return (async () => {
           if (composition) {
@@ -942,6 +988,7 @@ export function createPeerlessWorkerInputCoordinator(
     get throughSeq() { current(); return throughSeq; },
     get submittedThroughSeq() { current(); return nextSeq - 1; },
     get recoveryCommands() { return structuredClone(recoveryCommands); },
+    get unsentInput() { return structuredClone(unsentInput); },
     setDraft(value) {
       current();
       if (!inputBarrier?.pendingTarget && (!value || (!draft && !inputBarrier?.composition))) inputBarrier = undefined;
@@ -1054,7 +1101,7 @@ export function createPeerlessWorkerInputCoordinator(
       } catch (error) { return Promise.reject(error); }
     },
     save: () => runAfterPendingInput(() => session!.save(), true),
-    whenPresented: (seq) => runAfterPendingInput(() => session!.whenPresented(seq ?? presentationSeq), true),
+    whenPresented: (seq) => runAfterPendingInput(() => session!.whenPresented(seq ?? presentationSeqs[presentationSeqs.length - 1]), true),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     fail,
     reset() { current(); invalidate(new XlsxCommandAdmissionError('document-replaced')); suspended = true; },

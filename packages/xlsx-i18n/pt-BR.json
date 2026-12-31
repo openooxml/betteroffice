@@ -220,6 +220,12 @@
     "moveSheetLeft": "Mover para a esquerda",
     "moveSheetRight": "Mover para a direita"
   },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
+  },
   "editor": {
     "appLabel": "Editor de planilha",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,13 @@
     "openErrorDescription": "O arquivo pode estar danificado ou usa algo que este editor ainda não consegue ler.",
     "stoppedError": "O editor encontrou um problema",
     "stoppedErrorDescription": "Reabra a pasta de trabalho para continuar editando.",
+    "recoveryDescription": "A edição está indisponível. Baixe a pasta de trabalho recuperada para manter suas alterações.",
+    "downloadRecovery": "Baixar pasta de trabalho recuperada",
+    "recoveryIncomplete": "O último texto que você digitou pode estar faltando.",
     "loadError": "O editor não pôde ser carregado",
     "loadErrorDescription": "Verifique sua conexão e recarregue a página.",
+    "failedToSave": "Não foi possível salvar a pasta de trabalho. Suas alterações ainda estão aqui.",
+    "slowSave": "O salvamento está demorando mais do que o normal.",
     "reloadPage": "Recarregar página",
     "showDetails": "Mostrar detalhes",
     "openPrompt": "Abrir um arquivo XLSX",
