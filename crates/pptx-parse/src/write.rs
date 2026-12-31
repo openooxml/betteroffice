@@ -5068,6 +5068,21 @@ fn picture_shape_element(
         .with_child(properties))
 }
 
+/// The run that keeps the look of a line without text in a new table's cell.
+fn empty_run(write: &ParagraphWrite, prefixes: &Prefixes) -> Option<XmlElement> {
+    let run = write.runs.first()?;
+    if write.runs.iter().any(|run| !run.text.is_empty()) {
+        return None;
+    }
+    let segment = RunSegment {
+        line_break: false,
+        text: "",
+        properties: &run.properties,
+    };
+    let run = segment_element(&segment, None, None, prefixes);
+    run.child("rPr").is_some().then_some(run)
+}
+
 fn table_shape_element(
     add: &ShapeAdd,
     table: &TableAdd,
@@ -5138,7 +5153,11 @@ fn table_shape_element(
                 .with_child(XmlElement::new(prefixes.drawing("bodyPr")))
                 .with_child(XmlElement::new(prefixes.drawing("lstStyle")));
             for paragraph in paragraphs {
-                body = body.with_child(build_paragraph(paragraph, None, None, prefixes));
+                let mut line = build_paragraph(paragraph, None, None, prefixes);
+                if let Some(run) = empty_run(paragraph, prefixes) {
+                    line = line.with_child(run);
+                }
+                body = body.with_child(line);
             }
             if paragraphs.is_empty() {
                 body = body.with_child(XmlElement::new(prefixes.drawing("p")));

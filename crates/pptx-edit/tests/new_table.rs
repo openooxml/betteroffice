@@ -513,3 +513,49 @@ fn the_fullest_new_table_can_be_opened_again() {
     let reopened = DeckSession::open(&deck.save().unwrap(), 927).unwrap();
     assert_eq!(texts(&last(&reopened, 0))[31].len(), 15_625);
 }
+
+#[test]
+fn empty_cells_of_a_new_table_keep_the_look_of_their_row() {
+    let (deck, slide) = open(928);
+    let id = deck.add_table(&local(), &slide, &draft()).unwrap().shape_id;
+    let north = last(&deck, 0).text_stories[3].id.clone();
+    let patch = TextStylePatch {
+        bold: Some(true),
+        font_size_pt: Some(24.0),
+        color: Some("#FF0000".into()),
+        ..TextStylePatch::default()
+    };
+    deck.format_text(&local(), &north, 0, 5, &patch).unwrap();
+    let after = TableInsertPosition::After;
+    deck.insert_table_row(&local(), &slide, &id, 1, after, &[])
+        .unwrap();
+    let bytes = deck.save().unwrap();
+    let reopened = DeckSession::open(&bytes, 929).unwrap();
+    for deck in [&deck, &reopened] {
+        let slide = deck.snapshot().unwrap().slides[0].id.clone();
+        let table = last(deck, 0);
+        let look = |cell: usize| {
+            let story = &table.text_stories[cell].id;
+            let shown = deck.story_formatting(&slide, &table.id, story).unwrap();
+            let run = &shown.paragraphs[0].runs[0];
+            let style = &run.style;
+            (run.text.clone(), style.bold, style.font_size_pt, style.color.clone())
+        };
+        let red = Some("#FF0000".to_owned());
+        assert_eq!(look(6), (String::new(), Some(true), Some(24.0), red));
+        assert_ne!(look(7).2, Some(24.0));
+    }
+    assert_eq!(slide_xml(&bytes, 1).matches("<a:t/>").count(), 1);
+}
+
+#[test]
+fn a_proposal_edit_adds_a_table_by_itself() {
+    let (deck, slide) = open(930);
+    let edit = ProposalEdit::AddTable {
+        reference: None,
+        slide_id: slide,
+        draft: draft(),
+    };
+    deck.apply_proposal_edit(&edit).unwrap();
+    assert_eq!(texts(&last(&deck, 0))[0], "Region");
+}

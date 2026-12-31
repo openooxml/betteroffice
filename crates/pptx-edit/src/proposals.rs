@@ -684,6 +684,7 @@ impl DeckSession {
             | ProposalEdit::AddShape { .. }
             | ProposalEdit::AddLine { .. }
             | ProposalEdit::AddPicture { .. }
+            | ProposalEdit::AddTable { .. }
             | ProposalEdit::RemoveShape { .. }
             | ProposalEdit::InsertSlide { .. }
             | ProposalEdit::DuplicateSlide { .. }

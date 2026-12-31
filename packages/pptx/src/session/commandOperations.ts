@@ -2,6 +2,7 @@ import { presentationContexts } from '../wasm/presentationContext';
 import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
+import type { ShapeSnapshot } from '../types';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
@@ -20,6 +21,12 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     return Reflect.apply(handle[direct.method], handle, direct.args);
   };
   return prepareOperation(handle, mutation);
+}
+
+/** Whether one of the shapes is a table that no file holds yet: a shared deck takes no copy of it. */
+function holdsNewTable(shapes: readonly ShapeSnapshot[]): boolean {
+  return shapes.some(({ sourceId, graphic, children }) =>
+    sourceId === 0 && (graphic as { type?: string } | null)?.type === 'table' || holdsNewTable(children));
 }
 
 function normalizeShapeColor(color: unknown): string | undefined {
@@ -259,6 +266,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   }
   if (method === 'duplicateSlide') {
     const index = args[1];
+    if (handle.isCollaborative() && holdsNewTable(slide.shapes)) return null;
     return args.length === 2 && Number.isSafeInteger(index) && index >= 0 && index <= snapshot.slides.length
       ? () => handle.duplicateSlide(slide.id, index) : null;
   }
