@@ -35,6 +35,7 @@ import { markCreatedListParagraph } from './listDefinitionSave';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import {
   paragraphAttrsToFormatting,
+  sameSides,
   sameValue,
   tableAttrsToFormatting,
   tableCellAttrsToFormatting,
@@ -43,6 +44,7 @@ import {
   type TableCellSaveAttrs,
   type TableRowSaveAttrs,
   type TableSaveAttrs,
+  withDiagonalsOf,
 } from './saveFormatting';
 import type {
   Document,
@@ -3732,8 +3734,7 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
  * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
  * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
- * Where only its diagonals changed (`crossed`), the bottom line of the source still counts, but in a row covered whole,
- * which stays merged only while it looks like the merged cell.
+ * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
  */
 function restoreCoveredCells(
   rows: readonly TableRow[],
@@ -3776,7 +3777,7 @@ function restoreCoveredCells(
         return;
       }
       const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders
-        : isAsOpened && known && crossed.has(entry.covering) ? { ...merged.formatting?.borders, bottom: own.formatting?.borders?.bottom }
+        : isAsOpened && crossed.has(entry.covering) ? withDiagonalsOf(merged.formatting?.borders, own.formatting?.borders)
         : merged.formatting?.borders;
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
@@ -5470,8 +5471,7 @@ class SaveContext {
   /** Whether a cell still has the borders it was opened with, diagonals aside. */
   keepsSides(payload: TableCellPayload): boolean {
     const { borders, _originalResolvedBorders } = this.cellAttrs(payload);
-    const none = { tl2br: undefined, tr2bl: undefined };
-    return sameJson({ ...borders, ...none }, { ..._originalResolvedBorders, ...none });
+    return sameSides(borders, _originalResolvedBorders);
   }
 
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
