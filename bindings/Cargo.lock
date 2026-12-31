@@ -316,6 +316,7 @@ dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",
