@@ -6,11 +6,12 @@ import { injectReplyRangeMarkers, injectTCReplyRangeMarkers } from '../docx/inje
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import type { Comment } from '../types/content';
 import type { Document, Endnote, Footnote, HeaderFooter, Section } from '../types/document';
-import { editorSaveKeys } from './editorSaveKeys';
+import { addsOnlyFootnotes, editorSaveKeys } from './editorSaveKeys';
 import type { YrsSession } from './index';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
+import { sameBytes } from './writtenFiles';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
@@ -163,9 +164,10 @@ async function writeEditorDocument(
   const source = sessionSourcePackage(session);
   const keys = editorSaveKeys(document, comments);
   engineProgress();
+  const footnotesAdded = source !== null && keys.metadata !== source.keys.metadata && addsOnlyFootnotes(document, source.keys.metadata);
   if (
     !source ||
-    keys.metadata !== source.keys.metadata ||
+    (keys.metadata !== source.keys.metadata && !footnotesAdded) ||
     saves.full ||
     (original !== saves.saved && !sameBytes(original, source.buffer))
   ) {
@@ -181,7 +183,8 @@ async function writeEditorDocument(
     ?.source?.partUri.slice(1);
   const patches = (part: string): boolean =>
     (!commentsChanged || part !== 'word/comments.xml') &&
-    (!injectedMarkers || (bodyPart !== undefined && part !== bodyPart));
+    (!injectedMarkers || (bodyPart !== undefined && part !== bodyPart)) &&
+    (!footnotesAdded || part !== 'word/footnotes.xml');
   const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(
     session,
     document,
@@ -190,7 +193,7 @@ async function writeEditorDocument(
     {},
     patches,
     true,
-    () => true,
+    (part) => !footnotesAdded || part !== 'word/footnotes.xml',
     yieldSave
   );
   const saved = bytes.buffer as ArrayBuffer;
@@ -211,17 +214,6 @@ export function editorSaveKeptUnchanged(session: YrsSession): DocxSavedDocument[
 /** Story parts the session's last editor save wrote whole with less structure, see `DocxSavedDocument.structureDropped`. */
 export function editorSaveStructureDropped(session: YrsSession): DocxSavedDocument['structureDropped'] {
   return records.get(session)?.structureDropped;
-}
-
-function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
-  if (a === b) return true;
-  if (a.byteLength !== b.byteLength) return false;
-  const left = new Uint8Array(a);
-  const right = new Uint8Array(b);
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 /**

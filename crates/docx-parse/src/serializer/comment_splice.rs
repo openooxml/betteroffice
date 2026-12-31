@@ -307,7 +307,7 @@ fn direct_paragraphs<'a, 'b>(tags: &'a [Tag<'b>]) -> impl Iterator<Item = &'a Ta
 }
 
 fn apply_patches(source: &str, mut patches: Vec<(Range<usize>, String)>) -> String {
-    patches.sort_by_key(|(span, _)| span.start);
+    crate::sort::sort_by_key(&mut patches, &|(span, _)| span.start);
     let mut result = source.to_owned();
     for (span, replacement) in patches.into_iter().rev() {
         result.replace_range(span, &replacement);
@@ -361,7 +361,7 @@ fn with_namespaces(fragment: &str, serialized: &str, source: &str) -> Result<Str
         .filter(|prefix| *prefix != "xml" && *prefix != "xmlns")
         .collect();
     let mut prefixes: Vec<_> = prefixes.into_iter().collect();
-    prefixes.sort_unstable();
+    crate::sort::sort(&mut prefixes);
     let mut result = fragment.to_owned();
     for prefix in prefixes {
         let key = format!("xmlns:{prefix}");

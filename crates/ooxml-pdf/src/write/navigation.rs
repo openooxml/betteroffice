@@ -11,6 +11,7 @@ use crate::hash::DocumentId;
 use crate::page::{Document, LinkTarget, OutlineItem, Page, Point, Rect as ModelRect};
 
 use super::document::{reserve_ids, too_many_objects};
+use super::validate::valid_language_tag;
 use super::{MemoryBudget, MemoryReservation, PdfError, Warning, WarningKind, canonical_number};
 
 const TREE_FANOUT: usize = 64;
@@ -230,7 +231,7 @@ impl<'doc> Navigation<'doc> {
         drop(self.destinations);
         writer.budget.release(destination_bytes as u64);
         let labels = writer.labels(&doc.pages)?;
-        let lang = doc.lang.as_deref().filter(|lang| !lang.is_empty());
+        let lang = doc.lang.as_deref().filter(|lang| valid_language_tag(lang));
         let display_title = doc
             .metadata
             .as_ref()

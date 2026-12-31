@@ -3573,6 +3573,7 @@ impl<'a> Exporter<'a> {
                             marks: marks.clone(),
                             link: link.clone(),
                             revisions: revisions.clone(),
+                            linked_or_tracked: ins || del || link.is_some(),
                         },
                         control_id,
                         in_control,
@@ -3712,7 +3713,9 @@ impl<'a> Exporter<'a> {
                     };
                     any_map(previews.first())
                 });
+                // A box in a link or a tracked change is named, not quoted.
                 if self.options.form_state
+                    && !base.linked_or_tracked
                     && let Some(shape) = self.read_shape(payload.get("textBoxJson"), &base)
                 {
                     id = self.box_stories(ctx, payload, &shape, &base, depth, preview.is_some());
@@ -4223,6 +4226,7 @@ impl<'a> Exporter<'a> {
                     RevisionView::Markup => stamps,
                     _ => Vec::new(),
                 },
+                linked_or_tracked: base.linked_or_tracked,
             };
             match kind.as_str() {
                 "text" => {
@@ -4321,6 +4325,8 @@ struct Atom {
     marks: Option<Vec<FormattingMark>>,
     link: Option<Link>,
     revisions: Vec<Revision>,
+    /// Whether it stands in a link or a tracked change, also where the view shows no changes.
+    linked_or_tracked: bool,
 }
 
 impl Atom {

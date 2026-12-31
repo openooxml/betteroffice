@@ -18,25 +18,70 @@ function open(currentSizes?: TableSizes) {
     change: (label: string, value: string) => fireEvent.change(view.getByLabelText(label), { target: { value } }) };
 }
 
-test('without sizes the dialog shows and applies only the table settings', () => {
+test('without sizes the dialog shows only the table settings and applies the ones that were chosen', () => {
   const { view, onApply, button } = open();
   expect(view.queryByLabelText('Row height')).toBeNull();
+  const [widthType, alignment] = view.container.querySelectorAll('select');
   fireEvent.click(button);
-  expect(onApply.mock.calls).toEqual([[table, undefined]]);
+  fireEvent.change(alignment!, { target: { value: 'right' } });
+  fireEvent.change(alignment!, { target: { value: 'center' } });
+  fireEvent.click(button);
+  fireEvent.change(widthType!, { target: { value: 'auto' } });
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[{}, undefined], [{ justification: 'center' }, undefined],
+    [{ width: null, widthType: 'auto', justification: 'center' }, undefined]]);
+});
+
+test('Enter applies once, and on a button it is left to the button', () => {
+  const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
+  change('Height', '500');
+  expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+  expect(fireEvent.keyDown(view.getByRole('button', { name: 'Cancel' }), { key: 'Enter' })).toBe(true);
+  expect(onApply).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(view.getByLabelText('Height'), { key: 'Enter' })).toBe(false);
+  expect(onApply.mock.calls).toEqual([[{}, { rows: { height: { atLeast: 500 } } }]]);
+});
+
+test('sizes that differ among the selected cells start empty, and any of them can be set for all', () => {
+  const { view, onApply, button, change } = open({});
+  const splits = view.getByLabelText('Allow row to break across pages') as HTMLInputElement;
+  const field = (label: string) => (view.getByLabelText(label) as HTMLInputElement).value;
+  expect([field('Row height'), splits.indeterminate, field('Column width')]).toEqual(['', true, '']);
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([{}, undefined]);
+  change('Row height', 'auto');
+  fireEvent.click(splits);
+  change('Column width', '2500');
+  expect([splits.checked, splits.indeterminate]).toEqual([true, false]);
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([{}, { rows: { height: 'auto', cantSplit: false }, columns: { width: 2500 } }]);
 });
 
 test('only changed sizes are applied, and a new column width decides the table width', () => {
   const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
   fireEvent.click(button);
-  expect(onApply.mock.lastCall).toEqual([table, undefined]);
+  expect(onApply.mock.lastCall).toEqual([{}, undefined]);
   change('Row height', 'exact');
   fireEvent.click(button);
-  expect(onApply.mock.lastCall).toEqual([table, { rows: { height: { exact: 340 } } }]);
+  expect(onApply.mock.lastCall).toEqual([{}, { rows: { height: { exact: 340 } } }]);
   change('Row height', 'atLeast');
   fireEvent.click(view.getByLabelText('Allow row to break across pages'));
   change('Column width', '2268');
   fireEvent.click(button);
-  expect(onApply.mock.lastCall).toEqual([{ justification: 'center' }, { rows: { cantSplit: true }, columnWidth: 2268 }]);
+  expect(onApply.mock.lastCall).toEqual([{}, { rows: { cantSplit: true }, columns: { width: 2268 } }]);
+});
+
+test('a table width set back to what it was gives way to a new column width', () => {
+  const { view, onApply, button, change } = open({ rowHeight: 'auto', rowCantSplit: false, columnWidth: 1701 });
+  const width = view.container.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const type = (value: string) => fireEvent.change(width, { target: { value } });
+  type('6000');
+  type('5000');
+  change('Column width', '2268');
+  fireEvent.click(button);
+  type('6000');
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[{}, { columns: { width: 2268 } }], [{ width: 6000, widthType: 'dxa' }, { columns: { width: 2268 } }]]);
 });
 
 test('an automatic row starts a minimum from the height that keeps it as it is, and an exact one from the shown height', () => {
@@ -48,7 +93,7 @@ test('an automatic row starts a minimum from the height that keeps it as it is, 
   expect(height()).toBe('826');
   change('Row height', 'atLeast');
   fireEvent.click(button);
-  expect(onApply.mock.calls).toEqual([[table, { rows: { height: { atLeast: 426 } } }]]);
+  expect(onApply.mock.calls).toEqual([[{}, { rows: { height: { atLeast: 426 } } }]]);
   change('Height', '500');
   change('Row height', 'exact');
   expect(height()).toBe('500');
@@ -67,5 +112,5 @@ test('an automatic row starts from the height it is shown at, and sizes out of r
   }
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.click(button);
-  expect(onApply.mock.calls).toEqual([[table, { rows: { height: { atLeast: 500 } } }]]);
+  expect(onApply.mock.calls).toEqual([[{}, { rows: { height: { atLeast: 500 } } }]]);
 });

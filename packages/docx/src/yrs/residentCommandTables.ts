@@ -1,10 +1,10 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
-  DocxColumnWidthPatch,
   DocxCommandIntent,
   DocxCommandSelection,
   DocxRowFormat,
+  DocxTableColumnPatch,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
@@ -14,7 +14,8 @@ import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUna
 export type TableCommandKind =
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
-  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
+  | 'setTableHeaderRows';
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
@@ -36,6 +37,7 @@ export interface DocxTableCommandTarget {
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
 
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
@@ -128,8 +130,6 @@ type TableFormat = Extract<Extract<TableCommandIntent, { kind: 'setTableProperti
 function tableFormat(payload: Extract<TableCommandIntent, { kind: 'setTableProperties' }>['payload']): TableFormat {
   switch (payload.op) {
     case 'patch': return { table: payload.patch };
-    case 'rows': return { rows: payload.patch };
-    case 'columnWidth': return { columnWidth: payload.patch };
     case 'equalRows': return {};
     case 'format': return payload.patch;
   }
@@ -147,7 +147,7 @@ function sharedSpan(range: YrsTableRange, axis: 'row' | 'column', count: number)
  * the layout stops autofit, so the other columns keep the widths they are `shown` at. Grid columns
  * no laid-out row reaches are not in `shown` and take no part in the table width.
  */
-function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }: DocxColumnWidthPatch, shown: readonly number[]):
+function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }: DocxTableColumnPatch, shown: readonly number[]):
   Pick<DocxTableCommandTarget, 'columnWidths' | 'fixedWidth'> | { reason: string } {
   if (Math.max(range.anchor.column, range.head.column) >= shown.length || shown.length > tableAnchors(data).columns ||
     !shown.every((column) => column > 0)) {
@@ -200,6 +200,10 @@ export function preflightTableCommand(
       return { reason: 'invalid-table-size' };
     }
   }
+  if (command.kind === 'setTableHeaderRows') {
+    const payload = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
+    if (payload && !isUnavailableTablePayload(payload) && command.payload.count > payload.rows.length) return { reason: 'invalid-table-size' };
+  }
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
@@ -218,11 +222,11 @@ export function preflightTableCommand(
       return { target: { ...resolved, near: null,
         rowFormats: heights.map(([row, height]) => [row, row, { height }] as const) } };
     }
-    const { rows, columnWidth } = tableFormat(command.payload);
-    const shown = columnWidth && engine.shownColumnWidths(resolved.table);
-    if (columnWidth && shown === undefined) return { reason: 'layout-pending' };
+    const { rows, columns } = tableFormat(command.payload);
+    const shown = columns && engine.shownColumnWidths(resolved.table);
+    if (columns && shown === undefined) return { reason: 'layout-pending' };
     if (shown === null) return { reason: 'unsupported-table-columns' };
-    const widths = columnWidth && shown && changedColumnWidths(data, range, columnWidth, shown);
+    const widths = columns && shown && changedColumnWidths(data, range, columns, shown);
     if (widths && 'reason' in widths) return widths;
     const rowFormats = rows && [[Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row), rows] as const];
     return { target: { ...resolved, near: null, ...widths, ...(rowFormats ? { rowFormats } : {}) } };
@@ -244,8 +248,8 @@ function coveringAnchor(anchors: readonly TableCellAnchor[], at: YrsCellLoc): Ta
     anchor.column <= at.column && at.column < anchor.column + anchor.colspan) ?? null;
 }
 
-/** `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
-function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange {
+/** @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
+export function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange {
   if (range.anchor.row === range.head.row && range.anchor.column === range.head.column) return range;
   let top = Math.min(range.anchor.row, range.head.row);
   let bottom = Math.max(range.anchor.row, range.head.row) + 1;
@@ -408,6 +412,9 @@ export function applyTableCommand(
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
       break;
     }
+    case 'setTableHeaderRows':
+      engine.setTableHeaderRows(target.table, command.payload.count);
+      break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;
 }

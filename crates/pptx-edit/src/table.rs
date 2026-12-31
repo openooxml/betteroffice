@@ -468,7 +468,16 @@ impl DeckSession {
             .table_structure
             .as_ref()
             .map_or("source", |structure| structure.generation.as_str());
-        let generation = self.next_id("table");
+        let generation = loop {
+            let id = self.next_id("table");
+            let txn = self.doc.transact();
+            let cell = |i: usize| stories.contains_key(&txn, &format!("cell:{id}:{i}"));
+            if !target.contains_key(&txn, &format!("tableEdit:{id}"))
+                && !(0..copies.len()).any(cell)
+            {
+                break id;
+            }
+        };
         sources.generation.clone_from(&generation);
         let ids: Vec<_> = (0..copies.len())
             .map(|i| {
@@ -618,7 +627,7 @@ impl DeckSession {
         if end > start {
             let mut changes = yrs::IdSet::new();
             changes.insert(yrs::ID::new(client, start), end - start);
-            self.undo.borrow_mut().track_table(shape_id, changes);
+            self.undo.borrow_mut().track_structure(shape_id, changes);
         }
         self.table_edits
             .borrow_mut()

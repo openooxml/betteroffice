@@ -586,19 +586,20 @@ fn hypgeom_impl(
     total: f64,
     cumulative: bool,
 ) -> Result<f64, ErrorValue> {
-    if total <= 0.0 || n <= 0.0 || n > total || good <= 0.0 || good > total {
+    if n > total || good > total {
         return Err(ErrorValue::Num);
     }
     let lo = (n - total + good).max(0.0);
     let hi = n.min(good);
+    // excel answers for a number of successes that cannot occur
     if k < lo || k > hi {
-        return Err(ErrorValue::Num);
+        return Ok(if cumulative && k > hi { 1.0 } else { 0.0 });
+    }
+    if lo == hi || cumulative && k == hi {
+        return Ok(1.0);
     }
     if !cumulative {
         return Ok(hypgeom_pmf(k, n, good, total));
-    }
-    if k >= hi {
-        return Ok(1.0);
     }
     let bad = total - good;
     let variance = n * good * bad * (total - n) / (total * total * (total - 1.0));
@@ -873,10 +874,10 @@ fn sorted_numbers(arg: &Expr, ctx: &EvalContext<'_>) -> Result<Vec<f64>, ErrorVa
 
 /// the exclusive percentile: rank k (n + 1), interpolated between order
 /// statistics; a rank outside 1..=n is `#NUM!`.
-fn percentile_exc(sorted: &[f64], k: f64) -> Result<f64, ErrorValue> {
+pub(crate) fn percentile_exc(sorted: &[f64], k: f64) -> Result<f64, ErrorValue> {
     let n = sorted.len() as f64;
     let rank = k * (n + 1.0);
-    if k <= 0.0 || k >= 1.0 || rank < 1.0 || rank > n {
+    if !(k > 0.0 && k < 1.0 && rank >= 1.0 && rank <= n) {
         return Err(ErrorValue::Num);
     }
     let lower = rank.floor() as usize;
@@ -901,12 +902,17 @@ pub(crate) fn quartile_exc(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     answer((|| {
         arity(args, 2, 2)?;
         let sorted = sorted_numbers(&args[0], ctx)?;
-        let quart = nth_number(args, ctx, 1)?.trunc();
-        if quart <= 0.0 || quart >= 4.0 {
-            return Err(ErrorValue::Num);
-        }
-        percentile_exc(&sorted, quart / 4.0)
+        quartile_exc_of(&sorted, nth_number(args, ctx, 1)?)
     })())
+}
+
+/// the exclusive quartile `quart`, cut to a whole number.
+pub(crate) fn quartile_exc_of(sorted: &[f64], quart: f64) -> Result<f64, ErrorValue> {
+    let quart = quart.trunc();
+    if quart <= 0.0 || quart >= 4.0 {
+        return Err(ErrorValue::Num);
+    }
+    percentile_exc(sorted, quart / 4.0)
 }
 
 /// cuts `value` down (never rounds) to `digits` decimals; a product that

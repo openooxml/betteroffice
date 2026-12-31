@@ -4,8 +4,11 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { resolveLiveCell as resolveTableCell } from './residentCommandTableSelection';
-import { resolveTableTarget } from './residentCommandTables';
+import { resolveTableTarget, wholeCellRange } from './residentCommandTables';
+import { tableAnchors, type TablePayload } from './storyPlainText';
+import { isUnavailableTablePayload } from './tableUnavailable';
 import { resolveResidentObject } from './residentObjectGeometry';
+import { withWatermarkPaint, withoutWatermarkPaint } from '../docx/layoutWatermarks';
 import { getDocumentWatermark, setDocumentWatermark } from '../docx/watermarkApi';
 import { updateFinalSectionProperties, resolvedFinalSectionProperties } from '../editor/finalSection';
 
@@ -44,14 +47,15 @@ export function packageMetadata(document: Document): ResidentPackageMetadata {
       sections: pkg.document.sections?.map(section => ({ ...section, content: [] })),
       finalSectionProperties: pkg.document.finalSectionProperties,
     },
-    headers: pkg.headers ? [...pkg.headers].map(([id, value]) => [id, { ...value, content: [] }]) : undefined,
+    headers: pkg.headers ? [...pkg.headers].map(([id, value]) => [id, { ...withoutWatermarkPaint(value), content: [] }]) : undefined,
     footers: pkg.footers ? [...pkg.footers].map(([id, value]) => [id, { ...value, content: [] }]) : undefined,
     relationships: pkg.relationships ? [...pkg.relationships] : undefined,
   };
 }
 
 export function withPackageMetadata(document: Document, metadata: ResidentPackageMetadata): Document {
-  const headers = metadata.headers?.map(([id, value]): [string, HeaderFooter] => {
+  const headers = metadata.headers?.map(([id, stored]): [string, HeaderFooter] => {
+    const value = withWatermarkPaint(stored, document.package.headers?.get(id));
     const watermark = value.watermark;
     if (watermark?.kind !== 'picture' || !watermark.data || watermark.data instanceof Uint8Array) return [id, value];
     return [id, { ...value, watermark: { ...watermark, data: Uint8Array.from(Object.values(watermark.data)) } }];
@@ -122,11 +126,14 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
     if (!range) return null;
     const cell = resolveTableCell(engine, range.story);
     if (!cell) return null;
-    const payload = engine.tablePayload(cell.story, cell.tableIndex) as { tblPr?: Record<string, unknown> } | null;
+    const payload = engine.tablePayload(cell.story, cell.tableIndex) as TablePayload | null;
     if (!payload) return null;
     const tblPr = payload.tblPr ?? {};
-    const at = resolveTableTarget(engine, target.selection)?.range.head ?? cell;
-    const shownColumnWidth = engine.shownColumnWidths(at)?.[at.column];
+    const cells = resolveTableTarget(engine, target.selection)?.range ?? { anchor: cell, head: cell };
+    const at = cells.head;
+    const { anchor: first, head: last } = isUnavailableTablePayload(payload) ? cells : wholeCellRange(tableAnchors(payload).anchors, cells);
+    const widths = engine.shownColumnWidths(at)?.slice(first.column, last.column + 1) ?? [];
+    const shownColumnWidth = widths.every((width) => width === widths[0]) ? widths[0] : undefined;
     const kept = engine.equalRowHeights(at, at.row, at.row)?.[0];
     return { kind: 'table', properties: {
       width: typeof tblPr.width === 'number' ? tblPr.width : null,

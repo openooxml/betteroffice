@@ -248,12 +248,19 @@ impl EditSessionCore {
         laid_out_json(self.engine.equal_row_heights(&table, first_row, last_row))
     }
 
-    pub fn style_cant_split(&self, table_json: &str, row: u32) -> EngineResult<bool> {
+    pub fn style_cant_split(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
-        self.engine
+        let rows = self
+            .engine
             .doc()
-            .style_cant_split(&table, row)
-            .map_err(EngineError::message)
+            .style_cant_split(&table, first_row, last_row)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&rows).map_err(EngineError::message)
     }
 
     pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> EngineResult<String> {
@@ -264,6 +271,21 @@ impl EditSessionCore {
             .engine
             .doc()
             .set_row_formats(&EditCtx::local("", ""), &table, &formats)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        if count.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&count) {
+            return Err(EngineError::message(format!(
+                "{count} is not a number of rows"
+            )));
+        }
+        let receipt = self
+            .engine
+            .doc()
+            .set_table_header_rows(&EditCtx::local("", ""), &table, count as u32)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

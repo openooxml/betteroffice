@@ -6,6 +6,9 @@
     "failed": "Modifica non disponibile. Scarica la presentazione recuperata.",
     "disabled": "Questa funzionalità non è disponibile in questa modalità di modifica.",
     "recovery": "Scarica la presentazione recuperata",
+    "recoveryFailed": "Impossibile scaricare la presentazione recuperata. Riprova.",
+    "recoveryIncomplete": "Le ultime modifiche potrebbero mancare.",
+    "recoveryOlder": "Non è stato possibile recuperare le ultime modifiche. Puoi scaricare la presentazione com'era alle {time}.",
     "image": "Preparazione dell'immagine"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} selezionato",
     "editingText": "Modifica di {name}"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di diapositive di presentazione",
     "opening": "Apertura della presentazione…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "Modifica non disponibile. Scarica la presentazione recuperata per mantenere le modifiche.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la presentazione. Le modifiche sono ancora qui.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout modificato",
     "backgroundChanged": "Sfondo modificato",
+    "slideHidden": "Diapositiva nascosta",
+    "slideShown": "Diapositiva mostrata",
     "rowInserted": "Riga inserita",
     "rowDeleted": "Riga eliminata",
     "columnInserted": "Colonna inserita",

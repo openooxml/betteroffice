@@ -661,6 +661,8 @@
       "bottom": "Borde inferior",
       "left": "Borde izquierdo",
       "right": "Borde derecho",
+      "diagonalDown": "Borde diagonal descendente",
+      "diagonalUp": "Borde diagonal ascendente",
       "styleAriaLabel": "Estilo de borde",
       "tooltip": "Bordes"
     },
@@ -737,6 +739,12 @@
     "resolvedComment": "Comentario resuelto",
     "comment": "Comentario"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "toggleCommentsSidebar": "Mostrar u ocultar la barra lateral de comentarios",
     "showDocumentOutline": "Mostrar esquema del documento",
@@ -752,8 +760,9 @@
     "pasteFailed": "No se pudo completar el pegado. No se ha cambiado nada.",
     "tableChangeFailed": "No se pudo completar el cambio en la tabla. No se ha cambiado nada.",
     "cutRefused": "La selección contiene objetos que no se pueden cortar. No se ha cambiado nada.",
-    "failedToSave": "No se pudo guardar el documento",
+    "failedToSave": "No se pudo guardar el documento. Sus cambios siguen aquí.",
     "documentInput": "Entrada del documento",
+    "leaveDocument": "Para sacar el foco del documento, presione y suelte Esc y, después, presione Tab, o Mayúsculas y Tab a la vez para retroceder.",
     "documentPreview": "Vista previa del documento",
     "closeNote": "Cerrar nota",
     "recoverableText": "Texto del documento recuperable",
@@ -839,6 +848,8 @@
     "removeRepeatingItem": "Quitar elemento"
   },
   "commands": {
+    "insertFootnote": "Insertar nota al pie",
+    "deleteFootnote": "Quitar nota al pie",
     "paragraphStyle": "Estilo de párrafo",
     "fontFamily": "Fuente",
     "imageWrap": "Ajuste de texto",

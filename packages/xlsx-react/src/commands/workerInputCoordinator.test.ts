@@ -18,8 +18,8 @@ import { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDoc
 import { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
 import { createWorkerInputCoordinator, WorkerInputNotReadyError, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
 import {
-  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
-  type PeerlessWorkerInputEvent, type PeerlessWorkerPendingInput,
+  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommandRefusal, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
+  type PeerlessWorkerInputCoordinator, type PeerlessWorkerInputEvent, type PeerlessWorkerPendingInput,
 } from './peerlessWorkerInputCoordinator';
 
 function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerDraftController) {
@@ -85,6 +85,31 @@ function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerD
   const failSession = (error: SessionFailure) => { for (const listener of failures) listener(error); };
   return { coordinator, session, state, sent, events, errors, saved, draft, ack, replies, listeners, failures, failSession, replaceSession };
 }
+
+describe('the drawing a print waits for', () => {
+  test('is that of the last command the engine did not refuse', async () => {
+    const { coordinator, session, draft, ack, sent } = peerlessHarness();
+    const waited: number[] = [];
+    session.whenPresented = async (seq) => { waited.push(seq); };
+    const answer = async (ticket: { seq: number | null; result: Promise<CommandStatus> }, status: 'applied' | 'refused') => {
+      for (let turn = 0; ticket.seq === null && turn < 50; turn++) await Promise.resolve();
+      expect(ticket.seq).toBe(sent.length);
+      ack(ticket.seq!, status);
+      const settled = await ticket.result.then((result) => result.status, (error) => (error as PeerlessWorkerCommandRefusal).status.status);
+      expect(settled).toBe(status);
+    };
+    const undo = () => coordinator.command({ kind: 'undo', payload: { args: [] } });
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('kept')), 'applied');
+    await answer(undo(), 'refused');
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('later')), 'applied');
+    await coordinator.whenPresented();
+    expect(waited).toEqual([0, 2, 5]);
+  });
+});
 
 describe('cell input read hold', () => {
   test('waits for prior input and holds following commands until the seed is applied', async () => {
@@ -174,6 +199,26 @@ describe('prefill reservation recovery', () => {
       completed = Object.freeze({ ...target, value, modified: true });
       ready.resolve(true);
     } };
+  }
+
+  for (const [waiting, start, unknown] of [
+    ['a paste that is still read', (input) => input.clipboard(() => new Promise<never>(() => {}), () => null).result, true],
+    ['a paste behind a read', (input) => {
+      void input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read').catch(() => {});
+      return input.clipboard(async () => null, () => null).result;
+    }, true],
+    ['a save', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), true), false],
+    ['a read', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read'), false],
+  ] as [string, (input: ReturnType<typeof peerlessHarness>['coordinator']) => Promise<unknown>, boolean][]) {
+    test(`${unknown ? 'counts' : 'does not count'} ${waiting} as input that may be missing after a stop`, async () => {
+      const { coordinator, failSession } = peerlessHarness();
+      const result = start(coordinator);
+      void result.catch(() => {});
+      await Promise.resolve();
+      failSession(new SessionFailure('crash', 'Worker stopped'));
+      await Promise.allSettled([result]);
+      expect(coordinator.unsentInput).toEqual({ draft: null, incomplete: unknown, edits: unknown });
+    });
   }
 
   test('reuses a reservation after a newer draft replaces the input barrier', async () => {
@@ -289,13 +334,195 @@ describe('prefill refusals and seals', () => {
   const edit = (value: string) => (command: PeerlessWorkerCommand) => command.kind === 'editCell' && command.payload.args[3] === value;
   const mode = (readOnly: boolean) => (command: PeerlessWorkerCommand) => command.kind === 'setReadOnly' && command.payload.readOnly === readOnly;
 
+  describe('text typed after a save into a cell that was still loading', () => {
+    const shortcut = (coordinator: PeerlessWorkerInputCoordinator) => coordinator.runAfterPendingInput(() => coordinator.save());
+    const typeLater = (way: 'Enter' | 'a click' | 'a second save' | 'nothing, in the next cell', { controller, coordinator }: ReturnType<typeof setup>) => {
+      if (way === 'nothing, in the next cell') {
+        controller.commit('cell', 'down');
+        controller.open();
+      }
+      controller.holdCellEdit({ kind: 'insert', text: 'X' });
+      if (way === 'Enter') controller.commit('cell', 'down');
+      if (way === 'a click') controller.commit('cell');
+      if (way === 'a second save') void shortcut(coordinator);
+    };
+    const files = ({ session, edits }: ReturnType<typeof setup>) => {
+      const written: string[][] = [];
+      session.save = async () => { written.push(edits()); return new Uint8Array([1]); };
+      return written;
+    };
+
+    for (const [name, save] of [
+      ['the shortcut', shortcut],
+      ['the shortcut, pressed twice', (coordinator) => { void shortcut(coordinator); return shortcut(coordinator); }],
+      ['the API', (coordinator) => coordinator.save()],
+    ] as [string, typeof shortcut][]) for (const end of ['Enter', 'a click', 'a second save', 'nothing, in the next cell'] as const) {
+      test(`is in the next file, not waited for: saved by ${name}, typing ended by ${end}`, async () => {
+        const bench = setup();
+        const written = files(bench);
+        bench.acknowledgeLater();
+        bench.controller.open();
+        const saving = save(bench.coordinator);
+        typeLater(end, bench);
+        bench.prefill.resolve('initial');
+        await saving;
+        expect(written[0]).toEqual([]);
+        await bench.coordinator.save();
+        expect(written[written.length - 1]).toEqual(['initialX']);
+      });
+    }
+
+    for (const [name, start] of [
+      ['a save made later in a command, as before', (coordinator) => coordinator.runAfterPendingInput(async () => {
+        await Promise.resolve();
+        return coordinator.save();
+      })],
+      ['print', (coordinator) => coordinator.runAfterPendingInput(() => coordinator.whenPresented())],
+      ['an export, as before', (coordinator) => coordinator.runAfterPendingInput(async () => {}, true)],
+    ] as [string, (coordinator: PeerlessWorkerInputCoordinator) => Promise<unknown>][]) {
+      test(`does not hold up ${name}`, async () => {
+        const bench = setup();
+        const written = files(bench);
+        bench.acknowledgeLater();
+        bench.controller.open();
+        const started = start(bench.coordinator);
+        typeLater('Enter', bench);
+        bench.prefill.resolve('initial');
+        await started;
+        await bench.coordinator.save();
+        expect(written[written.length - 1]).toEqual(['initialX']);
+      });
+    }
+
+    test('leaves the cell open in which typing goes on', async () => {
+      const bench = setup();
+      const written = files(bench);
+      bench.acknowledgeLater();
+      bench.controller.open();
+      const saving = shortcut(bench.coordinator);
+      bench.controller.holdCellEdit({ kind: 'insert', text: '7' });
+      bench.prefill.resolve('1');
+      await saving;
+      expect(written).toEqual([[]]);
+      expect(bench.controller.getSnapshot().cell?.value).toBe('17');
+      bench.controller.change('cell', '177', null);
+      bench.controller.commit('cell', 'down');
+      await bench.coordinator.save();
+      expect(written[written.length - 1]).toEqual(['177']);
+    });
+
+    test('a command started from the queue still depends on the paste before it', async () => {
+      const { coordinator, sent, dispatched } = setup();
+      const clipboard = deferred<string>();
+      const undo: PeerlessWorkerCommandInput = { kind: 'undo', payload: { args: [] } };
+      const redo: PeerlessWorkerCommandInput = { kind: 'redo', payload: { args: [] } };
+      const earlier = deferred<void>();
+      void coordinator.runAfterPendingInput(() => earlier.promise, true);
+      const pasted = coordinator.clipboard(() => clipboard.promise, () => undo);
+      const next = coordinator.runAfterPendingInput(() => coordinator.runAfterPendingInput(() => coordinator.command(redo).result));
+      void Promise.allSettled([pasted.result, next]);
+      clipboard.resolve('text');
+      earlier.resolve();
+      await dispatched('redo');
+      const [paste, after] = sent;
+      expect([paste.kind, after.kind]).toEqual(['undo', 'redo']);
+      expect((after as { afterSeq?: number }).afterSeq).toBe(paste.seq);
+    });
+
+    test('a deletion over hidden rows still depends on the insert before it', async () => {
+      const { coordinator, sent, dispatched } = setup();
+      const rows = (type: 'insertRows' | 'deleteRows'): PeerlessWorkerCommandInput =>
+        ({ kind: 'applyOps', payload: { args: [[{ type, sheet: 0, at: 1, count: 1 }]] } });
+      const earlier = deferred<void>();
+      void coordinator.runAfterPendingInput(() => earlier.promise, true);
+      const inserted = coordinator.runAfterPendingInput(() => coordinator.command(rows('insertRows')).result);
+      const deleted = coordinator.runAfterPendingInput(() =>
+        coordinator.clipboard(() => Promise.resolve(null), () => rows('deleteRows')).result);
+      void Promise.allSettled([inserted, deleted]);
+      earlier.resolve();
+      await dispatched('applyOps', 2);
+      expect((sent[1] as { afterSeq?: number }).afterSeq).toBe(sent[0].seq);
+    });
+
+    test('a composition begun after the save goes on and is in the next file', async () => {
+      const bench = setup();
+      const written = files(bench);
+      bench.acknowledgeLater();
+      const input = { value: '', selectionStart: 0, selectionEnd: 0, setSelectionRange() {},
+        ownerDocument: { activeElement: null }, getRootNode: () => ({ activeElement: null }) } as unknown as HTMLInputElement;
+      bench.controller.cellInput = input;
+      bench.controller.open();
+      const saving = shortcut(bench.coordinator);
+      bench.controller.start('cell');
+      input.value = '変';
+      bench.prefill.resolve('initial');
+      bench.controller.end('変');
+      await saving;
+      expect(written).toEqual([[]]);
+      bench.controller.commit('cell', 'down');
+      await bench.coordinator.save();
+      expect(written[written.length - 1]).toEqual(['initial変']);
+    });
+
+    test('a command started from an operation still depends on what that operation sent before', async () => {
+      const { coordinator, draft, sent, dispatched } = setup();
+      const redo: PeerlessWorkerCommandInput = { kind: 'redo', payload: { args: [] } };
+      void coordinator.runAfterPendingInput(() => {
+        coordinator.submit(draft('typed', 1), { selection: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A3' } } });
+        return coordinator.runAfterPendingInput(() => coordinator.command(redo).result);
+      }).catch(() => {});
+      await dispatched('redo');
+      expect(sent.map((command) => command.kind)).toEqual(['editCell', 'redo']);
+      expect((sent[1] as { afterSeq?: number }).afterSeq).toBe(sent[0].seq);
+    });
+
+    test('a paste started inside an operation that waited for a composition goes before what the operation sends next', async () => {
+      const { coordinator, state, sent, draft, ack } = peerlessHarness();
+      const undone = deferred<void>();
+      coordinator.subscribe((event) => {
+        if (event.type !== 'dispatched' || event.seq === null) return;
+        const { seq, command } = event;
+        queueMicrotask(() => ack(seq));
+        if (command?.kind === 'undo') undone.resolve();
+      });
+      const ended = deferred<boolean>();
+      coordinator.setDraft(draft('漢'));
+      state.seal = { composition: ended.promise };
+      const pasted = coordinator.runAfterPendingInput(() => {
+        const inner = coordinator.runAfterPendingInput(() =>
+          coordinator.clipboard(() => Promise.resolve('text'), () => ({ kind: 'redo', payload: { args: [] } })).result);
+        coordinator.command({ kind: 'undo', payload: { args: [] } });
+        return inner;
+      });
+      state.seal = {};
+      ended.resolve(true);
+      await undone.promise;
+      expect(sent.map((command) => command.kind)).toEqual(['editCell', 'redo', 'undo']);
+      await pasted;
+      await coordinator.save();
+    });
+
+    test('typed before the save is in its file', async () => {
+      const bench = setup();
+      const written = files(bench);
+      bench.acknowledgeLater();
+      bench.controller.open();
+      typeLater('nothing, in the next cell', bench);
+      const saving = shortcut(bench.coordinator);
+      bench.prefill.resolve('initial');
+      await saving;
+      expect(written).toEqual([['initialX']]);
+    });
+  });
+
   test('a reserved refusal while a completed next-cell composition owns focus is not resubmitted by Save', async () => {
     const { coordinator, controller, prefill, ack, dispatched, edits, seq, acknowledgeLater } = setup();
     controller.open();
     controller.holdCellEdit({ kind: 'insert', text: 'X' });
     controller.commit('cell', 'down');
     controller.open('Y');
-    const input = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {} } as unknown as HTMLInputElement;
+    const input: HTMLInputElement = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {},
+      getRootNode: () => ({ activeElement: input }) } as unknown as HTMLInputElement;
     controller.cellInput = input;
     controller.start('cell');
     input.value = 'Y変';

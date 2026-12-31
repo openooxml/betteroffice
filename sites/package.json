@@ -1,0 +1,48 @@
+{
+  "name": "@betteroffice/sites",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "engine": "bun scripts/engine.ts",
+    "samples": "bun scripts/samples.ts",
+    "measure": "bun scripts/measure.ts",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "pictures": "bun scripts/pictures.ts",
+    "export": "SITES_EXPORT=1 next build && bun scripts/export.ts",
+    "deploy:docx": "bun run export && bunx wrangler@4.151.1 deploy --config dist/docx.json",
+    "deploy:xlsx": "bun run export && bunx wrangler@4.151.1 deploy --config dist/xlsx.json",
+    "deploy:pptx": "bun run export && bunx wrangler@4.151.1 deploy --config dist/pptx.json"
+  },
+  "dependencies": {
+    "@betteroffice/docx": "0.8.1",
+    "@betteroffice/docx-react": "0.8.1",
+    "@betteroffice/fonts": "0.6.2",
+    "@betteroffice/fonts-cjk": "0.6.2",
+    "@betteroffice/fonts-intl": "0.6.2",
+    "@betteroffice/fonts-latin": "0.6.2",
+    "@betteroffice/pptx": "0.8.1",
+    "@betteroffice/pptx-react": "0.8.1",
+    "@betteroffice/xlsx": "0.8.1",
+    "@betteroffice/xlsx-react": "0.8.1",
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@tailwindcss/postcss": "^4.3.2",
+    "fflate": "^0.8.2",
+    "next": "16.4.6",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "tailwindcss": "^4.3.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.0",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "playwright-core": "^1.66.1",
+    "sharp": "^0.35.6",
+    "typescript": "^6.0.3"
+  }
+}

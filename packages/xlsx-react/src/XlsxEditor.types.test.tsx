@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { createElement, memo } from 'react';
+import type { EditorHostProps } from '../../../shared/host-contracts/editor';
+import type {
+  GeneralEditorSessionProps, WorkerSessionProps, XlsxInThreadEditorProps, XlsxLegacyEditorProps,
+  XlsxWorkerEditorProps, XlsxWorkerViewerProps,
+} from './XlsxEditor.types';
+import { createElement, createRef, memo } from 'react';
 import type { ComponentProps } from 'react';
 import { XlsxEditor } from './XlsxEditor';
 import type { XlsxAsyncEditorProps, XlsxEditorApi, XlsxEditorProps, XlsxWorkerViewerApi } from './XlsxEditor';
@@ -10,8 +15,30 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
 function assertType<T extends true>(_value?: T): void {}
 
+test('shares the editor host contract and accepts every input on each route', () => {
+  type Contract = EditorHostProps<XlsxAsyncEditorApi, void | (() => void)>;
+  assertType<Equal<Pick<XlsxAsyncEditorProps, keyof Contract>, Contract>>();
+  type Input<Props extends Pick<Contract, 'file' | 'onError'>> = Pick<Props, 'file' | 'onError'>;
+  type Expected = Pick<Contract, 'file' | 'onError'>;
+  assertType<Equal<Input<XlsxEditorProps>, Expected>>();
+  assertType<Equal<Input<XlsxAsyncEditorProps>, Expected>>();
+  assertType<Equal<Input<XlsxInThreadEditorProps>, Expected>>();
+  assertType<Equal<Input<XlsxLegacyEditorProps>, Expected>>();
+  assertType<Equal<Input<XlsxWorkerEditorProps>, Expected>>();
+  assertType<Equal<Input<XlsxWorkerViewerProps>, Expected>>();
+  assertType<Equal<Input<WorkerSessionProps>, Expected>>();
+  assertType<Equal<Input<GeneralEditorSessionProps>, Expected>>();
+});
+
 test('default and in-thread props preserve the async contextual API', () => {
+  const ref = createRef<XlsxAsyncEditorApi>();
   const check = (readOnly: boolean) => [
+    <XlsxEditor ref={(api) => { assertType<Equal<typeof api, XlsxAsyncEditorApi | null>>(); }} />,
+    <XlsxEditor experimentalWorkerOpen={false} ref={ref} />,
+    // @ts-expect-error
+    <XlsxEditor legacySyncApi ref={ref} />,
+    // @ts-expect-error
+    <XlsxEditor legacySyncApi experimentalWorkerOpen readOnly ref={ref} />,
     <XlsxEditor onReady={(api) => {
       assertType<Equal<typeof api, XlsxAsyncEditorApi>>();
       assertType<Equal<ReturnType<typeof api.exportStructured>, Promise<ReturnType<import('@betteroffice/xlsx').WorkbookHandle['exportStructured']>>>>();
@@ -66,6 +93,7 @@ test('only legacy sync props expose sync contextual APIs', () => {
 
 test('exported union narrows and forwards through React wrappers', () => {
   assertType<Equal<ComponentProps<typeof XlsxEditor>, XlsxEditorProps>>();
+  assertType<Equal<Parameters<typeof XlsxEditor>, [XlsxEditorProps]>>();
   const Wrapped = memo(XlsxEditor);
   function Forward(props: XlsxEditorProps) { return <XlsxEditor {...props} />; }
   const check = (props: XlsxEditorProps) => {

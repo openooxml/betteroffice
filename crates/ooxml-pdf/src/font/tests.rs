@@ -277,7 +277,10 @@ fn cff_font(glyph_count: u16, ros: Option<[u16; 2]>, charset: Charset<'_>) -> Fo
     if let Charset::Explicit(bytes) = charset {
         cff.extend_from_slice(bytes);
     }
+    otto_font(glyph_count, cff, 0)
+}
 
+fn otto_font(glyph_count: u16, cff: Vec<u8>, rights: u16) -> Font {
     let mut tables = synthetic_tables(true);
     tables.remove(b"glyf");
     tables.remove(b"loca");
@@ -300,7 +303,7 @@ fn cff_font(glyph_count: u16, ros: Option<[u16; 2]>, charset: Charset<'_>) -> Fo
         ),
     );
     let mut os2 = vec![0; 96];
-    os2[..10].copy_from_slice(&words([3, 500, 400, 5, 0]));
+    os2[..10].copy_from_slice(&words([3, 500, 400, 5, rights]));
     os2[58..62].copy_from_slice(b"NONE");
     os2[62..68].copy_from_slice(&words([0x0040, 65, 65]));
     tables.insert(*b"OS/2", os2);
@@ -308,6 +311,142 @@ fn cff_font(glyph_count: u16, ros: Option<[u16; 2]>, charset: Charset<'_>) -> Fo
     post[1] = 3;
     tables.insert(*b"post", post);
     assemble_font(*b"OTTO", tables)
+}
+
+const CALL_GLOBAL: &[u8] = &[139, 139, 21, 33, 29, 14];
+const CALL_LOCAL: &[u8] = &[28, 255, 149, 10, 11];
+const UNUSED: &[u8] = &[175, 177, 5, 11];
+
+fn multi_fd_cff(glyph: &[u8], global: &[u8]) -> (Vec<u8>, usize) {
+    let mut cff = vec![1, 0, 4, 2];
+    cff.extend(cff_index(&[b"BOTest"]));
+    let mut top = vec![248, 27, 248, 28, 141, 12, 30, 139, 139, 189, 189, 5];
+    top.extend([
+        30, 0x0a, 0x00, 0x1f, 139, 139, 30, 0x0a, 0x00, 0x1f, 139, 139, 12, 7,
+    ]);
+    let offsets = cff.len() + 5 + top.len();
+    top.extend([
+        28, 0, 0, 15, 28, 0, 0, 17, 28, 0, 0, 12, 36, 28, 0, 0, 12, 37,
+    ]);
+    cff.extend(cff_index(&[&top]));
+    cff.extend(cff_index(&[
+        b"Adobe", b"Test", b"First", b"Unused", b"Last",
+    ]));
+    cff.extend(cff_index(&[UNUSED, global, &[140, 148, 5, 11]]));
+    let charset = cff.len();
+    cff.extend([0, 0, 1, 1, 212, 0, 3]);
+    let chars = cff.len();
+    let mut long = vec![139, 139, 21];
+    long.extend([140, 141, 5].repeat(30));
+    long.push(14);
+    cff.extend(cff_index(&[CALL_GLOBAL, &long, glyph, &[14]]));
+    let mut fonts = Vec::new();
+    for i in 0..3 {
+        let mut fd = vec![248, 29 + i, 12, 38, 149, 28];
+        fd.extend((cff.len() as u16).to_be_bytes());
+        fd.push(18);
+        fonts.push(fd);
+        cff.extend([139, 149, 6, 248, 136, 20, 140, 21, 149, 19]);
+        cff.extend(cff_index(&[&[150 + i, 160, 5, 34, 29, 11], UNUSED]));
+    }
+    let array = cff.len();
+    cff.extend(cff_index(&[&fonts[0], &fonts[1], &fonts[2]]));
+    let select = cff.len();
+    cff.extend([3, 0, 3, 0, 0, 0, 0, 1, 1, 0, 2, 2, 0, 4]);
+    for (field, value) in [(1, charset), (5, chars), (9, array), (14, select)] {
+        let pos = offsets + field;
+        cff[pos..pos + 2].copy_from_slice(&(value as u16).to_be_bytes());
+    }
+    (cff, offsets)
+}
+
+fn embed_cid_program(data: Vec<u8>, rights: u16, whole: bool) -> Vec<u8> {
+    let font = otto_font(4, data.clone(), rights);
+    let mode = if rights == 0 {
+        Embedding::Subset
+    } else {
+        Embedding::Full
+    };
+    assert_eq!(font_embedding(&font), Ok(mode));
+    let mut set = FontSet::new(std::slice::from_ref(&font));
+    assert_eq!(set.use_run(&run("A", &[2])).unwrap(), [468]);
+    let mut pdf = pdf_with_catalog();
+    let (_, warnings) = set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
+    let bytes = pdf.finish();
+    let program = stream(&bytes, 4);
+    if whole {
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].kind,
+            WarningKind::FontEmbeddedWhole { font: FontId(0) }
+        );
+        assert_eq!(program, data);
+        assert!(String::from_utf8_lossy(pdf_object(&bytes, 2)).contains("/BaseFont /BOTest\n"));
+    } else {
+        assert!(warnings.is_empty());
+        assert!(program.len() < data.len());
+    }
+    program
+}
+
+#[test]
+fn nested_global_calls_use_each_glyphs_local_subroutines_after_masks() {
+    let mut glyph = vec![141];
+    glyph.extend([140, 142].repeat(8));
+    glyph.extend([18, 139, 140, 19, 10, 128, 20, 29, 128]);
+    glyph.extend(CALL_GLOBAL);
+    let (data, _) = multi_fd_cff(&glyph, CALL_LOCAL);
+    let program = embed_cid_program(data, 0, false);
+    let cff = super::Cff::parse(&program, 2).unwrap();
+    assert_eq!(cff.cid(1), 468);
+    assert_eq!(cff.supplement, 2);
+    assert_eq!(cff.ordering, b"Test");
+    let contains = |bytes: &[u8]| program.windows(bytes.len()).any(|w| w == bytes);
+    assert!(contains(&cff_index(&[CALL_GLOBAL, &glyph])));
+    assert!(contains(&cff_index(&[
+        &[11],
+        CALL_LOCAL,
+        &[140, 148, 5, 11]
+    ])));
+    for i in [0, 2] {
+        assert!(contains(&cff_index(&[
+            &[150 + i, 160, 5, 34, 29, 11],
+            &[11]
+        ])));
+    }
+    assert!(!contains(UNUSED));
+    assert!(!contains(&[248, 30, 12, 38]));
+    assert!(contains(&[139, 149, 6, 248, 136, 20, 140, 21]));
+    assert!(contains(&[30, 0x0a, 0x00, 0x1f, 139, 139, 12, 7]));
+    assert!(program.ends_with(&[0, 0, 1]));
+}
+
+#[test]
+fn unsafe_or_restricted_cid_subsets_embed_the_original_program_once() {
+    let (valid, offsets) = multi_fd_cff(CALL_GLOBAL, CALL_LOCAL);
+    embed_cid_program(valid.clone(), 0x0100, true);
+    for (field, offset) in [(9, 0x7fffu16), (14, 1), (14, 0xffff)] {
+        let mut damaged = valid.clone();
+        let pos = offsets + field;
+        damaged[pos..pos + 2].copy_from_slice(&offset.to_be_bytes());
+        embed_cid_program(damaged, 0, true);
+    }
+    let mut damaged = valid;
+    damaged.pop();
+    embed_cid_program(damaged, 0, true);
+    for glyph in [
+        &[139, 139, 204, 205, 14][..],
+        &[140, 139, 139, 204, 205, 14],
+        &[140, 140, 12, 10, 10, 14],
+        &[139, 139, 19],
+        &[255, 0, 0, 0, 1, 29, 14],
+    ] {
+        embed_cid_program(multi_fd_cff(glyph, CALL_LOCAL).0, 0, true);
+    }
+    embed_cid_program(multi_fd_cff(CALL_GLOBAL, &[33, 29, 11]).0, 0, true);
+    let mut glyph = vec![139; 49];
+    glyph.extend([6, 14]);
+    embed_cid_program(multi_fd_cff(&glyph, CALL_LOCAL).0, 0, true);
 }
 
 fn run(text: &str, gids: &[u16]) -> GlyphRun {
@@ -466,7 +605,7 @@ fn composite_and_cjk_text_share_the_embedding_path() {
 }
 
 #[test]
-fn cff_reports_whole_embedding() {
+fn cid_cff_subset_keeps_original_codes_in_collections_and_standalone_faces() {
     let font = repo_font("crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
     let ttc = collection(&synthetic_font(false), &font);
     let fonts = [ttc, font.clone()];
@@ -480,11 +619,9 @@ fn cff_reports_whole_embedding() {
     let mut next = 1;
     let (_, warnings) = set.write(&mut pdf, &mut next, |_| Ok(())).unwrap();
     assert_eq!(next, 11);
-    let kinds: Vec<_> = warnings.iter().map(|warning| &warning.kind).collect();
-    assert_eq!(kinds.len(), 2);
-    assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(0) }));
-    assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(1) }));
+    assert!(warnings.is_empty());
     let bytes = pdf.finish();
+    assert_eq!(stream(&bytes, 4), stream(&bytes, 9));
     let pdf = String::from_utf8_lossy(&bytes);
     assert!(pdf.contains("/FontFile3 "));
     assert!(!pdf.contains("/CIDToGIDMap"));
@@ -504,7 +641,16 @@ fn cff_reports_whole_embedding() {
         let program = stream(&bytes, file);
         assert!(program.starts_with(&[1]));
         assert!(!program.starts_with(b"OTTO"));
-        assert_eq!(program.as_slice(), face.table(b"CFF ").unwrap());
+        assert!(program.len() < face.table(b"CFF ").unwrap().len() / 4);
+        assert!(base.as_bytes()[..6].iter().all(u8::is_ascii_uppercase));
+        assert_eq!(base.as_bytes()[6], b'+');
+        assert_eq!(&program[9..9 + base.len()], base.as_bytes());
+        let cff = super::Cff::parse(&program, 2).unwrap();
+        assert_eq!(cff.charset.as_deref(), Some(&[0, 468][..]));
+        assert_eq!(cff.registry, b"Adobe");
+        assert_eq!(cff.ordering, b"Identity");
+        assert_eq!(cff.supplement, 0);
+        assert!(descendant.contains(&format!("468 [{}]", face.width(96).unwrap())));
         let unicode = String::from_utf8(stream(&bytes, unicode))
             .unwrap()
             .to_ascii_uppercase();
@@ -523,7 +669,12 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     }
     let mut pdf = pdf_with_catalog();
     let mut next = 1;
-    set.write(&mut pdf, &mut next, |_| Ok(())).unwrap();
+    let (_, warnings) = set.write(&mut pdf, &mut next, |_| Ok(())).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0].kind,
+        WarningKind::FontEmbeddedWhole { font: FontId(0) }
+    );
     assert_eq!(next, 6);
     let bytes = pdf.finish();
     let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
@@ -585,12 +736,19 @@ fn cff_validates_charset_and_resolves_standard_ros_strings() {
         Charset::Explicit(&[2, 0, 34, 0, 1]),
     ] {
         let font = cff_font(3, Some([34, 390]), charset);
-        assert_eq!(font_embedding(&font), Ok(Embedding::Full));
+        assert_eq!(font_embedding(&font), Ok(Embedding::Subset));
         let mut set = FontSet::new(std::slice::from_ref(&font));
         assert_eq!(set.use_run(&run("A", &[1])).unwrap(), [34]);
         let mut pdf = pdf_with_catalog();
-        set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
+        let (_, warnings) = set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].kind,
+            WarningKind::FontEmbeddedWhole { font: FontId(0) }
+        );
         let bytes = pdf.finish();
+        let face = Face::parse(&font, FontId(0)).unwrap();
+        assert_eq!(stream(&bytes, 4), face.table(b"CFF ").unwrap());
         let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
         assert!(type0.contains("/Encoding /Identity-H"));
         let descendant = std::str::from_utf8(pdf_object(&bytes, 2)).unwrap();

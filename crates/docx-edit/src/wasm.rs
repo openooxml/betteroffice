@@ -51,6 +51,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+#[cfg(feature = "parity")]
+mod parity;
+#[cfg(feature = "parity")]
 mod section_plan;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -1050,24 +1053,6 @@ impl EditSession {
             .map_err(js_err)
     }
 
-    /// @internal
-    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_document_json(input_json)
-            .map_err(js_err)
-    }
-
-    /// @internal
-    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_story_json(story_id, input_json)
-            .map_err(js_err)
-    }
-
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSession::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
@@ -1530,14 +1515,6 @@ impl EditSession {
         self.core.list_sections_json().map_err(JsValue::from)
     }
 
-    #[doc(hidden)]
-    #[wasm_bindgen(skip_typescript)]
-    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
-        section_plan::plan_json(input_json)
-            .map_err(EngineError::message)
-            .map_err(JsValue::from)
-    }
-
     pub fn section_margins_json(&self) -> String {
         self.core.section_margins_json()
     }
@@ -1820,11 +1797,16 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
-    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps row `row`
-    /// on one page. The row's own setting comes first.
-    pub fn style_cant_split(&self, table_json: &str, row: u32) -> Result<bool, JsValue> {
+    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps each of the
+    /// rows `first_row..=last_row` on one page, as a JSON array. A row's own setting comes first.
+    pub fn style_cant_split(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<String, JsValue> {
         self.core
-            .style_cant_split(table_json, row)
+            .style_cant_split(table_json, first_row, last_row)
             .map_err(JsValue::from)
     }
 
@@ -1834,6 +1816,15 @@ impl EditSession {
     pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> Result<String, JsValue> {
         self.core
             .set_row_formats(table_json, formats_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+    /// names on every page and stops every other row repeating. Always a plain
+    /// local edit. Errors when the table has fewer rows.
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> Result<String, JsValue> {
+        self.core
+            .set_table_header_rows(table_json, count)
             .map_err(JsValue::from)
     }
 
@@ -3241,6 +3232,14 @@ impl EditSession {
             inner: crate::seed::RunInheritance::new(Some(&styles)),
         })
     }
+}
+
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
 }
 
 /// Structured export of DOCX bytes as a snapshot; `options` as for

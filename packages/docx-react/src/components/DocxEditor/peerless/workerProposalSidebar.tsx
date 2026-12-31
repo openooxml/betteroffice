@@ -3,6 +3,7 @@ import type { DocxProposalState, DocxReviewSnapshot, YrsLoc } from '@betteroffic
 import type { ReviewSidebarItem } from '../../sidebar/trackedChanges';
 import type { DocxPluginGeometry } from '../../../plugins/types';
 import { TrackedChangeCard } from '../../sidebar/TrackedChangeCard';
+import { returnFocusAtPress } from '../../toolbar/activation';
 import type { createPeerlessShellController } from './shellController';
 
 export function workerProposalSidebarItems(controller: ReturnType<typeof createPeerlessShellController>, review: DocxReviewSnapshot | null,
@@ -22,6 +23,7 @@ export function workerProposalSidebarItems(controller: ReturnType<typeof createP
     const bounds = rect && (geometry?.dom.getPageBounds(rect.pageIndex) ?? (page ? { y: page.bounds.y + 48 / controller.ref.getZoom() } : null));
     const fixedY = bounds && rect ? bounds.y + rect.y : placed?.ok ? placed.anchor.y / controller.ref.getZoom() : undefined;
     const decide = (state: DocxProposalState) => {
+      returnFocusAtPress(controller.commands.store);
       void (async () => {
         const current = await controller.ref.getProposals();
         const result = await controller.ref.setProposalStates({ expectVersion: current.version, expectPreviewVersion: current.previewVersion,

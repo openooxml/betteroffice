@@ -2064,7 +2064,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         .or_default()
                         .push(source);
                 }
-                if let Some(block) = opaque_text_box(
+                if let Some((block, inline_text_box)) = opaque_text_box(
                     &values,
                     paragraph_pm_start + 1 + u64::from(paragraph_pm_units),
                     env,
@@ -2078,7 +2078,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         hidden: mark_bool(attributes, "hidden") == Some(true),
                         revision_hidden: env.revision_hidden(attributes),
                         formatting: lower_run_formatting(attributes, env),
-                        inline_text_box: false,
+                        inline_text_box,
                         from_opaque: true,
                         fallback_twin: None,
                     });
@@ -2296,13 +2296,14 @@ fn drawing_payload(json: &str, depth: usize) -> Result<Option<Value>, BridgeErro
     }
 }
 
-/// The display-only shape a legacy VML text box carries next to its verbatim markup.
+/// The display-only shape a text box carries next to its verbatim markup, and whether it flows
+/// like an inline text box of a run; a legacy VML one never does.
 fn opaque_text_box(
     values: &HashMap<String, Any>,
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Result<Option<ShapeBlock>, BridgeError> {
+) -> Result<Option<(ShapeBlock, bool)>, BridgeError> {
     // Pictures shown as runs already hold the drawing's source position.
     if !opaque_image_previews(values).is_empty() {
         return Ok(None);
@@ -2322,7 +2323,9 @@ fn opaque_text_box(
     let projected =
         group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
     let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
-    Ok(shapes::lower_shape_json(&rendered, pm_start, env))
+    let flows = value.get("textBox").and_then(Value::as_bool) == Some(true)
+        && value.get("shapeType").and_then(Value::as_str) != Some("textBox");
+    Ok(shapes::lower_shape_json(&rendered, pm_start, env).map(|block| (block, flows)))
 }
 
 fn opaque_image_previews(values: &HashMap<String, Any>) -> Vec<&HashMap<String, Any>> {
@@ -2802,6 +2805,7 @@ fn lower_table<T: ReadTxn>(
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
     let mut rows = Vec::with_capacity(row_values.len());
+    let shape = std::cell::OnceCell::new();
     let mut excluded_rows = Vec::with_capacity(row_values.len());
     let mut vertical_merge_end = 0;
     let mut row_pm_start = pm_start + 1;
@@ -3049,6 +3053,23 @@ fn lower_table<T: ReadTxn>(
                     resolve_paragraph_auto_text_color(paragraph, background.as_deref(), None);
                 }
             }
+            let last_line = source.as_ref().and_then(|source| {
+                let shape = || {
+                    *shape.get_or_init(|| {
+                        crate::seed::table_shape(row_values.iter().map(|row| {
+                            let cells = any_map(row).and_then(|row| row.get("cells"));
+                            crate::seed::any_maps(cells).filter_map(|cell| {
+                                let properties = cell.get("tcPr").and_then(any_map);
+                                let span = |key| map_number(properties?, key);
+                                let story = crate::seed::any_text(cell, "story")?;
+                                Some((story, ["colspan", "rowspan"].map(span)))
+                            })
+                        }))
+                    })
+                };
+                let line = source.merged_line(&cell_story, tc_pr.get("borders"), shape);
+                line.cloned()
+            });
             cells.push(TableCell {
                 text_direction: map_string(tc_pr, "textDirection"),
                 id: BlockId::Str(cell_story),
@@ -3067,9 +3088,10 @@ fn lower_table<T: ReadTxn>(
                 max_content_width: None,
                 vertical_align: map_string(tc_pr, "verticalAlign"),
                 background,
-                borders: match style_borders.as_ref().and_then(any_map) {
-                    Some(merged) => lower_cell_borders(merged, env),
-                    None => lower_cell_borders(tc_pr, env),
+                borders: match (style_borders.as_ref().and_then(any_map), last_line) {
+                    (Some(merged), _) => lower_cell_borders(merged, env),
+                    (None, Some(line)) => Some(with_bottom_line(tc_pr, &line, env)),
+                    (None, None) => lower_cell_borders(tc_pr, env),
                 },
                 padding: Some(lower_cell_padding(
                     tc_pr,
@@ -4574,26 +4596,57 @@ fn lower_cell_borders(
     env: &RenderEnv,
 ) -> Option<CellBorders> {
     let borders = tc_pr.get("borders").and_then(any_map)?;
-    let side = |key: &str| {
+    let line = |key: &str| {
         borders
             .get(key)
             .and_then(any_map)
             .and_then(|border| lower_cell_border(border, env))
-            .or_else(|| {
-                Some(CellBorderSpec {
-                    width: Some(0.0),
-                    color: None,
-                    style: Some("none".to_owned()),
-                    ooxml_style: None,
+    };
+    // an unreadable color paints black instead of failing the PNG and PDF export
+    let diagonal = |key: &str| {
+        line(key).map(|mut border| {
+            border.color = border
+                .color
+                .filter(|hex| {
+                    hex.len() == 7 && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
+                .or_else(|| Some("#000000".to_owned()));
+            border
+        })
+    };
+    let side = |key: &str| {
+        line(key).or_else(|| {
+            Some(CellBorderSpec {
+                width: Some(0.0),
+                color: None,
+                style: Some("none".to_owned()),
+                ooxml_style: None,
             })
+        })
     };
     Some(CellBorders {
         top: side("top"),
         right: side("right"),
         bottom: side("bottom"),
         left: side("left"),
+        tl2br: diagonal("tl2br"),
+        tr2bl: diagonal("tr2bl"),
     })
+}
+
+/// The borders of a merged cell whose last row gives it the bottom side `line`.
+fn with_bottom_line(
+    tc_pr: &std::collections::HashMap<String, Any>,
+    line: &Any,
+    env: &RenderEnv,
+) -> CellBorders {
+    let mut borders = match tc_pr.get("borders").and_then(any_map) {
+        Some(borders) => borders.clone(),
+        None => std::collections::HashMap::new(),
+    };
+    borders.insert("bottom".to_owned(), line.clone());
+    let cell = std::collections::HashMap::from([("borders".to_owned(), Any::Map(borders.into()))]);
+    lower_cell_borders(&cell, env).expect("the cell has borders")
 }
 
 fn lower_cell_border(
@@ -5165,8 +5218,8 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
 /// Flows the in-flow chart and text box drawings of one paragraph as
 /// inline runs of its line when they share that line with another in-flow
 /// drawing or with visible inline content, as Word draws inline pictures.
-/// A lone chart or text box keeps the block lowering, anchored drawings
-/// never convert, a plain shape with text (no `txBox`) keeps splitting
+/// A lone chart or text box keeps the block lowering unless its line is
+/// `numbered` or a `leading_box`, anchored drawings never convert, a plain shape with text (no `txBox`) keeps splitting
 /// its paragraph, and an opaque (VML) text box keeps its block path: it
 /// has no `wp:inline` wrapper to flow. Converted drawings keep their
 /// block ids in the carriers.
@@ -5176,6 +5229,7 @@ fn inline_shared_drawings(
     drawings: &mut Vec<DrawingMarker>,
     show_hidden_text: bool,
     leading_box: bool,
+    numbered: bool,
 ) {
     let convertible = |drawing: &DrawingMarker| {
         !drawing.anchored
@@ -5193,6 +5247,7 @@ fn inline_shared_drawings(
         return;
     }
     let shares = leading_box
+        || numbered
         || count > 1
         || raw_runs
             .iter()
@@ -5305,12 +5360,15 @@ fn flush_paragraph_parts<T: ReadTxn>(
     let leading_box = source == 0
         && map.stories.first().is_some_and(|story| story == "body")
         && list_state.first_picture_bullet().is_some();
+    let numbered =
+        has_source_content && compute_list_marker(values, &mut list_state.clone()).is_some();
     inline_shared_drawings(
         &mut raw_runs,
         &carried,
         &mut drawings,
         env.show_hidden_text,
         leading_box,
+        numbered,
     );
     for drawing in &drawings {
         let pm_start = paragraph_pm_start + 1 + u64::from(drawing.pm_offset);
@@ -5365,6 +5423,24 @@ fn flush_paragraph_parts<T: ReadTxn>(
 
     let mut segment_start = 0_u32;
     let mut first_part = true;
+    if numbered && raw_runs.is_empty() {
+        // Without words the list item still counts and has its marker.
+        let item = flush_paragraph(
+            Vec::new(),
+            values,
+            pilcrow_attributes,
+            story_id,
+            env,
+            paragraph_pm_start,
+            0,
+            list_state,
+            (map, source),
+            Vec::new(),
+        );
+        if !hides_mark {
+            blocks.push(LayoutBlock::Paragraph(item));
+        }
+    }
     for drawing in drawings {
         let split_at = raw_runs.partition_point(|run| run.pm_end <= drawing.pm_offset);
         let remaining = raw_runs.split_off(split_at);
@@ -5374,6 +5450,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
                 run.pm_start -= segment_start;
                 run.pm_end -= segment_start;
             }
+            let mut counted = list_state.clone();
             blocks.push(LayoutBlock::Paragraph(split_part(
                 flush_paragraph(
                     segment,
@@ -5383,7 +5460,11 @@ fn flush_paragraph_parts<T: ReadTxn>(
                     env,
                     paragraph_pm_start + u64::from(segment_start),
                     drawing.pm_offset - segment_start,
-                    list_state,
+                    if first_part {
+                        &mut *list_state
+                    } else {
+                        &mut counted
+                    },
                     (map, source),
                     Vec::new(),
                 ),
@@ -5400,6 +5481,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
             run.pm_start -= segment_start;
             run.pm_end -= segment_start;
         }
+        let mut counted = list_state.clone();
         blocks.push(LayoutBlock::Paragraph(split_part(
             flush_paragraph(
                 raw_runs,
@@ -5409,7 +5491,11 @@ fn flush_paragraph_parts<T: ReadTxn>(
                 env,
                 paragraph_pm_start + u64::from(segment_start),
                 paragraph_pm_units - segment_start,
-                list_state,
+                if first_part {
+                    &mut *list_state
+                } else {
+                    &mut counted
+                },
                 (map, source),
                 Vec::new(),
             ),
@@ -5448,16 +5534,28 @@ fn flush_paragraph_parts<T: ReadTxn>(
 }
 
 /// Each part of a paragraph split around a drawing paints from its own block,
-/// so the parts after the first take their start offset into their id.
+/// so the parts after the first take their start offset into their id. A list
+/// marker and a page break in front stay with the first part.
 fn split_part(
     mut paragraph: ParagraphBlock,
     segment_start: u32,
     first_part: &mut bool,
 ) -> ParagraphBlock {
-    if !std::mem::replace(first_part, false)
-        && let BlockId::Str(id) = &mut paragraph.id
-    {
+    if std::mem::replace(first_part, false) {
+        return paragraph;
+    }
+    if let BlockId::Str(id) = &mut paragraph.id {
         id.push_str(&format!(":part{segment_start}"));
+    }
+    if let Some(attrs) = &mut paragraph.attrs {
+        attrs.page_break_before = None;
+        attrs.page_break_before_run = None;
+        if attrs.list_marker.take().is_some()
+            && let Some(indent) = &mut attrs.indent
+        {
+            indent.first_line = None;
+            indent.hanging = None;
+        }
     }
     paragraph
 }
@@ -5615,7 +5713,7 @@ fn next_cell_paragraph<T: ReadTxn>(
     cell_text::CellParagraph::new(cell, story_id, values)
 }
 
-fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
+pub(crate) fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
     pilcrow
         .iter(txn)
         .filter_map(|(key, value)| match value {
@@ -7394,6 +7492,9 @@ fn apply_shade(hex: &str, shade: f64) -> String {
 }
 
 fn hex_rgb(hex: &str) -> (u8, u8, u8) {
+    if !hex.is_ascii() {
+        return (0, 0, 0);
+    }
     let normalized = format!("{hex:0>6}");
     let normalized = &normalized[..normalized.len().min(6)];
     (
@@ -7574,6 +7675,13 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_color_outside_ascii_is_tinted_and_shaded_as_black() {
+        for change in [super::apply_tint, super::apply_shade] {
+            assert_eq!(change("A\u{e9}BCD", 0.5), change("000000", 0.5));
+        }
+    }
+
     #[test]
     fn math_size_reads_xml_attributes() {
         assert_eq!(

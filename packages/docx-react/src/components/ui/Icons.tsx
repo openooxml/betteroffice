@@ -566,6 +566,22 @@ export function IconBorderVertical(props: IconProps) {
   );
 }
 
+export function IconBorderDiagonalDown(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M120-120v-720h720v720H120Zm80-80h504L200-704v504Zm560-56v-504H256l504 504Z" />
+    </SvgIcon>
+  );
+}
+
+export function IconBorderDiagonalUp(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M120-120v-720h720v720H120Zm80-136 504-504H200v504Zm56 56h504v-504L256-200Z" />
+    </SvgIcon>
+  );
+}
+
 export function IconPadding(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -920,6 +936,8 @@ const iconMap: Record<string, React.ComponentType<IconProps>> = {
   border_right: IconBorderRight,
   border_horizontal: IconBorderHorizontal,
   border_vertical: IconBorderVertical,
+  border_diagonal_down: IconBorderDiagonalDown,
+  border_diagonal_up: IconBorderDiagonalUp,
   padding: IconPadding,
   text_rotation_none: IconTextRotationNone,
   wrap_text: IconWrapText,

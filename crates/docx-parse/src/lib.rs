@@ -33,6 +33,8 @@ pub(crate) const MIN_TRACKED_CHANGE_ID: f64 = -2_147_483_648.0;
 pub mod json;
 #[doc(hidden)]
 pub mod nesting;
+#[doc(hidden)]
+pub mod sort;
 
 pub mod block;
 pub mod borders;
@@ -68,6 +70,7 @@ pub mod scalars;
 pub mod section;
 pub mod serializer;
 pub mod settings;
+mod sha256;
 pub mod shape;
 pub mod smart_art;
 pub mod styles;

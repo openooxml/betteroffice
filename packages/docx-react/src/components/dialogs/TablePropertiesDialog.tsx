@@ -22,7 +22,7 @@ export interface TableProperties {
   justification?: 'left' | 'center' | 'right' | null;
 }
 
-/** Sizes at the selection, in twips. */
+/** Sizes at the selection, in twips. One that is left out differs among the selected rows or columns. */
 export interface TableSizes extends Pick<DocxTableValue, 'rowHeight' | 'rowCantSplit' | 'columnWidth'> {
   /** Height an automatic row is shown at. */
   shownRowHeight?: number;
@@ -33,7 +33,7 @@ export interface TableSizes extends Pick<DocxTableValue, 'rowHeight' | 'rowCantS
 /** The sizes changed in the dialog. */
 export interface TableSizeChange {
   rows?: { height?: NonNullable<DocxTableValue['rowHeight']>; cantSplit?: boolean };
-  columnWidth?: number;
+  columns?: { width: number };
 }
 
 const MAX_TWIPS = 31680;
@@ -43,9 +43,10 @@ const MIN_COLUMN_TWIPS = 300;
 function sizeFields(sizes: TableSizes | undefined) {
   const height = sizes?.rowHeight;
   return {
-    heightRule: typeof height !== 'object' ? 'auto' : 'exact' in height ? 'exact' : 'atLeast',
+    heightRule:
+      height === undefined ? '' : height === 'auto' ? 'auto' : 'exact' in height ? 'exact' : 'atLeast',
     height: null as number | null,
-    cantSplit: sizes?.rowCantSplit === true,
+    cantSplit: sizes?.rowCantSplit ?? null,
     columnWidth: Math.round(sizes?.columnWidth ?? 0),
   };
 }
@@ -165,18 +166,19 @@ export function TablePropertiesDialog({
   const [justification, setJustification] = useState<string>(
     String(currentProps?.justification || 'left')
   );
+  const [chosen, setChosen] = useState({ width: false, justification: false });
   const id = useId();
   const [sizes, setSizes] = useState(() => sizeFields(currentSizes));
   const opened = sizeFields(currentSizes);
   const start = startHeight(currentSizes, sizes.heightRule);
   const height = sizes.height ?? start;
+  const hasHeight = sizes.heightRule === 'atLeast' || sizes.heightRule === 'exact';
   const heightChanged =
-    sizes.heightRule !== opened.heightRule || (sizes.heightRule !== 'auto' && height !== start);
+    sizes.heightRule !== opened.heightRule || (hasHeight && height !== start);
   const columnChanged = sizes.columnWidth !== opened.columnWidth;
   const within = (value: number, min: number) =>
     Number.isInteger(value) && value >= min && value <= MAX_TWIPS;
-  const invalidHeight =
-    heightChanged && sizes.heightRule !== 'auto' && !within(height, MIN_ROW_TWIPS);
+  const invalidHeight = heightChanged && hasHeight && !within(height, MIN_ROW_TWIPS);
   const invalidColumn = columnChanged && !within(sizes.columnWidth, MIN_COLUMN_TWIPS);
 
   useEffect(() => {
@@ -184,26 +186,26 @@ export function TablePropertiesDialog({
       setWidth(Number(currentProps?.width) || 0);
       setWidthType(String(currentProps?.widthType || 'auto'));
       setJustification(String(currentProps?.justification || 'left'));
+      setChosen({ width: false, justification: false });
       setSizes(sizeFields(currentSizes));
     }
   }, [isOpen, currentProps, currentSizes]);
 
   const handleApply = () => {
     if (invalidHeight || invalidColumn) return;
-    const props: TableProperties = {};
     const widthKept =
       widthType === String(currentProps?.widthType || 'auto') &&
       (widthType === 'auto' || width === (Number(currentProps?.width) || 0));
-    if (columnChanged && widthKept) {
-      // The table takes the width its columns add up to.
-    } else if (widthType === 'auto') {
-      props.width = null;
-      props.widthType = 'auto';
-    } else {
-      props.width = width;
-      props.widthType = widthType;
-    }
-    props.justification = justification as 'left' | 'center' | 'right';
+    // A setting nobody chose may come from the table style and stays there. With a new column
+    // width and no other table width, the table takes the width its columns add up to.
+    const props: TableProperties = {
+      ...(chosen.width && !(columnChanged && widthKept)
+        ? { width: widthType === 'auto' ? null : width, widthType }
+        : {}),
+      ...(chosen.justification
+        ? { justification: justification as 'left' | 'center' | 'right' }
+        : {}),
+    };
     const rows: NonNullable<TableSizeChange['rows']> = {};
     if (heightChanged) {
       rows.height =
@@ -213,10 +215,12 @@ export function TablePropertiesDialog({
             ? { exact: height }
             : { atLeast: height };
     }
-    if (sizes.cantSplit !== opened.cantSplit) rows.cantSplit = sizes.cantSplit;
+    if (sizes.cantSplit !== null && sizes.cantSplit !== opened.cantSplit) {
+      rows.cantSplit = sizes.cantSplit;
+    }
     const change: TableSizeChange = {
       ...(Object.keys(rows).length > 0 ? { rows } : {}),
-      ...(columnChanged ? { columnWidth: sizes.columnWidth } : {}),
+      ...(columnChanged ? { columns: { width: sizes.columnWidth } } : {}),
     };
     onApply(props, Object.keys(change).length > 0 ? change : undefined);
     onClose();
@@ -224,7 +228,11 @@ export function TablePropertiesDialog({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') onClose();
-    if (e.key === 'Enter') handleApply();
+    // A button does its own work on Enter.
+    if (e.key === 'Enter' && (e.target as Element).tagName !== 'BUTTON') {
+      e.preventDefault();
+      handleApply();
+    }
   };
 
   if (!isOpen) return null;
@@ -270,7 +278,10 @@ export function TablePropertiesDialog({
             <select
               style={selectStyle}
               value={widthType}
-              onChange={(e) => setWidthType(e.target.value)}
+              onChange={(e) => {
+                setWidthType(e.target.value);
+                setChosen({ ...chosen, width: true });
+              }}
             >
               <option value="auto">{t('dialogs.tableProperties.widthTypes.auto')}</option>
               <option value="dxa">{t('dialogs.tableProperties.widthTypes.fixed')}</option>
@@ -288,7 +299,10 @@ export function TablePropertiesDialog({
                 min={0}
                 step={widthType === 'pct' ? 5 : 100}
                 value={width}
-                onChange={(e) => setWidth(Number(e.target.value) || 0)}
+                onChange={(e) => {
+                  setWidth(Number(e.target.value) || 0);
+                  setChosen({ ...chosen, width: true });
+                }}
               />
               <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>
                 {widthType === 'pct'
@@ -304,7 +318,10 @@ export function TablePropertiesDialog({
             <select
               style={selectStyle}
               value={justification}
-              onChange={(e) => setJustification(e.target.value)}
+              onChange={(e) => {
+                setJustification(e.target.value);
+                setChosen({ ...chosen, justification: true });
+              }}
             >
               <option value="left">{t('dialogs.tableProperties.alignOptions.left')}</option>
               <option value="center">{t('dialogs.tableProperties.alignOptions.center')}</option>
@@ -324,11 +341,12 @@ export function TablePropertiesDialog({
                   value={sizes.heightRule}
                   onChange={(e) => setSizes({ ...sizes, heightRule: e.target.value })}
                 >
+                  {sizes.heightRule === '' && <option value="" />}
                   <option value="auto">{t('dialogs.tableProperties.widthTypes.auto')}</option>
                   <option value="atLeast">{t('dialogs.tableProperties.heightRules.atLeast')}</option>
                   <option value="exact">{t('dialogs.tableProperties.heightRules.exact')}</option>
                 </select>
-                {sizes.heightRule !== 'auto' &&
+                {hasHeight &&
                   twipsInput(t('tableAdvanced.height'), height, MIN_ROW_TWIPS, invalidHeight, (height) =>
                     setSizes({ ...sizes, height })
                   )}
@@ -336,7 +354,10 @@ export function TablePropertiesDialog({
               <label style={{ fontSize: 13 }}>
                 <input
                   type="checkbox"
-                  checked={!sizes.cantSplit}
+                  ref={(input) => {
+                    if (input) input.indeterminate = sizes.cantSplit === null;
+                  }}
+                  checked={sizes.cantSplit === false}
                   onChange={(e) => setSizes({ ...sizes, cantSplit: !e.target.checked })}
                 />{' '}
                 {t('dialogs.tableProperties.allowRowBreak')}

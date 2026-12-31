@@ -22,7 +22,7 @@ impl Key {
                 Some(Self::Number(if *value == 0.0 {
                     0
                 } else {
-                    value.to_bits()
+                    super::math::fifteen(*value).to_bits()
                 }))
             }
             CellValue::Text { value } => Some(Self::Text(value.to_lowercase())),
@@ -928,7 +928,7 @@ impl<'a> Matches<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::{EvaluationBudget, cmp_values};
+    use crate::eval::{EvaluationBudget, compare, evaluate};
     use xlsx_model::{Cell, Sheet, Workbook};
 
     #[test]
@@ -938,7 +938,19 @@ mod tests {
             CellValue::Bool { value: false },
             CellValue::Bool { value: true },
         ];
-        for value in [-5.0, -0.0, 0.0, 5.0, f64::MIN_POSITIVE, f64::MAX] {
+        for value in [
+            -5.0,
+            -0.0,
+            0.0,
+            5.0,
+            0.3,
+            0.1 + 0.2,
+            0.7,
+            0.7 + 1e-15,
+            45_000.000_011_574,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        ] {
             values.push(CellValue::Number { value });
         }
         for value in [
@@ -955,7 +967,8 @@ mod tests {
                     (Some(key), None) | (None, Some(key)) => key.matches_blank(),
                     (None, None) => true,
                 };
-                assert_eq!(indexed, cmp_values(a, b).is_eq(), "{a:?} {b:?}");
+                let equal = compare(BinaryOp::Eq, a, b) == CellValue::Bool { value: true };
+                assert_eq!(indexed, equal, "{a:?} {b:?}");
             }
         }
     }
@@ -1434,6 +1447,90 @@ mod tests {
             let expr = crate::parse_formula(source).unwrap();
             assert_eq!(sumproduct(&expr, &ctx, false), None, "{source}");
             assert!(ctx.criteria_cache.borrow().ranges.is_empty());
+        }
+    }
+
+    /// one row per shape where the index and the plain path could disagree.
+    /// every row weighs its own power of two, so a sum names the rows it took.
+    #[test]
+    fn the_index_takes_the_rows_the_operator_takes() {
+        let number = |value: f64| CellValue::Number { value };
+        let text = |value: &str| CellValue::Text {
+            value: value.into(),
+        };
+        let shapes = [
+            number(0.1 * 3.0),
+            number(0.3),
+            number(0.300_000_000_000_001),
+            number(-0.1 * 3.0),
+            number(-0.3),
+            number(1.0 / 3.0),
+            number(0.333_333_333_333_333),
+            number(45_000.0),
+            number(45_000.0 + 1.0 / 86_400.0),
+            number(45_000.0 + 2.0 / 86_400.0),
+            number(1_000_000_000_000.01),
+            number(1_000_000_000_000.02),
+            number(9_007_199_254_740_992.0),
+            number(0.0),
+            number(-0.0),
+            number(1.0),
+            text("0.3"),
+            text("Apple"),
+            text("APPLE"),
+            text(""),
+            CellValue::Bool { value: true },
+            CellValue::Bool { value: false },
+            CellValue::Empty,
+        ];
+        let weight = |row: usize| (1u32 << row) as f64;
+        let mut sheet = Sheet::new("Data");
+        for (row, value) in shapes.iter().enumerate() {
+            for (col, value) in [(0, value.clone()), (1, number(weight(row)))] {
+                let cell = Cell {
+                    value,
+                    ..Cell::default()
+                };
+                sheet.set_cell(CellRef::new(row as u32, col), cell);
+            }
+        }
+        let source = format!("(A1:A{0}=D1)*B1:B{0}", shapes.len());
+        let whole = crate::parse_formula(&format!("SUMPRODUCT({source})")).unwrap();
+        let source = crate::parse_formula(&source).unwrap();
+        let small = format!("SMALL(IF(A1:A{0}=D1,ROW(A1:A{0})),1)", shapes.len());
+        let small = crate::parse_formula(&small).unwrap();
+        for key in &shapes {
+            let mut wb = Workbook::default();
+            wb.sheets.push(sheet.clone());
+            let cell = Cell {
+                value: key.clone(),
+                ..Cell::default()
+            };
+            wb.sheets[0].set_cell(CellRef::new(0, 3), cell);
+            let taken = (0..shapes.len()).filter(|&row| {
+                compare(BinaryOp::Eq, &shapes[row], key) == CellValue::Bool { value: true }
+            });
+            let expected = num(taken.map(weight).sum());
+
+            let budget = EvaluationBudget::new(10_000_000);
+            budget.criteria_index_enabled.set(false);
+            let plain = EvalContext::with_budget(&wb, SheetId(0), Rc::new(budget));
+            assert_eq!(evaluate(&whole, &plain), expected, "plain {key:?}");
+
+            let ctx = EvalContext::new(&wb, SheetId(0));
+            let indexed = (*key != CellValue::Empty).then_some(expected);
+            assert_eq!(sumproduct(&source, &ctx, false), indexed, "index {key:?}");
+
+            // SMALL(IF(range=x,ROW(range)),1), the other reader of the index
+            let first = (0..shapes.len()).find(|&row| {
+                compare(BinaryOp::Eq, &shapes[row], key) == CellValue::Bool { value: true }
+            });
+            let first = first.map(|row| num((row + 1) as f64));
+            let Expr::FuncCall { args, .. } = &small else {
+                panic!("{small:?}")
+            };
+            let ctx = EvalContext::new(&wb, SheetId(0));
+            assert_eq!(nth_match(args, &ctx, false, true), first, "small {key:?}");
         }
     }
 

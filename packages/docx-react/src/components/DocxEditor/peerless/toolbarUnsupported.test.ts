@@ -82,10 +82,24 @@ test('worker table formatting gates match hybrid', () => {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
   for (const action of [{ type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
-    { type: 'toggleHeaderRow' }, { type: 'autoFitContents' }] as const) {
+    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' }, { type: 'autoFitContents' }] as const) {
     expect(controller.commands.store.getState('tableAction', action as never))
       .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+  }
+});
+
+test('diagonal borders are offered where the table context reports them', () => {
+  const { controller, viewStore, selection } = toolbarFixture();
+  for (const cellDiagonals of [undefined, { down: true, up: false }]) {
+    const state = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection,
+      editState: { ...state.editState!, tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0,
+        rowCount: 2, columnCount: 2, hasMultiCellSelection: false, canSplitCell: true, cellDiagonals } } });
+    expect(controller.commands.store.getState('tableAction').value?.cellDiagonals).toEqual(cellDiagonals);
+    for (const action of ['borderDiagonalDown', 'borderDiagonalUp'] as const) {
+      expect(controller.commands.store.getState('tableAction', action)).toMatchObject(cellDiagonals
+        ? { enabled: true } : { enabled: false, disabledReason: { code: 'unsupported-command' } });
+    }
   }
 });
 

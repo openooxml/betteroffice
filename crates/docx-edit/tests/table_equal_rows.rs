@@ -189,6 +189,29 @@ fn a_row_with_an_automatic_height_and_other_padding_in_each_cell_is_equal_at_onc
 }
 
 #[test]
+fn rows_whose_cells_are_all_merged_are_equal_at_once() {
+    let start = |side: &str| {
+        format!(
+            r#"<w:vMerge w:val="restart"/><w:tcMar><w:{side} w:w="300" w:type="dxa"/></w:tcMar>"#
+        )
+    };
+    let rows = [
+        row(
+            r#"<w:trHeight w:val="900" w:hRule="auto"/>"#,
+            &[cell(&start("top"), 1), cell(&start("bottom"), 1)],
+        ),
+        row("", &[cell("<w:vMerge/>", 0), cell("<w:vMerge/>", 0)]),
+    ];
+    let open = Open::new(&table(&rows));
+    let at = TableLocator::new("body", 0);
+    let tallest = heights(&open.measured()).into_iter().fold(0.0, f64::max);
+    let stored = open.equal(&at, 0, 1);
+    assert_equal(&heights(&open.measured()), tallest);
+    assert_eq!(open.equal(&at, 0, 1), stored);
+    assert_equal(&heights(&open.measured()), tallest);
+}
+
+#[test]
 fn the_exact_height_that_keeps_a_row_leaves_out_the_bottom_border_of_the_table() {
     let thick =
         r#"<w:tcBorders><w:bottom w:val="single" w:sz="96" w:color="000000"/></w:tcBorders>"#;

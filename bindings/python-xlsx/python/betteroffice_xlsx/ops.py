@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
-from .edits import TaggedValue
+from .edits import DataValidationRule, TaggedValue
 
 HorizontalAlignment = Literal["left", "center", "right"]
 VerticalAlignment = Literal["top", "middle", "bottom"]
@@ -335,6 +335,19 @@ class RemoveConditionalFormatOp(TypedDict):
     id: str
 
 
+class AddDataValidationOp(TypedDict):
+    type: Literal["addDataValidation"]
+    sheet: int
+    range: CellRange
+    rule: DataValidationRule
+
+
+class RemoveDataValidationOp(TypedDict):
+    type: Literal["removeDataValidation"]
+    sheet: int
+    range: CellRange
+
+
 SetChartAnchorOp = TypedDict(
     "SetChartAnchorOp",
     {
@@ -443,6 +456,8 @@ XlsxOp = Union[
     AddTableOp,
     AddConditionalFormatOp,
     RemoveConditionalFormatOp,
+    AddDataValidationOp,
+    RemoveDataValidationOp,
     SetChartAnchorOp,
     MergeCellsOp,
     UnmergeCellsOp,

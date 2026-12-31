@@ -661,6 +661,8 @@
       "bottom": "下框線",
       "left": "左框線",
       "right": "右框線",
+      "diagonalDown": "左斜框線",
+      "diagonalUp": "右斜框線",
       "styleAriaLabel": "框線樣式",
       "tooltip": "框線"
     },
@@ -737,6 +739,12 @@
     "resolvedComment": "已解決的註解",
     "comment": "註解"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "toggleCommentsSidebar": "切換註解側邊欄",
     "showDocumentOutline": "顯示文件大綱",
@@ -752,8 +760,9 @@
     "pasteFailed": "無法完成貼上。未做任何變更。",
     "tableChangeFailed": "無法完成表格變更。未做任何變更。",
     "cutRefused": "選取範圍包含無法剪下的物件。未做任何變更。",
-    "failedToSave": "無法儲存文件",
+    "failedToSave": "無法儲存文件。您的變更還在。",
     "documentInput": "文件輸入",
+    "leaveDocument": "若要將焦點移出文件，請按下並放開 Esc 鍵，然後按 Tab 鍵，或同時按 Shift 鍵和 Tab 鍵向後移動。",
     "documentPreview": "文件預覽",
     "closeNote": "關閉附註",
     "recoverableText": "可復原的文件文字",
@@ -839,6 +848,8 @@
     "removeRepeatingItem": "移除項目"
   },
   "commands": {
+    "insertFootnote": "插入註腳",
+    "deleteFootnote": "移除註腳",
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
     "imageWrap": "文繞圖",

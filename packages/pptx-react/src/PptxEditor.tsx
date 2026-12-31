@@ -4,8 +4,9 @@ import type {
 } from '@betteroffice/pptx';
 import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { Translations } from '@betteroffice/pptx-i18n';
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type MouseEvent, type ReactNode } from 'react';
+import { Component, forwardRef, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type MouseEvent, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
+import { editorFile } from '../../../shared/editorFile';
 import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
@@ -178,7 +179,8 @@ export interface PptxEditorCollaborationOptions {
 }
 
 export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
-  file?: Uint8Array;
+  /** Presentation bytes, Blob or File to open. */
+  file?: Uint8Array | ArrayBuffer | Blob | File | null | undefined;
   /** Font faces. Use FontDefinition entries in place of deprecated byte faces and bundled descriptors. */
   fonts?: readonly (FontDefinition | LegacyFont)[];
   /** The font menu's families; absent, the menu lists the default families. */
@@ -197,7 +199,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   /** Called once an opened deck's first slide is painted. */
   onReady?: (api: PptxEditorApi) => void;
   onChange?: (snapshot: DeckSnapshot) => void;
-  onError?: (error: Error) => void;
+  /** `info.recoverable` is true when the editor keeps working; fatal reports and `legacySyncApi` omit `info`. */
+  onError?: (error: Error, info?: { recoverable: boolean }) => void;
   /** Receives the saved bytes; without it, saving downloads the file. */
   onSave?: (bytes: Uint8Array) => void;
   /** Return true for built-in saving; false or void handles/cancels the request. */
@@ -312,8 +315,9 @@ export interface PptxAsyncPresentationProps {
 }
 
 export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
-  'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & PptxAsyncPresentationProps & {
-  file?: Uint8Array | ArrayBuffer;
+  'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & PptxAsyncPresentationProps & {
+  /** Receives the ready presentation API until the presentation closes. */
+  ref?: React.Ref<PptxAsyncEditorApi>;
   /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
@@ -327,7 +331,9 @@ type FontSessionOptions = FontPolicyOption & {
   warnFontFaces?: (error?: Error) => void;
   reportMissingFontPack?: (error: Error) => void;
 };
-export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
+type EditorRefProps = { editorRef?: PptxAsyncEditorProps['ref'] };
+type AsyncSessionProps = Omit<PptxAsyncEditorProps, 'ref'> & EditorRefProps;
+export type PptxAsyncEditorInternalProps = ResolvedFontProps<AsyncSessionProps> & FontSessionOptions;
 
 /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
@@ -354,40 +360,61 @@ type GeneralEditorSessionProps = Omit<PptxLegacyEditorProps, 'experimentalWorker
 export type PptxEditorProps = PptxAsyncEditorProps | GeneralEditorSessionProps;
 
 type PptxEditorRuntimeProps =
-  PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
+  AsyncSessionProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
   CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps;
 
-export function PptxEditor(props: PptxAsyncEditorProps): JSX.Element;
-export function PptxEditor(props: PptxLegacyEditorProps): JSX.Element;
-export function PptxEditor(props: CollaborationSessionProps): JSX.Element;
-export function PptxEditor(props: PptxWorkerEditorProps): JSX.Element;
-export function PptxEditor(props: WorkerEditorSessionProps & { onChange: NonNullable<PptxInThreadEditorProps['onChange']> }): JSX.Element;
-export function PptxEditor(props: WorkerEditorSessionProps & { plugins: readonly [PptxPlugin, ...PptxPlugin[]] }): JSX.Element;
-export function PptxEditor(props: PptxWorkerViewerProps): JSX.Element;
-export function PptxEditor(props: WorkerSessionProps): JSX.Element;
-export function PptxEditor(props: PptxEditorProps): JSX.Element;
-export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
+export function renderPptxEditor(props: PptxAsyncEditorProps): JSX.Element;
+export function renderPptxEditor(props: PptxLegacyEditorProps): JSX.Element;
+export function renderPptxEditor(props: CollaborationSessionProps): JSX.Element;
+export function renderPptxEditor(props: PptxWorkerEditorProps): JSX.Element;
+export function renderPptxEditor(props: WorkerEditorSessionProps & { onChange: NonNullable<PptxInThreadEditorProps['onChange']> }): JSX.Element;
+export function renderPptxEditor(props: WorkerEditorSessionProps & { plugins: readonly [PptxPlugin, ...PptxPlugin[]] }): JSX.Element;
+export function renderPptxEditor(props: PptxWorkerViewerProps): JSX.Element;
+export function renderPptxEditor(props: WorkerSessionProps): JSX.Element;
+export function renderPptxEditor(props: PptxEditorProps): JSX.Element;
+export function renderPptxEditor(props: PptxEditorRuntimeProps, editorRef?: React.ForwardedRef<PptxAsyncEditorApi>): JSX.Element {
   return (
     <LocaleProvider i18n={props.i18n}>
-      <PptxEditorInner editorProps={props} />
+      <PptxEditorInput {...props} editorRef={editorRef} />
     </LocaleProvider>
   );
 }
 
-function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntimeProps }) {
+export const PptxEditor = forwardRef<PptxAsyncEditorApi, PptxEditorProps>(renderPptxEditor) as typeof renderPptxEditor;
+
+function PptxEditorInput(props: PptxEditorRuntimeProps & EditorRefProps) {
+  const input = useMemo(() => editorFile(props.file), [props.file]);
+  const render = (file?: Uint8Array) => <PptxEditorInner editorProps={{ ...props, file }} />;
+  return (input as Blob | undefined)?.arrayBuffer ? <BlobPptxEditor {...props} file={input as Blob}>{render}</BlobPptxEditor>
+    : render(input as Uint8Array | undefined);
+}
+
+function chunkFailed(cause: unknown): never { throw new PptxWorkerEditorChunkLoadError(cause); }
+
+function BlobPptxEditor(props: PptxEditorRuntimeProps & { file: Blob; children: (file: Uint8Array) => ReactNode }) {
+  const [Reader] = useState(() => lazy(() => import('../../../shared/BlobFile').catch(chunkFailed)));
+  const fallback = <PptxEditorFallback {...props} />;
+  return <PeerlessEditorBoundary {...props}>
+    <Suspense fallback={fallback}>
+      <Reader {...props} fallback={fallback} Failure={PresentationFailure} load={pptxPeerlessEditorLoader.load} />
+    </Suspense>
+  </PeerlessEditorBoundary>;
+}
+
+function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntimeProps & { file?: Uint8Array } }) {
   const legacy = props[LEGACY_SYNC_API] === true;
   const { host, legacy: fontProps, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
     pptxFontOptionsLoader.load);
-  return host ? <FontOptionsEditor open={host} editorProps={props as PptxAsyncEditorProps} warned={warned} />
+  return host ? <FontOptionsEditor open={host} editorProps={props as AsyncSessionProps & { file?: Uint8Array }} warned={warned} />
     : PptxEditorRoute((fontProps ? { ...props, ...fontProps } : props) as LegacyRouteProps, legacy);
 }
 
 function FontOptionsEditor({ open, editorProps, warned }: {
-  open: FontOptionsOpen; editorProps: PptxAsyncEditorProps; warned: { current: boolean };
+  open: FontOptionsOpen; editorProps: AsyncSessionProps & { file?: Uint8Array }; warned: { current: boolean };
 }) {
   const [Host] = useState(() => lazy(() => pptxFontOptionsLoader.load().then(
     (module) => ({ default: module.FontOptionsHost }),
-    (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+    chunkFailed)));
   const fallback = <PptxEditorFallback {...editorProps} />;
   return <PeerlessEditorBoundary {...editorProps}>
     <Suspense fallback={fallback}>
@@ -396,26 +423,26 @@ function FontOptionsEditor({ open, editorProps, warned }: {
   </PeerlessEditorBoundary>;
 }
 
-type LegacyRouteProps = PptxEditorProps & FontSessionOptions & { fonts: readonly LegacyFont[] };
+export type LegacyRouteProps = (AsyncSessionProps | GeneralEditorSessionProps) & FontSessionOptions & {
+  file?: Uint8Array; fonts: readonly LegacyFont[];
+};
 
 function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
   experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
     shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts)) {
-  const descriptors = props.fonts.some((font) => 'face' in font);
   const editorProps = { ...props, experimentalSlicedFonts };
-  return descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
-    <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
-  ) : (
-    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions} />
-  );
+  return props.fonts.some((font) => 'face' in font)
+    ? <PeerlessEditorBoundary {...props}><PptxBundledFontsEditor {...editorProps} /></PeerlessEditorBoundary>
+    : renderSession(legacy ? props : editorProps);
 }
 
-function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions) {
-  const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
-  return <PptxAsyncEditorSession {...props} file={file} />;
+function renderSession(props: LegacyRouteProps) {
+  return props[LEGACY_SYNC_API] === true
+    ? <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
+    : <PptxAsyncEditorSession {...props as PptxAsyncEditorInternalProps} />;
 }
 
-function useBundledFontsChunk(): BundledFontsChunk | undefined {
+function PptxBundledFontsEditor(props: LegacyRouteProps) {
   const [chunk, setChunk] = useState<BundledFontsChunk>();
   useEffect(() => {
     pptxBundledFontsLoader.load().then(
@@ -423,38 +450,15 @@ function useBundledFontsChunk(): BundledFontsChunk | undefined {
       (cause: unknown) => setChunk({ error: new PptxWorkerEditorChunkLoadError(cause) }),
     );
   }, []);
-  return chunk;
-}
-
-function ChunkError({ error }: { error: Error }): never {
-  throw error;
-}
-
-function PptxBundledFontsEditor({ legacy, ...props }: LegacyRouteProps & { legacy: boolean }) {
-  const chunk = useBundledFontsChunk();
-  const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
-  const fallback = <PptxEditorFallback {...props} file={file} />;
-  return (
-    <PeerlessEditorBoundary onError={props.onError} className={props.className}
-      style={(props as { style?: CSSProperties }).style}>
-      {chunk?.error ? <ChunkError error={chunk.error} /> : chunk?.module ? (
-        <chunk.module.BundledFontsResolver file={file} fonts={props.fonts} fallback={fallback} session={props}
-          onReady={props.onReady as ((api: never) => unknown) | undefined} onError={props.onError}>
-          {(fonts, onReady, onError) => {
-            const resolved = { ...props, file, fonts, onReady, onError };
-            return legacy ? <PptxLegacySessionLoader editorProps={resolved as ResolvedFontProps<GeneralEditorSessionProps>} />
-              : <PptxAsyncEditorSession {...resolved as PptxAsyncEditorInternalProps} />;
-          }}
-        </chunk.module.BundledFontsResolver>
-      ) : fallback}
-    </PeerlessEditorBoundary>
-  );
+  if (chunk?.error) throw chunk.error;
+  const fallback = <PptxEditorFallback {...props} />;
+  return chunk?.module ? chunk.module.renderBundledFonts(props, fallback, renderSession) : fallback;
 }
 
 function PptxInThreadSessionLoader({ fallback, editorProps }: { fallback: ReactNode; editorProps: PptxAsyncEditorInternalProps }) {
   const [Session] = useState(() => lazy(() => import('./PptxAsyncInThreadSession').then(
     (module) => ({ default: module.PptxAsyncInThreadSession }),
-    (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+    chunkFailed)));
   return <Suspense fallback={fallback}><Session {...editorProps} /></Suspense>;
 }
 
@@ -489,7 +493,7 @@ function PptxEditorFallback(props: Pick<PptxAsyncEditorProps, 'file' | 'loadingI
 function PptxLegacySessionLoader({ editorProps }: { editorProps: ResolvedFontProps<GeneralEditorSessionProps> }) {
   const [Session] = useState(() => lazy(() => pptxLegacyEditorLoader.load().then(
     (module) => ({ default: module.PptxEditorSession }),
-    (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+    chunkFailed)));
   return <PeerlessEditorBoundary onError={editorProps.onError} className={editorProps.className}>
     <Suspense fallback={<PptxEditorFallback {...editorProps} />}><Session {...editorProps} /></Suspense>
   </PeerlessEditorBoundary>;

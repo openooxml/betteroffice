@@ -67,6 +67,8 @@ export interface DocxCommandEnvironment {
   styles: readonly DocxCommandOption<'paragraphStyle'>[];
   fonts: readonly DocxCommandOption<'fontFamily'>[];
   translate(key: TranslationKey): string;
+  /** Footnotes can be added and removed by command. */
+  footnotes?: boolean;
 }
 
 const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
@@ -120,6 +122,14 @@ export function commandReason<Code extends DocxCommandFailureCode>(
     code,
     message: env ? env.translate(key) : (ENGLISH_REASONS[code] ?? code),
   };
+}
+
+/** What the person who asked for a refused command is told. */
+export function refusalNotice(
+  { code }: CommandReason<DocxCommandFailureCode>,
+  translate: DocxCommandEnvironment['translate']
+): string {
+  return translate(REASON_KEYS[code]);
 }
 
 type Gate = DocxCommandDisabledCode | null;
@@ -207,6 +217,7 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
+  'toggleHeaderRow',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -241,6 +252,8 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderBottom',
   'borderLeft',
   'borderRight',
+  'borderDiagonalDown',
+  'borderDiagonalUp',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -447,6 +460,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
       return table.hasMultiCellSelection ? null : 'multiple-cells-required';
     case 'splitCell':
       return table.canSplitCell ? null : 'cannot-split-cell';
+    case 'borderDiagonalDown':
+    case 'borderDiagonalUp':
+      return table.cellDiagonals ? null : 'unsupported-command';
     default:
       return null;
   }
@@ -612,6 +628,15 @@ function evaluate<K extends DocxCommandId>(
     case 'insertLink':
     case 'insertImage':
       return { gate: bodyGate(env) };
+    case 'insertFootnote':
+    case 'deleteFootnote':
+      return {
+        gate:
+          writeGate(env) ??
+          (env.footnotes ? null : 'unsupported-command') ??
+          (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
+          suggestingGate(env),
+      };
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':
@@ -658,6 +683,7 @@ function evaluate<K extends DocxCommandId>(
                   ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
                   ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
                   ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
+                  ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                 }
               : null
             : undefined,

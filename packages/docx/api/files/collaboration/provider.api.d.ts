@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration collaboration/provider.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import { type CollaborationCursor, type CollaborationErrorListener, type CollaborationPeer, type CollaborationPeerListener, type CollaborationProviderOptions, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusListener, type CollaborationTransport } from './types';
+import { type CollaborationCursor, type CollaborationErrorListener, type CollaborationPeer, type CollaborationPeerListener, type CollaborationProviderOptions, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusChange, type CollaborationStatusListener, type CollaborationTransport } from './types';
 import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
 /** @internal The awareness leave `provider` would send now, by the clock it carries; null when it would send none. */
 export declare function providerLeave(provider: CollaborationProvider): {
@@ -45,6 +45,8 @@ export declare class CollaborationProvider {
     private hasTransportSubscription;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
     private wantsConnection;
     private isOpen;
     private isDestroyed;
@@ -65,6 +67,7 @@ export declare class CollaborationProvider {
     constructor(replica: CollaborationReplica, transport: CollaborationTransport, options?: CollaborationProviderOptions);
     get status(): CollaborationStatus;
     get synced(): boolean;
+    get ended(): CollaborationStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly CollaborationPeer[];
     setCursor(cursor: CollaborationCursor | null, broadcast?: boolean): void;

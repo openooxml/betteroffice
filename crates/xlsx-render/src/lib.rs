@@ -1,6 +1,7 @@
 //! grid geometry and the target-agnostic display list: turns a workbook
 //! viewport into draw commands. never imports canvas, dom, or any raster backend.
 
+mod box_plot;
 pub mod chart;
 pub mod display_list;
 mod fmath;
@@ -19,6 +20,8 @@ pub mod text_runs;
 pub mod wrap;
 
 pub use ooxml_drawingml::GeometryPathCommand;
+#[doc(hidden)]
+pub use picture::cell_of as picture_cell;
 use std::sync::Arc;
 pub use xlsx_model::{PatternType, RunUnderline};
 
@@ -68,8 +71,12 @@ pub use paginate::{
     paginate, paper_size_for_code, parse_paper_dimension,
 };
 pub use print_header_footer::{PrintPageHeaderFooter, render_print_header_footer};
+#[doc(hidden)]
+pub use print_layout::{printed_range, worksheet_print_ranges_from_a1};
 pub use print_layout::{select_print_worksheet, with_print_layout_input, worksheet_print_ranges};
 pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
+#[doc(hidden)]
+pub use print_page::{compose_print_page_with_links, hyperlink_rect};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 
@@ -903,7 +910,41 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
-    build_frame_with_geometry(
+    build_print_range_with_geometry(
+        wb,
+        sheet,
+        viewport,
+        geometry,
+        metrics,
+        gridlines,
+        true,
+        pictures,
+        text_runs,
+        resolver,
+        |_, _| CellFormats::new(),
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_range_with_geometry<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    include_hidden_spans: bool,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    render_frame(
         wb,
         sheet,
         viewport,
@@ -912,10 +953,11 @@ where
         resolver,
         Some((metrics, gridlines)),
         Some(geometry),
+        include_hidden_spans,
         None,
         text_runs,
         &FormatConventions::default(),
-        |_, _| CellFormats::new(),
+        formats,
     )
 }
 
@@ -974,9 +1016,46 @@ pub fn build_frame_with_geometry<F, R>(
     viewport: &Viewport,
     ghosts: &[GhostEdit],
     pictures: &[SheetPicture],
+    resolver: F,
+    print: Option<(&PrintMetrics, bool)>,
+    geometry: Option<&GridGeometry>,
+    max_cells: Option<u64>,
+    text_runs: Option<&CellTextRuns<'_>>,
+    conventions: &FormatConventions,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    render_frame(
+        wb,
+        sheet,
+        viewport,
+        ghosts,
+        pictures,
+        resolver,
+        print,
+        geometry,
+        true,
+        max_cells,
+        text_runs,
+        conventions,
+        formats,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_frame<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    ghosts: &[GhostEdit],
+    pictures: &[SheetPicture],
     mut resolver: F,
     print: Option<(&PrintMetrics, bool)>,
     geometry: Option<&GridGeometry>,
+    include_hidden_spans: bool,
     max_cells: Option<u64>,
     text_runs: Option<&CellTextRuns<'_>>,
     conventions: &FormatConventions,
@@ -1043,22 +1122,25 @@ where
     let paint_viewport = viewport_for_axes(viewport, &rows);
     let mut formats = formats(&rows.ranges, &cols.ranges);
 
-    let grid = GridMeta {
+    let mut grid = GridMeta {
         start_row: rows.start(),
         start_col: cols.start(),
         frozen_rows: (rows.frozen > 0).then_some(rows.frozen),
         frozen_cols: (cols.frozen > 0).then_some(cols.frozen),
         divider_x: cols.divider,
         divider_y: rows.divider,
-        hidden_row_spans: sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect(),
-        hidden_col_spans: sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect(),
         row_indices: rows.indices(),
         col_indices: cols.indices(),
         row_offsets: rows.offsets(),
         col_offsets: cols.offsets(),
         row_sizes: rows.sizes(),
         col_sizes: cols.sizes(),
+        ..GridMeta::default()
     };
+    if include_hidden_spans {
+        grid.hidden_row_spans = sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect();
+        grid.hidden_col_spans = sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect();
+    }
     let row_hint = match (rows.ranges.first(), rows.ranges.last()) {
         (Some(first), Some(last)) => first.start..=last.end.saturating_sub(1),
         _ => RangeInclusive::new(1, 0),
@@ -1276,8 +1358,9 @@ where
         );
     }
 
+    let picture_cells = picture::picture_cells(pictures);
     for (&(at, cell), xf) in anchors.iter().zip(&anchor_xfs) {
-        if changed_ghost_cells.contains(&(at.row, at.col)) {
+        if changed_ghost_cells.contains(&(at.row, at.col)) || picture_cells.contains(&at) {
             continue;
         }
         let hyperlink = link_index.at(at);
@@ -1618,6 +1701,7 @@ where
     let mut charts = Vec::new();
     let mut pictures =
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
+    pictures.paint_cells(&changed_ghost_cells, &mut commands);
     chart::render_charts(
         sheet_ref,
         geom,
@@ -2076,6 +2160,7 @@ type ScrolledAnchor = (CellRange, CellRef, CellBox);
 #[cfg(test)]
 thread_local! {
     static MERGE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MERGE_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MERGE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LINK_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SKIP_SCROLLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2114,6 +2199,8 @@ impl<'a> MergeIndex<'a> {
     /// indexes short merges over `hint` rows (plus every anchor row); other
     /// merges — inverted, taller than `MERGE_ROW_CAP` — are scanned per query.
     fn new(merges: &'a [CellRange], hint: RangeInclusive<u32>) -> Self {
+        #[cfg(test)]
+        MERGE_INDEXES.set(MERGE_INDEXES.get() + 1);
         let (hint_start, hint_end) = (*hint.start(), *hint.end());
         let mut entries: Vec<(u32, u32, u32, u32)> = Vec::new();
         let mut scanned = Vec::new();
