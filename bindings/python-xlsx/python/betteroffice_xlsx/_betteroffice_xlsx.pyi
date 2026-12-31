@@ -1,5 +1,6 @@
 import os
-from typing import TypedDict, final
+from collections.abc import Sequence
+from typing import Literal, TypedDict, final
 
 class Viewport(TypedDict):
     x: float
@@ -59,6 +60,39 @@ class Png:
     def width(self) -> int: ...
     @property
     def height(self) -> int: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
+
+@final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "cell_comments_unsupported",
+        "print_errors_unsupported",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    @property
+    def page_sources(self) -> list[tuple[int, int]]: ...
     def write(self, path: str | os.PathLike[str]) -> None: ...
     def __len__(self) -> int: ...
 
@@ -302,6 +336,19 @@ class Workbook:
         now_serial: float | None = ...,
         protected_sheets: str = ...,
     ) -> Mutation: ...
+    def export_pdf(
+        self,
+        *,
+        sheets: Sequence[int | str] | None = ...,
+        include_hidden: bool = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        file_name: str | None = ...,
+        date: str | None = ...,
+        time: str | None = ...,
+        max_bytes: int | None = ...,
+        max_pages: int | None = ...,
+    ) -> PdfExport: ...
     def render_png(self, target: ViewportTarget | PngRangeTarget, *, scale: float = ..., max_width: int | None = ..., max_height: int | None = ...) -> Png: ...
     def render_sheet(
         self,
