@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ooxml_pdf::{Metadata, WriteOptions};
 use pptx_edit::structured::{ExportFailure, ExportFailureCode};
+use pptx_parse::PptxPackage;
 use pptx_render::pdf::{PdfBuilder, PdfSlide, SlidePictures, warning};
 use pptx_render::{RenderedSlide, SlideRenderer, TextLinkTarget};
 
@@ -274,6 +275,7 @@ impl Presentation {
         }
         let (mut document, mut warnings) = builder.finish();
         document.metadata = options.metadata();
+        document.lang = deck_language(package).map(str::to_owned);
         let output = ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
         let slide_index = |page: u32| selected.get(page as usize).map(|&slide| slide as u32);
         for item in &mut warnings {
@@ -296,6 +298,31 @@ impl Presentation {
             warnings,
         })
     }
+}
+
+/// The first language the deck names for its text. Some programs write `x-none` for none.
+fn deck_language(package: &PptxPackage) -> Option<&str> {
+    let styles = package.masters.first().map(|master| &master.text_styles);
+    [
+        package.presentation.default_text_paragraph.as_deref(),
+        package.presentation.default_text_style.first(),
+        styles.and_then(|styles| styles.title.first()),
+        styles.and_then(|styles| styles.body.first()),
+        styles.and_then(|styles| styles.other.first()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|paragraph| Some(paragraph.default_run.as_ref()?.language.as_deref()?.trim()))
+    .find(|tag| {
+        let mut parts = tag.split('-');
+        let first = parts.next().unwrap_or_default();
+        (2..=8).contains(&first.len())
+            && first.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && parts.all(|part| {
+                (1..=8).contains(&part.len())
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+    })
 }
 
 fn pdf_error(error: ooxml_pdf::PdfError) -> Error {
