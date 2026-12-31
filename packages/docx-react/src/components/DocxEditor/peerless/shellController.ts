@@ -1050,7 +1050,7 @@ export function createPeerlessShellController(initial: Options) {
   /** Marks a comment done or open again through the worker command queue. */
   const setCommentDone = (commentId: number, done: boolean) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'updateComment', payload: { id, patch: { done }, expectVersion } }),
-    comments => comments.map(comment => comment.id === commentId ? { ...comment, done: done || undefined } : comment), true);
+    comments => comments.map(comment => comment.id === commentId ? { ...comment, done: done || undefined } : comment), done);
   /** Removes a comment through the worker command queue. */
   const removeComment = (commentId: number) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'removeComment', payload: { id, expectVersion } }),
