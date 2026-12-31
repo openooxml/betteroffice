@@ -7,6 +7,7 @@ const PAGE: PageGeometry = PageGeometry {
     width_pt: 120.0,
     height_pt: 60.0,
     px_per_pt: 1.0,
+    black_and_white: false,
 };
 
 fn frame(commands: Vec<DrawCmd>) -> DisplayList {
@@ -69,7 +70,7 @@ fn fill_and_thin_line_keep_fractional_coordinates() {
         panic!()
     };
     assert_eq!(*path, rectangle(2.5, 1.25, 12.0, 4.0));
-    assert_eq!(*paint, solid(parse_color("#ff0000").unwrap()));
+    assert_eq!(*paint, solid(parse_color("#ff0000").unwrap(), false));
     assert_eq!(stroke.width, 0.25);
 }
 

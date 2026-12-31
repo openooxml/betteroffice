@@ -4,8 +4,8 @@ use xlsx_parse::{SheetPageSetup, SheetVisibility, SourceSheetKind, parse_header_
 use xlsx_raster::RasterFonts;
 use xlsx_render::geometry::print_metrics_for_sheet;
 use xlsx_render::{
-    FieldContext, Margins, PaperSize, PrintPage, PrintPageBands, PrintPageHeaderFooter,
-    compose_print_page_with_links, paginate, paper_size_pixels, printed_range,
+    FieldContext, Margins, PaperSize, PrintHeadings, PrintPage, PrintPageBands,
+    PrintPageHeaderFooter, compose_print_page_with_settings, paper_size_pixels, printed_range,
     render_print_header_footer, track_sizes_pt, with_print_layout_input,
     worksheet_print_ranges_from_a1,
 };
@@ -27,6 +27,7 @@ pub(crate) struct PrintFrame {
     pub frame: DisplayList,
     pub(crate) links: Vec<Option<Rect>>,
     pub(crate) header_footer: usize,
+    pub(crate) headings_omitted: bool,
 }
 
 struct Plan {
@@ -35,6 +36,7 @@ struct Plan {
     metrics: PrintMetrics,
     setup: SheetPageSetup,
     header_footer: Option<SheetHeaderFooter>,
+    headings: Option<(f64, f64)>,
     margins: Margins,
     pages: Vec<(PrintPage, (f64, f64))>,
 }
@@ -125,7 +127,7 @@ impl Workbook {
                     range,
                     &plan.metrics,
                     plan.setup.grid_lines,
-                    Some(&plan.prepared),
+                    Some((&plan.prepared, &plan.setup)),
                 )
                 .map(Some)
             };
@@ -165,8 +167,20 @@ impl Workbook {
                     header_footer,
                 };
                 xlsx_raster::pdf::check_bands(&bands).map_err(Error::Raster)?;
-                let (frame, links) =
-                    compose_print_page_with_links(&page, pixels, dpi, plan.margins, bands);
+                let headings = plan.headings.map(|size_pt| PrintHeadings {
+                    size_pt,
+                    metrics: &plan.metrics,
+                    styles: &self.model.styles,
+                });
+                let (frame, links) = compose_print_page_with_settings(
+                    &page,
+                    pixels,
+                    dpi,
+                    plan.margins,
+                    bands,
+                    plan.setup.black_and_white,
+                    headings,
+                );
                 self.resolve_frame_fonts(&mut fonts, &frame, FontPolicy::Fallback)?;
                 paint(
                     PrintFrame {
@@ -176,6 +190,7 @@ impl Workbook {
                         frame,
                         links,
                         header_footer: header_footer_count,
+                        headings_omitted: plan.setup.headings && plan.headings.is_none(),
                     },
                     &fonts,
                     &plan.setup,
@@ -227,6 +242,7 @@ impl Workbook {
                     sheet,
                     std::slice::from_ref(&rows),
                     std::slice::from_ref(&cols),
+                    true,
                 )
             })
         } else {
@@ -275,7 +291,14 @@ impl Workbook {
         }
         let prepared = self.prepare_print_sheet(id, sheet, &metrics, pictures);
         let geometry = &prepared.geometry;
-        let pictures = &prepared.pictures;
+        if setup.draft
+            && options.sheets.is_none()
+            && shown.is_none()
+            && ranges.print_area.is_empty()
+        {
+            return Ok(None);
+        }
+        let pictures = (!setup.draft).then(|| prepared.pictures.as_slice());
         let ranges =
             worksheet_print_ranges_from_a1(source, sheet, geometry, shown, ranges, pictures)
                 .map_err(Error::InvalidOperation)?;
@@ -297,8 +320,15 @@ impl Workbook {
         let rows = track_sizes_pt((0..=last_row + 1).map(|row| geometry.row_y(row)));
         let cols = track_sizes_pt((0..=last_col + 1).map(|col| geometry.col_x(col)));
         let (pages, margins, headings) =
-            with_print_layout_input(&setup, &ranges, &rows, &cols, limit, |input| {
-                (paginate(&input), input.margins, input.headings)
+            with_print_layout_input(&setup, &ranges, &rows, &cols, limit, |mut input| {
+                if let Some((width, height)) = &mut input.headings {
+                    let digits = (last_row + 1).ilog10() + 1;
+                    let label = f64::from(metrics.max_digit_width) * f64::from(digits);
+                    let line = f64::from(metrics.font_ascent + metrics.font_descent);
+                    *width = width.max(label + 5.0);
+                    *height = height.max(line + 2.0);
+                }
+                (input.paginate_for_pdf(), input.margins, input.headings)
             });
         let pages = pages.map_err(|error| {
             Error::InvalidOperation(format!(
@@ -309,13 +339,7 @@ impl Workbook {
         })?;
         let pages = pages
             .into_iter()
-            .map(|mut page| {
-                if let Some((width, height)) = headings {
-                    page.content_origin_pt.0 += width * page.scale;
-                    page.content_origin_pt.1 += height * page.scale;
-                    page.content_size_pt.0 -= width * page.scale;
-                    page.content_size_pt.1 -= height * page.scale;
-                }
+            .map(|page| {
                 let repeated = (
                     repeated_size(&cols, page.repeated_cols),
                     repeated_size(&rows, page.repeated_rows),
@@ -329,6 +353,7 @@ impl Workbook {
             metrics,
             setup,
             header_footer,
+            headings,
             margins,
             pages,
         }))
@@ -576,6 +601,7 @@ fn a_new_sheet_clamps_whole_columns_and_rows_to_its_content() {
 
 #[test]
 fn shared_print_geometry_matches_standalone_ranges_with_titles_and_merges() {
+    use xlsx_render::compose_print_page_with_links;
     use xlsx_render::geometry::{geometry_counters, reset_geometry_counters};
 
     let parts = [
@@ -657,5 +683,313 @@ fn shared_print_geometry_matches_standalone_ranges_with_titles_and_merges() {
         assert!(links.iter().any(Option::is_some));
         assert_eq!(actual.frame, expected);
         assert_eq!(actual.links, links);
+    }
+}
+
+#[cfg(test)]
+mod settings {
+    use super::*;
+    use crate::{Align, DrawCmd};
+
+    fn book(sheet: &str, names: &str) -> Workbook {
+        let parts = [
+            (
+                "xl/workbook.xml".into(),
+                format!(
+                    r#"<workbook><sheets><sheet name="Data" sheetId="1" r:id="r1"/></sheets>
+                        <definedNames>{names}</definedNames></workbook>"#
+                )
+                .into_bytes(),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels".into(),
+                br#"<Relationships>
+                    <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                    <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+                </Relationships>"#.to_vec(),
+            ),
+            (
+                "xl/styles.xml".into(),
+                br#"<styleSheet>
+                    <fonts count="2"><font><name val="Arial"/><sz val="10"/></font>
+                        <font><color rgb="FFFF0000"/></font></fonts>
+                    <fills count="2"><fill><patternFill patternType="none"/></fill>
+                        <fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></fills>
+                    <borders count="2"><border/><border><bottom style="thin"><color rgb="FF0000FF"/></bottom></border></borders>
+                    <cellXfs count="2"><xf fontId="0"/><xf fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/></cellXfs>
+                    <dxfs count="1"><dxf>
+                        <font><b/><i/><color rgb="FFFF0000"/></font>
+                        <fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill>
+                    </dxf></dxfs>
+                </styleSheet>"#.to_vec(),
+            ),
+            (
+                "xl/worksheets/sheet1.xml".into(),
+                format!("<worksheet>{sheet}</worksheet>").into_bytes(),
+            ),
+        ];
+        Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    fn frames(book: &Workbook) -> Vec<DisplayList> {
+        let mut frames = Vec::new();
+        book.print_frames(72, &PdfOptions::default(), |page, _, _| {
+            frames.push(page.frame);
+            Ok(())
+        })
+        .unwrap();
+        frames
+    }
+
+    fn texts(frame: &DisplayList) -> Vec<&str> {
+        frame
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Text { text, .. } => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn heading_space_counts_towards_page_breaks_and_fit() {
+        let pages = |headings, fit, scale| {
+            frames(&book(
+                &format!(
+                    r#"<sheetPr><pageSetUpPr fitToPage="{fit}"/></sheetPr>
+                    <cols><col min="1" max="2" width="2" customWidth="1"/></cols>
+                    <sheetData>
+                        <row r="1" ht="30" customHeight="1"><c r="A1"><v>11</v></c></row>
+                        <row r="2" ht="30" customHeight="1"><c r="B2"><v>22</v></c></row>
+                    </sheetData>
+                    <printOptions headings="{headings}"/>
+                    <pageMargins left="0" right="0" top="0" bottom="0" header="0" footer="0"/>
+                    <pageSetup paperWidth="0.66in" paperHeight="1in" scale="{scale}" fitToWidth="1" fitToHeight="1"/>"#
+                ),
+                "",
+            ))
+        };
+        assert_eq!(pages(0, 0, 100).len(), 1);
+        let actual = pages(1, 0, 100);
+        assert_eq!(actual.len(), 4);
+        assert_eq!(texts(&actual[0]), ["A", "1", "11"]);
+        assert_eq!(texts(&actual[1]), ["A", "2"]);
+        assert_eq!(texts(&actual[2]), ["B", "1"]);
+        assert_eq!(texts(&actual[3]), ["B", "2", "22"]);
+        assert_eq!(pages(1, 0, 50).len(), 1);
+        let fitted = pages(1, 1, 100);
+        assert_eq!(fitted.len(), 1);
+        assert!(fitted[0].commands.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, font_size, .. } if &**text == "A" && *font_size < 7.5
+        )));
+    }
+
+    #[test]
+    fn headings_follow_visible_titles_and_body() {
+        let names = r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$1:$1,Data!$A:$A</definedName>"#;
+        let actual = frames(&book(
+            r#"<cols><col min="2" max="25" hidden="1"/></cols>
+                <sheetData>
+                    <row r="1"><c r="A1"><v>11</v></c></row>
+                    <row r="2" hidden="1"/>
+                    <row r="4"><c r="AA4"><v>44</v></c></row>
+                </sheetData>
+                <printOptions headings="1"/>
+                <rowBreaks><brk id="3" man="1"/></rowBreaks>
+                <colBreaks><brk id="26" man="1"/></colBreaks>"#,
+            names,
+        ));
+        assert_eq!(actual.len(), 4);
+        assert_eq!(texts(&actual[0]), ["A", "Z", "1", "3", "11"]);
+        assert_eq!(texts(&actual[3]), ["A", "AA", "1", "4", "11", "44"]);
+        let mut labels = Vec::new();
+        for cmd in &actual[3].commands {
+            if let DrawCmd::Text {
+                x,
+                clip,
+                align: Align::Center,
+                font_family,
+                ..
+            } = cmd
+            {
+                assert_eq!(font_family.as_deref(), Some("Arial"));
+                assert_eq!(*x, clip.x + clip.w / 2.0);
+                labels.push(*clip);
+            }
+        }
+        let [a, aa, one, four]: [Rect; 4] = labels.try_into().unwrap();
+        assert!(a.x < aa.x && one.y < four.y);
+        assert!(one.x < a.x && four.x < a.x);
+    }
+
+    #[test]
+    fn headings_leave_space_for_cells_before_applying_the_page_limit() {
+        let workbook = book(
+            r#"<sheetData>
+                <row r="1" ht="7" customHeight="1"><c r="A1"><v>11</v></c></row>
+                <row r="2" ht="7" customHeight="1"><c r="A2"><v>22</v></c></row>
+            </sheetData><printOptions headings="1"/><pageSetup paperHeight="1.74in"/>"#,
+            "",
+        );
+        workbook
+            .print_frames(72, &PdfOptions::default().max_pages(1), |page, _, _| {
+                assert!(page.headings_omitted);
+                assert_eq!(texts(&page.frame), ["11", "22"]);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn hidden_print_area_has_no_empty_heading_frame() {
+        let workbook = book(
+            r#"<cols><col min="2" max="3" hidden="1"/></cols>
+                <sheetData/><printOptions headings="1"/>"#,
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$B$1:$C$2</definedName>"#,
+        );
+        assert!(
+            frames(&workbook)[0]
+                .commands
+                .iter()
+                .all(|cmd| matches!(cmd, DrawCmd::FillRect { .. }))
+        );
+    }
+
+    #[test]
+    fn pdf_keeps_conditional_fonts_in_draft_and_monochrome() {
+        for (setup, expected, filled) in [
+            (r#"draft="1""#, "#ff0000", true),
+            (r#"blackAndWhite="1""#, "#000000", false),
+        ] {
+            let workbook = book(
+                &format!(
+                    r#"<sheetData><row r="1"><c r="A1"><v>9</v></c></row></sheetData>
+                    <conditionalFormatting sqref="A1">
+                        <cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
+                    </conditionalFormatting><pageSetup {setup}/>"#
+                ),
+                "",
+            );
+            let frame = &frames(&workbook)[0];
+            assert!(frame.commands.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text {
+                    text, color, bold: true, italic: true, ..
+                } if &**text == "9" && &**color == expected
+            )));
+            assert_eq!(
+                frame.commands.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::FillRect { color, .. } if &**color == "#00ff00"
+                )),
+                filled
+            );
+            assert_eq!(&frames(&workbook)[0], frame);
+            let mut fonts = workbook.print_fonts().unwrap();
+            let plan = workbook
+                .print_plan(SheetId(0), &PdfOptions::default(), 1, &mut fonts)
+                .unwrap()
+                .unwrap();
+            let range = CellRange::parse_a1("A1").unwrap();
+            let standalone = workbook
+                .print_display_list(SheetId(0), range, &plan.metrics, false)
+                .unwrap();
+            assert!(standalone.commands.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text {
+                    bold: false,
+                    italic: false,
+                    ..
+                }
+            )));
+        }
+    }
+
+    #[test]
+    fn only_typed_errors_change_in_pdf_bands() {
+        for (mode, expected) in [
+            ("displayed", vec!["#DIV/0!", "#DIV/0!"]),
+            ("blank", vec!["#DIV/0!"]),
+            ("dash", vec!["--", "#DIV/0!"]),
+            ("NA", vec!["#N/A", "#DIV/0!"]),
+        ] {
+            let workbook = book(
+                &format!(
+                    r#"<sheetData><row r="1">
+                        <c r="A1" t="e"><v>#DIV/0!</v></c>
+                        <c r="B1" t="inlineStr"><is><t>#DIV/0!</t></is></c>
+                    </row></sheetData><pageSetup errors="{mode}"/>"#
+                ),
+                "",
+            );
+            assert_eq!(texts(&frames(&workbook)[0]), expected);
+        }
+    }
+
+    #[test]
+    fn monochrome_removes_fills_and_draft_omits_borders_only_in_pdf() {
+        let workbook = |options| {
+            book(
+                &format!(
+                    r#"<sheetData><row r="1"><c r="A1" s="1"><v>42</v></c></row></sheetData>
+                        <pageSetup {options}/><headerFooter><oddHeader>&amp;C&amp;KFF0000Test</oddHeader></headerFooter>"#
+                ),
+                "",
+            )
+        };
+        let plain = workbook("");
+        let mono = workbook(r#"blackAndWhite="1""#);
+        let draft = workbook(r#"draft="1""#);
+        let normal = &frames(&plain)[0];
+        assert!(normal.commands.iter().any(|cmd| matches!(
+            cmd, DrawCmd::FillRect { color, .. } if color.eq_ignore_ascii_case("#00ff00")
+        )));
+        assert!(normal.commands.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Line { color, .. } if color.eq_ignore_ascii_case("#0000ff")
+        )));
+        let black = &frames(&mono)[0];
+        assert_eq!(texts(black), ["42", "Test"]);
+        let has_line = |frame: &DisplayList| {
+            frame
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Line { .. }))
+        };
+        assert!(has_line(black));
+        for cmd in &black.commands {
+            match cmd {
+                DrawCmd::Text { color, runs, .. } => {
+                    assert_eq!(&**color, "#000000");
+                    assert!(runs.iter().all(|run| run.color.is_none()));
+                }
+                DrawCmd::Line { color, .. } => assert_eq!(&**color, "#000000"),
+                _ => panic!("unexpected monochrome command {cmd:?}"),
+            }
+        }
+        let rough = &frames(&draft)[0];
+        assert_eq!(texts(rough), texts(normal));
+        assert!(!has_line(rough));
+        let mut fonts = plain.print_fonts().unwrap();
+        let plan = plain
+            .print_plan(SheetId(0), &PdfOptions::default(), 1, &mut fonts)
+            .unwrap()
+            .unwrap();
+        let standalone = |workbook: &Workbook| {
+            let range = CellRange::parse_a1("A1:A1").unwrap();
+            workbook
+                .print_display_list(SheetId(0), range, &plan.metrics, false)
+                .unwrap()
+        };
+        let png = |workbook: &Workbook| {
+            workbook
+                .render_sheet(SheetId(0), &crate::RenderOptions::default())
+                .unwrap()
+                .bytes
+        };
+        let original = png(&plain);
+        for configured in [&mono, &draft] {
+            assert_eq!(standalone(configured), standalone(&plain));
+            assert_eq!(png(configured), original);
+        }
     }
 }
