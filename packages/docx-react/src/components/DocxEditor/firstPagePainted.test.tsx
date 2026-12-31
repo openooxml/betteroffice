@@ -3,7 +3,8 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createRef } from 'react';
+import { createRef, Suspense, useState } from 'react';
+import { flushSync } from 'react-dom';
 import JSZip from 'jszip';
 import { parseDocx } from '@betteroffice/docx/docx';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
@@ -441,9 +442,11 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
     const exposedRefs: boolean[] = [];
     const reads: ReturnType<Editor['readParagraphs']>[] = [];
     const ready = mock((api: Editor) => {
-      order.push('ready');
+      const source = reads.length + 1;
+      order.push(`ready ${source}`);
       exposedRefs.push(api === ref.current);
       reads.push(api.readParagraphs({ view: 'accepted' }));
+      return () => { order.push(`cleanup ${source}`); };
     });
     const editor = (buffer: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={buffer}
       experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
@@ -451,17 +454,20 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
     const view = render(editor(await pagedDocx(1)));
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
     expect(exposedRefs).toEqual([true]);
-    expect(order).toEqual(['painted', 'ready']);
+    expect(order).toEqual(['painted', 'ready 1']);
     expect(await reads[0]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }] });
     expect(workers.some((worker) => worker.requests.includes('commandInit'))).toBe(route === 'worker');
 
     await act(async () => ref.current!.setZoom(1.5));
     await ref.current!.whenLayoutComplete({ timeoutMs: 20_000 });
+    expect(order).toEqual(['painted', 'ready 1']);
     view.rerender(editor(await pagedDocx(2)));
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
     expect(exposedRefs).toEqual([true, true]);
-    expect(order).toEqual(['painted', 'ready', 'painted', 'ready']);
+    expect(order).toEqual(['painted', 'ready 1', 'cleanup 1', 'painted', 'ready 2']);
     expect(await reads[1]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }] });
+    view.unmount();
+    await waitFor(() => expect(order).toEqual(['painted', 'ready 1', 'cleanup 1', 'painted', 'ready 2', 'cleanup 2']));
   }, 60_000);
 
   test(`${route} toggles rendered table gridlines through the command and prop`, async () => {
@@ -624,6 +630,28 @@ for (const route of ['worker', 'in-thread'] as const) {
     expect(!!worker).toBe(route === 'worker');
     return { api: ref.current!, view, worker, editor, ready };
   };
+
+  test(`${route} clearSelection keeps the caret at the focus without changing text or keyboard focus`, async () => {
+    const { api, view } = await mountCommands();
+    await selectAll(api);
+    expect(await api.readSelectionInfo()).toMatchObject({ selectedText: 'Page 1' });
+    const before = await api.readParagraphs({ view: 'accepted' });
+    const button = view.container.appendChild(document.createElement('button'));
+    button.focus();
+    await act(async () => { await api.clearSelection(); });
+    expect(document.activeElement).toBe(button);
+    expect(await api.readSelectionInfo()).toMatchObject({ selectedText: '', before: 'Page 1', after: '' });
+    expect(await api.readParagraphs({ view: 'accepted' })).toEqual(before);
+  }, 30_000);
+
+  test(`${route} clearSelection leaves one table cell where several were selected`, async () => {
+    const { api } = await mountCommands();
+    await act(async () => { expect(await api.commands.execute('insertTable', { rows: 2, columns: 2 })).toMatchObject({ ok: true }); });
+    await act(async () => { expect(await api.commands.execute('tableAction', 'selectTable')).toMatchObject({ ok: true }); });
+    await act(async () => { await api.clearSelection(); });
+    expect(await api.commands.execute('tableAction', 'mergeCells')).toMatchObject({
+      ok: false, failure: { code: 'multiple-cells-required' } });
+  }, 30_000);
 
   test(`${route} save reports requested when the host suppresses saving`, async () => {
     const onSaveRequest = mock(() => false);
@@ -1078,6 +1106,44 @@ for (const route of ['worker', 'in-thread'] as const) {
     }
   }, 60_000);
 }
+
+test('in-thread onReady cleanup runs when the callback unmounts the editor', async () => {
+  const closed = mock(() => {});
+  const view = render(<DocxEditor experimentalWorkerOpen={false} documentBuffer={await pagedDocx(1)}
+    onReady={() => { view.unmount(); return closed; }} />);
+  await waitFor(() => expect(closed).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+}, 30_000);
+
+for (const when of ['after onReady', 'inside onReady'] as const) test(`in-thread onReady cleanup waits while Suspense hides the editor ${when}`, async () => {
+  const file = await pagedDocx(1);
+  const closed = mock(() => {});
+  let resume = () => {};
+  const loading = new Promise<void>((resolve) => { resume = resolve; });
+  let loaded = false;
+  let openPanel = () => {};
+  const ready = mock((_api: Editor) => {
+    if (when === 'inside onReady') flushSync(() => openPanel());
+    return closed;
+  });
+  function Panel() { if (!loaded) throw loading; return null; }
+  function Page() {
+    const [panel, setPanel] = useState(false);
+    openPanel = () => setPanel(true);
+    return <Suspense fallback={<span>Loading panel</span>}>
+      <DocxEditor experimentalWorkerOpen={false} documentBuffer={file} onReady={ready} />{panel && <Panel />}
+    </Suspense>;
+  }
+  const view = render(<Page />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  if (when === 'after onReady') act(() => openPanel());
+  expect(view.getByText('Loading panel')).toBeTruthy();
+  await act(async () => { loaded = true; resume(); await loading; });
+  expect(view.queryByText('Loading panel')).toBeNull();
+  expect(ready).toHaveBeenCalledTimes(1);
+  expect(closed).not.toHaveBeenCalled();
+  view.unmount();
+  expect(closed).toHaveBeenCalledTimes(1);
+}, 30_000);
 
 test('in-thread onReady skips sources replaced or unmounted at first paint', async () => {
   const first = await pagedDocx(1);

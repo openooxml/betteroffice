@@ -246,12 +246,13 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
   const { wait, fail } = waits;
   const opened = deferred<PptxAsyncEditorApi>();
   const ready = mock((value: PptxAsyncEditorApi) => opened.resolve(value));
-  const bytes = options.file instanceof ArrayBuffer ? new Uint8Array(options.file) : options.file ?? await deck();
+  const bytes = options.file instanceof ArrayBuffer ? new Uint8Array(options.file)
+    : options.file as Uint8Array | undefined ?? await deck();
   const ui = (readOnly = options.readOnly, suspend = false, overrides?: Partial<PptxAsyncEditorProps>) => <Suspense fallback={<div>Waiting</div>}>
     <PptxEditor fonts={fonts} file={bytes} onReady={ready} {...options} readOnly={readOnly} {...overrides}
-      onError={error => {
-        fail(error);
-        (overrides?.onError ?? options.onError)?.(error);
+      onError={(...args) => {
+        fail(args[0]);
+        (overrides?.onError ?? options.onError)?.(...args);
       }} />
     <Suspend active={suspend} />
   </Suspense>;

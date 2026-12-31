@@ -8,6 +8,7 @@
     "recovery": "Unduh presentasi yang dipulihkan",
     "recoveryFailed": "Presentasi yang dipulihkan tidak dapat diunduh. Coba lagi.",
     "recoveryIncomplete": "Perubahan terakhir Anda mungkin tidak ada.",
+    "recoveryOlder": "Perubahan terbaru tidak dapat dipulihkan. Anda dapat mengunduh presentasi seperti pada pukul {time}.",
     "image": "Menyiapkan gambar"
   },
   "toolbar": {
@@ -192,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Tata letak diubah",
     "backgroundChanged": "Latar belakang diubah",
+    "slideHidden": "Slide disembunyikan",
+    "slideShown": "Slide ditampilkan",
     "rowInserted": "Baris disisipkan",
     "rowDeleted": "Baris dihapus",
     "columnInserted": "Kolom disisipkan",

@@ -18,6 +18,9 @@ pub(crate) mod hidden_sizes;
 mod merge_overlap;
 mod own_values;
 mod preserved_fragments;
+#[cfg(feature = "pdf")]
+#[path = "print.rs"]
+pub(crate) mod print;
 mod proposal_preview;
 mod proposals;
 pub(crate) mod reads;
@@ -75,7 +78,7 @@ use xlsx_ops::{
 };
 use xlsx_parse::{
     ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
-    formula_from_locale, formula_to_locale, saves_as,
+    formula_from_locale, formula_to_locale, formula_with_own_names, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -776,6 +779,12 @@ fn rules_cannot_be_shared() -> Error {
 
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
+}
+
+struct PrintSheet {
+    geometry: GridGeometry,
+    fallback: Option<OnceLock<GridGeometry>>,
+    pictures: Arc<Vec<SheetPicture>>,
 }
 
 #[derive(Default)]
@@ -3446,7 +3455,7 @@ impl Workbook {
 
     fn stage_ops(
         &self,
-        ops: &mut [Op],
+        ops: &mut Vec<Op>,
         entry: FormulaEntry,
         mut preview: WorkbookModel,
         allow_protected: bool,
@@ -3461,8 +3470,9 @@ impl Workbook {
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
+        let mut filled = Vec::new();
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
-        for op in ops.iter_mut() {
+        for (index, op) in ops.iter_mut().enumerate() {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
@@ -3574,8 +3584,20 @@ impl Workbook {
                 _ => {}
             }
             rename_sheet_view(&mut names, op);
+            if entry == FormulaEntry::Introduced {
+                let cells = crate::table_rows::column_formulas(batch.workbook(), op);
+                for cell in &cells {
+                    batch.apply(cell)?;
+                }
+                if !cells.is_empty() {
+                    filled.push((index + 1, cells));
+                }
+            }
         }
         let inverse = batch.finish();
+        for (index, cells) in filled.into_iter().rev() {
+            ops.splice(index..index, cells);
+        }
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
@@ -4410,21 +4432,13 @@ impl Workbook {
         self.proposals.remove(id)
     }
 
-    /// Prints one range without changing workbook data or viewport state.
-    pub fn print_display_list(
+    fn prepare_print_sheet(
         &self,
         sheet: SheetId,
-        range: CellRange,
+        sheet_ref: &Sheet,
         metrics: &PrintMetrics,
-        gridlines: bool,
-    ) -> Result<DisplayList> {
-        validate_cell_ref(range.start)?;
-        validate_cell_ref(range.end)?;
-        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
-        {
-            return Err(Error::InvalidViewport);
-        }
-        let sheet_ref = self.sheet(sheet)?;
+        pictures: Arc<Vec<SheetPicture>>,
+    ) -> PrintSheet {
         let index = sheet.0 as usize;
         let source_row_rules = match (
             self.source_package.as_ref(),
@@ -4443,13 +4457,63 @@ impl Workbook {
                 }),
             _ => None,
         };
-        let use_source_row_rules = source_row_rules.is_some();
-        let mut geometry = GridGeometry::for_print_with_custom_rows(
+        let fallback = source_row_rules.is_some().then(OnceLock::new);
+        let geometry = GridGeometry::for_print_with_custom_rows(
             sheet_ref,
             &self.model.styles,
             metrics,
             source_row_rules,
         );
+        PrintSheet {
+            geometry,
+            fallback,
+            pictures,
+        }
+    }
+
+    /// Prints one range without changing workbook data or viewport state.
+    pub fn print_display_list(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+    ) -> Result<DisplayList> {
+        self.print_range(
+            sheet,
+            range,
+            metrics,
+            gridlines,
+            None,
+            &mut Default::default(),
+        )
+    }
+
+    fn print_range(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+        plan: Option<(&PrintSheet, &xlsx_parse::SheetPageSetup)>,
+        band: &mut xlsx_render::print_spill::Band<'_>,
+    ) -> Result<DisplayList> {
+        validate_cell_ref(range.start)?;
+        validate_cell_ref(range.end)?;
+        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
+        {
+            return Err(Error::InvalidViewport);
+        }
+        let sheet_ref = self.sheet(sheet)?;
+        let standalone;
+        let prepared = match plan {
+            Some((prepared, _)) => prepared,
+            None => {
+                standalone =
+                    self.prepare_print_sheet(sheet, sheet_ref, metrics, self.sheet_pictures(sheet));
+                &standalone
+            }
+        };
         let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
             let x = geometry.col_x(range.start.col);
             let y = geometry.row_y(range.start.row);
@@ -4467,26 +4531,39 @@ impl Workbook {
             )?;
             Ok(viewport)
         };
-        let viewport = match print_viewport(&geometry) {
-            Err(_) if use_source_row_rules => {
-                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
-                print_viewport(&geometry)?
+        let (geometry, viewport) = match (print_viewport(&prepared.geometry), &prepared.fallback) {
+            (Err(_), Some(fallback)) => {
+                let geometry = fallback.get_or_init(|| {
+                    GridGeometry::for_print(sheet_ref, &self.model.styles, metrics)
+                });
+                (geometry, print_viewport(geometry)?)
             }
-            result => result?,
+            (result, _) => (&prepared.geometry, result?),
         };
-        let mut frame = xlsx_render::build_frame_with_geometry(
+        let include_hidden_spans = plan.is_none();
+        let mut frame = xlsx_render::print_spill::build_range(
             &self.model,
             sheet,
             &viewport,
-            &[],
-            &self.sheet_pictures(sheet),
-            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
-            Some((metrics, gridlines)),
-            Some(&geometry),
-            None,
+            geometry,
+            metrics,
+            gridlines,
+            include_hidden_spans,
+            plan.map(|(_, setup)| setup),
+            &prepared.pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            &FormatConventions::default(),
-            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols),
+            band,
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.print_formats(
+                    sheet,
+                    sheet_ref,
+                    rows,
+                    cols,
+                    &sheet_ref.merges,
+                    plan.is_some(),
+                )
+            },
         )
         .map_err(Error::from)?;
         if gridlines {
@@ -4502,13 +4579,16 @@ impl Workbook {
         sheet_ref: &Sheet,
         rows: &[Range<u32>],
         cols: &[Range<u32>],
+        merges: &[CellRange],
+        pdf: bool,
     ) -> CellFormats {
         if sheet_ref.conditional_formats.is_empty() {
             return CellFormats::new();
         }
         let mut slot = self.print_cache.lock().unwrap_or_else(|e| e.into_inner());
         let cache = slot.get_or_insert_default();
-        if let Some(package) = &self.source_package
+        if !pdf
+            && let Some(package) = &self.source_package
             && let Some(&Some(origin)) = self.preserved.origins.get(sheet.0 as usize)
             && *cache.suppress_formats.entry(origin).or_insert_with(|| {
                 let setup = match package.materialized() {
@@ -4535,7 +4615,7 @@ impl Workbook {
                 .map(|run| run.start.max(start))
                 .filter(|&first| first <= end)
         };
-        for merge in &sheet_ref.merges {
+        for merge in merges {
             let at = merge.start;
             if let Some(row) = first_visible(rows, at.row, merge.end.row)
                 && let Some(col) = first_visible(cols, at.col, merge.end.col)
@@ -8719,20 +8799,17 @@ fn edit_cell_state_with_separators(
         },
         None => match parsed {
             xlsx_ops::ParsedInput::Formula(text) => {
-                if xlsx_ops::is_formula_source(&text)
-                    || xlsx_calc::parser::parse_formula_for_cell(&text, workbook, sheet).is_ok()
-                {
-                    CellState {
-                        formula: Some(text),
+                match typed_formula(workbook, sheet, &text, visible) {
+                    Some(formula) => CellState {
+                        formula: Some(formula.into_owned()),
                         ..CellState::default()
-                    }
-                } else {
-                    CellState {
+                    },
+                    None => CellState {
                         value: CellValue::Text {
                             value: input.to_owned(),
                         },
                         ..CellState::default()
-                    }
+                    },
                 }
             }
             parsed => match typed_error(input).filter(|_| !holds_text) {
@@ -9231,9 +9308,24 @@ fn typed_formula_fails(
     matches!(
         xlsx_ops::parse_input_with_context(input, number_format, workbook.date_system, None).0,
         xlsx_ops::ParsedInput::Formula(source)
-            if !xlsx_ops::is_formula_source(&source)
-                && xlsx_calc::parser::parse_formula_for_cell(&source, workbook, sheet).is_err()
+            if typed_formula(workbook, sheet, &source, FormulaNames::default()).is_none()
     )
+}
+
+/// The formula a cell of `sheet` keeps for `text` typed without its `=`, or
+/// `None` when it is none.
+fn typed_formula<'a>(
+    workbook: &WorkbookModel,
+    sheet: SheetId,
+    text: &'a str,
+    names: FormulaNames<'_>,
+) -> Option<Cow<'a, str>> {
+    if xlsx_ops::is_formula_source(text)
+        || xlsx_calc::parser::parse_formula_for_cell(text, workbook, sheet).is_ok()
+    {
+        return Some(Cow::Borrowed(text));
+    }
+    formula_with_own_names(text, names).map(Cow::Owned)
 }
 
 /// The largest unscaled extent within `extent` whose scaled, rounded-up pixel size stays within `cap`.

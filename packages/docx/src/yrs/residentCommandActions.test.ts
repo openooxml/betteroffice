@@ -643,6 +643,7 @@ test('d1a_command_host_uses_target_reads_and_one_state_projection', async () => 
   const paragraphs = spyOn(arm.engine, 'paragraphs');
   const story = spyOn(arm.engine, 'storySegments');
   const targets = spyOn(arm.engine, 'paragraphSegments');
+  const positions = spyOn(arm.engine as typeof arm.engine & { positionSegments: typeof arm.engine.paragraphSegments }, 'positionSegments');
   const toolbar = spyOn(arm.engine, 'selectionContext');
   const locations = spyOn(arm.engine.geometryReader, 'locateParagraph');
   try {
@@ -656,20 +657,21 @@ test('d1a_command_host_uses_target_reads_and_one_state_projection', async () => 
     ];
     for (const intent of intents) {
       const { seq } = intent;
-      targets.mockClear(); toolbar.mockClear(); locations.mockClear();
+      targets.mockClear(); positions.mockClear(); toolbar.mockClear(); locations.mockClear();
       host.policy(intent);
       const reply = await host.handler(undefined, intent);
       const ack = isTransferResult(reply) ? reply.value : reply;
       expect(ack.outcomes[0]?.status).toBe(seq === 4 ? 'refused' : seq >= 3 ? 'noop' : 'applied');
       expect(toolbar).toHaveBeenCalledTimes(1);
-      expect(targets.mock.calls.every(([story, indices]) => story === 'body' && indices.length === 1 && indices[0] === 0)).toBe(true);
-      expect(targets.mock.calls.length).toBeLessThanOrEqual(2);
+      const reads = [...targets.mock.calls, ...positions.mock.calls];
+      expect(reads.every(([story, indices]) => story === 'body' && indices.length === 1 && indices[0] === 0)).toBe(true);
+      expect(reads.length).toBeLessThanOrEqual(2);
       expect(locations.mock.calls.length).toBeLessThan(20);
       expect(paragraphs).not.toHaveBeenCalled();
       expect(story).not.toHaveBeenCalled();
     }
   } finally {
-    locations.mockRestore(); toolbar.mockRestore(); targets.mockRestore(); story.mockRestore(); paragraphs.mockRestore();
+    locations.mockRestore(); toolbar.mockRestore(); positions.mockRestore(); targets.mockRestore(); story.mockRestore(); paragraphs.mockRestore();
   }
 }, TIMEOUT);
 

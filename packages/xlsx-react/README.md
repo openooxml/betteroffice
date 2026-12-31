@@ -14,19 +14,32 @@ bun add @betteroffice/xlsx-react react react-dom
 ## Usage
 
 ```tsx
+import { useState } from 'react';
 import { XlsxEditor } from '@betteroffice/xlsx-react';
 
-export function Spreadsheet({ bytes }: { bytes: Uint8Array }) {
+export function Editor({ onSave }: { onSave: (bytes: Uint8Array) => void }) {
+  const [file, setFile] = useState<File | null>(null);
   return (
-    <div style={{ height: 600 }}>
-      <XlsxEditor file={bytes} fileName="report.xlsx" />
-    </div>
+    <>
+      <input type="file" accept=".xlsx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      <div style={{ height: 600 }}>
+        <XlsxEditor
+          file={file}
+          fileName={file?.name ?? 'report.xlsx'}
+          onSave={onSave}
+          onError={(error, info) => {
+            if (info?.recoverable) console.warn(error);
+            else console.error(error);
+          }}
+        />
+      </div>
+    </>
   );
 }
 ```
 
-`file` contains XLSX bytes. Give the editor's container a height; omitting `file` shows an empty
-editor that asks for an XLSX file. See [hosting](https://docs.betteroffice.dev/docs/migrating-to-0-5#hosting) for worker, chunk and CSP needs.
+Give the editor's container a height. No stylesheet is required.
+See [hosting](https://docs.betteroffice.dev/docs/migrating-to-0-5#hosting) for worker, chunk and CSP needs.
 
 ## Key options
 
@@ -34,12 +47,13 @@ The default props are described by `XlsxAsyncEditorProps`:
 
 | prop | type | description |
 | --- | --- | --- |
-| `file` | `Uint8Array \| ArrayBuffer` | XLSX bytes to open. |
+| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | XLSX file to open. Pass `null` or omit `file` to show the file prompt. |
 | `fileName` | `string` | Download name; defaults to `workbook.xlsx`. |
+| `fonts` | `readonly FontDefinition[]` | Supply font faces as `{ family, data }` or `{ family, src }`. |
 | `onReady` | `(api: XlsxAsyncEditorApi) => void \| (() => void)` | Receive the editor API; optionally return cleanup. |
 | `onSave` | `(bytes: Uint8Array) => void` | Receive saved workbook bytes. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept saves; return `true` to continue. |
-| `downloadOnSave` | `boolean` | Save also downloads; defaults to `!onSave`. |
+| `downloadOnSave` | `boolean` | Download a copy on UI saves. Defaults to `true` only without `onSave`. |
 | `onDocumentChange` | `(change: XlsxDocumentChange) => void` | Receives `{ version }` after a committed edit. |
 | `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
@@ -47,11 +61,11 @@ The default props are described by `XlsxAsyncEditorProps`:
 | `loadingIndicator` | `React.ReactNode` | Shown while a supplied file opens. Until the editor's code has loaded it is shown in normal flow, as before. Once the editor has mounted it is shown over the grid area, in an overlay whose size does not affect the editor's layout; there it is not interactive by default: pointer input passes through it to the grid, and a control inside it that re-enables pointer input takes that input instead of the grid. |
 | `style` | `React.CSSProperties` | Overrides root inline styles. |
 | `onChange` | `() => void` | Called after a user edit changes the workbook. |
-| `onError` | `(error: Error) => void` | Receive engine errors. |
+| `onError` | `(error: Error, info?: { recoverable: boolean }) => void` | `info.recoverable` is `true` when the editor can keep working. |
 | `readOnly` | `boolean` | Block user edits while keeping navigation and selection. |
 | `toolbar` | `React.ReactNode` | Replace the default toolbar; `null` removes it. |
 | `showToolbar` | `boolean` | `false` hides the toolbar region, including custom content. |
-| `collaboration` | `XlsxEditorCollaborationOptions` | Configure the editor-owned replica and presence provider. |
+| `collaboration` | `XlsxEditorCollaborationOptions` | Configure the editor-owned replica; `presence` shows who else is in the workbook. |
 | `i18n` | `Translations` | Override UI strings using `@betteroffice/xlsx-i18n`. |
 | `plugins` | `readonly XlsxPlugin[]` | Install host plugins. |
 | `pluginGrants` | `Readonly<Record<string, XlsxPluginGrant>>` | Grant capabilities by plugin ID. |
@@ -91,7 +105,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `focus()` | Focus the editor. |
 | `renderPng`, `printDisplayList` | Render asynchronously. `renderPng` takes `{ sheet, viewport }` or `{ sheet, range }`. |
 | `exportStructured`, `exportMarkdown` | Export content asynchronously. |
-| `proposeChanges` | Optional method for staging tracked cell edits on worker editors. |
+| `proposeChanges({ agentId, note, edits })` | Add cell edits for people to accept or reject. |
 | `collaboration` | Asynchronous collaboration replica, or `null`. |
 | `recoverySave()` | Recover bytes after a non-collaborative worker session fails. |
 

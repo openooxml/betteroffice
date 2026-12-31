@@ -139,7 +139,11 @@ for (const where of ['page', 'host', 'host beside a shadow root'] as const) {
       await saving;
     });
     await waitFor(() => expect(view.queryByTestId('xlsx-cell-editor')).toBeNull());
-    expect(document.activeElement).toBe(taken ? field : sheet);
+    if (taken) { expect(document.activeElement).toBe(field); return; }
+    // The next key a person presses reaches the sheet.
+    expect(sheet.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: 'n' });
+    await waitFor(() => expect((view.getByTestId('xlsx-cell-editor') as HTMLInputElement).value).toBe('n'));
   });
 }
 
@@ -147,6 +151,8 @@ for (const [call, typing] of [['save', 'before the old value has loaded'], ['sav
   it(`sends the text typed ${typing} once and saves it when the host calls ${call}() as the sheet takes the keyboard`, async () => {
     const { view, session, api, edits } = await mount(false);
     const sheet = view.getByTestId('xlsx-scroll');
+    // after a tap the sheet itself has the keyboard, not the field in it
+    fireEvent.pointerDown(sheet, { pointerType: 'touch' });
     let load = () => {};
     if (typing !== 'in an open cell') {
       const read = session.call.cellInputs.bind(session.call);

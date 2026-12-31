@@ -516,6 +516,8 @@ const TABLE_ACTIONS: readonly ({ action: DocxTableAction; labelKey: TranslationK
   { action: 'mergeCells', labelKey: 'table.mergeCells' },
   { action: 'splitCell', labelKey: 'table.splitCell' },
   null,
+  { action: 'selectRow', labelKey: 'table.selectRow' },
+  { action: 'selectColumn', labelKey: 'table.selectColumn' },
   { action: 'selectTable', labelKey: 'table.selectTable' },
   null,
   { action: 'deleteRow', labelKey: 'table.deleteRow' },
@@ -537,6 +539,7 @@ const TABLE_ALIGNMENTS: readonly { align: 'left' | 'center' | 'right'; labelKey:
 
 const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKey }[] = [
   { action: { type: 'toggleHeaderRow' }, labelKey: 'tableAdvanced.toggleHeaderRow' },
+  { action: { type: 'distributeRows' }, labelKey: 'tableAdvanced.distributeRows' },
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },

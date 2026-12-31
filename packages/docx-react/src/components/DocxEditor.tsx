@@ -241,16 +241,16 @@ export interface DocxErrorInfo {
  * DocxEditor props
  */
 export interface DocxEditorBaseProps extends DocxEditorPluginProps {
-  /** Document data — ArrayBuffer, Uint8Array, Blob, or File */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use {@link file}. */
   documentBuffer?: DocxInput | null;
-  /** Alias of {@link documentBuffer}, which wins when both are set. */
+  /** Document data as an ArrayBuffer, Uint8Array, Blob or File. {@link documentBuffer} takes precedence. */
   file?: DocxInput | null;
   /**
    * Preload the editing engine on mount. Off by default.
    * @experimental
    */
   experimentalPrewarm?: boolean;
-  /** Pre-parsed document (alternative to documentBuffer) */
+  /** Pre-parsed document (alternative to {@link file}) */
   document?: Document | null;
   /**
    * Callback when document is saved. `info.keptUnchanged` counts paragraphs the save wrote as
@@ -531,9 +531,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   /**
    * onReady is called once per document after its first page has painted, on a later turn, with
    * the api the ref exposes, and never after the editor has unmounted or the file has changed.
-   * A `previewFirstPage` preview does not count as that paint.
+   * A `previewFirstPage` preview does not count as that paint. A returned function runs once, when another file opens or the editor unmounts.
    */
-  onReady?: (api: DocxEditorRef) => void;
+  onReady?: ((api: DocxEditorRef) => void | (() => void)) | ((api: DocxEditorRef) => void);
   /**
    * Unmanaged overlay content, drawn under managed plugin overlays.
    * @deprecated Contribute an `overlay` through `plugins` instead.
@@ -552,9 +552,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   pluginRenderedDomContext?: RenderedDomContext | null;
   /** Custom logo/icon for the title bar */
   renderLogo?: () => ReactNode;
-  /** Document name shown in the title bar */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use {@link fileName}. */
   documentName?: string;
-  /** Alias of {@link documentName}, which wins when both are set. */
+  /** Document name shown in the title bar. {@link documentName} takes precedence. */
   fileName?: string;
   /** Callback when document name changes */
   onDocumentNameChange?: (name: string) => void;
@@ -631,6 +631,8 @@ export interface DocxEditorRef {
   getEditorRef: () => PagedEditorRef | null;
   /** Commits accepted input and selection; waits for active IME composition. */
   flushPendingInput: () => Promise<void>;
+  /** Flushes pending input and returns the current edit version. */
+  version(): Promise<string>;
   /**
    * Flushes pending input, then reads paragraph texts with the version they were read at. Build
    * edit targets and `expectVersion` from this result.
@@ -684,6 +686,8 @@ export interface DocxEditorRef {
   withdrawProposals: (request: DocxProposalWithdrawRequest) => Promise<DocxProposalResult>;
   /** Flushes pending input, then reads the proposals of the loaded document. */
   getProposals: () => Promise<DocxProposalSnapshot>;
+  /** Reads proposals and their document and preview versions together. */
+  readProposals(): Promise<DocxProposalSnapshot & { ok: true }>;
   /**
    * Flushes pending input, then lists the document's content controls with the version they were
    * read at. Fill text controls with `setContentControlText` steps through {@link applyEdits}.
@@ -867,6 +871,8 @@ export interface DocxEditorRef {
   onSearchChange: (listener: (state: DocxSearchState | null) => void) => () => void;
   /** Reads the current caret or selection, returning null when there is no selection. */
   readSelectionInfo: () => Promise<DocxSelectionInfo | null>;
+  /** Collapses the selection at its focus without moving keyboard focus. */
+  clearSelection(): Promise<void>;
   /** Finds paragraphs containing one unique occurrence of the query. */
   findParagraphs: (query: string, options?: { caseSensitive?: boolean; limit?: number }) => Promise<DocxParagraphMatch[]>;
   /** Selects and reveals a paragraph, optionally flashing its text. */
@@ -1380,6 +1386,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Leg
   const firstPageGenerationRef = useRef(0);
   const onFirstPagePaintedRef = useRef(onFirstPagePainted);
   const onReadyRef = useRef(onReady);
+  const readyDocumentRef = useRef<{ cleanup?: () => void } | null>(null);
   const publicRef = useRef<DocxEditorRef>(null);
   const setPublicRef = useCallback((api: DocxEditorRef | null) => {
     publicRef.current = api;
@@ -1391,17 +1398,23 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Leg
     onFirstPagePaintedRef.current = onFirstPagePainted;
     onReadyRef.current = onReady;
   });
+  const closeReadyDocument = useCallback(() => {
+    firstPageGenerationRef.current += 1;
+    const cleanup = readyDocumentRef.current?.cleanup;
+    readyDocumentRef.current = null;
+    try { cleanup?.(); } catch (error) { console.error('[DocxEditor] onReady cleanup threw', error); }
+  }, []);
   const resetForNewDocument = useCallback(() => {
     beginPluginLoadRef.current();
     if (shownListRef.current) replacedListsRef.current.add(shownListRef.current);
     firstPagePendingRef.current = true;
     readyPendingRef.current = true;
-    firstPageGenerationRef.current += 1;
+    closeReadyDocument();
     pendingWithdrawnCards.current = false;
     resetEditorState();
     setViewerCommentRanges(new Map());
     resetSettled();
-  }, [resetEditorState, resetSettled]);
+  }, [closeReadyDocument, resetEditorState, resetSettled]);
 
   const {
     loadParsedDocument,
@@ -1545,6 +1558,8 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Leg
     },
     []
   );
+  // A layout cleanup also runs when Suspense hides the editor, whose document stays open.
+  useEffect(() => closeReadyDocument, [closeReadyDocument]);
   useEffect(() => {
     if (opening || !readyRequest) return;
     const { generation, session } = readyRequest;
@@ -1553,7 +1568,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Leg
       if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
         !publicRef.current) return;
       try {
-        onReadyRef.current?.(publicRef.current);
+        const announced: { cleanup?: () => void } = {};
+        readyDocumentRef.current = announced;
+        const cleanup = onReadyRef.current?.(publicRef.current);
+        if (typeof cleanup === 'function') {
+          if (readyDocumentRef.current === announced) announced.cleanup = cleanup;
+          else cleanup();
+        }
       } catch (error) {
         console.error('[DocxEditor] onReady threw', error);
       }

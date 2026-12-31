@@ -9,6 +9,9 @@ description = "Target-neutral DOCX engine boundary shared by the wasm and native
 [lib]
 name = "docx_engine"
 
+[features]
+pdf = ["docx-edit/pdf"]
+
 [dependencies]
 docx-edit = { workspace = true, features = ["tiff", "metafile"] }
 docx-layout.workspace = true

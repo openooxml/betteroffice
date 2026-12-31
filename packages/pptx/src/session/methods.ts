@@ -64,6 +64,8 @@ export interface PresentationSlideSummary {
   index: number;
   name: string | null;
   layoutPartPath: string | null;
+  /** Left out of the slide show; omitted when it is shown. */
+  hidden?: boolean;
 }
 
 export interface PresentationSlideLayoutSummary {

@@ -143,3 +143,14 @@ test('recovery updates go in their order, as many to a command as the worker tak
   expect(batches.flat().map((update) => new Uint8Array(update)[0])).toEqual([1, 2, 3, 4, 5, 6]);
   expect(recoveryUpdateBatches([])).toEqual([]);
 });
+
+test('the last whole file is kept with its time, and apart from what recovery hands out', () => {
+  const recovery = peerlessRecoveryFactory.create(Uint8Array.of(1));
+  recovery.open(undefined, 0, 'opened', 'source', 'engine');
+  expect(recovery.lastFile).toBeUndefined();
+  const before = Date.now();
+  recovery.checkpoint({ session: 's', incarnation: 'i', epoch: 1, throughSeq: 1, version: 'one', bytes: Uint8Array.of(4, 5).buffer });
+  expect(recovery.lastFile!.bytes).toEqual(Uint8Array.of(4, 5));
+  expect(recovery.lastFile!.at).toBeGreaterThanOrEqual(before);
+  expect(Object.keys(recovery.saved).sort()).toEqual(['bytes', 'throughSeq', 'version']);
+});

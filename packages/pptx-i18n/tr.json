@@ -8,6 +8,7 @@
     "recovery": "Kurtarılan sunuyu indir",
     "recoveryFailed": "Kurtarılan sunu indirilemedi. Yeniden deneyin.",
     "recoveryIncomplete": "Son değişiklikleriniz eksik olabilir.",
+    "recoveryOlder": "Son değişiklikler kurtarılamadı. Sunuyu saat {time} itibarıyla olduğu haliyle indirebilirsiniz.",
     "image": "Resim hazırlanıyor"
   },
   "toolbar": {
@@ -192,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Düzen değiştirildi",
     "backgroundChanged": "Arka plan değiştirildi",
+    "slideHidden": "Slayt gizlendi",
+    "slideShown": "Slayt gösterildi",
     "rowInserted": "Satır eklendi",
     "rowDeleted": "Satır silindi",
     "columnInserted": "Sütun eklendi",

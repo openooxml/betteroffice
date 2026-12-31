@@ -450,6 +450,21 @@ describe('session viewer', () => {
     expect(init).not.toHaveBeenCalled();
   });
 
+  it('keeps the legacy error signature when a viewer save can be retried', async () => {
+    open(session().viewer);
+    const failure = new Error('Save request failed');
+    const onError = mock((_error: Error) => {});
+    const requested = mock(async () => true).mockRejectedValueOnce(failure);
+    let api!: PptxWorkerViewerApi;
+    render(<PptxEditor legacySyncApi file={file} fonts={[]} readOnly experimentalWorkerOpen
+      onReady={(value) => { api = value; }} onSave={() => {}} onSaveRequest={requested} onError={onError} />);
+    await waitFor(() => expect(api).toBeDefined());
+    await act(async () => { expect(await api.commands.execute('save', null)).toMatchObject({ ok: false }); });
+    expect(onError.mock.calls[0]).toHaveLength(1);
+    expect(onError.mock.calls[0][0]).toBe(failure);
+    await act(async () => { expect(await api.commands.execute('save', null)).toMatchObject({ ok: true }); });
+  });
+
   it('binds host save and zoom while disabling edits and exports', async () => {
     const { viewer } = session();
     open(viewer);

@@ -27,6 +27,17 @@ import {
 } from '../../packages/docx/src/yrs/residentEngineWorker';
 
 type Engine = typeof wasm;
+type StageReaders = Pick<
+  typeof import('./index'),
+  | 'parse_docx_relationships'
+  | 'parse_docx_s2'
+  | 'parse_docx_s3'
+  | 'parse_docx_s4'
+  | 'parse_docx_s5'
+  | 'parse_docx_s6'
+  | 'parse_docx_s7'
+  | 'parse_docx_s8'
+>;
 type Session = wasm.EditSession;
 type ParagraphRead = {
   ok: boolean;
@@ -34,7 +45,7 @@ type ParagraphRead = {
   paragraphs: { story: string; paraId: string; text: string }[];
 };
 
-const native = require('./index.js') as Engine;
+const native = require('./index.js') as Engine & StageReaders;
 const request = JSON.stringify({ story: 'body', view: 'accepted' });
 let fixture: Uint8Array;
 let fontBytes: Uint8Array;
@@ -1315,13 +1326,45 @@ describe('docx native engine parity', () => {
     expect(plans[1]).toEqual(plans[0]);
   });
 
-  test('an unreadable relationships part warns the same way in both engines', () => {
+  test('an unreadable relationships part is a warning of the stage reader and reads the same in both engines', () => {
     const parts = wasm.unzip_docx(fixture) as Record<string, Uint8Array>;
     const damaged = wasm.rezip_docx({ ...parts, 'word/_rels/header1.xml.rels': new TextEncoder().encode('<Relationships><not closed') });
-    const output = native.parse_docx_s4(damaged);
-    expect(output).toBe(wasm.parse_docx_s4(damaged));
-    expect((JSON.parse(output) as { projection: { warnings?: string[] } }).projection.warnings?.[0]).toContain('word/_rels/header1.xml.rels');
-    expect((JSON.parse(native.parse_docx_s4(fixture)) as { projection: Record<string, unknown> }).projection).not.toHaveProperty('warnings');
+    expect(native.parse_docx_s9(damaged, '')).toBe(wasm.parse_docx_s9(damaged, ''));
+    const empty = { mediaEntries: [], chartEntries: [], xmlParts: [], smartArtWarnings: [] };
+    const warnings = ["word/_rels/header1.xml.rels could not be read, so its part's references were left unresolved."];
+    const [warned, clean] = [damaged, fixture].map(bytes => JSON.parse(native.parse_docx_s4(bytes)));
+    expect(warned.projection).toEqual({ ...empty, warnings });
+    expect(warned.canonicalSha256).toBe('006fd446119c8db57848c557924ebf7c0bc3a34a24ba6aa6511579fc78149c70');
+    expect(clean.projection).toEqual(empty);
+    expect(clean.canonicalSha256).toBe('fbc30da6a05d68c4f6c53f4520d17c642897f715d8fdd934b876cead3932162e');
+  });
+
+  test('the native package reads a document stage by stage', () => {
+    const parts = wasm.unzip_docx(fixture) as Record<string, Uint8Array>;
+    const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    const xml = new TextDecoder().decode(parts['word/document.xml']).replace('<w:sectPr/>', `${table}<w:sectPr/>`);
+    const tabled = wasm.rezip_docx({ ...parts, 'word/document.xml': new TextEncoder().encode(xml) });
+    const both = ['Engine text', 'Cell text'];
+    const stages: [keyof StageReaders, string[], string[]][] = [
+      ['parse_docx_s2', ['settings', 'theme', 'fontTable', 'xmlParts'], []],
+      ['parse_docx_s3', ['styles', 'styleMapEntries', 'styleDefaults', 'numbering', 'numberingResolutions'], []],
+      ['parse_docx_s4', ['mediaEntries', 'chartEntries', 'xmlParts', 'smartArtWarnings'], []],
+      ['parse_docx_s5', ['xmlParts'], both],
+      ['parse_docx_s6', ['body', 'templateVariables', 'smartArtWarnings'], ['Engine text']],
+      ['parse_docx_s7', ['body', 'templateVariables', 'smartArtWarnings'], both],
+      ['parse_docx_s8', ['body', 'headerEntries', 'footerEntries', 'footnotes', 'endnotes', 'footnoteSeparators', 'endnoteSeparators', 'templateVariables', 'smartArtWarnings'], both],
+    ];
+    for (const [name, fields, texts] of stages) {
+      const output = native[name](tabled);
+      expect([name, Object.keys(JSON.parse(output).projection)]).toEqual([name, fields]);
+      expect([name, both.filter(text => output.includes(text))]).toEqual([name, texts]);
+    }
+    expect(JSON.parse(native.parse_docx_s2(fixture)).canonicalSha256)
+      .toBe('033001c6f9f3b78ea0c28d4f686dd61b2052e63e9cdb53723f8f8f7efa8978b3');
+    expect(JSON.parse(native.parse_docx_relationships(fixture)).relationshipParts)
+      .toMatchObject([{ path: '_rels/.rels', relationships: [['rId1', { target: 'word/document.xml' }]] }]);
+    expect(caughtValue(() => native.parse_docx_s2(new Uint8Array([1, 2, 3]))))
+      .toBe('container error: bad zip: invalid Zip archive: Could not find EOCD');
   });
 
   test('free functions preserve ZIP shapes, parse JSON, exports and sanitization', () => {
@@ -1337,7 +1380,7 @@ describe('docx native engine parity', () => {
     expectPlainBytes(zipped);
     expect(zipped).toEqual(wasm.rezip_docx(expected));
     expect(native.unzip_docx(zipped)).toEqual(expected);
-    expect(native.parse_docx_s2(fixture)).toBe(wasm.parse_docx_s2(fixture));
+    expect(native.parse_docx_s9(fixture, '')).toBe(wasm.parse_docx_s9(fixture, ''));
     expect(native.export_docx_structured_json(fixture, '{"revisionView":"accepted"}'))
       .toBe(wasm.export_docx_structured_json(fixture, '{"revisionView":"accepted"}'));
     expect(native.paragraphPatchWriterVersion()).toBe(wasm.paragraphPatchWriterVersion());
@@ -1345,8 +1388,8 @@ describe('docx native engine parity', () => {
     expectPlainBytes(sanitized);
     expect(sanitized).toEqual(wasm.sanitizeOoxml(fixture, 'docx'));
     expectThrownParity(
-      () => wasm.parse_docx_s2(new Uint8Array([1, 2, 3])),
-      () => native.parse_docx_s2(new Uint8Array([1, 2, 3])),
+      () => wasm.parse_docx_s9(new Uint8Array([1, 2, 3]), ''),
+      () => native.parse_docx_s9(new Uint8Array([1, 2, 3]), ''),
     );
     for (const value of [null, undefined, 1, 'entries']) {
       expect(expectThrownParity(() => wasm.rezip_docx(value), () => native.rezip_docx(value)))

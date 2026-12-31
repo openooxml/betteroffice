@@ -68,6 +68,9 @@ export function createInThreadAsyncEditorApi(
   return guardAsyncEditorApi({
     hydrated: true,
     failure: null,
+    flushPendingInput: () => host(() => api.flushPendingInput()),
+    readPositionAtPoint: (x, y) => host(async () => api.getPositionAtPoint(x, y)),
+    clearSelection: () => hostAfterInput(() => api.clearSelection()),
     version: () => host(() => api.version()),
     calculationStatus: () => hostAfterInput(() => handle.calculationStatus()),
     async setCalculationContext(ctx) {

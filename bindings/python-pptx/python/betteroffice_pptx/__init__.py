@@ -23,9 +23,12 @@ from .edits import (
     PptxParagraphText,
     PptxReadRequest,
     PptxReadResult,
+    PptxGroupShapesStep,
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideHiddenStep,
+    PptxUngroupShapesStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -80,6 +83,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -115,9 +120,12 @@ __all__ = [
     "AdjustEdit",
     "RotationEdit",
     "CaretAnchor",
+    "PptxGroupShapesStep",
     "PptxShapeAdjustStep",
     "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideHiddenStep",
+    "PptxUngroupShapesStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -137,6 +145,8 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
@@ -405,6 +415,10 @@ class Presentation:
     def set_slide_notes(self, slide: SlideKey, text: str) -> None:
         self._inner.set_slide_notes(slide, text)
 
+    def set_slide_hidden(self, slide: SlideKey, hidden: bool = True) -> bool:
+        """Leave a slide out of the slide show, or put it back in; returns whether it changed."""
+        return self._inner.set_slide_hidden(slide, hidden)
+
     def set_slide_layout(
         self, slide: SlideKey, layout: str, mapping: Sequence[tuple[str, int]] = (),
     ) -> None:
@@ -600,6 +614,12 @@ class Presentation:
     ) -> AdjustEdit:
         """Set preset geometry guides. Values are clamped into legal range."""
         return self._inner.set_shape_adjust(slide, shape_id, dict(adjustments))
+
+    def group_shapes(self, slide: SlideKey, shape_ids: "list[str]") -> ShapeEdit:
+        return self._inner.group_shapes(slide, shape_ids)
+
+    def ungroup_shapes(self, slide: SlideKey, shape_id: str) -> "list[str]":
+        return self._inner.ungroup_shapes(slide, shape_id)
 
     def set_shape_rotation(
         self, slide: SlideKey, shape_id: str, degrees: float
@@ -1030,6 +1050,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:

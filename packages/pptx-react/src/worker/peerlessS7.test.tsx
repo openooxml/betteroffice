@@ -732,7 +732,7 @@ test('worker_refusing_picture_reports_exactly_one_error', async () => {
 test('typing follows the moved caret through a stale picture refusal and an accepted retry', async () => {
   createClient = (source, options, transport) => createSharedPresentationCommandClient(source,
     { ...options, clientId: 7811, collaboration: true }, transport);
-  const onError = mock((_error: Error) => {});
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
   const { view, api, box, bytes } = await open(false, false, onError);
   const input = view.getByRole('textbox', { name: 'Slide text' });
   const storyId = box.storyId!;
@@ -769,6 +769,8 @@ test('typing follows the moved caret through a stale picture refusal and an acce
   });
   expect(pictureCommands()).toHaveLength(1);
   expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]).toHaveLength(2);
+  expect(onError.mock.calls[0]).toEqual([expect.any(Error), { recoverable: true }]);
   expect(onError.mock.calls[0]![0]).toMatchObject({ operation: 'insertPicture',
     outcome: { status: 'refused', reason: 'stale-basis' } });
   expect(imageCount()).toBe(0);

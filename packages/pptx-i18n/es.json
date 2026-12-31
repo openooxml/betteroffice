@@ -8,6 +8,7 @@
     "recovery": "Descargar la presentación recuperada",
     "recoveryFailed": "No se pudo descargar la presentación recuperada. Inténtelo de nuevo.",
     "recoveryIncomplete": "Es posible que falten los últimos cambios.",
+    "recoveryOlder": "No se pudieron recuperar los últimos cambios. Puede descargar la presentación tal como estaba a las {time}.",
     "image": "Preparando la imagen"
   },
   "toolbar": {
@@ -192,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Diseño cambiado",
     "backgroundChanged": "Fondo cambiado",
+    "slideHidden": "Diapositiva ocultada",
+    "slideShown": "Diapositiva mostrada",
     "rowInserted": "Fila insertada",
     "rowDeleted": "Fila eliminada",
     "columnInserted": "Columna insertada",

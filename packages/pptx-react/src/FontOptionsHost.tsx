@@ -90,7 +90,7 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
   };
   const preloading = loading === 'preload' && (fontDefinitions.length > 0 || source.kind === 'bundled' && source.packs.length > 0);
   const preload = preloading || woff2.size
-    ? async (file: Uint8Array | ArrayBuffer, signal: AbortSignal) => {
+    ? async (file: Uint8Array, signal: AbortSignal) => {
       signal.throwIfAborted();
       if (woff2.size) {
         const decoded = await Promise.allSettled(fonts.map(async (face) => {
@@ -208,9 +208,9 @@ function readOpen(open: FontOptionsOpen) {
 
 export function FontOptionsHost({ open, editorProps, warned, render, Failure, fallback }: {
   open: FontOptionsOpen;
-  editorProps: PptxAsyncEditorProps;
+  editorProps: PptxAsyncEditorProps & { file?: Uint8Array };
   warned: { current: boolean };
-  render: (props: PptxAsyncEditorProps & SessionFontProps, legacy: boolean, sliced: boolean) => ReactNode;
+  render: (props: PptxAsyncEditorProps & { file?: Uint8Array } & SessionFontProps, legacy: boolean, sliced: boolean) => ReactNode;
   Failure: (props: Pick<PptxAsyncEditorProps, 'className' | 'style'> & { error: Error }) => ReactNode;
   fallback: ReactNode;
 }) {
@@ -226,7 +226,7 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
   const reportMissingFontPack = useCallback((error: Error) => {
     if (!missingFontPack.live || missingFontPack.reported) return;
     missingFontPack.reported = true;
-    try { onError.current?.(error); } catch {}
+    try { onError.current?.(error, { recoverable: true }); } catch {}
   }, [missingFontPack]);
   useLayoutEffect(() => {
     missingFontPack.live = true;
@@ -245,7 +245,7 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
       if (!active) return;
       if (error instanceof UnsupportedAppFont) warnFontFaces(error);
       if (isMissingFontPack(error)) { reportMissingFontPack(error); return; }
-      try { onError.current?.(error instanceof Error ? error : new Error(String(error))); } catch {}
+      try { onError.current?.(error instanceof Error ? error : new Error(String(error)), { recoverable: true }); } catch {}
     }).finally(() => {
       stop();
       controller.abort();
@@ -267,7 +267,10 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
     }
     if (error && error !== reported.current) {
       reported.current = error;
-      try { editorProps.onError?.(error); } catch {}
+      try {
+        if (error === notice) editorProps.onError?.(error, { recoverable: true });
+        else editorProps.onError?.(error);
+      } catch {}
     }
   });
   return session instanceof FontOptionsError

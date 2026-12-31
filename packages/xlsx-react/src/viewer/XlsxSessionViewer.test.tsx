@@ -1101,6 +1101,7 @@ describe('workbook session viewer', () => {
     const view = render(<XlsxEditor legacySyncApi file={file} readOnly experimentalWorkerOpen onError={errors} />);
     await opened();
     act(() => fail());
+    expect(errors.mock.calls[0]).toHaveLength(1);
     expect(view.getByRole('alert').textContent).toContain('Worker stopped');
     const failure = new Error('Worker unavailable');
     opener.mockRejectedValue(failure);

@@ -19,6 +19,7 @@ const BLIPS: &[u8] = include_bytes!("../../pptx-render/tests/fixtures/blip-effec
 fn the_facade_reports_picture_effects_only_when_dropped() {
     let output = open(BLIPS).export_pdf(&PdfOptions::default()).unwrap();
     assert!(contains(&output.bytes, b"/Subtype /Image"));
+    assert!(contains(&output.bytes, b"/Interpolate true"));
     assert_eq!(
         output
             .warnings
@@ -366,6 +367,17 @@ fn moving_a_hidden_slide_to_the_front() {
 }
 
 #[test]
+fn hiding_one_slide_and_showing_another() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    let ctx = EditCtx::local("pdf");
+    deck.set_slide_hidden(&ctx, &ids[0], true).unwrap();
+    assert_pages(&deck, &["c"], &["a", "b", "c"]);
+    deck.set_slide_hidden(&ctx, &ids[1], false).unwrap();
+    assert_pages(&deck, &["b", "c"], &["a", "b", "c"]);
+}
+
+#[test]
 fn a_copy_stays_hidden_after_deleting_the_original() {
     let deck = deck_with_hidden_second_slide();
     let ids = deck.slide_ids().unwrap();
@@ -465,6 +477,159 @@ fn hidden_slides_are_left_out_unless_requested() {
         .export_pdf(&PdfOptions::default().include_hidden(true))
         .unwrap();
     assert_eq!(page_count(&export.bytes), visible + 1);
+}
+
+fn assert_bookmarks(bytes: &[u8], expected: &[(usize, &str)]) {
+    let pdf = String::from_utf8_lossy(bytes);
+    let items: Vec<_> = pdf
+        .split("\nendobj")
+        .filter(|item| item.contains("/Title "))
+        .collect();
+    assert_eq!(items.len(), expected.len());
+    assert_eq!(pdf.matches("/XYZ ").count(), expected.len());
+    for (item, (index, title)) in items.iter().zip(expected) {
+        assert!(item.contains(&format!("/Title ({title})")), "{item}");
+        assert!(item.contains(&format!("/Dest (slide-{index})")), "{item}");
+        assert!(!item.contains("/First "));
+        assert_eq!(pdf.matches(&format!("(slide-{index}) [")).count(), 1);
+    }
+}
+
+#[test]
+fn bookmarks_follow_edited_titles_and_deck_positions() {
+    let field = support::field("slidenum", "99");
+    let title = support::placeholder(
+        2,
+        "ctrTitle",
+        &format!("<a:p><a:r><a:t>  Part</a:t></a:r><a:br/>{field}</a:p>"),
+        false,
+    );
+    let hidden = support::placeholder(
+        2,
+        "title",
+        &(support::text("Hidden") + &support::text("title  ")),
+        false,
+    );
+    let body = plain_shape("Body only");
+    let deck = open(&support::deck(
+        &[(&title, false), (&hidden, true), (&body, false)],
+        "",
+        "",
+        "",
+        Some(7),
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert_bookmarks(&export.bytes, &[(0, "Part 7"), (2, "Slide 3")]);
+    let ctx = EditCtx::local("pdf");
+    let slide = &deck.snapshot().unwrap().slides[0];
+    let story = &slide.shapes[0].text_stories[0];
+    deck.insert_text(&ctx, &story.id, 0, "New ", &Default::default())
+        .unwrap();
+    deck.move_slide(&ctx, &slide.id, 2).unwrap();
+    let export = deck
+        .export_pdf(&PdfOptions::default().include_hidden(true))
+        .unwrap();
+    assert_bookmarks(
+        &export.bytes,
+        &[(0, "Hidden title"), (1, "Slide 2"), (2, "New Part 9")],
+    );
+}
+
+#[test]
+fn a_bookmark_is_the_title_as_typed_and_the_first_that_has_text() {
+    let titled = |id, kind: &str, caps: &str, text: &str| {
+        let run = format!(r#"<a:p><a:r><a:rPr cap="{caps}"/><a:t>{text}</a:t></a:r></a:p>"#);
+        support::placeholder(id, kind, &run, false)
+    };
+    let all = titled(2, "title", "all", "Quarterly Review");
+    let small = titled(2, "ctrTitle", "small", "Annual Report");
+    let empty = support::placeholder(2, "title", "<a:p/>", false);
+    let second = empty + &titled(3, "title", "none", "Second title");
+    let deck = open(&support::deck(
+        &[(&all, false), (&small, false), (&second, false)],
+        "",
+        "",
+        "",
+        None,
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert_bookmarks(
+        &export.bytes,
+        &[
+            (0, "Quarterly Review"),
+            (1, "Annual Report"),
+            (2, "Second title"),
+        ],
+    );
+}
+
+#[test]
+fn a_bookmark_shows_symbol_letters_and_leaves_out_titles_of_the_master() {
+    let symbols = r#"<a:p><a:r><a:rPr cap="all"><a:latin typeface="Symbol"/></a:rPr><a:t>abc</a:t></a:r><a:r><a:t> rays</a:t></a:r></a:p>"#;
+    let title = support::placeholder(2, "title", symbols, false);
+    let frame =
+        r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr>"#;
+    let template = support::placeholder(11, "title", &support::text("Template"), false)
+        .replace("<p:spPr/>", frame);
+    let body = plain_shape("Body only");
+    let deck = open(&support::deck(
+        &[(&title, false), (&body, false)],
+        "",
+        "",
+        &support::group(&template),
+        None,
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes).to_uppercase();
+    assert!(pdf.contains("/TITLE <FEFF03B103B203C700200072006100790073>"));
+    assert!(pdf.contains("/TITLE (SLIDE 2)"));
+    assert!(!pdf.contains("(TEMPLATE)"));
+}
+
+#[test]
+fn pdf_language_uses_the_deck_default_then_first_level_master_styles() {
+    let title = r#"<p:titleStyle><a:lvl1pPr><a:defRPr lang="de-CH"/></a:lvl1pPr></p:titleStyle>"#;
+    let body = r#"<p:bodyStyle><a:lvl1pPr><a:defRPr lang="fr"/></a:lvl1pPr></p:bodyStyle>"#;
+    let master = format!("<p:txStyles>{title}{body}</p:txStyles>");
+    let export_with = |lang: Option<&str>, styles: &str, place: &str| {
+        let mut bytes = support::deck(&[("", false)], "", styles, "", None);
+        if let Some(lang) = lang {
+            let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+            let (_, xml) = parts
+                .iter_mut()
+                .find(|(name, _)| name == "ppt/presentation.xml")
+                .unwrap();
+            let style = format!(
+                r#"<p:defaultTextStyle><a:{place}><a:defRPr lang="{lang}"/></a:{place}></p:defaultTextStyle>"#
+            );
+            *xml = String::from_utf8_lossy(xml)
+                .replace("</p:presentation>", &format!("{style}</p:presentation>"))
+                .into_bytes();
+            bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        }
+        let output = open(&bytes).export_pdf(&PdfOptions::default()).unwrap();
+        output.bytes
+    };
+    let export = |lang: Option<&str>, styles: &str| export_with(lang, styles, "defPPr");
+    assert!(contains(&export(Some("en-US"), &master), b"/Lang (en-US)"));
+    for unusable in ["", "x-none", "0409", "en_US"] {
+        let bytes = export(Some(unusable), &master);
+        assert!(contains(&bytes, b"/Lang (de-CH)"), "{unusable}");
+    }
+    assert!(contains(
+        &export(Some(" it-IT "), &master),
+        b"/Lang (it-IT)"
+    ));
+    let first_level = export_with(Some("ja"), &master, "lvl1pPr");
+    assert!(contains(&first_level, b"/Lang (ja)"));
+    let other = r#"<p:otherStyle><a:lvl1pPr><a:defRPr lang="nl"/></a:lvl1pPr></p:otherStyle>"#;
+    let other = format!("<p:txStyles>{other}</p:txStyles>");
+    assert!(contains(&export(Some("x-none"), &other), b"/Lang (nl)"));
+    assert!(contains(&export(None, &master), b"/Lang (de-CH)"));
+    let body_only = format!("<p:txStyles>{body}</p:txStyles>");
+    assert!(contains(&export(None, &body_only), b"/Lang (fr)"));
+    assert!(!contains(&export(None, ""), b"/Lang "));
+    assert!(!contains(&export(Some("en_US"), ""), b"/Lang "));
 }
 
 #[test]
@@ -599,6 +764,345 @@ fn linked_deck(slides: &[(&str, bool)]) -> Vec<u8> {
 }
 
 #[test]
+fn shape_and_text_links_prefer_the_original_then_the_surviving_copy() {
+    let click = r#"<a:hlinkClick r:id="go" action="ppaction://hlinksldjump"/>"#;
+    let shape = text_shape(&format!(
+        r#"<a:p><a:r><a:rPr sz="2400">{click}</a:rPr><a:t>Go</a:t></a:r></a:p>"#
+    ))
+    .replace(
+        r#"name="body"/>"#,
+        &format!(r#"name="body">{click}</p:cNvPr>"#),
+    );
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shape, false), ("", false)], "", "", "", None),
+        1,
+        &format!(r#"<Relationship Id="go" Type="{SLIDE_REL}" Target="slide2.xml"/>"#),
+    );
+    let deck = open(&bytes);
+    let ctx = EditCtx::local("pdf");
+    let original = &deck.slide_ids().unwrap()[1];
+    deck.duplicate_slide(&ctx, original, 0).unwrap();
+    let check = |options, target| {
+        let export = deck.export_pdf(&options).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+        assert_eq!(pdf.matches(&format!("/D (slide-{target})")).count(), 2);
+    };
+    check(PdfOptions::default(), 2);
+    check(PdfOptions::default().slides([1, 2]), 2);
+    deck.delete_slide(&ctx, original).unwrap();
+    check(PdfOptions::default(), 0);
+    deck.delete_slide(&ctx, &deck.slide_ids().unwrap()[0])
+        .unwrap();
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert!(!contains(&export.bytes, b"/Subtype /Link"));
+    let warnings: Vec<_> = export
+        .warnings
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.kind,
+                PdfWarningKind::DestinationMissing { .. } | PdfWarningKind::LinkSchemeRejected
+            )
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].page, Some(0));
+    assert!(matches!(
+        warnings[0].kind,
+        PdfWarningKind::DestinationMissing { .. }
+    ));
+}
+
+#[test]
+fn diagram_clicks_use_drawing_relationships_and_skip_the_split_label() {
+    let frame = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Diagram"/></p:nvGraphicFramePr>
+      <p:xfrm><a:off x="914400" y="914400"/><a:ext cx="3657600" cy="1828800"/></p:xfrm>
+      <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+        <dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="dm"/>
+      </a:graphicData></a:graphic></p:graphicFrame>"#;
+    let bytes = with_slide_relationship(
+        support::deck(&[(frame, false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="dm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+               <Relationship Id="first" Type="{HYPERLINK_REL}" Target="https://example.com/wrong" TargetMode="External"/>"#
+        ),
+    );
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let shape = |x, link: &str, body: &str| {
+        format!(
+            r#"<dsp:sp modelId="{x}"><dsp:nvSpPr><dsp:cNvPr id="0" name="">{link}</dsp:cNvPr></dsp:nvSpPr>
+               <dsp:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></dsp:spPr>{body}</dsp:sp>"#
+        )
+    };
+    let label = r#"<dsp:txXfrm><a:off x="0" y="457200"/><a:ext cx="914400" cy="457200"/></dsp:txXfrm>
+      <dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Go</a:t></a:r></a:p></dsp:txBody>"#;
+    let first = shape(0, r#"<a:hlinkClick r:id="first"/>"#, label);
+    let middle = shape(914400, "", "");
+    let last = shape(1828800, r#"<a:hlinkClick r:id="last"/>"#, "");
+    parts.push((
+        "ppt/diagrams/drawing1.xml".into(),
+        format!(
+            r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram"
+               xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+               xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+               <dsp:spTree>{first}{middle}{last}</dsp:spTree></dsp:drawing>"#
+        )
+        .into_bytes(),
+    ));
+    parts.push((
+        "ppt/diagrams/_rels/drawing1.xml.rels".into(),
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+               <Relationship Id="first" Type="{HYPERLINK_REL}" Target="https://example.com/first" TargetMode="External"/>
+               <Relationship Id="last" Type="{HYPERLINK_REL}" Target="https://example.com/last" TargetMode="External"/>
+               </Relationships>"#
+        )
+        .into_bytes(),
+    ));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let deck = open(&bytes);
+    assert_eq!(deck.package().diagram_drawings[0].shapes.len(), 4);
+    for copies in 1..=2 {
+        if copies == 2 {
+            deck.duplicate_slide(&EditCtx::local("pdf"), &deck.slide_ids().unwrap()[0], 1)
+                .unwrap();
+        }
+        let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 2 * copies);
+        for (link, rect) in [("first", "[72 261 144 333]"), ("last", "[216 261 288 333]")] {
+            let uri = format!("/URI (https://example.com/{link})");
+            let rect = format!("/Rect {rect}");
+            assert_eq!(
+                pdf.split("\nendobj")
+                    .filter(|obj| obj.contains(&uri) && obj.contains(&rect))
+                    .count(),
+                copies
+            );
+        }
+    }
+    let missing = with_slide_relationship(
+        bytes,
+        1,
+        r#"<Relationship Id="drawing" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing99.xml"/>"#,
+    );
+    let export = open(&missing).export_pdf(&PdfOptions::default()).unwrap();
+    assert!(!contains(&export.bytes, b"/Subtype /Link"));
+    assert!(export.warnings.contains(&PdfWarning {
+        page: Some(0),
+        kind: PdfWarningKind::OpUnsupported,
+    }));
+}
+
+#[test]
+fn straight_connector_clicks_have_width_and_broken_relationships_follow_text() {
+    let connector = |id, cx, cy, click: &str| {
+        format!(
+            r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="Line"><a:hlinkClick {click}/></p:cNvPr></p:nvCxnSpPr>
+               <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+               <a:prstGeom prst="straightConnector1"/></p:spPr></p:cxnSp>"#
+        )
+    };
+    let go = r#"r:id="go""#;
+    let lines = connector(2, 914400, 0, go) + &connector(3, 0, 914400, go);
+    let broken = connector(4, 914400, 0, r#"r:id="missing""#);
+    let action = connector(5, 0, 0, r#"action="ppaction://macro""#);
+    let empty = connector(6, 0, 0, go);
+    let slides = [
+        (&lines[..], false),
+        (&broken[..], false),
+        (&action[..], false),
+        (&empty[..], false),
+    ];
+    let rel = format!(
+        r#"<Relationship Id="go" Type="{HYPERLINK_REL}" Target="https://example.com/line" TargetMode="External"/>"#
+    );
+    let bytes = with_slide_relationship(support::deck(&slides, "", "", "", None), 1, &rel);
+    let export = open(&with_slide_relationship(bytes, 4, &rel))
+        .export_pdf(&PdfOptions::default())
+        .unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    assert!(pdf.contains("/Rect [72 330.75 144 335.25]"));
+    assert!(pdf.contains("/Rect [69.75 261 74.25 333]"));
+    assert_eq!(
+        export.warnings,
+        [
+            PdfWarning {
+                page: Some(2),
+                kind: PdfWarningKind::LinkSchemeRejected,
+            },
+            PdfWarning {
+                page: Some(3),
+                kind: PdfWarningKind::OpUnsupported,
+            },
+        ]
+    );
+}
+
+#[test]
+fn shape_click_tracks_the_edited_frame_and_survives_a_slide_copy() {
+    let shape = text_shape("<a:p/>").replace(
+        r#"name="body"/>"#,
+        r#"name="body"><a:hlinkClick r:id="go"/></p:cNvPr>"#,
+    );
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shape, false), ("", false)], "", "", "", None),
+        1,
+        &format!(r#"<Relationship Id="go" Type="{SLIDE_REL}" Target="slide2.xml"/>"#),
+    );
+    let deck = open(&bytes);
+    let ctx = EditCtx::local("pdf");
+    let slide = &deck.snapshot().unwrap().slides[0];
+    let id = &slide.shapes[0].id;
+    deck.move_shape(&ctx, &slide.id, id, 914400, 914400)
+        .unwrap();
+    deck.resize_shape(&ctx, &slide.id, id, 1828800, 914400)
+        .unwrap();
+    deck.duplicate_slide(&ctx, &slide.id, 1).unwrap();
+    deck.remove_shape(&ctx, &slide.id, id).unwrap();
+    let restored =
+        Presentation::open_from_update(&deck.encode_state_as_update_v1(), 42, Some(&bytes))
+            .map(with_fonts)
+            .unwrap();
+    let export = restored.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+    assert!(pdf.contains("/Rect [72 261 216 333]"));
+    assert!(pdf.contains("/D (slide-2)"));
+}
+
+#[test]
+fn a_rotated_frame_link_is_below_its_text_link() {
+    let shape = text_shape(
+        r#"<a:p><a:r><a:rPr sz="2400"><a:hlinkClick r:id="text"/></a:rPr><a:t>Go</a:t></a:r></a:p>"#,
+    )
+    .replace(
+        r#"name="body"/>"#,
+        r#"name="body"><a:hlinkClick r:id="frame"/></p:cNvPr>"#,
+    )
+    .replace("<a:xfrm>", r#"<a:xfrm rot="1800000">"#);
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shape, false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="frame" Type="{HYPERLINK_REL}" Target="https://example.com/frame" TargetMode="External"/>
+               <Relationship Id="text" Type="{HYPERLINK_REL}" Target="mailto:a@example.com" TargetMode="External"/>"#
+        ),
+    );
+    let export = open(&bytes).export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    assert_eq!(pdf.matches("/QuadPoints").count(), 2);
+    assert!(pdf.find("https://example.com/frame").unwrap() < pdf.find("mailto:a@").unwrap());
+}
+
+#[test]
+fn a_picture_link_lies_over_the_link_of_its_group() {
+    let shapes = r#"<p:grpSp>
+      <p:nvGrpSpPr><p:cNvPr id="2" name="Group"><a:hlinkClick action="ppaction://hlinkshowjump?jump=nextslide"/></p:cNvPr></p:nvGrpSpPr>
+      <p:grpSpPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="1828800" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></p:grpSpPr>
+      <p:pic><p:nvPicPr><p:cNvPr id="3" name="Photo"><a:hlinkClick r:id="photo"/></p:cNvPr></p:nvPicPr>
+      <p:blipFill><a:blip r:embed="img"/></p:blipFill>
+      <p:spPr><a:xfrm><a:off x="457200" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr></p:pic>
+    </p:grpSp>"#;
+    let bytes = with_slide_relationship(
+        support::deck(&[(shapes, false), ("", false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="photo" Type="{HYPERLINK_REL}" Target="http://example.com/photo" TargetMode="External"/>
+               <Relationship Id="img" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/photo.jpg"/>"#
+        ),
+    );
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let jpeg = include_bytes!("../../ooxml-raster/tests/fixtures/progressive-444.jpg");
+    parts.push(("ppt/media/photo.jpg".into(), jpeg.to_vec()));
+    let export = open(&ooxml_opc::rezip_parts(&parts).unwrap())
+        .export_pdf(&PdfOptions::default())
+        .unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    assert!(pdf.contains("/D (slide-1)"));
+    assert!(pdf.contains("/Rect [72 333 216 405]"));
+    assert!(pdf.contains("/URI (http://example.com/photo)"));
+    assert!(pdf.contains("/Rect [144 333 288 405]"));
+}
+
+#[test]
+fn master_and_layout_clicks_follow_show_master_shapes() {
+    let parent = text_shape("<a:p/>").replace(
+        r#"name="body"/>"#,
+        r#"name="body"><a:hlinkClick action="ppaction://hlinkshowjump?jump=lastslide"/></p:cNvPr>"#,
+    );
+    let bytes = support::deck(&[("", false), ("", false)], "", "", &parent, None);
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    for (name, data) in &mut parts {
+        if name == "ppt/slides/slide2.xml" {
+            *data = String::from_utf8_lossy(data)
+                .replace("<p:sld ", r#"<p:sld showMasterSp="0" "#)
+                .into_bytes();
+        }
+    }
+    let deck = open(&ooxml_opc::rezip_parts(&parts).unwrap());
+    for (index, expected) in [(0, 2), (1, 0)] {
+        let export = deck
+            .export_pdf(&PdfOptions::default().slides([index]))
+            .unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/D (slide-").count(), expected);
+    }
+}
+
+#[test]
+fn hidden_clicks_are_skipped_and_unsupported_actions_warn() {
+    let shape = text_shape("<a:p/>").replace(
+        r#"name="body"/>"#,
+        r#"name="body"><a:hlinkClick action="ppaction://macro"/></p:cNvPr>"#,
+    );
+    let hidden = shape.replace(r#"id="2""#, r#"id="2" hidden="1""#);
+    let slides = [(&hidden[..], false), (&shape[..], false)];
+    let deck = open(&support::deck(&slides, "", "", "", None));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert!(!contains(&export.bytes, b"/Subtype /Link"));
+    let pages: Vec<_> = export
+        .warnings
+        .iter()
+        .filter(|warning| warning.kind == PdfWarningKind::LinkSchemeRejected)
+        .map(|warning| warning.page)
+        .collect();
+    assert_eq!(pages, [Some(1)]);
+}
+
+#[test]
+fn video_clicks_and_shapes_sharing_an_id_give_no_link() {
+    let click = |action: &str| {
+        text_shape("<a:p/>").replace(
+            r#"name="body"/>"#,
+            &format!(r#"name="body"><a:hlinkClick r:id="" action="{action}"/></p:cNvPr>"#),
+        )
+    };
+    let twins = click("ppaction://hlinkshowjump?jump=firstslide") + &text_shape("<a:p/>");
+    let media = click("ppaction://media");
+    let deck = open(&support::deck(
+        &[(&twins, false), (&media, false)],
+        "",
+        "",
+        "",
+        None,
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert!(!contains(&export.bytes, b"/Subtype /Link"));
+    assert!(
+        export
+            .warnings
+            .iter()
+            .all(|warning| warning.kind != PdfWarningKind::LinkSchemeRejected)
+    );
+}
+
+#[test]
 fn repeated_master_links_warn_once_per_hidden_target_in_slide_order() {
     let runs = [4, 2]
         .map(|n| {
@@ -712,11 +1216,14 @@ fn a_slide_link_keeps_pointing_at_its_slide_in_a_partial_export() {
         .export_pdf(&PdfOptions::default().slides([2, 3]))
         .unwrap();
     assert_eq!(page_count(&export.bytes), 2);
+    assert_bookmarks(&export.bytes, &[(2, "Slide 3"), (3, "Slide 4")]);
     assert!(
-        !export
-            .warnings
-            .iter()
-            .any(|warning| matches!(warning.kind, PdfWarningKind::DestinationMissing { .. })),
+        !export.warnings.iter().any(|warning| {
+            matches!(
+                warning.kind,
+                PdfWarningKind::DestinationMissing { .. } | PdfWarningKind::OpUnsupported
+            )
+        }),
         "the link should resolve: {:?}",
         export.warnings
     );
@@ -752,4 +1259,53 @@ fn a_navigation_link_with_nowhere_to_go_is_reported() {
         "expected a destination warning, got {:?}",
         export.warnings
     );
+}
+
+#[test]
+fn a_linked_group_keeps_its_link_where_it_is_drawn_when_it_is_grouped_again() {
+    let square = |id: u32, x: u32, y: u32| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Square {id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+               <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+               <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#
+        )
+    };
+    let shapes = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Linked"><a:hlinkClick r:id="go"/></p:cNvPr>
+           <p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="914400" y="914400"/>
+           <a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/>
+           </a:xfrm></p:grpSpPr>{}</p:grpSp>{}"#,
+        square(6, 0, 0),
+        square(7, 2743200, 914400)
+    );
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shapes, false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="go" Type="{HYPERLINK_REL}" Target="https://example.com/group" TargetMode="External"/>"#
+        ),
+    );
+    let deck = open(&bytes);
+    let linked = |deck: &Presentation, rect: &str| {
+        let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+        assert!(pdf.contains(&format!("/Rect {rect}")), "{rect}");
+    };
+    let (here, moved) = ("[72 261 144 333]", "[144 261 216 333]");
+    linked(&deck, here);
+
+    let ctx = EditCtx::local("pdf");
+    let slide = deck.slide_ids().unwrap()[0].clone();
+    let shapes = deck.snapshot().unwrap().slides[0].shapes.clone();
+    let ids: Vec<_> = shapes.iter().map(|shape| shape.id.clone()).collect();
+    let made = deck.group_shapes(&ctx, &slide, &ids).unwrap().shape_id;
+    linked(&deck, here);
+    deck.move_shape(&ctx, &slide, &made, 1828800, 914400)
+        .unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
+    deck.ungroup_shapes(&ctx, &slide, &made).unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
 }

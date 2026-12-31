@@ -6,7 +6,7 @@ import type { CollaborationAwareness } from '@betteroffice/xlsx/collaboration';
 import { useTranslation } from '../i18n';
 import { coversWholeTrack, deriveLimits, expandRangeToMergedCells, scaledRect } from '../viewer/sessionGeometry';
 import { FillHandle, fillHandleAnchor } from '../components/FillHandle';
-import { PeerlessWorkerCellInput, usePeerlessReadOnly } from './PeerlessWorkerInputs';
+import { PeerlessWorkerCellInput, usePeerlessReadOnly, type KeyboardFieldOptions } from './PeerlessWorkerInputs';
 import { cellEditorColors } from '../viewer/cellEditorColors';
 import { frozenGridExtent } from '../plugins/geometry';
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type ChartResizeHandle,
@@ -62,7 +62,7 @@ export const PeerlessWorkerExtent = memo(function PeerlessWorkerExtent({ store, 
 
 export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store, active, zoom, selectedChart,
   chartPreview, chartSheetExtent, onResizeStart, onResizeNudge, controller, disabled, run,
-  showSheetHeaders = false, onFill, cellAt, fillHandle }: {
+  showSheetHeaders = false, onFill, cellAt, fillHandle, keyboard }: {
   store: WorkerPresentationStore;
   active: number;
   zoom: number;
@@ -79,6 +79,7 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
   onFill?(source: CellRange, destination: CellRange): void;
   cellAt?(clientX: number, clientY: number): CellAddr | null;
   fillHandle?: boolean;
+  keyboard?: KeyboardFieldOptions;
 }) {
   const unavailable = usePeerlessReadOnly(run, disabled);
   const { t } = useTranslation();
@@ -167,7 +168,8 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
         ...(chartPreview?.kind === 'move' ? { transform: `translate(${chartPreview.x}px, ${chartPreview.y}px)` } : {}) }} />}
     {showHandles && scaledChart && <ChartResizeHandles rect={scaledChart}
       onStart={onResizeStart} onNudge={onResizeNudge} />}
-    <PeerlessWorkerCellInput controller={controller} zoom={scale} disabled={unavailable} rect={rect} colors={colors} />
+    <PeerlessWorkerCellInput controller={controller} zoom={scale} disabled={unavailable} rect={rect} colors={colors}
+      keyboard={keyboard} selected={visible && !selectedChart ? { ...visible.anchor, sheet: active } : null} />
   </div>;
 });
 

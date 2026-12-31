@@ -8,6 +8,7 @@
     "recovery": "Wiederhergestellte Präsentation herunterladen",
     "recoveryFailed": "Die wiederhergestellte Präsentation konnte nicht heruntergeladen werden. Versuchen Sie es noch einmal.",
     "recoveryIncomplete": "Möglicherweise fehlen Ihre letzten Änderungen.",
+    "recoveryOlder": "Die letzten Änderungen konnten nicht wiederhergestellt werden. Sie können die Präsentation im Stand von {time} herunterladen.",
     "image": "Bild wird vorbereitet"
   },
   "toolbar": {
@@ -192,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout geändert",
     "backgroundChanged": "Hintergrund geändert",
+    "slideHidden": "Folie ausgeblendet",
+    "slideShown": "Folie eingeblendet",
     "rowInserted": "Zeile eingefügt",
     "rowDeleted": "Zeile gelöscht",
     "columnInserted": "Spalte eingefügt",

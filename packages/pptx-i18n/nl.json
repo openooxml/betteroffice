@@ -8,6 +8,7 @@
     "recovery": "Herstelde presentatie downloaden",
     "recoveryFailed": "De herstelde presentatie kan niet worden gedownload. Probeer het opnieuw.",
     "recoveryIncomplete": "Uw laatste wijzigingen ontbreken mogelijk.",
+    "recoveryOlder": "De laatste wijzigingen konden niet worden hersteld. U kunt de presentatie downloaden zoals die was om {time}.",
     "image": "Afbeelding wordt voorbereid"
   },
   "toolbar": {
@@ -192,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Indeling gewijzigd",
     "backgroundChanged": "Achtergrond gewijzigd",
+    "slideHidden": "Dia verborgen",
+    "slideShown": "Dia weergegeven",
     "rowInserted": "Rij ingevoegd",
     "rowDeleted": "Rij verwijderd",
     "columnInserted": "Kolom ingevoegd",

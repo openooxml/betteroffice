@@ -501,9 +501,11 @@ export function registerPresentationCommandHandlers(
       const index = slideIndices.get(slide.id);
       if (!metadata || index === undefined) continue;
       const row = (slides ?? metadata.slides)[index];
-      if (row && row.layoutPartPath !== slide.layoutPartPath) {
+      if (row && (row.layoutPartPath !== slide.layoutPartPath || (row.hidden === true) !== (slide.hidden === true))) {
         slides ??= metadata.slides.slice();
-        slides[index] = { ...row, layoutPartPath: slide.layoutPartPath };
+        const next: typeof row = { ...row, layoutPartPath: slide.layoutPartPath, hidden: true };
+        if (slide.hidden !== true) delete next.hidden;
+        slides[index] = next;
       }
     }
     if (metadata && slides) metadata = { ...metadata, slides };
@@ -2024,7 +2026,8 @@ export function registerPresentationCommandHandlers(
         const faces = gatedDefaultFonts.splice(0);
         const repainted = applyMetafileRepaint();
         const result = ack([outcome], faces.length || repainted ? [...new Set([...dirtySlideIds, ...revisions.keys()])] : dirtySlideIds,
-          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide',
+          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide' ||
+            admitted.kind === 'batch' && admitted.result?.ok === true && admitted.request.steps.some((step) => step.op === 'setSlideHidden'),
           admitted.kind === 'insertion' ? admitted.receipt : undefined,
           admitted.kind === 'batch' ? admitted.result : undefined, admitted.kind === 'font' ? admitted.fontId : undefined);
         if (admitted.kind === 'invoke') result.value.mutationResult = admitted.result;

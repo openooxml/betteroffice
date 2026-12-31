@@ -236,6 +236,7 @@
     "recoveryDescription": "無法編輯。請下載復原的活頁簿以保留變更。",
     "downloadRecovery": "下載復原的活頁簿",
     "recoveryIncomplete": "您最後輸入的文字可能遺漏。",
+    "recoveryFailed": "無法下載復原的活頁簿。請再試一次。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
     "failedToSave": "無法儲存活頁簿。您的變更還在。",

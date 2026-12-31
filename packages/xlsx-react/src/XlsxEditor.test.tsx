@@ -5132,19 +5132,31 @@ describe('XlsxEditor host controls', () => {
     try { expect(reopened.cell(0, 0, 0).input).toBe('Host-owned save'); } finally { reopened.dispose(); }
   });
 
-  it('allows another save after the host callback rejects', async () => {
-    let api!: XlsxEditorApi;
-    const mounted = readySignal<XlsxEditorApi>();
+  it('closes the in-thread workbook when onReady throws', async () => {
+    const failure = new Error('Host ready failed');
+    const onError = mock((_error: Error) => {});
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} file={plain.bytes.slice()}
+      onReady={() => { throw failure; }} onError={onError} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(onError.mock.calls[0]).toHaveLength(1);
+    expect(onError.mock.calls[0]![0]).toBe(failure);
+    expect(view.getByTestId('xlsx-error').getAttribute('data-failure')).toBe('open');
+  });
+
+  it.each([true, false])('allows another save after the host callback rejects (legacySyncApi: %p)', async (legacy) => {
+    const mounted = readySignal<XlsxEditorApi | XlsxAsyncEditorApi>();
     let requests = 0;
     const saved: Uint8Array[] = [];
-    const errors: string[] = [];
-    const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()}
-      onReady={(ready) => { api = ready; mounted.onReady(ready); }} onError={(error) => errors.push(error.message)}
-      onSave={(bytes) => saved.push(bytes)} onSaveRequest={async () => {
-        if (++requests === 1) throw new Error('Host save failed');
+    const failure = new Error('Host save failed');
+    const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+    const props = { file: plain.bytes.slice(), onReady: mounted.onReady, onError,
+      onSave: (bytes: Uint8Array) => saved.push(bytes), onSaveRequest: async () => {
+        if (++requests === 1) throw failure;
         return true;
-      }} />);
-    await mounted.ready();
+      } };
+    const view = render(legacy ? <XlsxEditor legacySyncApi experimentalWorkerOpen={false} {...props} />
+      : <XlsxEditor experimentalWorkerOpen={false} {...props} />);
+    const api = await mounted.ready();
     await act(async () => {
       const failed = await api.commands.execute('save', null);
       expect(failed).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
@@ -5152,7 +5164,9 @@ describe('XlsxEditor host controls', () => {
     expect(view.getByTestId('xlsx-input-refusal').textContent)
       .toBe('The workbook could not be saved. Your changes are still here.');
     expect(view.queryByTestId('xlsx-error')).toBeNull();
-    expect(errors).toEqual(['Host save failed']);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toHaveLength(legacy ? 1 : 2);
+    expect(onError.mock.calls[0]).toEqual(legacy ? [failure] : [failure, { recoverable: true }]);
     await act(async () => {
       expect(await api.commands.execute('save', null)).toEqual({ ok: true, status: 'executed' });
     });

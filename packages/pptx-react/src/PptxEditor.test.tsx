@@ -5,7 +5,7 @@
  */
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { useState } from 'react';
@@ -1951,6 +1951,29 @@ describe('PptxEditor speaker notes', () => {
 });
 
 describe('PptxEditor host controls', () => {
+  it.each([true, false])('reports a failed in-thread save and allows retry (legacySyncApi: %p)', async (legacy) => {
+    const failure = new Error('Save request failed');
+    const onReady = mock((_api: Pick<PptxEditorApi, 'commands'>) => {});
+    const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+    const onSave = mock((_bytes: Uint8Array) => {});
+    let requests = 0;
+    const props = { file: fixture, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }], onReady, onError, onSave,
+      onSaveRequest: () => {
+        if (++requests === 1) throw failure;
+        return true;
+      } };
+    render(legacy ? <PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} />
+      : <PptxEditor experimentalWorkerOpen={false} {...props} />);
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    const { commands } = onReady.mock.calls[0][0];
+    await act(async () => { expect(await commands.execute('save', null)).toMatchObject({ ok: false }); });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toHaveLength(legacy ? 1 : 2);
+    expect(onError.mock.calls[0]).toEqual(legacy ? [failure] : [failure, { recoverable: true }]);
+    await act(async () => { expect(await commands.execute('save', null)).toMatchObject({ ok: true }); });
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
   for (const decision of [true, false, undefined] as const) {
     it(`awaits and coalesces save requests returning ${String(decision)}`, async () => {
       let api: PptxEditorApi | undefined;
