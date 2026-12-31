@@ -1,3 +1,4 @@
+use std::cell::Cell;
 #[cfg(any(feature = "engine", test))]
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -107,10 +108,33 @@ impl DeckSession {
     }
 }
 
+/// A grouping or ungrouping: its shapes, their group among them, and what it overwrote in them.
+#[derive(Clone, Default)]
+pub(crate) struct Regrouped {
+    pub shapes: HashSet<String>,
+    pub overwrote: IdSet,
+}
+
+impl Regrouped {
+    pub(crate) fn merge_with(&mut self, other: Self) {
+        self.shapes.extend(other.shapes);
+        self.overwrote.merge_with(other.overwrote);
+    }
+}
+
+/// An undo step, and in it the shapes that it regrouped: they are gone with it.
+type Step = StackItem<HashSet<String>>;
+type Steps = yrs::undo::UndoManager<HashSet<String>>;
+
 pub struct DeckUndoManager {
     clock: Arc<CaptureClock>,
-    inner: yrs::undo::UndoManager<()>,
+    inner: Steps,
     kept: Arc<AtomicBool>,
+    noted: Arc<Mutex<HashSet<String>>>,
+    /// Whether a step here ever regrouped shapes: without one, undo has nothing to look for.
+    regrouped: Cell<bool>,
+    #[cfg(test)]
+    looked_at: Cell<usize>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
@@ -303,7 +327,7 @@ impl DeckSession {
                     for changes in [unpublished, unsaved].into_iter().flatten() {
                         match (&owner, root) {
                             (_, COMMENTS) => {}
-                            (_, META) => changes.every_slide = true,
+                            (_, META) => changes.every_slide |= key != "schemaVersion",
                             (Some(id), _) => {
                                 changes.slides.insert(id.clone());
                             }
@@ -421,11 +445,17 @@ impl DeckUndoManager {
     pub(crate) fn new(doc: &Doc, client_id: u64) -> EditResult<Self> {
         let clock = Arc::new(CaptureClock::new(default_clock()));
         let kept = Arc::new(AtomicBool::new(false));
-        let inner = build_inner(doc, client_id, &clock, &kept, Vec::new(), Vec::new())?;
+        let noted = Arc::default();
+        let stacks = (Vec::new(), Vec::new());
+        let inner = build_inner(doc, client_id, &clock, &kept, &noted, stacks)?;
         Ok(Self {
             inner,
             clock,
             kept,
+            noted,
+            regrouped: Cell::new(false),
+            #[cfg(test)]
+            looked_at: Cell::new(0),
             client_id,
             tables: HashMap::new(),
             replaced: None,
@@ -441,12 +471,14 @@ impl DeckUndoManager {
         self.clock.set_mode(from.capture_mode());
         self.kept.store(from.ever_kept(), Ordering::Relaxed);
         self.tables = from.tables.clone();
-        let copied = |items: &[StackItem<()>]| -> Vec<_> {
+        self.regrouped = from.regrouped.clone();
+        let copied = |items: &[Step]| -> Vec<_> {
             let items = items.iter();
             items
                 .map(|item| {
                     let (deletions, insertions) = (item.deletions(), item.insertions());
-                    StackItem::new(doc.guid(), deletions.clone(), insertions.clone())
+                    let (deletions, insertions) = (deletions.clone(), insertions.clone());
+                    Step::with_meta(doc.guid(), deletions, insertions, item.meta().clone())
                 })
                 .collect()
         };
@@ -456,7 +488,7 @@ impl DeckUndoManager {
             Some(_) => Vec::new(),
             None => copied(from.inner.redo_stack()),
         };
-        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        self.inner = self.built(doc, undo, redo)?;
         Ok(())
     }
 
@@ -486,13 +518,60 @@ impl DeckUndoManager {
 
     /// Drops every undo and redo item that changed the structure of table `shape_id`.
     pub(crate) fn drop_table(&mut self, doc: &Doc, shape_id: &str) -> EditResult<()> {
-        let Some(changes) = self.tables.remove(shape_id) else {
+        match self.tables.remove(shape_id) {
+            Some(changes) => self.drop_touching(doc, &changes),
+            None => Ok(()),
+        }
+    }
+
+    fn built(&self, doc: &Doc, undo: Vec<Step>, redo: Vec<Step>) -> EditResult<Steps> {
+        let (clock, kept, noted) = (&self.clock, &self.kept, &self.noted);
+        build_inner(doc, self.client_id, clock, kept, noted, (undo, redo))
+    }
+
+    /// The shapes that the step being made regroups; none once it is made.
+    pub(crate) fn note(&self, shapes: HashSet<String>) {
+        self.regrouped
+            .set(self.regrouped.get() || !shapes.is_empty());
+        *self.noted.lock().unwrap() = shapes;
+    }
+
+    /// Drops the steps that something `regrouped` outside the history has left without ground:
+    /// those that wrote what it overwrote, every regrouping it rests on, whose undo would bring
+    /// back a part of a group, and what would be redone after one of them.
+    pub(crate) fn drop_regrouped(&mut self, doc: &Doc, regrouped: Regrouped) -> EditResult<()> {
+        let Regrouped {
+            mut shapes,
+            overwrote,
+        } = regrouped;
+        let (undo, redo) = (self.inner.undo_stack(), self.inner.redo_stack());
+        let steps: Vec<&Step> = undo.iter().chain(redo).collect();
+        let mut gone = vec![false; steps.len()];
+        while let Some(at) = (0..steps.len()).find(|&at| {
+            let step = steps[at];
+            !gone[at] && (touches(step, &overwrote) || !step.meta().is_disjoint(&shapes))
+        }) {
+            gone[at] = true;
+            shapes.extend(steps[at].meta().iter().cloned());
+        }
+        if !gone.contains(&true) {
             return Ok(());
-        };
-        let keep = |stack: &[StackItem<()>]| -> Vec<_> {
+        }
+        let (undo_gone, redo_gone) = gone.split_at(undo.len());
+        let kept = undo.iter().zip(undo_gone).filter(|(_, gone)| !**gone);
+        let undo: Vec<_> = kept.map(|(step, _)| step.clone()).collect();
+        let last = redo_gone.iter().rposition(|gone| *gone);
+        let redo = redo[last.map_or(0, |at| at + 1)..].to_vec();
+        self.inner = self.built(doc, undo, redo)?;
+        Ok(())
+    }
+
+    /// Drops every undo and redo item that inserted or deleted any of `changes`.
+    pub(crate) fn drop_touching(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
+        let keep = |stack: &[Step]| -> Vec<_> {
             stack
                 .iter()
-                .filter(|item| !touches(item, &changes))
+                .filter(|item| !touches(item, changes))
                 .cloned()
                 .collect()
         };
@@ -503,7 +582,24 @@ impl DeckUndoManager {
         {
             return Ok(());
         }
-        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        self.inner = self.built(doc, undo, redo)?;
+        Ok(())
+    }
+
+    /// Takes `changes` out of the last step, so that its undo leaves them as they are.
+    pub(crate) fn leave_out(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
+        let mut undo = self.inner.undo_stack().to_vec();
+        let redo = self.inner.redo_stack().to_vec();
+        if let Some(last) = undo.last_mut() {
+            let (deletions, insertions) = (last.deletions(), last.insertions());
+            *last = Step::with_meta(
+                doc.guid(),
+                deletions.diff(changes),
+                insertions.diff(changes),
+                last.meta().clone(),
+            );
+        }
+        self.inner = self.built(doc, undo, redo)?;
         Ok(())
     }
 
@@ -514,28 +610,27 @@ impl DeckUndoManager {
         let way_back = if redo { &mut undo } else { &mut again };
         way_back.pop();
         self.replaced = self.replaced.map(|replaced| replaced.min(undo.len()));
-        if let Ok(inner) = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, again) {
+        if let Ok(inner) = self.built(doc, undo, again) {
             self.inner = inner;
         }
     }
 
     pub(crate) fn step(&mut self, redo: bool) -> bool {
-        let stacks = |inner: &yrs::undo::UndoManager<()>| {
+        let stacks = |inner: &Steps| {
             if redo {
                 (inner.redo_stack().last().cloned(), inner.undo_stack().len())
             } else {
                 (inner.undo_stack().last().cloned(), inner.redo_stack().len())
             }
         };
-        let items = |inner: &yrs::undo::UndoManager<()>| {
-            inner.undo_stack().len() + inner.redo_stack().len()
-        };
+        let items = |inner: &Steps| inner.undo_stack().len() + inner.redo_stack().len();
         let all = items(&self.inner);
         let (popped, before) = stacks(&self.inner);
         let puts_back = popped
             .as_ref()
             .is_some_and(|item| !item.deletions().is_empty());
         let next = self.next_put_back(redo);
+        let regrouped = self.regrouped_steps(redo);
         let applied = if redo {
             self.inner.redo_blocking()
         } else {
@@ -568,6 +663,14 @@ impl DeckUndoManager {
                     changes.merge_with(pushed.clone());
                 }
             }
+            let left = steps.len();
+            if let Some(shapes) = regrouped
+                .into_iter()
+                .nth(left)
+                .filter(|one| !one.is_empty())
+            {
+                self.carry_regrouped(shapes, redo);
+            }
         }
         let left = self.inner.undo_stack().len();
         // Fewer items than before: the step skipped some without effect, which may put back too.
@@ -576,6 +679,39 @@ impl DeckUndoManager {
             false => self.replaced.map(|replaced| replaced.min(left)),
         };
         applied
+    }
+
+    /// The shapes each step of one stack regrouped, or nothing where none ever did.
+    fn regrouped_steps(&self, redo: bool) -> Vec<HashSet<String>> {
+        if !self.regrouped.get() {
+            return Vec::new();
+        }
+        let steps = match redo {
+            true => self.inner.redo_stack(),
+            false => self.inner.undo_stack(),
+        };
+        let shapes = |step: &Step| {
+            #[cfg(test)]
+            self.looked_at.set(self.looked_at.get() + 1);
+            step.meta().clone()
+        };
+        steps.iter().map(shapes).collect()
+    }
+
+    /// Notes the shapes a step regrouped in the way back that its undo or redo has just left.
+    fn carry_regrouped(&mut self, shapes: HashSet<String>, redo: bool) {
+        let Some(doc) = self.inner.docs().next().cloned() else {
+            return;
+        };
+        let mut undo = self.inner.undo_stack().to_vec();
+        let mut again = self.inner.redo_stack().to_vec();
+        let way_back = if redo { &mut undo } else { &mut again };
+        if let Some(last) = way_back.last_mut() {
+            last.meta = shapes;
+        }
+        if let Ok(inner) = self.built(&doc, undo, again) {
+            self.inner = inner;
+        }
     }
 
     /// The next step that puts text of the file back, by the number of steps then left, and what it
@@ -659,7 +795,7 @@ impl DeckUndoManager {
 
     #[cfg(test)]
     pub(crate) fn stack_diagnostics(&self) -> (HistorySets, HistorySets) {
-        let capture = |stack: &[yrs::undo::StackItem<()>]| {
+        let capture = |stack: &[Step]| {
             stack
                 .iter()
                 .map(|item| (item.deletions().clone(), item.insertions().clone()))
@@ -684,7 +820,7 @@ impl DeckUndoManager {
                 })
                 .collect()
         };
-        let capture = |stack: &[yrs::undo::StackItem<()>]| -> HistoryCounts {
+        let capture = |stack: &[Step]| -> HistoryCounts {
             stack
                 .iter()
                 .map(|item| (counts(item.deletions()), counts(item.insertions())))
@@ -719,6 +855,7 @@ impl DeckUndoManager {
         self.inner.clear_all();
         self.inner.reset();
         self.tables.clear();
+        self.regrouped.set(false);
         self.replaced = None;
     }
 
@@ -735,7 +872,7 @@ impl DeckUndoManager {
     }
 }
 
-fn touches(item: &StackItem<()>, changes: &IdSet) -> bool {
+fn touches(item: &Step, changes: &IdSet) -> bool {
     !item.insertions().intersect(changes).is_empty()
         || !item.deletions().intersect(changes).is_empty()
 }
@@ -745,9 +882,9 @@ fn build_inner(
     client_id: u64,
     clock: &Arc<CaptureClock>,
     kept: &Arc<AtomicBool>,
-    init_undo_stack: Vec<StackItem<()>>,
-    init_redo_stack: Vec<StackItem<()>>,
-) -> EditResult<yrs::undo::UndoManager<()>> {
+    noted: &Arc<Mutex<HashSet<String>>>,
+    (init_undo_stack, init_redo_stack): (Vec<Step>, Vec<Step>),
+) -> EditResult<Steps> {
     let txn = doc.transact();
     let order = txn
         .get_array(SLIDE_ORDER)
@@ -785,6 +922,13 @@ fn build_inner(
     inner.expand_scope(doc, &meta);
     let flag = Arc::clone(kept);
     inner.observe_item_added_with("kept", move |_, _| flag.store(true, Ordering::Relaxed));
+    let write = |noted: Arc<Mutex<HashSet<String>>>| {
+        move |_: &yrs::TransactionMut, step: &mut yrs::undo::Event<HashSet<String>>| {
+            step.meta_mut().extend(noted.lock().unwrap().drain());
+        }
+    };
+    inner.observe_item_added_with("regrouped", write(Arc::clone(noted)));
+    inner.observe_item_updated_with("regrouped", write(Arc::clone(noted)));
     Ok(inner)
 }
 
@@ -817,6 +961,55 @@ mod tests {
         package.presentation.height_emu = 6858000;
         DeckSession::from_package_with_fingerprint(package, "history-receipts".to_owned(), 7)
             .unwrap()
+    }
+
+    #[test]
+    fn undo_looks_for_regroupings_only_where_there_was_one() {
+        let session = session();
+        let context = crate::EditCtx::local("test");
+        let slide = session.insert_slide(&context, 0, None).unwrap().slide_id;
+        let steps = |session: &crate::DeckSession| session.undo.borrow().inner.undo_stack().len();
+        // the steps that one undo looks at
+        let looked_at = |session: &crate::DeckSession| {
+            session.undo.borrow().looked_at.set(0);
+            assert!(session.undo());
+            session.undo.borrow().looked_at.get()
+        };
+        let shape = |name: &str| crate::PresetShapeDraft {
+            name: name.to_owned(),
+            geometry: "rect".to_owned(),
+            rect: crate::ShapeRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            fill: None,
+            text: None,
+            style: None,
+            text_anchor: None,
+        };
+        let add = |name: &str| {
+            let made = session.add_shape(&context, &slide, &shape(name));
+            made.unwrap().shape_id
+        };
+        let ids = [add("one"), add("two")];
+        for _ in 0..3 {
+            add("more");
+            session.add_undo_barrier();
+        }
+        assert_eq!(steps(&session), 3);
+        assert_eq!(looked_at(&session), 0, "without a grouping");
+        session.group_shapes(&context, &slide, &ids).unwrap();
+        let fork = session.fork().unwrap();
+        for one in [&session, &fork] {
+            let all = steps(one);
+            assert!(all > 0);
+            assert_eq!(looked_at(one), all);
+        }
+        session.clear_undo_history();
+        add("three");
+        assert_eq!(looked_at(&session), 0);
     }
 
     #[test]

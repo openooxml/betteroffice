@@ -1133,30 +1133,28 @@ fn autofit_edited_shapes(
     baseline: &[ShapeSnapshot],
     parents: &SlideParents<'_>,
 ) -> HashSet<String> {
+    let mut baseline_by_id = HashMap::new();
+    let mut pending: Vec<&ShapeSnapshot> = baseline.iter().rev().collect();
+    while let Some(shape) = pending.pop() {
+        pending.extend(shape.children.iter().rev());
+        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
+    }
     let mut edited = HashSet::new();
-    collect_autofit_edited_shapes(current, baseline, parents, &mut edited);
+    collect_autofit_edited_shapes(current, &baseline_by_id, parents, &mut edited);
     edited
 }
 
 fn collect_autofit_edited_shapes(
     current: &[ShapeSnapshot],
-    baseline: &[ShapeSnapshot],
+    baseline_by_id: &HashMap<&str, &ShapeSnapshot>,
     parents: &SlideParents<'_>,
     edited: &mut HashSet<String>,
 ) -> bool {
     let mut has_edits = false;
-    let mut baseline_by_id = HashMap::with_capacity(baseline.len());
-    for shape in baseline {
-        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
-    }
     for shape in current {
         let base = baseline_by_id.get(shape.id.as_str()).copied();
-        let child_edited = collect_autofit_edited_shapes(
-            &shape.children,
-            base.map_or(&[], |base| &base.children),
-            parents,
-            edited,
-        );
+        let child_edited =
+            collect_autofit_edited_shapes(&shape.children, baseline_by_id, parents, edited);
         if child_edited && shape.kind == ShapeKind::Group {
             edited.insert(shape.id.clone());
         }
@@ -2047,8 +2045,10 @@ impl FontRequestWalker<'_, '_> {
         let resolved = resolved_transform_value(shape, original, layout, master);
         let rect = space.map_transform(&resolved);
         if shape.kind == ShapeKind::Group {
+            let own = new_group_transform(shape);
             let group = nodes.into_iter().flatten().find_map(node_group_transform);
             let child_space = group
+                .or(own.as_ref())
                 .map(|transform| space.for_group(rect, transform))
                 .unwrap_or(space);
             for child in &shape.children {
@@ -2551,10 +2551,12 @@ impl<'a> LayoutBuilder<'a> {
                 let placed = space.place_shape(rect, &resolved);
                 self.note_frame(&slide.part_path, shape.source_id, placed);
             }
+            let own = new_group_transform(shape);
             let group_transform = original
                 .and_then(node_group_transform)
                 .or_else(|| layout_node.and_then(node_group_transform))
-                .or_else(|| master_node.and_then(node_group_transform));
+                .or_else(|| master_node.and_then(node_group_transform))
+                .or(own.as_ref());
             let child_space = space.for_rendered_group(rect, &resolved, group_transform);
             if self.shape_filter.is_none() {
                 self.groups.insert(
@@ -8700,6 +8702,17 @@ fn node_text(node: &ShapeNode) -> Option<&TextBody> {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,
     }
+}
+
+/// The child rectangle of a group made in the session.
+fn new_group_transform(shape: &ShapeSnapshot) -> Option<ShapeTransform> {
+    shape.child_frame.map(|frame| ShapeTransform {
+        child_x: Some(frame.x),
+        child_y: Some(frame.y),
+        child_width: Some(frame.width),
+        child_height: Some(frame.height),
+        ..ShapeTransform::default()
+    })
 }
 
 fn node_group_transform(node: &ShapeNode) -> Option<&ShapeTransform> {
@@ -15519,6 +15532,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
@@ -17211,6 +17225,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
