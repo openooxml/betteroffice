@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-The DOCX browser engine is another 164 KB smaller to unpack and 53 KB smaller compressed with gzip.
+The DOCX browser engine is another 164 KB smaller to unpack and 54 KB smaller compressed with gzip.
