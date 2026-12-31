@@ -52,7 +52,8 @@ pub struct TableStyle {
     pub style_name: Option<String>,
     /// `a:tblBg`: a theme fill reference painted behind the whole table, not a
     /// per-cell fill. Kept separate from `whole_table`'s cell style because a
-    /// deck can set one without the other.
+    /// deck can set one without the other. Not set when the style also fills cells in a way that
+    /// is not read, such as a theme reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_bg: Option<StyleReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

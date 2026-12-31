@@ -147,3 +147,37 @@ fn a_gradient_background_spans_the_whole_table() {
         "the red to blue run restarts or stops: {reds:?}"
     );
 }
+
+#[test]
+fn a_background_stays_out_of_a_style_whose_cell_fills_are_not_read() {
+    let white = r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#;
+    let faint =
+        r#"<a:solidFill><a:srgbClr val="FFFFFF"><a:alpha val="40000"/></a:srgbClr></a:solidFill>"#;
+    let pattern =
+        r#"<a:pattFill prst="pct5"><a:fgClr><a:srgbClr val="FFFFFF"/></a:fgClr></a:pattFill>"#;
+    let filled = |fill: &str| format!("<a:tcStyle><a:fill>{fill}</a:fill></a:tcStyle>");
+    let reference =
+        r#"<a:tcStyle><a:fillRef idx="1"><a:schemeClr val="lt1"/></a:fillRef></a:tcStyle>"#;
+    for (part, cell, painted) in [
+        ("firstRow", reference.to_owned(), false),
+        ("firstRow", filled(pattern), false),
+        ("band1V", filled(white), false),
+        ("nwCell", filled(white), false),
+        ("band1V", filled(faint), true),
+        ("firstRow", filled(white), true),
+    ] {
+        let from = format!("<a:{part}><a:tcTxStyle/>");
+        let to = format!("{from}{cell}");
+        let page = render(&[
+            ("ppt/slides/slide", OWN_NO_FILL, "<a:tblPr>"),
+            ("ppt/tableStyles", from.as_str(), to.as_str()),
+        ]);
+        let below_the_header = page.region(140..1780, 420..900);
+        assert_eq!(
+            mostly(&below_the_header, is_accent),
+            painted,
+            "{part} {cell}"
+        );
+        assert!(painted || !below_the_header.into_iter().any(is_accent));
+    }
+}

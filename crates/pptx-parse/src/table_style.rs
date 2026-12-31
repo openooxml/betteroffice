@@ -2,7 +2,7 @@
 
 use ooxml_drawingml::{
     TableCellBorder, TableCellBorders, TableCellStyle, TableStyle, TableStyleList, TableStylePart,
-    TableTextStyle,
+    TableTextStyle, resolve_color_value_alpha,
 };
 
 use crate::drawing::{
@@ -26,6 +26,7 @@ fn parse_table_style(element: &XmlElement) -> TableStyle {
         style_name: element.attribute("styleName").map(str::to_owned),
         table_bg: element
             .child("tblBg")
+            .filter(|_| !element.child_elements().any(covers_background_unread))
             .and_then(|background| background.child("fillRef"))
             .map(parse_style_reference),
         whole_table: element.child("wholeTbl").map(parse_part),
@@ -36,6 +37,29 @@ fn parse_table_style(element: &XmlElement) -> TableStyle {
         first_column: element.child("firstCol").map(parse_part),
         last_column: element.child("lastCol").map(parse_part),
     }
+}
+
+/// Whether a style part fills its cells in a way that is not drawn: over a background that is,
+/// its text would stand on the wrong colour.
+fn covers_background_unread(part: &XmlElement) -> bool {
+    let Some(cell) = part.child("tcStyle") else {
+        return false;
+    };
+    let read = matches!(
+        part.local_name(),
+        "wholeTbl" | "band1H" | "band2H" | "firstRow" | "lastRow" | "firstCol" | "lastCol"
+    );
+    let fill = cell
+        .child("fill")
+        .and_then(|fill| fill.child_elements().next());
+    cell.child("fillRef").is_some()
+        || fill.is_some_and(|fill| match fill.local_name() {
+            "noFill" => false,
+            "solidFill" if !read => parse_color_container(fill)
+                .is_none_or(|color| resolve_color_value_alpha(&color) > 0.5),
+            "solidFill" | "gradFill" => !read,
+            _ => true,
+        })
 }
 
 fn parse_part(element: &XmlElement) -> TableStylePart {
