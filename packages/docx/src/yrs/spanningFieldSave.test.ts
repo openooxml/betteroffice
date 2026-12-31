@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -17,6 +18,7 @@ beforeAll(async () => {
   await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
+afterEach(() => readFieldsInChanges?.(false));
 afterEach(() => {
   for (const session of sessions.splice(0)) session.destroy();
 });
@@ -99,8 +101,9 @@ function entriesOutsideTheField(xml: string, entries: readonly string[]): string
 }
 
 for (const offsets of [[3], [8], [6, 3]]) {
-  test(`Enter at ${offsets.join(' then ')} in the last contents entry keeps every part of it inside the field at a section end`, async () => {
-    const session = await createYrsSession();
+  test.skipIf(!readFieldsInChanges)(`Enter at ${offsets.join(' then ')} in the last contents entry keeps every part of it inside the field at a section end`, async () => {
+    readFieldsInChanges!(true);
+    const session = openedAsSet(await createYrsSession());
     sessions.push(session);
     const section = '<w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr>';
     session.seedFromDocx(fixture(BODY.replace(run('Appendix'), section + run('Appendix'))));

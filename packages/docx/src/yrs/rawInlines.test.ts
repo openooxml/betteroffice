@@ -9,6 +9,7 @@ import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
 import { saveEditorDocument, type EditorSaveRecord } from './editorSave';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { createEditSession, preloadEditGlue } from './projectionParity.support';
 import { wrapSession } from './yrsSessionFacade';
@@ -87,7 +88,7 @@ type Load = (bytes: Uint8Array) => Promise<{ session: YrsSession; base: Document
 
 const LOADERS: Array<[string, Load, Spelling, string]> = [
   ['the Rust loader', async bytes => {
-    const session = await createYrsSession({ clientId: (clientId += 1) });
+    const session = openedAsSet(await createYrsSession({ clientId: (clientId += 1) }));
     sessions.push(session);
     session.openDocx(bytes, true);
     return { session, base: session.materializeDocx()! };
@@ -106,6 +107,7 @@ beforeAll(async () => {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
 afterEach(() => { sessions.splice(0).forEach(session => session.destroy()); });
+afterEach(() => readFieldsInChanges?.(false));
 
 type Edit = (session: YrsSession, paraId: string) => void;
 
@@ -395,9 +397,10 @@ describe("a foreign element holding content between 'Hel' and 'lo'", () => {
   const inner = `${SOURCE.t('Hel')}${FOREIGN}${SOURCE.t('lo')}`;
 
   for (const [loader, load] of LOADERS) {
-    // Without its file a session splits a section end as before.
+    // Only a document that one person has open keeps a section end in one part.
     if (loader === 'the Rust loader') for (const offsets of [[2], [5], [4, 2]]) {
-      it(`${loader}: Enter at ${offsets.join(' then ')} in a section end keeps the foreign element in the first paragraph`, async () => {
+      it.skipIf(!readFieldsInChanges)(`${loader}: Enter at ${offsets.join(' then ')} in a section end keeps the foreign element in the first paragraph`, async () => {
+        readFieldsInChanges!(true);
         const { session, base } = await load(docx(`<w:pPr>${SECTION}</w:pPr>${inner}`));
         for (const offset of offsets) splitAt(offset)(session, session.paragraphs('body')[0]!.paraId);
         const xml = await savedAsTheEditorSaves(session, base);

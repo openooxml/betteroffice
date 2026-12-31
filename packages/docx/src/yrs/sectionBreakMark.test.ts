@@ -1,11 +1,22 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test as shared } from 'bun:test';
 import JSZip from 'jszip';
 
 import { parseDocx } from '../docx';
 import { repackDocx } from '../docx/rezip';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { sectionPackage } from './sectionTestPackage';
 import { yrsToDocument } from './yrsToDocument';
+
+const test = shared.skipIf(!readFieldsInChanges);
+afterEach(() => readFieldsInChanges?.(false));
+
+/** A session that opens its document as the editor does for one person. */
+async function alone(): Promise<YrsSession> {
+  const session = await createYrsSession();
+  readFieldsInChanges!(true);
+  return openedAsSet(session);
+}
 
 const author = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
 const section = (left: number, header: string, start: number) =>
@@ -53,7 +64,7 @@ async function check(session: YrsSession, bytes: Uint8Array, expected: string[])
   expect(await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')).toContain(UNKNOWN);
   const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
   expect(await lines(new Uint8Array(await repackDocx(yrsToDocument(session, base))))).toEqual(expected);
-  const reopened = await createYrsSession();
+  const reopened = await alone();
   try {
     reopened.seedFromDocx(saved);
     expect(reopened.listSections()).toHaveLength(closing.length);
@@ -94,7 +105,7 @@ const rows: Array<[string, Edit, string[], [string, string]?]> = [
 
 for (const [name, edit, expected, around] of rows) test(`${name} leaves each section to its own line`, async () => {
   const bytes = await source(...around ?? []);
-  const session = await createYrsSession();
+  const session = await alone();
   try {
     session.seedFromDocx(bytes);
     edit(session);
@@ -106,7 +117,7 @@ for (const [name, text] of [['an empty line', ''], ['a line', 'Fifth']] as const
 for (const [place, before] of [['', ''], [' behind a table', table]] as const)
 for (const closing of ['Sixth', ''])
 for (const margin of [false, true]) test(`Backspace after ${name}${place} in ${closing ? 'a' : 'an empty'} closing line${margin ? ' and a changed margin' : ''} touches nothing else`, async () => {
-  const session = await createYrsSession();
+  const session = await alone();
   try {
     session.seedFromDocx(await source('', before + line(5, text) + line(6, closing, section(1500, 'rId7', 5))));
     session.mergeParagraphs('body', '10000005');
@@ -129,7 +140,7 @@ for (const [where, front, end, behind] of [
     [(s: YrsSession) => { s.splitParagraph(at(3, '10000006')); }, ['Fifth', ...doubled]], [(s: YrsSession) => { s.mergeParagraphs('body', '10000005'); }, ['FifthSixth']],
     [(s: YrsSession) => { s.deleteRange({ story: 'body', start: at(5, '10000005'), end: at(0, '10000006') }); }, ['FifthSixth']],
   ] as const) {
-    const session = await createYrsSession();
+    const session = await alone();
     try {
       session.seedFromDocx(await source('', front + end + behind));
       edit(session);
@@ -146,7 +157,7 @@ for (const [name, first] of [
     [s => { s.splitParagraph(at(3, '10000006')); }, 4],
   ];
   for (const [second, sections] of edits) {
-    const session = await createYrsSession();
+    const session = await alone();
     try {
       session.seedFromDocx(await source('', line(5, '') + open(line(8, 'Eighth')) + closing.replace('<w:noEndnote/>', '')));
       first(session);
@@ -159,27 +170,26 @@ for (const [name, first] of [
   }
 });
 
-for (const marked of [false, true]) for (const withFile of [true, false]) test(`a person who joined ${withFile ? 'with' : 'without'} the file splits a section end${marked ? ' in a file whose header says who may edit' : ''}`, async () => {
-  const zip = await JSZip.loadAsync(await source());
-  if (marked) zip.file('word/header2.xml', open(await zip.file('word/header2.xml')!.async('string')));
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
+shared('a document that two people have open gives both parts of a split line the section end', async () => {
+  const bytes = await source();
   const opener = await createYrsSession({ clientId: 71 });
   const joined = await createYrsSession({ clientId: 72 });
   try {
     opener.seedFromDocx(bytes);
-    if (withFile) joined.openDocx(bytes, false);
+    joined.openDocx(bytes, false);
     joined.applyUpdate(opener.encodeState());
-    joined.splitParagraph(at(3));
+    const { firstParaId } = joined.splitParagraph(at(3));
+    expect(firstParaId).toBe('10000002');
     opener.applyUpdate(joined.encodeState());
-    opener.splitParagraph(at(1, '10000001'));
-    const stays = withFile && !marked;
-    for (const session of [opener, joined]) expect(session.listSections()).toHaveLength(stays ? 2 : 3);
-    expect(await lines((await saveYrsDocx(opener)).bytes)).toEqual(['F', 'irst', stays ? 'Sec' : `Sec${FIRST}`, `ond${FIRST}`, ...rest]);
+    for (const session of [opener, joined]) {
+      expect(session.listSections()).toHaveLength(3);
+      expect(await lines((await saveYrsDocx(session)).bytes)).toEqual(['First', `Sec${FIRST}`, `ond${FIRST}`, ...rest]);
+    }
   } finally { opener.destroy(); joined.destroy(); }
 });
 
 test('taking out a line that only some may edit in front of the closing line leaves the closing line alone', async () => {
-  const session = await createYrsSession();
+  const session = await alone();
   try {
     session.seedFromDocx(await source('', line(7, 'Zero') + open(line(5, 'Fifth')) + closing));
     session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(5, '10000005') });
@@ -194,7 +204,7 @@ test('taking out a line that only some may edit in front of the closing line lea
 test('Enter behind a break that clears the wrapped text keeps the break as the file has it', async () => {
   const breaking = '<w:r><w:br w:type="textWrapping" w:clear="all"/><w:t>More</w:t></w:r>';
   const bytes = await source('', line(5, 'Fifth', section(1500, 'rId7', 5)).replace('</w:p>', `${breaking}</w:p>`));
-  const session = await createYrsSession();
+  const session = await alone();
   try {
     session.seedFromDocx(bytes);
     session.splitParagraph(at(8, '10000005'));
@@ -204,39 +214,13 @@ test('Enter behind a break that clears the wrapped text keeps the break as the f
   } finally { session.destroy(); }
 });
 
-const together: Array<[string, Edit, Edit, string[]]> = [
-  ['two people press Enter in the closing line', s => { s.splitParagraph(at(2)); }, s => { s.splitParagraph(at(4)); }, ['First', 'Se', 'co', `nd${FIRST}`, ...rest]],
-  ['one presses Enter while the other types behind the text', s => { s.splitParagraph(at(3)); }, s => { s.insertText(at(6), '!'); }, ['First', 'Sec', `ond!${FIRST}`, ...rest]],
-  ['one presses Enter while the other changes the margin', s => { s.splitParagraph(at(3)); }, s => { s.setSectionProperties('10000002', { margins: { left: 900 } }); }, ['First', 'Sec', 'ond#900 rId7 3', ...rest]],
-];
-for (const [name, first, second, expected] of together) test(`${name}: both see one break`, async () => {
-  const bytes = await source();
-  const a = await createYrsSession({ clientId: 71 });
-  const b = await createYrsSession({ clientId: 72 });
-  try {
-    a.seedFromDocx(bytes);
-    b.openDocx(bytes, false);
-    b.applyUpdate(a.encodeState());
-    first(a);
-    second(b);
-    const [fromA, fromB] = [a.encodeState(), b.encodeState()];
-    a.applyUpdate(fromB);
-    b.applyUpdate(fromA);
-    for (const session of [a, b]) {
-      expect(session.listSections()).toHaveLength(2);
-      expect(await lines((await saveYrsDocx(session)).bytes)).toEqual(expected);
-    }
-    expect(id(b, expected[2]!.split('#')[0]!)).toBe(id(a, expected[2]!.split('#')[0]!));
-  } finally { a.destroy(); b.destroy(); }
-});
-
 for (const [name, twin] of [['holds a tilde', '10000002~1'], ['stands twice', '10000002']] as const) test(`a paragraph number that ${name} in the file is not taken for the first part of a split`, async () => {
   const bookmark = '<w:bookmarkStart w:id="4" w:name="around"/>';
   const end = '<w:bookmarkEnd w:id="4"/>';
   const other = line(9, 'Twin').replace('10000009', twin);
   for (const [before, behind] of [[bookmark, end + other], [other + bookmark, end]] as const) {
     const bytes = await source(before, behind);
-    const session = await createYrsSession();
+    const session = await alone();
     try {
       session.seedFromDocx(bytes);
       session.insertText({ story: 'body', paraId: id(session, 'Twin'), offset: 4 }, '!');

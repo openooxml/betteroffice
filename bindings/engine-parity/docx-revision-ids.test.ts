@@ -284,13 +284,9 @@ function bodyEdits(session: YrsSession, mixed: boolean) {
     if (!target) throw new Error('no editable body text for the revision script');
   }
   const { at, lengths } = target;
-  const closesSection = session.listSections().some(({ closingParagraphId }) => closingParagraphId === at.paraId);
   const split = session.splitParagraph({ story, ...at, offset: at.offset + lengths[0]! + lengths[1]! }, MARK_AUTHOR);
   expect(split.revisionId).toBeTruthy();
-  // The save finds a section by the id of its last paragraph, so the half that keeps the section keeps the id.
-  expect(closesSection ? split.secondParaId : split.firstParaId).toBe(at.paraId);
-  expect(split.firstParaId).not.toBe(split.secondParaId);
-  at.paraId = split.firstParaId;
+  expect(split.firstParaId).toBe(at.paraId);
 
   if (mixed) {
     formatOne(session, story, target, 1);

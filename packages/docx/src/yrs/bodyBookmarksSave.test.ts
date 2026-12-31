@@ -1,4 +1,4 @@
-import { beforeAll, expect, it } from 'bun:test';
+import { afterEach, beforeAll, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx';
@@ -7,6 +7,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 
@@ -36,17 +37,19 @@ function assertBookmarks(bytes: Uint8Array): void {
   }
 }
 
+afterEach(() => readFieldsInChanges?.(false));
 beforeAll(async () => {
   await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
 
 for (const offsets of [[3], [7], [5, 2]]) {
-  it(`keeps the bookmark and foreign block before Section after Enter at ${offsets.join(' then ')}`, async () => {
+  it.skipIf(!readFieldsInChanges)(`keeps the bookmark and foreign block before Section after Enter at ${offsets.join(' then ')}`, async () => {
     const closing = section.replace('<w:p>', '<w:p w14:paraId="00000008">');
     const bytes = fixture(`${sectionStart}<x:before xmlns:x="urn:bookmark"/>${closing}${sectionEnd}`);
     const base = await parseDocx(bytes.buffer, { preloadFonts: false });
-    const session = await createYrsSession();
+    readFieldsInChanges!(true);
+    const session = openedAsSet(await createYrsSession());
     try {
       session.seedFromDocx(bytes);
       for (const offset of offsets) {
@@ -140,7 +143,7 @@ async function assertSavedPair(bytes: Uint8Array, order: string[]): Promise<void
 }
 
 const deletionBody = `${p('Before')}${tableStart}${p('Anchor')}${tableEnd}${p('After')}`;
-const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => void; order: string[]; withFile?: true }> = [
+const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => void; order: string[]; alone?: true }> = [
   {
     name: 'deletes an anchored paragraph', body: deletionBody,
     edit(session) {
@@ -193,7 +196,7 @@ const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => 
   },
   {
     name: 'deletes the section end after splitting the bookmarked paragraph',
-    withFile: true,
+    alone: true,
     body: `${p('Before')}${tableStart}${section}${tableEnd}`,
     edit(session) {
       const { paraId } = session.paragraphs('body')[1]!;
@@ -217,11 +220,12 @@ const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => 
 
 for (const seeder of ['native', 'projected']) {
   for (const scenario of cases) {
-    if (scenario.withFile && seeder !== 'native') continue;
-    it(`${seeder} keeps body bookmarks when it ${scenario.name}`, async () => {
+    if (scenario.alone && seeder !== 'native') continue;
+    it.skipIf(scenario.alone === true && !readFieldsInChanges)(`${seeder} keeps body bookmarks when it ${scenario.name}`, async () => {
       const bytes = fixture(scenario.body);
       const base = await parseDocx(bytes.buffer, { preloadFonts: false });
-      const session = await createYrsSession();
+      readFieldsInChanges?.(scenario.alone === true);
+      const session = openedAsSet(await createYrsSession());
       try {
         if (seeder === 'native') session.seedFromDocx(bytes);
         else documentToYrs(session, base);

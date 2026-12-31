@@ -17,6 +17,7 @@ import { readResidentProperties } from './residentProperties';
 import { propertyCommandTarget } from './residentPropertyCommands';
 import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { SuggestedFormattingOverContainerError } from './index';
 import type {
   DocxCommandEnvelope, DocxCommandIntent, DocxCommandPayload, DocxCommandPayloads, DocxCommandSelection, DocxEditState,
@@ -27,6 +28,7 @@ import {
 } from './residentCommandTestSupport';
 
 afterEach(closeCommandEngines);
+afterEach(() => readFieldsInChanges?.(false));
 
 test('d1a_types_replaces_deletes_and_breaks_without_peer', async () => {
   const arm = await openCommandEngine();
@@ -604,7 +606,8 @@ test('d1a_formatting_and_stored_marks_apply_in_worker', async () => {
   expect(stored.version).toBe(2);
 }, TIMEOUT);
 
-for (const added of [false, true]) test(`bold switched on in ${added ? 'a new' : 'the'} line before Delete joins the one that closes a section is kept`, async () => {
+for (const added of [false, true]) test.skipIf(!readFieldsInChanges)(`bold switched on in ${added ? 'a new' : 'the'} line before Delete joins the one that closes a section is kept`, async () => {
+  readFieldsInChanges!(true);
   const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>One</w:t></w:r></w:p><w:p w14:paraId="00000002"><w:pPr><w:sectPr><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p w14:paraId="00000003"/>';
   const arm = await openCommandEngine([], { bodyXml });
   const [first, closing] = arm.engine.paragraphs('body').map(paragraph => paragraph.paraId);

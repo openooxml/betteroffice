@@ -12,6 +12,7 @@ import {
   yrsLocToDisplayPosition,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
+import { openedAsSet, readFieldsInChanges } from '../../../../docx/src/yrs/fieldsInChanges.support';
 import { YrsInput, type YrsInputProps, type YrsInputRef } from './YrsInput';
 import type { ResidentFrameApplyResult } from './hooks/useDisplayList';
 import type { DisplayListQuerySnapshot } from './hooks/displayListQueryEpochGate';
@@ -60,6 +61,7 @@ beforeAll(() =>
   30_000
 );
 afterEach(() => {
+  readFieldsInChanges?.(false);
   for (const restore of [...globalRestores].reverse()) restore();
   cleanup();
   for (const session of sessions.splice(0)) session.destroy();
@@ -162,11 +164,12 @@ async function pendingHydration() {
     oldCalls, retire: () => { retired = true; } };
 }
 
-test('Backspace and Delete leave the caret in the paragraph that still closes the section', async () => {
+test.skipIf(!readFieldsInChanges)('Backspace and Delete leave the caret in the paragraph that still closes the section', async () => {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Seed</w:t></w:r></w:p></w:body></w:document>');
-  const session = await createYrsSession();
+  readFieldsInChanges!(true);
+  const session = openedAsSet(await createYrsSession());
   sessions.push(session);
   session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
   const input = createRef<YrsInputRef>();

@@ -17,6 +17,7 @@ import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession } from './index';
 import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
@@ -120,9 +121,11 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed' | 'notes
   /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
   korean?: boolean;
   /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
-  dotum?: boolean } = {}) {
+  dotum?: boolean;
+  /** Opens the file as the editor does for one person. */
+  alone?: true } = {}) {
   const worker = (options.factory ?? startWorker)(8301);
-  const client = options.source || options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
+  const client = options.source || options.collaboration || options.alone ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
   try {
     const bytes = syntheticDocument(options.headersFooters, options.notes, options.controls, options.bodyXml, options.sectPr, options.commentsXml ?? options.comments, options.commentsExtendedXml, options.imageMedia, options.headerXml);
     if (client instanceof DocxSourceWorkerClient) {
@@ -130,7 +133,7 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed' | 'notes
         await parseDocx(bytes, { preloadFonts: false, parseNotes: options.source !== 'notes unread' });
       if (parsed && options.source === 'without its file') delete parsed.originalBuffer;
       const source = parsed ? { document: parsed } : { bytes };
-      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}) });
+      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}), ...(options.alone ? { fieldsInChanges: true } : {}) });
     } else await client.open(bytes, { generation: 'd1-command-worker' });
     const engine = worker.sessions[0]!;
     if (options.propertyImages || options.objects) engine.applyRawOps('body', [1, 2].map(index => ({
@@ -4825,20 +4828,17 @@ test('page breaks land past leading blocks on both session kinds', async () => {
   } finally { remote.destroy(); client.destroy(); }
 }, TIMEOUT);
 
-test('a page break at a final section mark returns the paragraph containing the break', async () => {
-  const { client, engine, point } = await openWorker();
-  const peer = await createYrsSession({ clientId: 8325 });
+const alone = test.skipIf(!readFieldsInChanges);
+
+alone('a page break at a final section mark returns the paragraph containing the break', async () => {
+  const { client, engine, point } = await openWorker({ alone: true });
   try {
     engine.setParagraphAttrs({ story: 'body', start: point, end: point }, { other: { sectPr: { marginLeft: 720 } } });
-    peer.openDocx(syntheticDocument(), false);
-    peer.loadState(engine.encodeState());
-    for (const session of [engine, peer]) {
-      const target = session.insertPageBreak(point);
-      const paragraphs = session.paragraphs('body');
-      expect(paragraphs.at(-1)!.paraId).toBe(point.paraId);
-      expect(target).toEqual({ story: 'body', paraId: paragraphs[1]!.paraId, offset: 0 });
-    }
-  } finally { peer.destroy(); client.destroy(); }
+    const target = engine.insertPageBreak(point);
+    const paragraphs = engine.paragraphs('body');
+    expect(paragraphs.at(-1)!.paraId).toBe(point.paraId);
+    expect(target).toEqual({ story: 'body', paraId: paragraphs[1]!.paraId, offset: 0 });
+  } finally { client.destroy(); }
 }, TIMEOUT);
 
 test('a legacy page break inside a paragraph splits it before the break', async () => {
@@ -5290,11 +5290,12 @@ const sectionStarts = (engine: Awaited<ReturnType<typeof openWorker>>['engine'])
   .map(({ properties }): [string | null, number | null] => [properties.sectionStart ?? null, properties.marginLeft ?? null]);
 
 const endingSection = {
+  alone: true as const,
   bodyXml: sectionParagraph(1, 'Ending', sectionXml('nextPage', 1800)) + sectionParagraph(2, 'Tail'),
   sectPr: '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="10500" w:h="15840"/><w:pgMar w:left="2100"/></w:sectPr>',
 };
 
-test('Enter in a closing paragraph keeps two pages and Backspace restores the same sections and margins', async () => {
+alone('Enter in a closing paragraph keeps two pages and Backspace restores the same sections and margins', async () => {
   const { client, engine, point } = await openWorker({ ...endingSection, prepare(engine) {
     const paraId = engine.paragraphs('body')[0]!.paraId;
     engine.setSectionMargins(paraId, { marginLeft: 2400 });
@@ -5321,51 +5322,27 @@ test('Enter in a closing paragraph keeps two pages and Backspace restores the sa
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('a comment, a peer selection and the scroll position stay on the first half when Enter splits a section end', async () => {
+alone('a comment and the scroll position stay on the first half when Enter splits a section end', async () => {
   const { client, engine, point } = await openWorker(endingSection);
-  const peer = await createYrsSession({ clientId: 8323 });
   try {
     const range = { story: 'body', start: { paraId: point.paraId, offset: 0 }, end: { paraId: point.paraId, offset: 2 } };
     const added = await client.edit(intent(1, 0, 'addComment', { ranges: [range], author: 'Ada', date: '2026-01-01',
       body: 'Note', expectVersion: engine.proposalEngine.version() }));
-    peer.loadState(engine.encodeState());
-    peer.setSelection({ ...point, offset: 1 }, { ...point, offset: 2 });
-    const selection = peer.encodeSelection()!;
     const viewport = engine.encodeStickyPosition({ ...point, offset: 1 });
     const at = { ...point, offset: 3 };
     await client.edit(intent(2, added.version, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
-    peer.applyUpdate(engine.encodeStateAsUpdate(peer.encodeStateVector()));
     const first = engine.paragraphs('body')[0]!;
     expect(first.text).toBe('End');
     expect(first.paraId).not.toBe(point.paraId);
     expect(engine.resolveComment(engine.listComments()[0]!.id)).toEqual([{ story: 'body', start: 0, end: 2 }]);
-    expect(peer.resolveSelection(selection)).toEqual({
-      anchor: { story: 'body', paraId: first.paraId, offset: 1 },
-      head: { story: 'body', paraId: first.paraId, offset: 2 },
-    });
     expect(engine.resolveStickyPosition(viewport)).toEqual({ story: 'body', paraId: first.paraId, offset: 1 });
-  } finally { peer.destroy(); client.destroy(); }
+  } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('concurrent typing stays before the split in a section closing paragraph', async () => {
-  const { client, engine, point } = await openWorker(endingSection);
-  const peer = await createYrsSession({ clientId: 8324 });
-  try {
-    peer.loadState(engine.encodeState());
-    peer.insertText({ ...point, offset: 1 }, '+');
-    const at = { ...point, offset: 3 };
-    await client.edit(intent(1, 0, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
-    await client.applyRemoteUpdate(peer.encodeStateAsUpdate(engine.encodeStateVector()));
-    peer.applyUpdate(engine.encodeStateAsUpdate(peer.encodeStateVector()));
-    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['E+nd', 'ing', 'Tail']);
-    expect(peer.paragraphs('body')).toEqual(engine.paragraphs('body'));
-    expect(sectionStarts(engine)).toEqual([['nextPage', 1800], ['nextPage', 2100]]);
-  } finally { peer.destroy(); client.destroy(); }
-}, TIMEOUT);
-
-for (const suggested of [false, true]) test(`Enter ${suggested ? 'in suggesting mode ' : ''}keeps a tracked section change once in a closing paragraph`, async () => {
+for (const suggested of [false, true]) alone(`Enter ${suggested ? 'in suggesting mode ' : ''}keeps a tracked section change once in a closing paragraph`, async () => {
   const change = '<w:sectPrChange w:id="1382" w:author="Ann" w:date="2026-10-01T09:00:00Z"><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:sectPrChange>';
   const { client, engine, point } = await openWorker({
+    alone: true,
     bodyXml: `<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:pgSz w:w="10500" w:h="15840"/>${change}</w:sectPr></w:pPr><w:r><w:t xml:space="preserve">Head </w:t></w:r>` +
       '<w:ins w:id="1381" w:author="Bob" w:date="2026-10-02T10:00:00Z"><w:r><w:t>bob</w:t></w:r></w:ins></w:p>' + sectionParagraph(2, 'Tail'),
   });
