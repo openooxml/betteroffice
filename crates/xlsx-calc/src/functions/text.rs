@@ -516,8 +516,18 @@ pub(crate) fn text_fn(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         v @ CellValue::Text { .. } => convert_text_value(v, &format, ctx),
         v => v,
     };
-    let formatted = numfmt::format_value(&value, &format, ctx.date_system);
-    limited_text(ctx, formatted.text)
+    let shown = |value: &CellValue| numfmt::format_value(value, &format, ctx.date_system).text;
+    let formatted = shown(&value);
+    // a negative number that rounds to nothing has no sign, unless the format
+    // has a section of its own for negative numbers
+    if matches!(value, CellValue::Number { value } if value < 0.0)
+        && !format.contains(';')
+        && let Some(size) = formatted.strip_prefix('-')
+        && size == shown(&num(0.0))
+    {
+        return limited_text(ctx, size.to_owned());
+    }
+    limited_text(ctx, formatted)
 }
 
 /// a text value excel would read as a number, formatted as that number,
