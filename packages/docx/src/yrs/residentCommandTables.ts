@@ -454,11 +454,12 @@ export function applyTableCommand(
         }
         break;
       }
-      const { table } = tableFormat(command.payload);
+      const { table, cells } = tableFormat(command.payload);
       const { columnWidths, fixedWidth, rowFormats } = target;
       if (fixedWidth || table) engine.setTableProperties(target.table, { ...fixedWidth, ...table });
       if (columnWidths) engine.setColumnWidths(target.table, columnWidths);
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
+      if (cells) engine.setCellTextFormat(target.range, { ...cells });
       break;
     }
     case 'setTableHeaderRows':
