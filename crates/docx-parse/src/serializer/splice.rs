@@ -310,7 +310,7 @@ fn source_with_gained_breaks<'s>(
     if insertions.is_empty() {
         return Some((Cow::Borrowed(source), true));
     }
-    insertions.sort_by_key(|(at, _)| at.start);
+    crate::sort::sort_by_key(&mut insertions, &|(at, _)| at.start);
     let mut written = source.to_owned();
     for (at, content) in insertions.into_iter().rev() {
         written.replace_range(at, &content);
@@ -446,7 +446,7 @@ fn marks(xml: &str) -> Option<Marks> {
         };
         *marks.ids.entry((kind, id())).or_insert(0) += 1;
     }
-    marks.permissions.sort();
+    crate::sort::sort(&mut marks.permissions);
     marks.text = offset;
     Some(marks)
 }
@@ -752,7 +752,7 @@ pub(crate) fn root_with_prefixes<'s>(
     if edits.is_empty() {
         return Some(Cow::Borrowed(source));
     }
-    edits.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| range.start);
     let mut patched = String::with_capacity(source.len());
     let mut cursor = 0;
     for (range, text) in edits {
@@ -842,7 +842,7 @@ fn layout<'s>(
         .iter()
         .map(|ordinal| Some((spans.get(ordinal)?.end, *ordinal)))
         .collect::<Option<_>>()?;
-    ends.sort_unstable();
+    crate::sort::sort(&mut ends);
     let mut ends = ends.into_iter().peekable();
     let mut prefixes: HashMap<&str, &str> = HashMap::new();
     let mut stack: Vec<&str> = Vec::new();
@@ -1495,7 +1495,7 @@ fn restorations(
             revision.range.clone(),
         ));
     }
-    replacements.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut replacements, &|(range, _)| range.start);
     Some(replacements)
 }
 
@@ -2343,7 +2343,9 @@ fn comment_removal_spans(
             spans.push(span(run)?);
         }
     }
-    spans.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
+    crate::sort::sort_by_key(&mut spans, &|range| {
+        (range.start, std::cmp::Reverse(range.end))
+    });
     let mut outer = Vec::new();
     let mut end = 0;
     for range in spans {
@@ -2792,7 +2794,7 @@ fn row_spans(xml: &str) -> Option<Vec<RowSpan>> {
             _ => {}
         }
     }
-    rows.sort_by_key(|row| row.span.start);
+    crate::sort::sort_by_key(&mut rows, &|row| row.span.start);
     Some(rows)
 }
 
@@ -3956,7 +3958,7 @@ fn splice_fragments<'a>(
     source: &'a str,
     mut edits: Vec<(Range<usize>, u8, &'a str)>,
 ) -> Option<Vec<&'a str>> {
-    edits.sort_by_key(|(range, rank, _)| (range.start, *rank));
+    crate::sort::sort_by_key(&mut edits, &|(range, rank, _)| (range.start, *rank));
     let mut fragments = Vec::with_capacity(edits.len() * 2 + 1);
     let mut cursor = 0;
     for (range, _, text) in edits {

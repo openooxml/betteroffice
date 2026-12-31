@@ -136,7 +136,7 @@ fn with_settings(source: &str, written: &str) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
-    edits.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| range.start);
     let mut result = written.clone().into_owned();
     for (range, xml) in edits.iter().rev() {
         result.replace_range(range.clone(), xml);
