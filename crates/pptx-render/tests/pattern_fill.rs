@@ -543,6 +543,7 @@ fn write_shape_fill(source: &[u8], fill: ShapeFill) -> Result<Vec<u8>, PptxError
     pptx_parse::write_pptx_with_edits(
         &parse_pptx(source).unwrap(),
         &DeckWrite {
+            slide_size: None,
             slides: vec![SlideWrite::Patch {
                 part_path: SLIDE.to_owned(),
                 shapes: vec![ShapeWrite::Patch {

@@ -916,6 +916,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           moveSlide: [slide.id, -1],
           duplicateSlide: [slide.id, -1],
           setSlideNotes: [slide.id, '\u0000'],
+          setSlideSize: [914_399, 6_858_000],
           setSlideLayout: [slide.id, targetSlideLayout],
           addComment: [slide.id, { ...commentDraft, text: '' }],
           replyToComment: ['missing-comment', commentDraft],

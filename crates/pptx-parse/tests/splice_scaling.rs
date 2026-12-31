@@ -91,6 +91,7 @@ fn table_edit(row: usize, text: &str) -> DeckWrite {
 
 fn slide_edit(shapes: Vec<ShapeWrite>) -> DeckWrite {
     DeckWrite {
+        slide_size: None,
         slides: vec![SlideWrite::Patch {
             part_path: "ppt/slides/slide1.xml".to_owned(),
             shapes,

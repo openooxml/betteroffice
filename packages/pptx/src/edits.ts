@@ -20,6 +20,7 @@ import type {
   ShapeOutline,
   ShapeRect,
   ShapeStroke,
+  SlideSize,
   SlideSnapshot,
   TableDraft,
   TextStylePatch,
@@ -102,6 +103,8 @@ export type PptxEditStep =
       /** The effective background, as `snapshot()` reports it. */
       expect?: { background: ShapeFill | null };
     }
+  /** Changes the size of every slide, in EMU; shapes keep their position and size. */
+  | { op: 'setSlideSize'; size: SlideSize }
   | { op: 'setShapeRect'; target: PptxShapeTarget; rect: ShapeRect; expect?: { rect: ShapeRect } }
   | { op: 'setShapeAdjust'; target: PptxShapeTarget; adjustments: Record<string, number> }
   /** Adds a table on top of the slide's shapes; its receipt targets the new shape. */
@@ -150,7 +153,8 @@ export type PptxEditTarget =
   | PptxTextTarget
   | ({ kind: 'story' } & PptxStoryTarget)
   | ({ kind: 'shape' } & PptxShapeTarget)
-  | ({ kind: 'slide' } & PptxSlideTarget);
+  | ({ kind: 'slide' } & PptxSlideTarget)
+  | { kind: 'deck' };
 
 export type PptxEditFailure = OperationFailure<PptxEditFailureCode, PptxEditTarget>;
 

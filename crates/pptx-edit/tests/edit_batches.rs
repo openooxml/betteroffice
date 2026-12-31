@@ -891,6 +891,31 @@ fn shape_steps_follow_the_existing_shape_policy() {
 }
 
 #[test]
+fn slide_size_batches_reach_every_slide_once_and_undo() {
+    let session = open();
+    let before = session.snapshot().unwrap();
+    let step =
+        |width: i64| json!({"op": "setSlideSize", "size": {"width": width, "height": 6_858_000}});
+    let current = json!([{"op": "setSlideSize", "size": {"width": before.width_emu, "height": before.height_emu}}]);
+    assert!(!edit(&session, current).unwrap().applied);
+    let applied = edit(&session, json!([step(9_906_000)])).unwrap();
+    assert_eq!(applied.receipts[0].target, EditTarget::Deck);
+    let mut slides: Vec<_> = before.slides.iter().map(|slide| slide.id.clone()).collect();
+    slides.sort();
+    assert_eq!(applied.changed_slides, slides);
+    assert_eq!(session.snapshot().unwrap().width_emu, 9_906_000);
+    assert!(session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(
+        refused(edit(&session, json!([step(9_906_000), step(9_144_000)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    let failure = refused(edit(&session, json!([step(1)])));
+    assert_eq!(failure.code, EditFailureCode::InvalidStep);
+    assert_eq!(failure.target.as_deref(), Some(&EditTarget::Deck));
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);

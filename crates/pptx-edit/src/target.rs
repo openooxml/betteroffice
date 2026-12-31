@@ -24,7 +24,8 @@ use crate::search::Needle;
 use crate::story::selects_paragraph;
 use crate::{
     DeckSession, DeckSnapshot, EditResult, ShapeKind, ShapeSnapshot, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSnapshot, StorySnapshot,
+    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSize, SlideSnapshot,
+    StorySnapshot,
 };
 
 /// Deepest shape nesting a target may address.
@@ -717,6 +718,13 @@ pub(crate) struct Deck<'a> {
 impl<'a> Deck<'a> {
     pub fn new(snapshot: &'a DeckSnapshot, package: &'a PptxPackage) -> Self {
         Self { snapshot, package }
+    }
+
+    pub fn slide_size(&self) -> SlideSize {
+        SlideSize {
+            width: self.snapshot.width_emu,
+            height: self.snapshot.height_emu,
+        }
     }
 
     pub fn inherited_strikes(&self, view: &StoryView<'_>) -> Vec<bool> {
