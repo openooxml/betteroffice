@@ -107,12 +107,21 @@ impl DeckSession {
     }
 }
 
+/// One grouping or ungrouping: the shapes it took part in, their group among them, and what it
+/// overwrote in them and wrote of their place in the group.
+#[derive(Clone)]
+pub(crate) struct Regrouping {
+    pub shapes: HashSet<String>,
+    pub changes: IdSet,
+}
+
 pub struct DeckUndoManager {
     clock: Arc<CaptureClock>,
     inner: yrs::undo::UndoManager<()>,
     kept: Arc<AtomicBool>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
+    regroupings: Vec<Regrouping>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
     replaced: Option<usize>,
     /// Of each step that put text of the file back: the ids that were deleted, and the new ones.
@@ -384,6 +393,7 @@ impl DeckUndoManager {
             kept,
             client_id,
             tables: HashMap::new(),
+            regroupings: Vec::new(),
             replaced: None,
             put_back: Vec::new(),
             #[cfg(any(feature = "engine", test))]
@@ -397,6 +407,7 @@ impl DeckUndoManager {
         self.clock.set_mode(from.capture_mode());
         self.kept.store(from.ever_kept(), Ordering::Relaxed);
         self.tables = from.tables.clone();
+        self.regroupings = from.regroupings.clone();
         let copied = |items: &[StackItem<()>]| -> Vec<_> {
             let items = items.iter();
             items
@@ -446,6 +457,31 @@ impl DeckUndoManager {
             Some(changes) => self.drop_touching(doc, &changes),
             None => Ok(()),
         }
+    }
+
+    pub(crate) fn track_regrouping(&mut self, regrouping: Regrouping) {
+        self.regroupings.push(regrouping);
+    }
+
+    /// Drops what `regrouping`, made outside the history, has overwritten, and every regrouping
+    /// it rests on: the undo of one of those would bring back a part of a group.
+    pub(crate) fn drop_regroupings(
+        &mut self,
+        doc: &Doc,
+        mut regrouping: Regrouping,
+    ) -> EditResult<()> {
+        let rests_on =
+            |held: &Regrouping, last: &Regrouping| !held.shapes.is_disjoint(&last.shapes);
+        while let Some(at) = self
+            .regroupings
+            .iter()
+            .position(|held| rests_on(held, &regrouping))
+        {
+            let held = self.regroupings.swap_remove(at);
+            regrouping.shapes.extend(held.shapes);
+            regrouping.changes.merge_with(held.changes);
+        }
+        self.drop_touching(doc, &regrouping.changes)
     }
 
     /// Drops every undo and redo item that inserted or deleted any of `changes`.
@@ -540,7 +576,8 @@ impl DeckUndoManager {
                 }
             }
             let pushed = pushed.insertions().merge(pushed.deletions());
-            for changes in self.tables.values_mut() {
+            let regrouped = self.regroupings.iter_mut().map(|one| &mut one.changes);
+            for changes in self.tables.values_mut().chain(regrouped) {
                 if touches(&popped, changes) {
                     changes.merge_with(pushed.clone());
                 }
@@ -696,6 +733,7 @@ impl DeckUndoManager {
         self.inner.clear_all();
         self.inner.reset();
         self.tables.clear();
+        self.regroupings.clear();
         self.replaced = None;
     }
 

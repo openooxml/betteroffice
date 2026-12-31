@@ -127,8 +127,8 @@ pub struct DeckSession {
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
     /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
-    /// a stage with what that has overwritten.
-    regrouped: RefCell<Option<yrs::IdSet>>,
+    /// a stage with each time that happened.
+    regrouped: RefCell<Option<Vec<undo::Regrouping>>>,
     /// Whether an edit was made here that the previous release would not save.
     newer: std::cell::Cell<bool>,
     /// Whether this is a private replica whose changes another session adopts.

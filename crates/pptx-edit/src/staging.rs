@@ -192,9 +192,11 @@ impl DeckSession {
         }
         self.typing_link.replace(stage.typing_link.borrow().clone());
         self.newer.set(self.newer.get() || stage.newer.get());
-        if let Some(overwritten) = stage.regrouped.borrow().clone() {
+        if let Some(regroupings) = stage.regrouped.borrow().clone() {
             self.regrouped.borrow_mut().get_or_insert_default();
-            self.settle_regrouped(overwritten, adoption != Adoption::Untracked)?;
+            for regrouping in regroupings {
+                self.settle_regrouped(regrouping, adoption != Adoption::Untracked)?;
+            }
         }
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
