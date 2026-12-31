@@ -2124,7 +2124,7 @@ mod tests {
                 drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
             }
             27 => {
-                let transition = (choice / 28 % 3 > 0).then(fade);
+                let transition = (!(choice / 28).is_multiple_of(3)).then(fade);
                 drop(session.set_slide_transition(&context, &[slide], transition.as_ref()));
             }
             28 => {
