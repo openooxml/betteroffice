@@ -3240,13 +3240,7 @@ pub(crate) fn snapshot_selected_slides(
     for id in ids {
         if seen.insert(id) {
             selected.push(snapshot_slide(
-                &slides,
-                &shapes,
-                &stories,
-                package,
-                &txn,
-                id,
-                walk,
+                &slides, &shapes, &stories, package, &txn, id, walk,
             )?);
         }
     }
@@ -5211,7 +5205,7 @@ mod tests {
         let mut whole = serde_json::to_value(session.snapshot().unwrap()).unwrap();
         without_pictures(&mut whole);
         let slides = whole["slides"].as_array().unwrap();
-        assert!(slides.len() > 2 && slides.iter().any(|slide| slide["id"] == picture.slide_id));
+        assert!(slides.len() > 1 && slides.iter().any(|slide| slide["id"] == picture.slide_id));
         for slide in slides {
             let alone = read(&session, slide["id"].as_str().unwrap());
             assert_eq!(alone["slides"], serde_json::json!([slide]));

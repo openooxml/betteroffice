@@ -285,7 +285,7 @@ test('every shape of a deck is selected, moved and shown as when the whole deck 
     const session = await open(new Uint8Array(demo));
     try {
       const seen: unknown[] = [];
-      let ack = session.state;
+      let ack: PresentationCommandAck = session.state;
       let seq = 0;
       const send = async (kind: string, payload: object, afterSeq?: number) => {
         ack = await session.command(ack, ++seq, { kind, payload: { ...input, ...payload } }, afterSeq);
