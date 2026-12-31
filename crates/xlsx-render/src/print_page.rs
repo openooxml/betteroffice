@@ -43,6 +43,18 @@ pub fn compose_print_page(
     margins: Margins,
     bands: PrintPageBands,
 ) -> DisplayList {
+    compose_print_page_with_links(page, paper_px, dpi, margins, bands).0
+}
+
+#[doc(hidden)]
+pub fn compose_print_page_with_links(
+    page: &PrintPage,
+    paper_px: (u32, u32),
+    dpi: u32,
+    margins: Margins,
+    bands: PrintPageBands,
+) -> (DisplayList, Vec<Option<Rect>>) {
+    let mut links = Vec::new();
     let (width, height) = (paper_px.0 as f32, paper_px.1 as f32);
     let mut frame = DisplayList {
         width,
@@ -109,16 +121,18 @@ pub fn compose_print_page(
                             clip: None,
                             ..
                         } => {
+                            // Only a line on the edge may cross it. The next track's borders stay out.
                             let reach = width / 2.0 + 0.5;
+                            let extend = |size: f32, end: f32, limit: f32| {
+                                if end <= size + reach {
+                                    size.max(end + reach).min(limit)
+                                } else {
+                                    size
+                                }
+                            };
                             Rect {
-                                w: clip
-                                    .w
-                                    .max(x1.max(*x2) + reach)
-                                    .min(printable_right - clip.x),
-                                h: clip
-                                    .h
-                                    .max(y1.max(*y2) + reach)
-                                    .min(printable_bottom - clip.y),
+                                w: extend(clip.w, x1.max(*x2), printable_right - clip.x),
+                                h: extend(clip.h, y1.max(*y2), printable_bottom - clip.y),
                                 ..clip
                             }
                         }
@@ -126,6 +140,11 @@ pub fn compose_print_page(
                     };
                     place_command(command, clip)
                 }));
+            links.extend(
+                band.hyperlinks
+                    .iter()
+                    .map(|link| clip_to_band(hyperlink_rect(&band.grid, link)?, clip)),
+            );
             frame.hyperlinks.extend(band.hyperlinks);
             frame
                 .charts
@@ -137,7 +156,42 @@ pub fn compose_print_page(
         }
     }
     frame.commands.extend(bands.header_footer);
-    frame
+    (frame, links)
+}
+
+#[doc(hidden)]
+pub fn hyperlink_rect(grid: &GridMeta, link: &crate::HyperlinkRegion) -> Option<Rect> {
+    let span = |first: u32, last: u32, start: u32, indices: Option<&[u32]>, edges: &[f32]| {
+        let count = edges.len().checked_sub(1)?;
+        let (lo, hi) = if let Some(indices) = indices {
+            (
+                indices.partition_point(|&i| i < first),
+                indices.partition_point(|&i| i <= last),
+            )
+        } else {
+            (
+                first.saturating_sub(start) as usize,
+                (last.saturating_add(1).saturating_sub(start) as usize).min(count),
+            )
+        };
+        let (a, b) = (*edges.get(lo)?, *edges.get(hi)?);
+        (b > a).then_some((a, b - a))
+    };
+    let (x, w) = span(
+        link.left,
+        link.right,
+        grid.start_col,
+        grid.col_indices.as_deref(),
+        &grid.col_offsets,
+    )?;
+    let (y, h) = span(
+        link.top,
+        link.bottom,
+        grid.start_row,
+        grid.row_indices.as_deref(),
+        &grid.row_offsets,
+    )?;
+    Some(Rect { x, y, w, h })
 }
 
 fn translate_rect(rect: Rect, band: Rect) -> Rect {
@@ -513,6 +567,40 @@ mod tests {
     }
 
     #[test]
+    fn borders_of_the_track_after_the_page_stay_out() {
+        let line = |x1, y1, x2, y2| DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: 1.0,
+            color: "#000000".into(),
+            style: None,
+            rail: None,
+            clip: None,
+        };
+        let frame = compose_body(DisplayList {
+            commands: vec![
+                line(96.0, 0.0, 96.0, 72.0),
+                line(64.0, 0.0, 128.0, 0.0),
+                line(0.0, 72.0, 128.0, 72.0),
+            ],
+            ..band("#444444")
+        });
+        let edge = |points: f64| points as f32 * 96.0 / 72.0;
+        for command in &frame.commands[1..] {
+            let DrawCmd::Line {
+                clip: Some(clip), ..
+            } = command
+            else {
+                panic!("expected a clipped line");
+            };
+            assert!(clip.x + clip.w <= edge(9.0 + 36.0));
+            assert!(clip.y + clip.h <= edge(12.0 + 24.0));
+        }
+    }
+
+    #[test]
     fn places_chart_regions_and_keeps_hyperlink_cell_addresses() {
         let chart = ChartRegion {
             id: "chart".into(),
@@ -542,12 +630,38 @@ mod tests {
             location: Some("Sheet1!A1".into()),
             tooltip: None,
         };
-        let frame = compose_body(DisplayList {
+        let body = DisplayList {
+            grid: GridMeta {
+                start_row: 3,
+                start_col: 2,
+                row_offsets: vec![0.0, 10.0, 20.0],
+                col_offsets: vec![0.0, 40.0, 80.0],
+                ..GridMeta::default()
+            },
             charts: vec![chart.clone()],
             hyperlinks: vec![link.clone()],
             ..band("#444444")
-        });
+        };
+        let (frame, rects) = compose_print_page_with_links(
+            &page(),
+            (97, 193),
+            96,
+            zero_margins(),
+            PrintPageBands {
+                body: Some(body),
+                ..bands()
+            },
+        );
         assert_eq!(frame.hyperlinks, [link]);
+        assert_eq!(
+            rects,
+            [Some(Rect {
+                x: 28.0,
+                y: 24.0,
+                w: 32.0,
+                h: 10.0,
+            })]
+        );
         assert_eq!(
             frame.charts,
             [ChartRegion {

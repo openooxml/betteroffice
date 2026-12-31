@@ -590,6 +590,7 @@ exit 2`,
       'Clippy optional features',
       'Test optional features',
       'Test the DOCX PDF adapter',
+      'Test the XLSX PDF adapter',
     ]);
     expect(xlsxWasm.steps.map(stepLabel)).toEqual([
       ...setup,
@@ -624,6 +625,13 @@ exit 2`,
     }
   });
 
+  test('XLSX PDF compiles for Wasm without the default features', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml packages')!;
+    expect(runSteps(job).join('\n')).toContain(
+      'cargo check -p betteroffice-xlsx --target wasm32-unknown-unknown --no-default-features --features pdf',
+    );
+  });
+
   test('the Rust optional features jobs run each Cargo command exactly once', () => {
     const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
     const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
@@ -637,6 +645,7 @@ exit 2`,
       'cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings',
       'cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings',
       'cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings',
+      'cargo clippy -p betteroffice-xlsx-raster -p betteroffice-xlsx --all-targets --features pdf -- -D warnings',
       'cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings',
       'cargo clippy -p betteroffice-pptx-render --all-targets --features pdf -- -D warnings',
       'cargo clippy -p betteroffice-agents --all-targets --no-default-features -- -D warnings',
@@ -665,6 +674,8 @@ exit 2`,
       'cargo test -p betteroffice-fonts --features manager',
       'cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk',
       'cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::',
+      'cargo test --locked -p betteroffice-xlsx-raster --features pdf --lib pdf::',
+      'cargo test --locked -p betteroffice-xlsx --features pdf --lib --test pdf --test read_header_footer',
       'cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility',
       'cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format',
       'package_id=$(cargo pkgid --locked wasm-bindgen)',
