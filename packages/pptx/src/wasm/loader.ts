@@ -77,6 +77,7 @@ import type {
   PptxTextMatch,
   PptxTextSearchOptions,
   ShapeAdjustReceipt,
+  UngroupReceipt,
   ShapeDraft,
   ShapeFillReceipt,
   ShapeReceipt,
@@ -152,6 +153,8 @@ export interface PresentationHandle extends CollaborationReplica {
    * `@betteroffice/pptx-native`.
    */
   renderPng(target: PptxPngTarget, options?: PptxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'visibility_unknown' | 'other'; name: string | null }> }>;
   isProposalsAvailable(): boolean;
   propose(agentId: string, note: string | null, edits: readonly ProposalEdit[]): Proposal;
   listProposals(): Proposal[];
@@ -283,6 +286,10 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Groups two or more shapes of the slide, on the layer of the topmost one. */
+  groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
+  /** Puts the shapes of a group back on the slide, where the group drew them. */
+  ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
   /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
   setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
@@ -361,7 +368,7 @@ const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
   'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideHidden', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
-  'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+  'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -1263,6 +1270,12 @@ function openPresentationInternal(
         true
       );
     },
+    groupShapes(slideId, shapeIds): ShapeReceipt {
+      return jsonWasmCall(() => doc.groupShapesJson(JSON.stringify({ slideId, shapeIds })), true);
+    },
+    ungroupShapes(slideId, shapeId): UngroupReceipt {
+      return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
+    },
     setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
       return jsonWasmCall(
         () => doc.setShapeRotationJson(JSON.stringify({ slideId, shapeId, degrees })),
@@ -1415,6 +1428,22 @@ function openPresentationInternal(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<PresentationHandle['exportPdf']>>>;
+    handle.exportPdf = async (optionsJson) => wasmCall(() => {
+      const exporter = new PptxRenderer() as PptxRenderer & {
+        exportPdf(document: PptxDocument, optionsJson: string): PdfResult;
+      };
+      try {
+        for (const face of exportFaces.values()) {
+          registerFont(exporter, face, fontFaceBytes(face), face.fallback);
+        }
+        return exporter.exportPdf(doc, optionsJson);
+      } finally {
+        exporter.free();
+      }
+    });
+  }
   presentationContexts.set(handle, { doc, renderer, wasmCall, jsonWasmCall, peer: Boolean(peer) });
   Object.defineProperty(handle, Symbol.for('@betteroffice/pptx/slide-layout-cache'), {
     value: {

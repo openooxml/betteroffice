@@ -11,6 +11,7 @@ mod anchor;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod compare;
 mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
@@ -23,6 +24,7 @@ mod render_change;
 
 pub use anchor::Anchor;
 pub use checkpoint::{Changes, SheetChange};
+pub use compare::Comparison;
 pub use dry_run::*;
 #[cfg(feature = "raster")]
 pub use labels::*;

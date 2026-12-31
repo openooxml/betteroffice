@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::paragraph_patch::{Attrs, PatchErrorCode, TextEditV1, UnitV1};
 
-use super::lower::{Cell, Lowered, WORD, decoded_scalars};
+use super::lower::{Cell, Lowered, WORD, decoded_scalars, unread_change};
 use super::{Failure, flatten, unit_attrs};
 
 fn mismatch(key: &str) -> Failure {
@@ -71,7 +71,7 @@ pub(super) fn markers(
         if node.span.start < drawing_end {
             continue;
         }
-        if node.word("drawing") {
+        if node.word("drawing") || unread_change(&lowered.xml, node) {
             drawing_end = node.span.end;
             continue;
         }
@@ -120,7 +120,7 @@ pub(super) fn markers(
             comments.push((offset, id.to_string(), node.word("commentRangeEnd")));
         }
     }
-    comments.sort_unstable();
+    crate::sort::sort(&mut comments);
     for (key, actual) in [
         ("bookmarks", json!(bookmarks)),
         ("markers", json!(comments)),
@@ -474,7 +474,7 @@ pub(super) fn visible_text(
     written: &Lowered,
 ) -> Result<(), Failure> {
     let mut edits: Vec<_> = edits.iter().collect();
-    edits.sort_by_key(|edit| edit.from);
+    crate::sort::sort_by_key(&mut edits, &|edit| edit.from);
     let mut next = 0;
     let mut expected = String::new();
     for (text, offset) in visible(source, lowered)? {

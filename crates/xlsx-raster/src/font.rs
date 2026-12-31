@@ -13,10 +13,10 @@ use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign};
 use crate::fmath;
 
 // synthetic bold nudges a second glyph pass right; synthetic italic shears.
-const BOLD_OFFSET_PX: f32 = 0.35;
-const ITALIC_SHEAR: f32 = 0.21;
+pub(crate) const BOLD_OFFSET_PX: f32 = 0.35;
+pub(crate) const ITALIC_SHEAR: f32 = 0.21;
 
-const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
+pub(crate) const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
 
 /// A face's metrics as rustybuzz reads them, taken once when the face is
 /// registered: units per em, ascender, descender, and the underline and
@@ -51,6 +51,8 @@ impl FaceInfo {
 /// glyph cache its outlines go through, which is bound to that store.
 #[derive(Clone, Copy)]
 pub(crate) struct RunFace<'a> {
+    #[cfg(feature = "pdf")]
+    pub(crate) data: &'a std::sync::Arc<[u8]>,
     pub(crate) store: &'a FontStore,
     pub(crate) id: FontId,
     pub(crate) info: FaceInfo,
@@ -109,7 +111,11 @@ impl EmbeddedFont {
 /// Runs `paint` with the embedded carlito.
 pub(crate) fn with_embedded<R>(paint: impl FnOnce(RunFace<'_>) -> R) -> R {
     EMBEDDED.with(|font| {
+        #[cfg(feature = "pdf")]
+        static DATA: std::sync::OnceLock<std::sync::Arc<[u8]>> = std::sync::OnceLock::new();
         paint(RunFace {
+            #[cfg(feature = "pdf")]
+            data: DATA.get_or_init(|| FONT_BYTES.into()),
             store: &font.store,
             id: font.id,
             info: font.info,
@@ -118,7 +124,7 @@ pub(crate) fn with_embedded<R>(paint: impl FnOnce(RunFace<'_>) -> R) -> R {
     })
 }
 
-const PX_PER_PT: f32 = 96.0 / 72.0;
+pub(crate) const PX_PER_PT: f32 = 96.0 / 72.0;
 pub const STACKED_LINE_HEIGHT_RATIO: f32 = 1.2;
 const STACKED_ASCENT_RATIO: f32 = 0.8;
 
@@ -264,9 +270,117 @@ fn paint_text_with_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     );
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Rotation {
+    pub cos: f32,
+    pub sin: f32,
+    pub cx: f32,
+    pub cy: f32,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+pub(crate) trait TextTarget {
+    #[cfg(feature = "fonts")]
+    fn fill_limit(&self) -> usize {
+        usize::MAX
+    }
+
+    #[cfg(feature = "fonts")]
+    fn fill_limit_exceeded(&mut self) {}
+
+    /// Whether a number uses its cell's padding before it turns into `####`.
+    #[cfg(feature = "fonts")]
+    fn numbers_use_padding(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "fonts")]
+    fn clipped(&mut self, clip: &DlRect, draw: impl FnOnce(&mut Self, f32, f32));
+
+    fn bar(&mut self, rect: Rect, color: Color, paint: &Paint, transform: Transform);
+
+    fn glyphs<'a>(
+        &mut self,
+        face: RunFace<'_>,
+        run: &TextRun,
+        scale: f32,
+        paint: &Paint,
+        rotation: Option<Rotation>,
+        positions: impl Iterator<Item = (&'a ShapedGlyph, f32, f32)>,
+    );
+}
+
+impl TextTarget for Pixmap {
+    #[cfg(feature = "fonts")]
+    fn clipped(&mut self, clip: &DlRect, draw: impl FnOnce(&mut Self, f32, f32)) {
+        let Some((mut scratch, ox, oy)) = text_scratch(self, clip) else {
+            return;
+        };
+        draw(&mut scratch, ox, oy);
+        self.draw_pixmap(
+            ox as i32,
+            oy as i32,
+            scratch.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+
+    fn bar(&mut self, rect: Rect, _: Color, paint: &Paint, transform: Transform) {
+        self.fill_rect(rect, paint, transform, None);
+    }
+
+    fn glyphs<'a>(
+        &mut self,
+        face: RunFace<'_>,
+        run: &TextRun,
+        scale: f32,
+        paint: &Paint,
+        rotation: Option<Rotation>,
+        positions: impl Iterator<Item = (&'a ShapedGlyph, f32, f32)>,
+    ) {
+        let shear = if run.italic {
+            ITALIC_SHEAR * scale
+        } else {
+            0.0
+        };
+        let mut cache = face.cache.borrow_mut();
+        for (pos, x, y) in positions {
+            let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) else {
+                continue;
+            };
+            let transform = match rotation {
+                None => Transform::from_row(scale, 0.0, shear, -scale, x, y),
+                Some(t) => Transform::from_row(
+                    t.cos * scale,
+                    t.sin * scale,
+                    t.cos * shear + t.sin * scale,
+                    t.sin * shear - t.cos * scale,
+                    t.cos * x - t.sin * y + t.cx - t.ox,
+                    t.sin * x + t.cos * y + t.cy - t.oy,
+                ),
+            };
+            self.fill_path(path, paint, FillRule::Winding, transform, None);
+            if run.bold {
+                let bold = match rotation {
+                    None => transform.post_translate(BOLD_OFFSET_PX, 0.0),
+                    Some(t) => Transform {
+                        tx: transform.tx + t.cos * BOLD_OFFSET_PX,
+                        ty: transform.ty + t.sin * BOLD_OFFSET_PX,
+                        ..transform
+                    },
+                };
+                self.fill_path(path, paint, FillRule::Winding, bold, None);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_run(
-    target: &mut Pixmap,
+    target: &mut impl TextTarget,
     face: RunFace<'_>,
     glyphs: &[ShapedGlyph],
     pen: f32,
@@ -278,15 +392,20 @@ fn paint_run(
     oy: f32,
 ) {
     paint_highlight(target, face, run, pen, run_width, scale, ox, oy);
-    paint_glyphs(
-        target, face, glyphs, pen, run.y, scale, paint, run.bold, run.italic, ox, oy,
-    );
+    let mut x = pen;
+    let positions = glyphs.iter().map(|pos| {
+        let tx = x + pos.x_offset * scale - ox;
+        let ty = run.y - pos.y_offset * scale - oy;
+        x += pos.x_advance * scale;
+        (pos, tx, ty)
+    });
+    target.glyphs(face, run, scale, paint, None, positions);
     paint_decorations(target, face, run, pen, run_width, scale, paint, ox, oy);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn paint_highlight(
-    target: &mut Pixmap,
+    target: &mut impl TextTarget,
     face: RunFace<'_>,
     run: &TextRun,
     pen: f32,
@@ -310,41 +429,7 @@ fn paint_highlight(
     };
     let mut paint = Paint::default();
     paint.set_color(color);
-    target.fill_rect(rect, &paint, Transform::identity(), None);
-}
-
-// (ox, oy) translates into the scratch when the run overflows its clip.
-#[allow(clippy::too_many_arguments)]
-fn paint_glyphs(
-    pixmap: &mut Pixmap,
-    face: RunFace<'_>,
-    glyphs: &[ShapedGlyph],
-    start_pen: f32,
-    baseline: f32,
-    scale: f32,
-    paint: &Paint,
-    bold: bool,
-    italic: bool,
-    ox: f32,
-    oy: f32,
-) {
-    let shear = if italic { ITALIC_SHEAR * scale } else { 0.0 };
-    let mut pen = start_pen;
-    let mut cache = face.cache.borrow_mut();
-    for pos in glyphs {
-        if let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) {
-            // outlines are y-up in font units; -scale flips into y-down pixel space.
-            let tx = pen + pos.x_offset * scale - ox;
-            let ty = baseline - pos.y_offset * scale - oy;
-            let transform = Transform::from_row(scale, 0.0, shear, -scale, tx, ty);
-            pixmap.fill_path(path, paint, FillRule::Winding, transform, None);
-            if bold {
-                let embolden = transform.post_translate(BOLD_OFFSET_PX, 0.0);
-                pixmap.fill_path(path, paint, FillRule::Winding, embolden, None);
-            }
-        }
-        pen += pos.x_advance * scale;
-    }
+    target.bar(rect, color, &paint, Transform::identity());
 }
 
 /// Where a double underline's second line sits, in font units: one line width and a gap of at
@@ -356,7 +441,7 @@ fn second_underline(position: f32, thickness: f32, scale: f32) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn paint_decorations(
-    target: &mut Pixmap,
+    target: &mut impl TextTarget,
     face: RunFace<'_>,
     run: &TextRun,
     pen: f32,
@@ -374,7 +459,7 @@ fn paint_decorations(
         let h = (thickness * scale).max(0.5);
         let cy = run.y - center_up * scale - oy;
         if let Some(rect) = Rect::from_xywh(pen - ox, cy - h / 2.0, run_width, h) {
-            target.fill_rect(rect, paint, Transform::identity(), None);
+            target.bar(rect, run.color, paint, Transform::identity());
         }
     };
     if run.underline {
@@ -404,7 +489,7 @@ fn paint_decorations(
         let end = x + run_width;
         while x < end {
             if let Some(rect) = Rect::from_xywh(x, y, dash.min(end - x), h) {
-                target.fill_rect(rect, paint, Transform::identity(), None);
+                target.bar(rect, run.color, paint, Transform::identity());
             }
             let next = x + (dash + gap);
             if next == x {

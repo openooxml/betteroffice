@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
+use crate::print_spill::Cuts;
 use crate::{
-    DisplayList, DrawCmd, GeometryPathCommand, GridMeta, Margins, PaperSize, PrintPage, Rect,
-    scaled,
+    DisplayList, DrawCmd, GeometryPathCommand, GridMeta, Margins, PaperSize, PrintMetrics,
+    PrintPage, Rect, TEXT_COLOR, geometry, print_monochrome, scaled,
 };
 
 /// Range-local lists and the unscaled width and height of the repeated tracks in points.
@@ -43,47 +46,125 @@ pub fn compose_print_page(
     margins: Margins,
     bands: PrintPageBands,
 ) -> DisplayList {
+    compose_print_page_with_links(page, paper_px, dpi, margins, bands).0
+}
+
+#[doc(hidden)]
+pub fn compose_print_page_with_links(
+    page: &PrintPage,
+    paper_px: (u32, u32),
+    dpi: u32,
+    margins: Margins,
+    bands: PrintPageBands,
+) -> (DisplayList, Vec<Option<Rect>>) {
+    let (frame, links, _) = compose_print_page_with_settings(
+        page,
+        paper_px,
+        dpi,
+        margins,
+        bands,
+        false,
+        None,
+        Default::default(),
+    );
+    (frame, links)
+}
+
+#[doc(hidden)]
+pub struct PrintHeadings<'a> {
+    pub size_pt: (f64, f64),
+    pub metrics: &'a PrintMetrics,
+    pub styles: &'a xlsx_model::Stylesheet,
+}
+
+/// The page, link areas and cuts indexed by final command position.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn compose_print_page_with_settings(
+    page: &PrintPage,
+    paper_px: (u32, u32),
+    dpi: u32,
+    margins: Margins,
+    mut bands: PrintPageBands,
+    black_and_white: bool,
+    headings: Option<PrintHeadings<'_>>,
+    band_cuts: [Cuts; 4],
+) -> (DisplayList, Vec<Option<Rect>>, Cuts) {
+    let mut links = Vec::new();
+    let mut cuts = Cuts::new();
     let (width, height) = (paper_px.0 as f32, paper_px.1 as f32);
     let mut frame = DisplayList {
         width,
         height,
-        commands: vec![DrawCmd::FillRect {
+        commands: Vec::new(),
+        grid: GridMeta::default(),
+        hyperlinks: Vec::new(),
+        charts: Vec::new(),
+        truncated: false,
+    };
+    if black_and_white {
+        print_monochrome(&mut bands.header_footer);
+    } else {
+        frame.commands.push(DrawCmd::FillRect {
             x: 0.0,
             y: 0.0,
             w: width,
             h: height,
             color: "#ffffff".into(),
             clip: None,
-        }],
-        grid: GridMeta::default(),
-        hyperlinks: Vec::new(),
-        charts: Vec::new(),
-        truncated: false,
-    };
+        });
+    }
 
     let pixels = |points: f64| (points * f64::from(dpi) / 72.0) as f32;
-    let (x, y) = page.content_origin_pt;
+    let (left, top) = page.content_origin_pt;
     let (content_width, content_height) = page.content_size_pt;
+    let (heading_width, heading_height) = headings.as_ref().map_or((0.0, 0.0), |h| {
+        (h.size_pt.0 * page.scale, h.size_pt.1 * page.scale)
+    });
+    let (x, y) = (left + heading_width, top + heading_height);
+    let right = page.paper.width_pt - margins.right;
     let (title_width, title_height) = bands.repeated_size_pt;
     let xs = [
         pixels(x),
         pixels(x + title_width * page.scale),
-        pixels(x + content_width),
+        pixels(left + content_width),
     ];
     let ys = [
         pixels(y),
         pixels(y + title_height * page.scale),
-        pixels(y + content_height),
+        pixels(top + content_height),
     ];
-    let printable_right = pixels(page.paper.width_pt - margins.right).min(width);
+    let printable_right = pixels(right).min(width);
     let printable_bottom = pixels(page.paper.height_pt - margins.bottom).min(height);
     let scale = (page.scale * f64::from(dpi) / 96.0) as f32;
-    for (band, col, row) in [
+    if let Some(headings) = headings {
+        let corner = Rect {
+            x: pixels(left),
+            y: pixels(top),
+            w: pixels(heading_width.min(right - left)),
+            h: pixels(heading_height).min(printable_bottom - pixels(top)),
+        };
+        headings.draw(
+            &mut frame.commands,
+            &bands,
+            page,
+            corner,
+            [
+                [xs[0], xs[1], xs[2].min(printable_right)],
+                [ys[0], ys[1], ys[2].min(printable_bottom)],
+            ],
+            scale,
+        );
+    }
+    for ((band, col, row), local) in [
         (bands.corner, 0, 0),
         (bands.title_rows, 1, 0),
         (bands.title_cols, 0, 1),
         (bands.body, 1, 1),
-    ] {
+    ]
+    .into_iter()
+    .zip(band_cuts)
+    {
         let Some(band) = band else {
             continue;
         };
@@ -96,36 +177,48 @@ pub fn compose_print_page(
         };
         if clip.w > 0.0 && clip.h > 0.0 {
             let band = scaled(band, scale);
-            frame
-                .commands
-                .extend(band.commands.into_iter().filter_map(|command| {
-                    let clip = match &command {
-                        DrawCmd::Line {
-                            x1,
-                            y1,
-                            x2,
-                            y2,
-                            width,
-                            clip: None,
-                            ..
-                        } => {
-                            let reach = width / 2.0 + 0.5;
-                            Rect {
-                                w: clip
-                                    .w
-                                    .max(x1.max(*x2) + reach)
-                                    .min(printable_right - clip.x),
-                                h: clip
-                                    .h
-                                    .max(y1.max(*y2) + reach)
-                                    .min(printable_bottom - clip.y),
-                                ..clip
+            let mut local = local.into_iter().peekable();
+            for (index, command) in band.commands.into_iter().enumerate() {
+                let edges = local.next_if(|&(at, _)| at == index);
+                let clip = match &command {
+                    DrawCmd::Line {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        width,
+                        clip: None,
+                        ..
+                    } => {
+                        // Only a line on the edge may cross it. The next track's borders stay out.
+                        let reach = width / 2.0 + 0.5;
+                        let extend = |size: f32, end: f32, limit: f32| {
+                            if end <= size + reach {
+                                size.max(end + reach).min(limit)
+                            } else {
+                                size
                             }
+                        };
+                        Rect {
+                            w: extend(clip.w, x1.max(*x2), printable_right - clip.x),
+                            h: extend(clip.h, y1.max(*y2), printable_bottom - clip.y),
+                            ..clip
                         }
-                        _ => clip,
-                    };
-                    place_command(command, clip)
-                }));
+                    }
+                    _ => clip,
+                };
+                if let Some(placed) = place_command(command, clip) {
+                    if let Some((_, edges)) = edges {
+                        cuts.push((frame.commands.len(), edges.map(|edge| edge * scale)));
+                    }
+                    frame.commands.push(placed);
+                }
+            }
+            links.extend(
+                band.hyperlinks
+                    .iter()
+                    .map(|link| clip_to_band(hyperlink_rect(&band.grid, link)?, clip)),
+            );
             frame.hyperlinks.extend(band.hyperlinks);
             frame
                 .charts
@@ -137,7 +230,179 @@ pub fn compose_print_page(
         }
     }
     frame.commands.extend(bands.header_footer);
-    frame
+    (frame, links, cuts)
+}
+
+impl PrintHeadings<'_> {
+    fn draw(
+        &self,
+        commands: &mut Vec<DrawCmd>,
+        bands: &PrintPageBands,
+        page: &PrintPage,
+        corner: Rect,
+        [xs, ys]: [[f32; 3]; 2],
+        scale: f32,
+    ) {
+        let font = geometry::normal_font(self.styles);
+        let family: Arc<str> = self.metrics.font_family.as_str().into();
+        let black: Arc<str> = TEXT_COLOR.into();
+        let baseline = (self.metrics.font_ascent - self.metrics.font_descent) * 96.0
+            / self.metrics.dpi
+            * scale;
+        let line = |x1, y1, x2, y2| DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: 0.5 * scale,
+            color: black.clone(),
+            style: None,
+            rail: None,
+            clip: None,
+        };
+        let left = corner.x;
+        let right = left + corner.w;
+        let top = corner.y;
+        let bottom = top + corner.h;
+        let corner_band = bands.corner.as_ref();
+        let body = bands.body.as_ref();
+        let rows = bands.title_rows.as_ref();
+        let cols = bands.title_cols.as_ref();
+        if body.is_none() && rows.is_none() && cols.is_none() && corner_band.is_none() {
+            return;
+        }
+        let col_bands = [
+            (cols.or(corner_band), page.repeated_cols),
+            (body.or(rows), Some(page.cols)),
+        ];
+        let row_bands = [
+            (rows.or(corner_band), page.repeated_rows),
+            (body.or(cols), Some(page.rows)),
+        ];
+        for (columns, edges, sources) in [(true, xs, col_bands), (false, ys, row_bands)] {
+            let separator = |pos| {
+                if columns {
+                    line(pos, top, pos, bottom)
+                } else {
+                    line(left, pos, right, pos)
+                }
+            };
+            if edges[2] <= edges[0] {
+                continue;
+            }
+            if columns {
+                commands.push(line(edges[0], top, edges[2], top));
+                commands.push(line(edges[0], bottom, edges[2], bottom));
+            } else {
+                commands.push(line(left, edges[0], left, edges[2]));
+                commands.push(line(right, edges[0], right, edges[2]));
+            }
+            commands.push(separator(edges[0]));
+            for (i, (source, range)) in sources.into_iter().enumerate() {
+                let (Some(band), Some((first, last))) = (source, range) else {
+                    continue;
+                };
+                let grid = &band.grid;
+                let (start, indices, offsets) = if columns {
+                    (grid.start_col, &grid.col_indices, &grid.col_offsets)
+                } else {
+                    (grid.start_row, &grid.row_indices, &grid.row_offsets)
+                };
+                let limit = edges[i + 1].min(edges[2]);
+                for (j, pair) in offsets.windows(2).enumerate() {
+                    let a = edges[i] + pair[0] * scale;
+                    let b = (edges[i] + pair[1] * scale).min(limit);
+                    if b <= a {
+                        continue;
+                    }
+                    let index = indices
+                        .as_ref()
+                        .and_then(|ids| ids.get(j).copied())
+                        .unwrap_or_else(|| start.saturating_add(j as u32));
+                    if !(first..=last).contains(&index) {
+                        continue;
+                    }
+                    let (clip, text) = if columns {
+                        let rect = Rect {
+                            x: a,
+                            w: b - a,
+                            ..corner
+                        };
+                        (rect, xlsx_model::addr::col_to_letters(index))
+                    } else {
+                        let rect = Rect {
+                            y: a,
+                            h: b - a,
+                            ..corner
+                        };
+                        (rect, (u64::from(index) + 1).to_string())
+                    };
+                    commands.push(separator(b));
+                    commands.push(DrawCmd::Text {
+                        x: clip.x + clip.w / 2.0,
+                        y: clip.y + (clip.h + baseline) / 2.0,
+                        text: text.into(),
+                        font_size: self.metrics.font_size_pt * scale,
+                        color: black.clone(),
+                        clip,
+                        align: crate::Align::Center,
+                        bold: font.is_some_and(|font| font.bold),
+                        italic: font.is_some_and(|font| font.italic),
+                        underline: false,
+                        underline_style: None,
+                        strike: false,
+                        highlight: None,
+                        dashed_underline: false,
+                        font_family: Some(family.clone()),
+                        number_format: None,
+                        ghost: false,
+                        chart: false,
+                        rotation_deg: None,
+                        rotation_box: None,
+                        rotation_valign: None,
+                        stacked: false,
+                        wrap: None,
+                        runs: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn hyperlink_rect(grid: &GridMeta, link: &crate::HyperlinkRegion) -> Option<Rect> {
+    let span = |first: u32, last: u32, start: u32, indices: Option<&[u32]>, edges: &[f32]| {
+        let count = edges.len().checked_sub(1)?;
+        let (lo, hi) = if let Some(indices) = indices {
+            (
+                indices.partition_point(|&i| i < first),
+                indices.partition_point(|&i| i <= last),
+            )
+        } else {
+            (
+                first.saturating_sub(start) as usize,
+                (last.saturating_add(1).saturating_sub(start) as usize).min(count),
+            )
+        };
+        let (a, b) = (*edges.get(lo)?, *edges.get(hi)?);
+        (b > a).then_some((a, b - a))
+    };
+    let (x, w) = span(
+        link.left,
+        link.right,
+        grid.start_col,
+        grid.col_indices.as_deref(),
+        &grid.col_offsets,
+    )?;
+    let (y, h) = span(
+        link.top,
+        link.bottom,
+        grid.start_row,
+        grid.row_indices.as_deref(),
+        &grid.row_offsets,
+    )?;
+    Some(Rect { x, y, w, h })
 }
 
 fn translate_rect(rect: Rect, band: Rect) -> Rect {
@@ -513,6 +778,40 @@ mod tests {
     }
 
     #[test]
+    fn borders_of_the_track_after_the_page_stay_out() {
+        let line = |x1, y1, x2, y2| DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: 1.0,
+            color: "#000000".into(),
+            style: None,
+            rail: None,
+            clip: None,
+        };
+        let frame = compose_body(DisplayList {
+            commands: vec![
+                line(96.0, 0.0, 96.0, 72.0),
+                line(64.0, 0.0, 128.0, 0.0),
+                line(0.0, 72.0, 128.0, 72.0),
+            ],
+            ..band("#444444")
+        });
+        let edge = |points: f64| points as f32 * 96.0 / 72.0;
+        for command in &frame.commands[1..] {
+            let DrawCmd::Line {
+                clip: Some(clip), ..
+            } = command
+            else {
+                panic!("expected a clipped line");
+            };
+            assert!(clip.x + clip.w <= edge(9.0 + 36.0));
+            assert!(clip.y + clip.h <= edge(12.0 + 24.0));
+        }
+    }
+
+    #[test]
     fn places_chart_regions_and_keeps_hyperlink_cell_addresses() {
         let chart = ChartRegion {
             id: "chart".into(),
@@ -542,12 +841,38 @@ mod tests {
             location: Some("Sheet1!A1".into()),
             tooltip: None,
         };
-        let frame = compose_body(DisplayList {
+        let body = DisplayList {
+            grid: GridMeta {
+                start_row: 3,
+                start_col: 2,
+                row_offsets: vec![0.0, 10.0, 20.0],
+                col_offsets: vec![0.0, 40.0, 80.0],
+                ..GridMeta::default()
+            },
             charts: vec![chart.clone()],
             hyperlinks: vec![link.clone()],
             ..band("#444444")
-        });
+        };
+        let (frame, rects) = compose_print_page_with_links(
+            &page(),
+            (97, 193),
+            96,
+            zero_margins(),
+            PrintPageBands {
+                body: Some(body),
+                ..bands()
+            },
+        );
         assert_eq!(frame.hyperlinks, [link]);
+        assert_eq!(
+            rects,
+            [Some(Rect {
+                x: 28.0,
+                y: 24.0,
+                w: 32.0,
+                h: 10.0,
+            })]
+        );
         assert_eq!(
             frame.charts,
             [ChartRegion {

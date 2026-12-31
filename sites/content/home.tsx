@@ -1,13 +1,9 @@
-import release from "../engine.json";
 import { DOCS, REPO, type SiteKey } from "@/lib/sites";
-
-const VERSION = release.engine.split(".").slice(0, 2).join(".");
 
 export interface HomeContent {
   /** Plain sentences for llms.txt. */
   facts: string[];
   install: { intro: React.ReactNode; code: string; file: string; after: React.ReactNode };
-  limits: { heading: string; items: React.ReactNode[] };
   questions: { q: string; a: React.ReactNode }[];
 }
 
@@ -36,8 +32,8 @@ const fonts = {
   q: "Where do the fonts come from?",
   a: (
     <p>
-      When a font is missing, the editor uses an open one with similar character widths. Line breaks can still differ.
-      You can <a href={`${DOCS}/docs/fonts`}>serve the fonts yourself</a> or use the default font host.
+      When a common Office font is missing, the editor uses an open one with similar character widths. You can{" "}
+      <a href={`${DOCS}/docs/fonts`}>serve the fonts yourself</a> or use the default font host.
     </p>
   ),
 };
@@ -48,9 +44,8 @@ export const HOME: Record<SiteKey, HomeContent> = {
       "Opens, edits and saves .pptx files in the browser. No server has to convert the file.",
       "Live collaboration, agent proposals and comments from code are in the free package. There is no paid edition.",
       "A React component for React 18 and 19. `@betteroffice/pptx` is the same engine without a framework.",
-      "For collaboration you provide the connection and the sign-in. Adding or deleting table rows and columns is refused while several people edit.",
-      "Proposals of an agent stay in the page until a person accepts or rejects them. They are not written into the file.",
-      "Does not have: comment controls in the editor, changing chart data, playing animations, PDF export, a Vue component, the old .ppt format.",
+      "For collaboration you provide the connection and the sign-in.",
+      "Proposals of an agent stay in the page until a person accepts or rejects them. Only accepted ones go into the file.",
     ],
     install: {
       intro: (
@@ -82,14 +77,6 @@ export function Presentation({ bytes }: { bytes: Uint8Array }) {
         </p>
       ),
     },
-    limits: {
-      heading: "What to know before you choose it",
-      items: [
-        <>It opens .pptx files. The old .ppt format from before 2007 has to be converted first.</>,
-        <>Slide spacing and line breaks can differ from PowerPoint.</>,
-        <>The project is young, version {VERSION}, and its interfaces can still change between minor versions.</>,
-      ],
-    },
     questions: [
       files,
       licence,
@@ -120,9 +107,8 @@ export function Presentation({ bytes }: { bytes: Uint8Array }) {
       "Opens, calculates, edits and saves .xlsx files in the browser. No server has to calculate or convert the file.",
       "Live collaboration, agent proposals and version-checked edits from code are in the free package. There is no paid edition.",
       "A React component for React 18 and 19. `@betteroffice/xlsx` is the same engine without a framework, also for Node.js.",
-      "For collaboration you provide the connection and the sign-in. Adding, deleting or moving rows, columns and sheets is refused while several people edit.",
-      "Proposals of an agent stay in the page until a person accepts or rejects them. They are not written into the file.",
-      "Does not have: comments, tracked changes, PDF export, a Vue component, the old .xls format.",
+      "For collaboration you provide the connection and the sign-in.",
+      "Proposals of an agent stay in the page until a person accepts or rejects them. Only accepted ones go into the file.",
     ],
     install: {
       intro: (
@@ -157,14 +143,6 @@ export function Workbook({ bytes }: { bytes: Uint8Array }) {
         </p>
       ),
     },
-    limits: {
-      heading: "What to know before you choose it",
-      items: [
-        <>It opens .xlsx files. The old .xls format from before 2007 has to be converted first.</>,
-        <>It has no tracked changes and no comment tools.</>,
-        <>The project is young, version {VERSION}, and its interfaces can still change between minor versions.</>,
-      ],
-    },
     questions: [
       files,
       licence,
@@ -198,7 +176,6 @@ export function Workbook({ bytes }: { bytes: Uint8Array }) {
       "A React component for React 18 and 19. `@betteroffice/docx` is the same engine without a framework.",
       "For collaboration you provide the connection and the sign-in. Two small relay servers are in the repository.",
       "People suggest changes, accept or reject them and write comments. A suggestion carries a name and a date.",
-      "Does not have: PDF export in the browser, hyphenation, a Vue component, the old .doc format.",
     ],
     install: {
       intro: (
@@ -234,20 +211,6 @@ export function Contract({ file }: { file: File }) {
           <a href={`${DOCS}/docs/javascript`}>BetterOffice documentation</a>.
         </p>
       ),
-    },
-    limits: {
-      heading: "What to know before you choose it",
-      items: [
-        <>It opens .docx files. The old .doc format from before 2007 has to be converted first.</>,
-        <>
-          It has no PDF export in the browser, no hyphenation and no Vue component. If you need one of them,{" "}
-          <a href="/compare" className="textlink">
-            compare it with docx-editor.dev
-          </a>
-          .
-        </>,
-        <>The project is young, version {VERSION}, and its interfaces can still change between minor versions.</>,
-      ],
     },
     questions: [
       files,

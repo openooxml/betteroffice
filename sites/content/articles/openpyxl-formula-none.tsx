@@ -96,14 +96,14 @@ for path in Path("orders").glob("*.xlsx"):
           again, so calculate last.
         </p>
       </Section>
-      <Section id="limits" heading="What can still go wrong">
+      <Section id="limits" heading="Two things to check">
         <div className="prose">
           <p>
-            A function the engine does not know. Look it up in the list of <a href="/formulas">Excel formulas that work</a>. Links to other
-            workbooks and to live data are not refreshed.
+            The functions. Look them up in the list of <a href="/formulas">Excel formulas that work</a>. Links to other workbooks and to live
+            data are not refreshed.
           </p>
           <p>
-            A value that is there but old. If a program changed a number and nobody calculated afterwards, the file still holds the last
+            The age of a value. If a program changed a number and nobody calculated afterwards, the file still holds the last
             result. There is no <code>None</code> to warn you. Every option is in the{" "}
             <a href={`${DOCS}/docs/python`}>Python documentation</a>.
           </p>

@@ -16,9 +16,11 @@ name = "xlsx_raster"
 
 [features]
 fonts = []
+pdf = ["fonts", "dep:ooxml-pdf"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] }
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-raster.workspace = true
 ooxml-text.workspace = true
 tiny-skia = "0.12"
