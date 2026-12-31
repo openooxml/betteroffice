@@ -2010,3 +2010,51 @@ fn row_edits_around_a_merge_over_whole_rows_are_row_splices() {
         assert_eq!(entry["removed"], removed, "{edit}");
     }
 }
+
+#[test]
+fn only_deleting_a_merge_over_parts_of_rows_rewrites_the_table() {
+    let rows = [
+        format!(
+            "<w:tr>{}{}</w:tr>",
+            table_cell(r#"<w:vMerge w:val="restart"/>"#, &paragraph(1, "abc")),
+            table_cell("", &paragraph(2, "side"))
+        ),
+        format!(
+            "<w:tr>{}{}</w:tr>",
+            table_cell("<w:vMerge/>", &paragraph(3, "")),
+            table_cell("", &paragraph(4, "side"))
+        ),
+        format!(
+            "<w:tr>{}{}</w:tr>",
+            table_cell("", &paragraph(5, "last")),
+            table_cell("", &paragraph(6, "last"))
+        ),
+    ];
+    let xml = table_document(&rows.concat(), 2);
+    for (edit, inserted, removed, patches) in [
+        ("above", 2, json!([]), 0),
+        ("delete last", 0, json!([4, 5]), 0),
+        ("delete merged", 0, json!([0, 1, 3]), 1),
+    ] {
+        let (doc, _) = open(&xml);
+        let at = |row| CellLoc::new("body", 0, row, 1);
+        match edit {
+            "above" => doc.insert_row(&ctx(), &at(2), false),
+            "delete last" => doc.delete_row(&ctx(), &TableRange::cell(at(2))),
+            _ => doc.delete_row(&ctx(), &TableRange::new(at(0), at(1))),
+        }
+        .unwrap();
+        let entry = save_entry(&doc).unwrap_or_else(|| panic!("{edit}: no splice"));
+        assert_eq!(
+            entry["inserted"].as_array().unwrap().len(),
+            inserted,
+            "{edit}"
+        );
+        assert_eq!(entry["removed"], removed, "{edit}");
+        assert_eq!(
+            entry["tablePatches"].as_array().unwrap().len(),
+            patches,
+            "{edit}"
+        );
+    }
+}

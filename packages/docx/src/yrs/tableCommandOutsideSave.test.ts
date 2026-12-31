@@ -74,6 +74,9 @@ const EDITS: Record<string, Edit> = {
   'setting the table width': at((engine, cell) => engine.setTableProperties(cell(0, 0), { width: 5000, widthType: 'dxa' })),
   'centering the table': at((engine, cell) => engine.setTableProperties(cell(0, 0), { justification: 'center' })),
   'changing a column width': at((engine, cell) => engine.setColumnWidth(cell(0, 0), 3000)),
+  'repeating the first row': at((engine, cell) => engine.setTableHeaderRows(cell(0, 0), 1)),
+  'drawing a diagonal': at((engine, cell) =>
+    engine.setCellBorders(first(cell), { tl2br: { style: 'single', size: 8, color: { rgb: '0000FF' } } })),
   'deleting the table': at((engine, cell) => engine.deleteTable(cell(0, 0))),
 };
 
@@ -185,6 +188,8 @@ describe('a table command keeps what it does not change inside the table', () =>
     'splitting a cell into columns': [cell(text('a1')), cell(CELL_EDITABLE), cell(text('c1')), EXCEPTION],
     'setting the table width': [ROWS.join('')],
     'centering the table': [ROWS.join('')],
+    'repeating the first row': [cell(text('a0')), cell(text('a1')), ...kept],
+    'drawing a diagonal': [text('a0'), cell(text('a1')), ...kept],
   };
   for (const [name, parts] of Object.entries(expected)) {
     test(name, async () => {
@@ -212,6 +217,45 @@ test('a range that starts in the table and ends behind it keeps both ends', asyn
     between(written, BEFORE, after);
     const reopened = await openCommandEngine([], { bytes: saved });
     expect(documentXml(await save(reopened))).toBe(written);
+  }
+}, TIMEOUT);
+
+test('the data of citations stays through a table command', async () => {
+  const mark = (type: string, data = '') => `<w:r><w:fldChar w:fldCharType="${type}"${data && `>${data}</w:fldChar`}${data ? '>' : '/>'}</w:r>`;
+  const citation = (data: string, source: string) => paragraph(
+    `${mark('begin', `<w:fldData xml:space="preserve">${data}</w:fldData>`)}<w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r>`
+    + `${mark('separate')}${run(source)}${mark('end')}`,
+  );
+  const [outside, first, second] = [citation('QUFB', '(1)'), citation('QkJC', '(2)'), citation('Q0ND', '(3)')];
+  const target = table(ROWS[0]! + row(cell(first) + cell(second)) + ROWS[2]!);
+  for (const [name, edit] of Object.entries(EDITS)) {
+    if (name === 'deleting the table') continue;
+    const arm = await openCommandEngine([], { bodyXml: outside + BEFORE + target + AFTER });
+    edit(arm, 'a0');
+    const written = between(documentXml(await save(arm)), outside + BEFORE, AFTER);
+    expect([name, written.includes(second)]).toEqual([name, true]);
+    expect([name, written.includes(first)]).toEqual([name, name !== 'deleting a column']);
+  }
+}, TIMEOUT);
+
+test('rows around merged cells keep their bytes when others are added or deleted', async () => {
+  const merged = [
+    row(cell(text('a0'), '<w:vMerge w:val="restart"/>') + cell(text('a1'))),
+    row(cell(paragraph(''), '<w:vMerge/><w:noWrap/>') + cell(CELL_EDITABLE)),
+  ];
+  const target = table(merged.join('') + ROWS[2]! + ROWS[0]!.replace('a0', 'd0'));
+  const both = at((engine, cell) => engine.deleteRow({ anchor: cell(0, 1), head: cell(1, 1) }));
+  const below = at((engine, cell) => engine.insertRow(cell(2, 0), 'below'));
+  for (const [edit, rows, kept] of [
+    [both, 2, [ROWS[2]!]],
+    [below, 5, [...merged, ROWS[2]!]],
+  ] as const) {
+    const arm = await openCommandEngine([], { bodyXml: BEFORE + target + AFTER });
+    edit(arm, 'a0');
+    const written = between(documentXml(await save(arm)), BEFORE, AFTER);
+    expect(written.match(/<w:tr[ >]/g)).toHaveLength(rows);
+    for (const part of kept) expect(written).toContain(part);
+    expect(written).toContain(ROWS[0]!.replace('a0', 'd0'));
   }
 }, TIMEOUT);
 
