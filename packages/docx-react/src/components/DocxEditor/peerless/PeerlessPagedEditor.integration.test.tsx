@@ -954,6 +954,22 @@ test('collaborative inline picture presses select without arming a drag', async 
   expect(editor.move).not.toHaveBeenCalled();
 });
 
+test('the mark for a picture dropped into turned text lies across its line', async () => {
+  const getLoaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
+  const queries = spyOn(display, 'createDisplayListQueries').mockReturnValue({
+    hitTestRegions: () => ({ region: 'body', pos: 12 }),
+    caretRect: () => ({ pageIndex: 1, x: 80, y: 6, width: 18, height: 9 }),
+    rangeRectsOnPages: () => [{ pageIndex: 1, x: 80, y: 6, width: 18, height: 7, rotationDeg: -90 }], dispose() {},
+  } as unknown as display.DisplayListQueries);
+  restorers.push(() => getLoaded.mockRestore(), () => queries.mockRestore());
+  const editor = await pictureEditor(false, true, false, true);
+  fireEvent.pointerDown(editor.host, editor.point);
+  editor.present(frame(7, 0));
+  fireEvent.pointerMove(editor.host, { ...editor.point, clientX: 260, clientY: 2630 });
+  const mark = editor.host.querySelector<HTMLElement>('.paged-editor__picture-drop-caret');
+  expect([mark?.style.width, mark?.style.height]).toEqual(['18px', '1px']);
+});
+
 for (const end of ['drop', 'escape', 'escape-no-hit', 'cancel', 'lost-capture', 'no-hit', 'click', 'read-only'] as const) {
   test(`inline picture drag uses a current cross-page drop caret and handles ${end}`, async () => {
     const native = {} as display.RustDisplayListQueryEngine;
@@ -976,6 +992,7 @@ for (const end of ['drop', 'escape', 'escape-no-hit', 'cancel', 'lost-capture', 
     else {
       expect(caret()?.style.left).toBe('110px');
       expect(caret()?.style.top).toBe('1306px');
+      expect(caret()?.style.width).toBe('1px');
       expect(caret()?.style.height).toBe('18px');
     }
     if (end === 'no-hit' || end === 'escape-no-hit') {

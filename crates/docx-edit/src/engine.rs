@@ -3385,6 +3385,10 @@ pub struct ResidentCaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// See [`CaretRect::width`]. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -15621,6 +15625,7 @@ impl EngineSession {
                     x: rect.x,
                     y: rect.y,
                     height: rect.height,
+                    width: rect.width,
                 })
             });
         Ok(ResidentCaretSnapshot {
