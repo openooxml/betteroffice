@@ -318,6 +318,16 @@ fn source_with_gained_breaks<'s>(
     Some((Cow::Owned(written), true))
 }
 
+/// Whether the paragraph `xml` holds marks that [`Marks::admit`] compares one by one. The model may
+/// write such a mark twice or leave it out, and the paragraph is written anew then.
+#[doc(hidden)]
+pub fn holds_counted_marks(xml: &str) -> bool {
+    marks(xml).is_none_or(|marks| {
+        !(marks.comments.is_empty() && marks.permissions.is_empty() && marks.ids.is_empty())
+            || marks.footnote_refs + marks.endnote_refs > 0
+    })
+}
+
 fn marks(xml: &str) -> Option<Marks> {
     let mut marks = Marks::default();
     let mut offset = 0;
@@ -3561,7 +3571,8 @@ fn splice_story_part_inner(
                         &without_field_characters(paragraph, false, false)?,
                         &without_field_characters(xml, false, false)?,
                     )?
-                } else if legacy {
+                } else if legacy || options.sections && patched.contains_key(ordinal) {
+                    // Beside a section change no other way is left to write a patched line alone.
                     keeps_local_field_ranges(paragraph, xml, options.field_data)?
                 } else {
                     keeps_ranges(paragraph, xml)?

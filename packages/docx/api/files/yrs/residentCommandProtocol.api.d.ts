@@ -49,11 +49,23 @@ export interface DocxCommandTableContext {
     /** The selected cells, when more than one is selected. */
     cells?: YrsTableRange;
     canSplitCell: boolean;
+    /** How many leading rows repeat on every page. */
+    headerRows?: number;
+    /** The first and last selected row, including all of every merged cell the selection touches. */
+    selectedRows?: {
+        first: number;
+        last: number;
+    };
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+    cellDiagonals?: {
+        down: boolean;
+        up: boolean;
+    };
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -435,6 +447,10 @@ export interface DocxCommandPayloads {
     };
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
+    };
+    /** Repeats the first `count` rows of the selected table on every page. */
+    setTableHeaderRows: DocxSelectionIntent & {
+        count: number;
     };
     setTableProperties: DocxSelectionIntent & {
         op: 'patch';
