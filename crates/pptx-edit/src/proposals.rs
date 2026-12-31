@@ -1473,11 +1473,14 @@ fn changes_for(
         if shape_id.is_some() && old.is_none() && new.is_none() {
             continue;
         }
-        let slide_content = changes
-            .get(&(slide_id.clone(), shape_id.clone()))
-            .is_some_and(|change: &ProposalChange| {
-                change.kind == Some(ProposalChangeKind::Content)
-            });
+        let earlier: Option<&ProposalChange> = changes.get(&(slide_id.clone(), shape_id.clone()));
+        let slide_content =
+            earlier.is_some_and(|change| change.kind == Some(ProposalChangeKind::Content));
+        // the notes are the text of a slide, and hiding it leaves them alone
+        let (old_text, new_text) = match edit {
+            ProposalEdit::SetSlideHidden { .. } if earlier.is_none() => Default::default(),
+            _ => (old_text, new_text),
+        };
         changes.insert(
             (slide_id.clone(), shape_id.clone()),
             ProposalChange {

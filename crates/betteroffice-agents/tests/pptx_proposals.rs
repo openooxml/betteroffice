@@ -214,6 +214,33 @@ fn an_outcome_nobody_saw_is_refused_once() {
 }
 
 #[test]
+fn hiding_a_slide_is_accepted_after_an_edit_of_its_notes() {
+    let mut deck = deck();
+    let slide = deck.presentation().snapshot().unwrap().slides[0].id.clone();
+    let hide = ProposalEdit::SetSlideHidden {
+        slide_id: slide.clone(),
+        hidden: true,
+    };
+    let id = deck
+        .propose(ProposeRequest {
+            author: "reviewer".into(),
+            note: None,
+            edits: vec![hide],
+        })
+        .unwrap()
+        .id;
+    deck.presentation()
+        .set_slide_notes(&EditCtx::local("test"), &slide, "Typed meanwhile")
+        .unwrap();
+    deck.accept(&id).unwrap();
+    let hidden = &deck.presentation().snapshot().unwrap().slides[0];
+    assert_eq!(
+        (hidden.hidden, hidden.notes.as_str()),
+        (Some(true), "Typed meanwhile")
+    );
+}
+
+#[test]
 fn moving_another_slide_than_shown_is_refused_once() {
     let mut deck = deck();
     let copy = json!({ "type": "duplicateSlide", "slideId": "slide:0:256" });

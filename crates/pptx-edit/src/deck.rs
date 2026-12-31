@@ -3184,6 +3184,10 @@ fn snapshot_slide<T: ReadTxn>(
         snapshot.source_part_path.as_deref(),
         snapshot.layout_part_path.as_deref(),
     );
+    snapshot.hidden = snapshot
+        .hidden_edit
+        .unwrap_or(context.hidden)
+        .then_some(true);
     let source_nodes = context.source_nodes_by_id();
     for shape_id in shape_ids {
         snapshot.shapes.push(snapshot_shape(
@@ -3200,7 +3204,8 @@ fn snapshot_slide<T: ReadTxn>(
     Ok(snapshot)
 }
 
-/// A slide's own fields, without its notes or shapes, and the ids of its live top-level shapes.
+/// A slide's own fields, without its notes, shapes and visibility, and the ids of its live
+/// top-level shapes.
 pub(crate) struct SlideParts {
     pub snapshot: SlideSnapshot,
     pub shape_ids: Vec<String>,
@@ -3224,19 +3229,12 @@ pub(crate) fn slide_parts<T: ReadTxn>(
     );
     let shape_order = slide_shape_order(&slide, txn)?;
     let hidden_edit = map_bool(&slide, txn, "hidden");
-    let hidden = hidden_edit.unwrap_or_else(|| {
-        let mut hidden = package
-            .slides
-            .iter()
-            .filter(|part| part.hidden == Some(true));
-        hidden.any(|part| Some(&part.part_path) == source_part_path.as_ref())
-    });
     Ok(SlideParts {
         shape_ids: live_shape_order(&shape_order, txn)?,
         snapshot: SlideSnapshot {
             header_footer: None,
             title: None,
-            hidden: hidden.then_some(true),
+            hidden: None,
             hidden_edit,
             layout: None,
             id: slide_id.to_owned(),

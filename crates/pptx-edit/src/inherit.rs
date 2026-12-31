@@ -13,6 +13,8 @@ pub(crate) struct SlideContext<'a> {
     pub(crate) layout: Option<&'a SlideLayout>,
     pub(crate) master: Option<&'a SlideMaster>,
     pub(crate) source_shapes: &'a [ShapeNode],
+    /// The source part leaves the slide out of a slide show.
+    pub(crate) hidden: bool,
 }
 
 impl<'a> SlideContext<'a> {
@@ -29,6 +31,7 @@ impl<'a> SlideContext<'a> {
                 .slide
                 .map(|slide| slide.shapes.as_slice())
                 .unwrap_or_default(),
+            hidden: parents.slide.and_then(|slide| slide.hidden) == Some(true),
         }
     }
 
