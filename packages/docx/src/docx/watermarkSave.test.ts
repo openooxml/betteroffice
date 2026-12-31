@@ -415,3 +415,18 @@ for (const [what, mark] of Object.entries({ 'taken out': null, replaced: FINAL }
     } finally { engine.destroy(); }
   });
 }
+
+test('a letter in a header line keeps its picture watermark and the link of a suggestion in it', async () => {
+  const link = `<w:ins w:id="9" ${by}><w:hyperlink w:anchor="top"><w:r><w:t>linked</w:t></w:r></w:hyperlink></w:ins>`;
+  const session = await createYrsSession({ clientId: 7 });
+  try {
+    session.openDocx(file(`<w:p><w:r>${PICTURE}</w:r>${typed}${link}</w:p>`), true);
+    const story = session.storyIds().find((id) => id.startsWith('hf:'))!;
+    for (const _save of ['first', 'second']) {
+      session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'x');
+      const saved = new Uint8Array((await saveYrsDocx(session)).bytes);
+      expect(pictures(saved)).toEqual([1]);
+      expect(headers(saved)[0]).toMatch(/<w:ins [^>]*><w:hyperlink w:anchor="top".*?linked.*?<\/w:hyperlink><\/w:ins>/);
+    }
+  } finally { session.destroy(); }
+});

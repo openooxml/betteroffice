@@ -246,7 +246,7 @@ pub(super) fn lower(
         if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
-        if drawing(node) || (language_only && node.word("rPrChange")) {
+        if drawing(node) || (language_only && node.word("rPrChange")) || unread_change(&xml, node) {
             drawing_end = node.span.end;
             continue;
         }
@@ -304,6 +304,18 @@ pub(super) fn lower(
     Ok(result)
 }
 
+/// Whether `node` is a change inside a link, which a document that others can have open leaves out
+/// of its text.
+pub(super) fn unread_change(xml: &Xml, node: &Node) -> bool {
+    !crate::xml::reads_fields_in_changes()
+        && ["ins", "del", "moveFrom", "moveTo"]
+            .iter()
+            .any(|name| node.word(name))
+        && node
+            .parent
+            .is_some_and(|parent| xml.nodes[parent].word("hyperlink"))
+}
+
 fn drawing(node: &Node) -> bool {
     node.word("drawing")
         || node.word("pict")
@@ -357,6 +369,8 @@ fn visit(
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
             result.markers.push(result.len);
+        } else if unread_change(&result.xml, node) {
+            result.fences.push(result.len);
         } else {
             return Err(Failure::structure(format!(
                 "unsupported element {}",
