@@ -1562,7 +1562,7 @@ exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
 ## Compare DOCX files into tracked changes
 
-`compareDocx` compares body paragraph text and supported run formatting in two
+`compareDocx` compares body paragraphs, text and supported run formatting in two
 DOCX files and returns the original with tracked changes attributed to the
 author and date you pass. Everything else in the
 package keeps the original's bytes.
@@ -1582,12 +1582,20 @@ if (result.ok) {
 }
 ```
 
-Only body paragraphs of unchanged structure are compared. `changes` lists text
-edits only and can be empty. In a successful
-result, each formatting change on shared text appears in `diagnostics` as a
-`formatting-change` entry with severity `info`.
-Whole-paragraph additions, removals and moves, table and content-control
-changes, paragraph formatting or style definition changes, field, hyperlink and object changes,
+`changes` lists text edits and whole paragraphs. Each added or removed paragraph
+also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
+Moves and most paragraph formatting changes appear as deletions and insertions.
+When paragraphs are added or removed at the end of a group, a change to the
+preceding paragraph's properties has a `formatting-change` info diagnostic.
+The empty span points to the start of the next retained paragraph in the other file.
+At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
+Run formatting changes on shared text appear in `formatting-change` info
+diagnostics, so `changes` can be empty.
+
+Each group of consecutive body paragraphs must keep its last paragraph mark
+and its properties. Its text can change. Whole paragraphs can contain text
+runs, tabs, special hyphens and line breaks. Changes to tables, content controls,
+style definitions, fields, hyperlinks and objects,
 edits in paragraphs holding such content, and existing tracked changes return
 `{ ok: false, diagnostics }` and never a partial redline. Differences outside
 the body also block comparison, with a few exceptions for settings that do
