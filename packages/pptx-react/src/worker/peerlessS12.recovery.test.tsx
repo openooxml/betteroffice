@@ -273,7 +273,7 @@ test('unknown_outcome', async () => {
   const recovered = await value.api.recoverySave();
   expect(recovered.bytes).toEqual(checkpoint.bytes);
   expect(value.view.getByRole('button', { name: 'Download recovered presentation' })).toBeDefined();
-  expect(value.stage.getAttribute('aria-readonly')).toBe('true');
+  expect(value.stage.getAttribute('aria-description')).toBe('The presentation is read-only.');
   await expect(value.api.saveAsync()).rejects.toThrow();
   value.view.unmount();
   await expect(value.api.recoverySave()).rejects.toThrow();

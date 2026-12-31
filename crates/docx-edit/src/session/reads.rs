@@ -271,7 +271,9 @@ impl EditSessionCore {
     /// `[{"paraId","text","properties"}, …]` in document order. `text` is the
     /// paragraph's plain text without its pilcrow; `properties` is the
     /// pilcrow's authored property map (`pStyle`, `alignment` and whatever
-    /// else has been set on it). Errors on an unknown story.
+    /// else has been set on it). `pageNumbers` lists the `[start, end]` in
+    /// `text` of page numbers in links, each one offset unit, when there are
+    /// any. Errors on an unknown story.
     pub fn paragraphs(&self, story: &str) -> EngineResult<String> {
         let paragraphs = self
             .engine
@@ -281,11 +283,15 @@ impl EditSessionCore {
         let items = paragraphs
             .into_iter()
             .map(|paragraph| {
-                Ok(json!({
+                let mut item = json!({
                     "paraId": paragraph.para_id,
                     "text": paragraph.text,
                     "properties": attrs_value(&paragraph.properties)?,
-                }))
+                });
+                if !paragraph.page_numbers.is_empty() {
+                    item["pageNumbers"] = json!(paragraph.page_numbers);
+                }
+                Ok(item)
             })
             .collect::<EngineResult<Vec<Value>>>()?;
         serde_json::to_string(&items).map_err(EngineError::message)

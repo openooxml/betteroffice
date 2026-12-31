@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use quick_xml::Reader;
 use quick_xml::events::{BytesDecl, Event};
 use serde::{Deserialize, Serialize};
@@ -999,55 +999,49 @@ pub fn is_empty_paragraph(paragraph: &Paragraph) -> bool {
         })
 }
 
-pub fn extract_template_variables(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut variables = Vec::new();
-    let mut cursor = 0usize;
-    while cursor < bytes.len() {
-        let Some(relative) = bytes[cursor..].iter().position(|byte| *byte == b'{') else {
-            break;
-        };
-        let start = cursor + relative + 1;
-        let Some(relative_end) = bytes[start..].iter().position(|byte| *byte == b'}') else {
-            break;
-        };
-        let end = start + relative_end;
-        let candidate = &text[start..end];
-        let valid = candidate
+/// Names written as `{name}`, in text order and with repeats.
+fn template_names(text: &str) -> impl Iterator<Item = &str> {
+    memchr::memchr_iter(b'{', text.as_bytes()).filter_map(move |open| {
+        let rest = &text[open + 1..];
+        let length = rest
             .bytes()
             .enumerate()
-            .all(|(index, byte)| match byte {
+            .take_while(|&(index, byte)| match byte {
                 b'A'..=b'Z' | b'a'..=b'z' | b'_' => true,
-                b'0'..=b'9' if index > 0 => true,
-                b'-' | b'.' if index > 0 => true,
+                b'0'..=b'9' | b'-' | b'.' => index > 0,
                 _ => false,
-            });
-        if valid && !candidate.is_empty() && !variables.iter().any(|value| value == candidate) {
-            variables.push(candidate.to_owned());
-            cursor = end.saturating_add(1);
-        } else {
-            // A failed match restarts at the second brace.
-            cursor = start;
-        }
-    }
-    variables
+            })
+            .count();
+        let named = length > 0 && rest.as_bytes().get(length) == Some(&b'}');
+        named.then(|| &rest[..length])
+    })
+}
+
+pub fn extract_template_variables(text: &str) -> Vec<String> {
+    let names: IndexSet<_> = template_names(text).collect();
+    names.into_iter().map(str::to_owned).collect()
 }
 
 pub fn extract_all_template_variables(content: &[BlockContent]) -> Vec<String> {
-    let mut variables = Vec::new();
+    let mut names = IndexSet::new();
+    collect_template_variables(content, &mut names);
+    names.into_iter().collect()
+}
+
+fn collect_template_variables(content: &[BlockContent], names: &mut IndexSet<String>) {
     for block in content {
         match block {
             BlockContent::Paragraph(paragraph) => {
-                for variable in extract_template_variables(&get_paragraph_text(paragraph)) {
-                    if !variables.contains(&variable) {
-                        variables.push(variable);
+                for name in template_names(&get_paragraph_text(paragraph)) {
+                    if !names.contains(name) {
+                        names.insert(name.to_owned());
                     }
                 }
             }
             BlockContent::Table(table) => {
-                for variable in extract_table_template_variables(table) {
-                    if !variables.contains(&variable) {
-                        variables.push(variable);
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        collect_template_variables(&cell.content, names);
                     }
                 }
             }
@@ -1056,36 +1050,6 @@ pub fn extract_all_template_variables(content: &[BlockContent]) -> Vec<String> {
             BlockContent::RawXml(_) => {}
         }
     }
-    variables
-}
-
-fn extract_table_template_variables(table: &crate::table::Table) -> Vec<String> {
-    let mut variables = Vec::new();
-    for row in &table.rows {
-        for cell in &row.cells {
-            for block in &cell.content {
-                match block {
-                    BlockContent::Paragraph(paragraph) => {
-                        for variable in extract_template_variables(&get_paragraph_text(paragraph)) {
-                            if !variables.contains(&variable) {
-                                variables.push(variable);
-                            }
-                        }
-                    }
-                    BlockContent::Table(table) => {
-                        for variable in extract_table_template_variables(table) {
-                            if !variables.contains(&variable) {
-                                variables.push(variable);
-                            }
-                        }
-                    }
-                    BlockContent::BlockSdt(_) => {}
-                    BlockContent::RawXml(_) => {}
-                }
-            }
-        }
-    }
-    variables
 }
 
 #[cfg(test)]
@@ -1149,6 +1113,85 @@ mod tests {
         assert_eq!(
             extract_all_template_variables(&body.content),
             ["first", "second-name"]
+        );
+    }
+
+    fn extract_template_variables_scalar(text: &str) -> Vec<String> {
+        let bytes = text.as_bytes();
+        let mut variables = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < bytes.len() {
+            let Some(relative) = bytes[cursor..].iter().position(|byte| *byte == b'{') else {
+                break;
+            };
+            let start = cursor + relative + 1;
+            let Some(relative_end) = bytes[start..].iter().position(|byte| *byte == b'}') else {
+                break;
+            };
+            let end = start + relative_end;
+            let candidate = &text[start..end];
+            let valid = candidate
+                .bytes()
+                .enumerate()
+                .all(|(index, byte)| match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'_' => true,
+                    b'0'..=b'9' if index > 0 => true,
+                    b'-' | b'.' if index > 0 => true,
+                    _ => false,
+                });
+            if valid && !candidate.is_empty() && !variables.iter().any(|value| value == candidate) {
+                variables.push(candidate.to_owned());
+                cursor = end.saturating_add(1);
+            } else {
+                // A failed match restarts at the second brace.
+                cursor = start;
+            }
+        }
+        variables
+    }
+
+    #[test]
+    fn template_variables_match_scalar_on_token_combinations() {
+        const TOKENS: [&str; 12] = [
+            "{", "}", "a", "B", "_", "1", "-", ".", " ", "\u{e9}", "{a}", "{b.1}",
+        ];
+        for length in 0..=4 {
+            for number in 0..TOKENS.len().pow(length) {
+                let mut rest = number;
+                let mut text = String::new();
+                for _ in 0..length {
+                    text.push_str(TOKENS[rest % TOKENS.len()]);
+                    rest /= TOKENS.len();
+                }
+                assert_eq!(
+                    extract_template_variables(&text),
+                    extract_template_variables_scalar(&text),
+                    "{text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn template_variables_keep_first_use_order_across_nested_tables() {
+        let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let table = |cells: &[String]| {
+            let cells: String = cells
+                .iter()
+                .map(|cell| format!("<w:tc>{cell}</w:tc>"))
+                .collect();
+            format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>")
+        };
+        let inner = table(&[paragraph("{c}{a}"), paragraph("{d}")]);
+        let outer = table(&[paragraph("{b}{a}"), inner + &paragraph("{e}{b}")]);
+        let body = parse(&format!(
+            r#"<w:document xmlns:w="w"><w:body>{}{outer}{}</w:body></w:document>"#,
+            paragraph("{a}"),
+            paragraph("{f}{d}")
+        ));
+        assert_eq!(
+            extract_all_template_variables(&body.content),
+            ["a", "b", "c", "d", "e", "f"]
         );
     }
 

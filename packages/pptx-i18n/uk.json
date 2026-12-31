@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Редагування недоступне. Завантажте відновлену презентацію, щоб зберегти зміни.",
     "loadError": "Не вдалося завантажити редактор",
     "loadErrorDescription": "Перевірте підключення та перезавантажте сторінку.",
+    "failedToSave": "Не вдалося зберегти презентацію. Ваші зміни на місці.",
     "reloadPage": "Перезавантажити сторінку",
     "showDetails": "Показати подробиці",
     "placeholders": {
@@ -183,6 +184,8 @@
     "geometryValues": "{before} → {after} пт",
     "layoutChanged": "Макет змінено",
     "backgroundChanged": "Тло змінено",
+    "slideHidden": "Слайд приховано",
+    "slideShown": "Слайд показано",
     "rowInserted": "Рядок вставлено",
     "rowDeleted": "Рядок видалено",
     "columnInserted": "Стовпець вставлено",

@@ -430,6 +430,11 @@ impl PptxDocument {
         self.inner.set_slide_notes_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setSlideHiddenJson)]
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_hidden_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = moveSlideJson)]
     pub fn move_slide_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.move_slide_json(args).map_err(to_js)

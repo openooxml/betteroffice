@@ -3972,6 +3972,33 @@ fn a_pure_plain_control_fill_is_planned_with_the_control_text() {
     assert!(plan.text_edits.is_empty());
 }
 
+/// The plan of the browser's save, which writes a ticked box's paragraph anew.
+#[test]
+fn a_ticked_checkbox_is_legacy() {
+    let content = concat!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w14:checkbox><w14:checked w14:val="0"/>"#,
+        r#"<w14:checkedState w14:val="2612"/><w14:uncheckedState w14:val="2610"/>"#,
+        r#"</w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☐</w:t></w:r>"#,
+        r#"</w:sdtContent></w:sdt>"#
+    );
+    for (key, value) in [
+        (
+            "content",
+            json!([{"kind": "text", "text": "☒", "attrs": {}}]),
+        ),
+        ("value", json!({"kind": "checkbox", "checked": true})),
+    ] {
+        let doc = open(content);
+        let set = RawOp::SetEmbedAttr {
+            index: 0,
+            key: key.to_owned(),
+            value: serde_json::from_value(value).unwrap(),
+        };
+        doc.apply_raw_ops("body", vec![set], &ctx()).unwrap();
+        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+    }
+}
+
 #[test]
 fn a_plain_control_fill_with_an_alignment_change_is_legacy() {
     let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));

@@ -133,6 +133,36 @@ test('worker handles without retained source still edit and save but cannot fork
   } finally { retained.dispose(); }
 });
 
+test('a hidden slide survives saving, and undo, redo and proposals change it back', () => {
+  const source = openPresentation(fixture, { clientId: 9304 });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+    const hidden = (handle: typeof source) => {
+      const read = handle.readContent();
+      if (!read.ok) throw new Error(read.failure.message);
+      return read.slides[0]!.hidden;
+    };
+    expect(hidden(source)).toBe(false);
+    expect(source.setSlideHidden(slideId, true)).toEqual({ slideId, before: false, after: true });
+    const reopened = openPresentation(source.save(), { clientId: 9305 });
+    try {
+      expect(hidden(reopened)).toBe(true);
+      reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, false);
+      expect(hidden(reopened)).toBe(false);
+    } finally { reopened.dispose(); }
+    source.undo();
+    expect(source.snapshot()).toEqual(before);
+    source.redo();
+    expect(hidden(source)).toBe(true);
+    const proposal = source.propose('agent', null, [{ type: 'setSlideHidden', slideId, hidden: false }]);
+    expect(hidden(source)).toBe(true);
+    source.acceptProposal(proposal.id);
+    expect(hidden(source)).toBe(false);
+    expect(() => source.setSlideHidden('missing', true)).toThrow('missing');
+  } finally { source.dispose(); }
+});
+
 test('ordinary text deletion refuses paragraph joins without changing state or history', () => {
   const source = openPresentation(fixture, { clientId: 9210 });
   try {

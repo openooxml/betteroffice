@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "التحرير غير متاح. قم بتنزيل العرض التقديمي المسترد للاحتفاظ بتغييراتك.",
     "loadError": "تعذر تحميل المحرر",
     "loadErrorDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "failedToSave": "تعذر حفظ العرض التقديمي. لا تزال تغييراتك هنا.",
     "reloadPage": "إعادة تحميل الصفحة",
     "showDetails": "إظهار التفاصيل",
     "placeholders": {
@@ -183,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "تم تغيير التخطيط",
     "backgroundChanged": "تم تغيير الخلفية",
+    "slideHidden": "تم إخفاء الشريحة",
+    "slideShown": "تم إظهار الشريحة",
     "rowInserted": "تم إدراج صف",
     "rowDeleted": "تم حذف صف",
     "columnInserted": "تم إدراج عمود",

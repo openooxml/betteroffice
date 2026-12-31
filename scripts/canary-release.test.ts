@@ -853,8 +853,10 @@ describe('native canary workflow', () => {
       ['Check root contents', 'npm pack --dry-run --json | jq -e --slurpfile manifest package.json \'(["index.js", "index.d.ts"] + [$manifest[0].exports // {} | .. | strings | ltrimstr("./")]) - [.[0].files[].path] == []\'', undefined],
       ['Check the license in every tarball', 'node scripts/check-packed-license.mjs bindings/${{ inputs.binding }}-native', undefined],
       ['Validate packages', 'bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release', 'inputs.dry_run'],
+      ['Look for the version on npm', 'online=$(node scripts/native-bindings.mjs --online "$BINDING")\necho "online=$online" >> "$GITHUB_OUTPUT"\nif [ "$online" = true ]; then\n  echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages: nothing is uploaded."\nfi\n', '${{ !inputs.dry_run }}'],
       ['Note the npm fallback token', 'if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi\n', '${{ !inputs.dry_run }}'],
-      ['Publish packages', 'npm publish --access public', '${{ !inputs.dry_run }}']
+      ['Publish packages', 'npm publish --access public', "${{ !inputs.dry_run && steps.npm.outputs.online == 'false' }}"],
+      ['Check npm after a failed upload', 'for pause in 0 20 40 60; do\n  sleep "$pause"\n  if [ "$(node scripts/native-bindings.mjs --online "$BINDING")" = true ]; then\n    echo "::notice::npm has this version of @betteroffice/$BINDING-native and its platform packages."\n    exit 0\n  fi\ndone\necho "::error::npm lacks this version of @betteroffice/$BINDING-native or one of its platform packages."\nexit 1\n', "steps.upload.outcome == 'failure'"]
     ]);
   });
 
@@ -929,10 +931,11 @@ describe('canary release gates', () => {
   const planned = [docx, fonts];
   const beforeNative = { nativesPublished: false, view: () => ({}), sleep: () => {} };
 
-  function github({ head = sha, compare = { status: 'identical' }, ci = 'success', parentRun = parent, releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], recentRuns = [] }: {
+  function github({ head = sha, compare = { status: 'identical' }, ci = 'success', gates = ['success'], parentRun = parent, releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], recentRuns = [] }: {
     head?: string;
     compare?: { status?: string; behind_by?: number };
     ci?: string | null;
+    gates?: string[];
     parentRun?: typeof parent;
     releaseRuns?: typeof parent[];
     nativeRuns?: ({ id: number } & Partial<typeof sibling>)[];
@@ -943,7 +946,11 @@ describe('canary release gates', () => {
       if (path === 'git/ref/heads/main') return { object: { sha: head } };
       if (path === comparePath) return compare;
       if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
-        return { workflow_runs: [{ conclusion: ci }] };
+        return { workflow_runs: [{ id: 5, conclusion: ci }] };
+      }
+      if (path === 'actions/runs/5/jobs?filter=all&per_page=100') {
+        expect(paginated).toBe(true);
+        return [{ jobs: [{ name: 'Route runners', conclusion: 'success' }] }, { jobs: gates.map((conclusion) => ({ name: 'Rust gate', conclusion })) }];
       }
       if (path === parentPath) return parentRun;
       if (path === `${parentPath}/jobs?per_page=100`) return { jobs };
@@ -981,6 +988,17 @@ describe('canary release gates', () => {
       expect(path).toBe('git/ref/heads/main');
       return api(path);
     })).toContain('main has moved on');
+  });
+
+  test('a commit whose CI jobs were skipped for a later one gets no canary, before the build and before publishing', () => {
+    expect(commitBlocker(sha, github({ gates: ['skipped'] }))).toBe(`CI on ${sha} was skipped`);
+    expect(commitBlocker(sha, github({ gates: [] }))).toBe(`CI on ${sha} was skipped`);
+    const api = github({ gates: ['skipped'], head: moved, compare: { status: 'behind', behind_by: 2 }, nativeRuns: [] });
+    expect(checkPublish(sha, '98', planned, api, beforeNative)).toBe(`CI on ${sha} was skipped`);
+  });
+
+  test('a commit whose gate passed in one attempt of its CI run keeps its canary', () => {
+    expect(commitBlocker(sha, github({ gates: ['failure', 'success'] }))).toBeUndefined();
   });
 
   test('allows publishing when main is two commits ahead', () => {
@@ -1553,7 +1571,10 @@ describe('canary path with main moving', () => {
         }
         if (path === 'git/ref/heads/main') return { object: { sha: main.at(-1) } };
         if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
-          return { workflow_runs: [{ conclusion: 'success' }] };
+          return { workflow_runs: [{ id: 5, conclusion: 'success' }] };
+        }
+        if (path === 'actions/runs/5/jobs?filter=all&per_page=100') {
+          return [{ jobs: [{ name: 'Rust gate', conclusion: 'success' }] }];
         }
         if (path === parentPath) return parent;
         if (path === `${parentPath}/jobs?per_page=100`) return { jobs: [{

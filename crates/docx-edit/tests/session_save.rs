@@ -384,6 +384,48 @@ fn typing_beside_a_field_keeps_its_field_characters() {
 }
 
 #[test]
+fn typing_in_the_text_closing_an_unchanged_section_keeps_the_break() {
+    for kind in ["continuous", "nextPage", "oddPage", "evenPage"] {
+        let section = format!(
+            r#"<w:sectPr><w:type w:val="{kind}"/><w:pgSz w:w="8160" w:h="5580"/><w:cols w:num="1"/></w:sectPr>"#
+        );
+        let body = format!(
+            "<w:p><w:pPr>{section}</w:pPr><w:r><w:t>Silver sparrows.</w:t></w:r></w:p><w:p><w:r><w:t>Copper lanterns.</w:t></w:r></w:p>"
+        );
+        let source = package(&body);
+        let session = open(&source);
+        let id = key(&session, "body", "Silver");
+        session
+            .insert_text("body", &id, 2, "Amber ", None, None)
+            .unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+        session
+            .set_section_margins("final", r#"{"marginLeft":2880}"#)
+            .unwrap();
+        assert_eq!(refusal(&session), Unsupported::Sections);
+    }
+}
+
+#[test]
+fn typing_in_the_empty_paragraph_closing_a_section_keeps_its_details() {
+    let section = r#"<w:sectPr w:rsidR="00AB12CD"><w:pgSz w:w="8160" w:h="5580" w:code="9"/><w:sectPrChange w:id="9" w:author="Ann"><w:sectPr/></w:sectPrChange></w:sectPr>"#;
+    let source = package(&format!(
+        "<w:p><w:pPr>{section}</w:pPr></w:p><w:p><w:r><w:t>Copper lanterns.</w:t></w:r></w:p>"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "");
+    session
+        .insert_text("body", &id, 0, "Amber", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(
+        xml.replacen("<w:r><w:t>Amber</w:t></w:r>", "", 1),
+        document_xml(&source)
+    );
+}
+
+#[test]
 fn refuses_final_section_margins() {
     let session = open(&package(&body()));
     assert!(
@@ -897,6 +939,26 @@ fn accepts_and_rejects_source_revisions() {
 }
 
 #[test]
+fn a_field_in_a_source_insertion_is_kept_or_refused() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let field = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>7</w:t></w:r></w:fldSimple>"#;
+    let tracked = TRACKED.replace("<w:r><w:t>added</w:t></w:r>", field);
+    assert_ne!(tracked, TRACKED);
+    let source = package(&format!("{}{tracked}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 0, "typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(&tracked), "{xml}");
+
+    let target = serde_json::json!({"revisionId": "11"}).to_string();
+    session.accept_change(&target).unwrap();
+    refuses_an_unsourced("unsourcedField", &session);
+}
+
+#[test]
 fn accepts_a_negative_revision_by_its_listed_id() {
     let tracked = concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
@@ -1137,6 +1199,94 @@ fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
         let xml = document_xml(&save(&session).bytes);
         assert!(xml.contains("BeXta"));
         assert!(kept.iter().all(|marker| xml.contains(marker)), "{xml}");
+    }
+}
+
+#[test]
+fn review_case_select_after_closed_comment() {
+    let body=SELECTIVE_BODY.replace("<w:r><w:t>Alpha</w:t></w:r>",r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Alpha</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#);
+    let mut expected = parts(&package(&body));
+    expected.insert(
+            "word/comments.xml".to_owned(),
+            format!(r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes(),
+        );
+    let types = expected.get_mut("[Content_Types].xml").unwrap();
+    *types = std::str::from_utf8(types)
+            .unwrap()
+            .replace(
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#,
+            )
+            .into_bytes();
+    let rels = expected.get_mut("word/_rels/document.xml.rels").unwrap();
+    *rels = std::str::from_utf8(rels)
+            .unwrap()
+            .replace(
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+            )
+            .into_bytes();
+    let source = ooxml_opc::rezip_parts(&expected.clone().into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    edit_beta(&session);
+    let saved = session.save_docx(&selective_save(&source)).unwrap();
+    expected.insert(
+        "word/document.xml".into(),
+        document_xml(&source)
+            .replace(">Beta</w:t>", ">Beta revised</w:t>")
+            .into_bytes(),
+    );
+    assert_eq!(parts(&saved.bytes), expected);
+}
+
+#[test]
+fn selected_save_beside_a_comment_keeps_the_rest_or_refuses() {
+    let comments = |xml: &str| {
+        xml.replace(
+            "<w:r><w:t>Alpha</w:t></w:r>",
+            r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Alpha</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#,
+        )
+    };
+    let tab = r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>"#;
+    for lost in ["", "<w:pgNum/>", tab] {
+        let body = SELECTIVE_BODY.replace("Beta</w:t>", &format!("Beta</w:t>{lost}"));
+        let mut parts = parts(&package(&comments(&body)));
+        let remark = format!(
+            r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#
+        );
+        parts.insert("word/comments.xml".to_owned(), remark.into_bytes());
+        for (part, end, entry) in [
+            (
+                "[Content_Types].xml",
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#,
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#,
+            ),
+        ] {
+            let xml = String::from_utf8(parts[part].clone()).unwrap();
+            let xml = xml.replace(end, &format!("{entry}{end}"));
+            parts.insert(part.to_owned(), xml.into_bytes());
+        }
+        let source = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+        let session = open(&source);
+        edit_beta(&session);
+        let saved = session.save_docx(&selective_save(&source));
+        if lost.is_empty() {
+            let expected = document_xml(&source).replace(">Beta</w:t>", ">Beta revised</w:t>");
+            assert_eq!(document_xml(&saved.unwrap().bytes), expected);
+            continue;
+        }
+        assert!(
+            matches!(
+                saved,
+                Err(SessionSaveError::Unsupported(Unsupported::Comments))
+            ),
+            "{lost}: {saved:?}"
+        );
     }
 }
 
@@ -3685,6 +3835,18 @@ fn a_header_edit_keeps_the_body_control_legacy_reason() {
             }]
         );
     }
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+    ));
+}
+
+#[test]
+fn a_deleted_header_is_refused_by_name() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.delete_story("hf:rIdHeader").unwrap();
     assert!(matches!(
         doc.save_docx(),
         Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"

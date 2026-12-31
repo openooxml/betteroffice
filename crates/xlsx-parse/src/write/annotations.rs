@@ -618,6 +618,10 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            // a link to another workbook
+            Expr::Name { name, .. } if name.starts_with('[') && !name.starts_with("[0]!") => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
     }
@@ -1087,6 +1091,10 @@ mod tests {
             Some("SUM(A3:A7)>Data!B10".into())
         );
         assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
+        assert_eq!(
+            formula("OFFSET(Data!B9,,,2,)"),
+            Some("OFFSET(Data!B10,,,2,)".into())
+        );
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())

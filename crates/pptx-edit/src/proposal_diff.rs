@@ -172,6 +172,7 @@ impl DeckSession {
                     | ProposalEdit::UngroupShapes { .. }
                     | ProposalEdit::SetSlideLayout { .. }
                     | ProposalEdit::SetSlideBackground { .. }
+                    | ProposalEdit::SetSlideHidden { .. }
                     | ProposalEdit::InsertTableRow { .. }
                     | ProposalEdit::DeleteTableRow { .. }
                     | ProposalEdit::InsertTableColumn { .. }
@@ -436,6 +437,7 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
         } => Ok((slide_id.clone(), Some(shape_id.clone()))),
         ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
+        | ProposalEdit::SetSlideHidden { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
         _ => Err(EditError::InvalidState(
             "structural edit requires proposal resolution".into(),

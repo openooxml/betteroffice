@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Düzenleme kullanılamıyor. Değişikliklerinizi korumak için kurtarılan sunuyu indirin.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "failedToSave": "Sunu kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "reloadPage": "Sayfayı yeniden yükle",
     "showDetails": "Ayrıntıları göster",
     "placeholders": {
@@ -183,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Düzen değiştirildi",
     "backgroundChanged": "Arka plan değiştirildi",
+    "slideHidden": "Slayt gizlendi",
+    "slideShown": "Slayt gösterildi",
     "rowInserted": "Satır eklendi",
     "rowDeleted": "Satır silindi",
     "columnInserted": "Sütun eklendi",

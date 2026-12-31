@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 8;
+const CODEC_VERSION: u8 = 9;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -120,6 +120,8 @@ struct RecoveryPreservedHistory {
     proposals_before: Option<Vec<Proposal>>,
     proposals_after: Option<Vec<Proposal>>,
     active_sheet: Option<ActiveSheetHistory>,
+    closed: bool,
+    refused_before: bool,
 }
 
 struct RecoveryPreserved {
@@ -179,6 +181,8 @@ impl RecoveryPreservedHistory {
             proposals_before: history.proposals_before.clone(),
             proposals_after: history.proposals_after.clone(),
             active_sheet: history.active_sheet,
+            closed: history.closed,
+            refused_before: history.refused_before,
         };
         pulse();
         Ok(history)
@@ -187,10 +191,13 @@ impl RecoveryPreservedHistory {
     fn restore(self, states: &[PreservedSheetState]) -> Result<PreservedStateHistory> {
         let history = PreservedStateHistory {
             before: self.before.restore(states)?,
+            own_values: None,
             after: self.after.restore(states)?,
             proposals_before: self.proposals_before,
             proposals_after: self.proposals_after,
             active_sheet: self.active_sheet,
+            closed: self.closed,
+            refused_before: self.refused_before,
         };
         pulse();
         Ok(history)
@@ -632,7 +639,7 @@ const DIGEST_CHUNK: usize = 16 << 20;
 fn digest(payload: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for chunk in payload.chunks(DIGEST_CHUNK) {
-        hasher.update(chunk);
+        crate::sha256::update(&mut hasher, chunk);
         pulse();
     }
     hasher.finalize().into()
@@ -2245,7 +2252,7 @@ mod tests {
                     .unwrap()
             };
             payload.bytes(&authority);
-            if codec == 7 {
+            if codec >= 7 {
                 payload.var_usize(states.len());
             }
             payload.var_usize(states[0].len());
@@ -2270,7 +2277,7 @@ mod tests {
     }
 
     #[test]
-    fn cascade_composition_recovery_writer_uses_codec_eight() {
+    fn cascade_composition_recovery_writer_uses_the_current_codec() {
         let mut styled = model();
         styled.styles.cell_xfs = vec![xlsx_model::Xf::default(); 2];
         styled.styles.cell_xfs[1].xf_id = Some(2);

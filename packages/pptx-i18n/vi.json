@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục để giữ thay đổi của bạn.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "failedToSave": "Không thể lưu bản trình bày. Các thay đổi của bạn vẫn còn ở đây.",
     "reloadPage": "Tải lại trang",
     "showDetails": "Hiển thị chi tiết",
     "placeholders": {
@@ -183,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Đã thay đổi bố cục",
     "backgroundChanged": "Đã thay đổi nền",
+    "slideHidden": "Đã ẩn trang chiếu",
+    "slideShown": "Đã hiện trang chiếu",
     "rowInserted": "Đã chèn hàng",
     "rowDeleted": "Đã xóa hàng",
     "columnInserted": "Đã chèn cột",

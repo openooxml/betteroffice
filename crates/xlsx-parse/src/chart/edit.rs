@@ -601,6 +601,7 @@ fn cache_markup(
         unmodelled_content: false,
         point_formats: false,
         authored_points: 0,
+        stored: OnceLock::new(),
     };
     match regenerated_cache(
         &cache,

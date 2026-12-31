@@ -731,6 +731,9 @@ fn native_inline(
     payload: &Attrs,
     attributes: &Attrs,
 ) -> Option<ParagraphContent> {
+    if payload.contains_key(crate::seed::LINK_RUNS) {
+        return None;
+    }
     let metadata = context.source_metadata?;
     let (clock, len) = metadata.seed_identity(story.id)?;
     let text = crate::story_ref(context.txn, story.id).ok()?;

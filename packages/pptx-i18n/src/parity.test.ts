@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { readLocaleCodes } from '../locale-files';
-import { locales } from './index';
+import { createT, deepMerge, en as english, locales, type LocaleStrings, type TranslationKey, type Translations } from './index';
 import en from '../en.json';
 import proposalEn from '../proposals/en.json';
 import menuEn from '../menus/en.json';
@@ -134,3 +134,18 @@ for (const code of otherCodes) {
     expectNone(code, 'has plurals without the CLDR categories', wrong);
   });
 }
+
+test('translations of a host may leave out keys, which then show in English', () => {
+  const own: Translations = { editor: { openError: 'Own text' } };
+  const t = createT(deepMerge(english, own) as LocaleStrings);
+  expect(t('editor.openError')).toBe('Own text');
+  expect(t('editor.failedToSave' as string as TranslationKey)).toBe('The presentation could not be saved. Your changes are still here.');
+});
+
+test('a complete translation needs no text for a failed save, and texts read by key are strings', () => {
+  const { failedToSave, ...editor } = en.editor;
+  const complete: LocaleStrings = { ...english, editor };
+  const read = (strings: LocaleStrings, key: Exclude<keyof LocaleStrings['editor'], 'placeholders'>): string => strings.editor[key];
+  expect(read(complete, 'openError')).toBe(en.editor.openError);
+  expect(createT(deepMerge(english, complete) as LocaleStrings)('editor.failedToSave' as string as TranslationKey)).toBe(failedToSave);
+});

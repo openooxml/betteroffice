@@ -49,11 +49,13 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
+import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxSvgMedia } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
+import { engineReadsFieldsInChanges, fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
@@ -255,6 +257,8 @@ export type ResidentEngineSession = Pick<
    * region pass or where no text run holds `position`.
    */
   echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
+  refreshPageNumbers(): { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
+  isInContents(story: string, paragraphId: string): boolean;
   /** @internal */
   proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
   /** @internal */
@@ -415,7 +419,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const mergeRemote = <T>(apply: () => T): T => {
     sectionLayout = sectionSnapshot = null;
     const before = session.resident_section_revision().split(':')[1];
-    const result = apply();
+    const result = mergeBesideReviewLists(resident, apply);
     if (session.resident_section_revision().split(':')[1] !== before) sectionsTouched = true;
     return result;
   };
@@ -1042,6 +1046,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories(ranges.map(range => range.story));
     },
     listComments: () => JSON.parse(session.list_comments()),
+    refreshPageNumbers: () => {
+      ensureUndo();
+      const since = storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+      const result = JSON.parse(session.refreshPageNumbers()) as ReturnType<ResidentEngineSession['refreshPageNumbers']>;
+      if (result.ok && result.changed) markProjectionStories(storiesChangedSince(since).stories);
+      return result;
+    },
+    isInContents: (story, paragraphId) => session.isInContents(story, paragraphId),
     updateComment: (id, patch) => {
       ensureUndo();
       session.update_comment_metadata_json(id, JSON.stringify(patch));
@@ -1101,7 +1113,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     openSourceDocx: (bytes, options) => {
       session.set_media_tokens(options.mediaTokens === true);
       const state = options.state ?? options.initialUpdate;
-      const json = resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const { collaboration, fieldsInChanges } = options as typeof options & { collaboration?: unknown; fieldsInChanges?: boolean };
+      // Only the editor that keeps the document to itself asks for them; a program may share the state it gets.
+      const alone = collaboration === undefined && fieldsInChanges === true && engineReadsFieldsInChanges();
+      const open = () => resident.openDocx(bytes, options.digest, options.generation, state === undefined);
+      const json = alone ? readingFieldsInChanges(open) : open();
+      if (alone) fieldsInChangesSessions.add(session);
       if (state) {
         resident.loadState(state);
         partBase = keySections(partBase!);
@@ -1153,6 +1170,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { mergeDocxHostMetadata } = await import('./editorSave');
       const { yrsToDocument } = await import('./yrsToDocument');
       const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
+      if (fieldsInChangesSessions.has(session)) fieldsInChangesSessions.add(opened.session);
       const base = record.base ?? opened.session.materializeDocx();
       if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
       const metadata = sourceProjectionHost(host) ?? opened.host.document;
@@ -1160,12 +1178,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     saveDocument: async (host, comments, record) => {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
-      const { saveEditorDocument } = await import('./editorSave');
+      const { saveWorkerDocument } = await import('./residentSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
       return withoutMissingReferences(async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
-        const saved = await saveEditorDocument(facade, document, comments, record);
+        const saved = await saveWorkerDocument(facade, document, comments, record);
         document.originalBuffer = saved;
         record.base = document;
         pending.clear();
@@ -1180,6 +1198,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       geometryStories.clear();
       projectionStories.clear();
       forgetMaterializedSource(session);
+      fieldsInChangesSessions.delete(session);
       const opened = session.open_docx(bytes, seedStories, generation, digest);
       const host = decodeDocxHostJson(opened, bytes).document;
       if (seedStories) seedDocxCommentMetadata(session, host.package.document.comments);
@@ -1356,7 +1375,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     loadState: (update) => {
       geometryStories.clear();
       sectionLayout = sectionSnapshot = null;
-      session.load(update);
+      mergeBesideReviewLists(resident, () => session.load(update));
     },
     applyUpdate: (update) => mergeRemote(() => JSON.parse(session.apply_update_with_inference(update)) as CollaborationTextInsertion | null),
     applyUpdateChunks: (updates) => mergeRemote(() => session.apply_update_chunks([...updates])),

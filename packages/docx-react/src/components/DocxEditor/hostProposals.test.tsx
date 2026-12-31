@@ -444,7 +444,7 @@ test('Accept All resolves the body once with the same story work at both documen
         showToolbar={false}
       />
     );
-    const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+    const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
     const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
     await until(() => acceptAll() !== null && cards().length === paragraphCount * 2);
     const editor = ref.current!.getEditorRef()!;
@@ -503,7 +503,7 @@ test('Accept All uses the revision ID when a story also has a hidden proposal', 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -557,7 +557,7 @@ test('Accept All resolves the body and header in one range each and undoes both 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
   await until(() => acceptAll() !== null && cards().length === 4);
   const editor = ref.current!.getEditorRef()!;
@@ -606,7 +606,7 @@ test('Accept All uses revision IDs when a revision touches the final paragraph m
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -641,7 +641,7 @@ test.each([
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -676,7 +676,7 @@ test('Accept All matches per-ID accepts when deleting a paragraph mark', async (
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -711,7 +711,7 @@ test.each([
     />
   );
   const view = render(element());
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -740,7 +740,7 @@ test('Accept All does not sync input when every accept fails', async () => {
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;

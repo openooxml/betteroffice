@@ -276,8 +276,11 @@ describe('cell clipboard', () => {
     expect(() => parseCellClipboardText('x'.repeat(16 * 1024 * 1024 + 1))).toThrow('16 MiB limit');
     expect(() => parseCellClipboardText('€'.repeat(6 * 1024 * 1024))).toThrow('16 MiB limit');
     expect(parseCellClipboardText('"a\tb"\tc')).toEqual([['a\tb', 'c']]);
+    expect(parseCellClipboardText('5" nail\t10\n6" nail\t20')).toEqual([['5" nail', '10'], ['6" nail', '20']]);
+    expect(() => parseCellClipboardText('5" nail' + '\tx'.repeat(100_000))).toThrow('100000-cell limit');
     const quoted = '\t'.repeat(100_001);
     expect(parseCellClipboardText(`"${quoted}"`)).toEqual([[quoted]]);
+    expect(parseCellClipboardText(`5"\t"${quoted}"`)).toEqual([['5"', quoted]]);
   });
 
   test('text-only clipboard reads keep formula text as ordinary input', async () => {

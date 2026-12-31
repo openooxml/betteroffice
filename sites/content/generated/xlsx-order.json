@@ -1,0 +1,17 @@
+[
+ {
+  "sheet": "Sheet",
+  "cell": "D2",
+  "formula": "=B2*C2"
+ },
+ {
+  "sheet": "Sheet",
+  "cell": "D3",
+  "formula": "=B3*C3"
+ },
+ {
+  "sheet": "Sheet",
+  "cell": "D4",
+  "formula": "=SUM(D2:D3)"
+ }
+]

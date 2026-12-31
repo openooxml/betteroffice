@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Pengeditan tidak tersedia. Unduh presentasi yang dipulihkan untuk menyimpan perubahan Anda.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "failedToSave": "Presentasi tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "reloadPage": "Muat ulang halaman",
     "showDetails": "Tampilkan detail",
     "placeholders": {
@@ -183,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Tata letak diubah",
     "backgroundChanged": "Latar belakang diubah",
+    "slideHidden": "Slide disembunyikan",
+    "slideShown": "Slide ditampilkan",
     "rowInserted": "Baris disisipkan",
     "rowDeleted": "Baris dihapus",
     "columnInserted": "Kolom disisipkan",

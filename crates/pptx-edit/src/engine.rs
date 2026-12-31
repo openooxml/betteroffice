@@ -154,7 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
-    change_media: RefCell<crate::deck::ChangeMedia>,
+    published: RefCell<crate::deck::PublishedDeck>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -325,6 +325,13 @@ struct SlideArgs {
 struct SetSlideNotesArgs {
     slide_id: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -556,7 +563,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
-                change_media: RefCell::default(),
+                published: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -669,9 +676,13 @@ impl Document {
 
     #[doc(hidden)]
     pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
-        self.session
-            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
-            .map_err(message_error)
+        if publish {
+            self.session
+                .publish_change(&mut self.published.borrow_mut())
+        } else {
+            self.session.selection_snapshot_json()
+        }
+        .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -1183,6 +1194,15 @@ impl Document {
         json(())
     }
 
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1469,7 +1489,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
-            change_media: RefCell::default(),
+            published: RefCell::default(),
             update_observer: None,
             host,
         }

@@ -35,6 +35,7 @@ import type {
   DocxTableAction,
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
+import { tellRefusedReview } from '../reviewNotice';
 import { EditingModeDropdown } from '../DocxEditor/EditingModeDropdown';
 import { parseClipboardHtml } from '../DocxEditor/internals/clipboardHtml';
 import { clipboardFragmentPlainText } from '../DocxEditor/pasteOptions/pasteText';
@@ -184,6 +185,13 @@ function run<K extends DocxCommandId>(
   });
 }
 
+/** Tells the person whose press on a review command decided nothing. */
+function tellReview(t: TFunction, id: string, pressed: Promise<unknown>): void {
+  if (id === 'reviewAccept' || id === 'reviewReject' || id === 'reviewNext' || id === 'reviewPrevious') {
+    void pressed.then((result) => tellRefusedReview(result as DocxCommandResult, t));
+  }
+}
+
 /** Binds a command whose arguments a prompt chooses to the document and selection it opened for. */
 function prepare<K extends DocxCommandId>(store: DocxCommandStore, id: K): DocxPendingCommand<K> {
   return (
@@ -212,7 +220,7 @@ function commandItem<K extends DocxCommandId>(
     checked: state.active,
     disabled: !state.enabled,
     description: reasonOf(state),
-    onSelect: () => run(store, id, (args ?? null) as DocxCommandArgs[K]),
+    onSelect: () => tellReview(t, id, store.execute(id, (args ?? null) as DocxCommandArgs[K])),
   };
 }
 
@@ -734,6 +742,7 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
 ) {
   const { id, children, label, className } = props;
   const store = useDocxCommands();
+  const { t } = useTranslation();
   const args = (props as { args?: unknown }).args;
   const command = useDocxCommand(id as DocxCommandId, args as never);
   const prepareSave = useEditorChrome()?.prepareSave;
@@ -750,7 +759,7 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
       shortcut={command.shortcut ?? undefined}
       ariaShortcut={command.ariaShortcut ?? undefined}
       className={cn(!icon && !children && 'w-auto px-2 text-sm', className)}
-      onClick={() => void command.execute()}
+      onClick={() => tellReview(t, id, command.execute())}
       onPointerEnter={id === 'save' ? prepareSave : undefined}
       onFocus={id === 'save' ? prepareSave : undefined}
     >
@@ -852,7 +861,7 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
           onChange={(family) => choose('fontFamily', { family })}
           disabled={disabled}
           description={description}
-          width={60}
+          width={120}
           placeholder="Arial"
         />
       );

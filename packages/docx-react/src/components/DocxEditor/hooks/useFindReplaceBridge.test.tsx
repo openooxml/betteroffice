@@ -46,7 +46,7 @@ function mount(viewer = true, text = 'word Word wording', fieldAt?: number) {
       if (fieldAt === undefined) throw new Error('unexpected segment read');
       return [
         { kind: 'text', text: text.slice(0, fieldAt) },
-        { kind: 'embed', embedKind: 'field' },
+        { kind: 'embed', embedKind: 'field', payload: {} },
         { kind: 'text', text: text.slice(fieldAt) },
         { kind: 'pilcrow', paraId: 'p' },
       ];
