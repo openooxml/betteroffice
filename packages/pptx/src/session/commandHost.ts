@@ -474,11 +474,12 @@ export function registerPresentationCommandHandlers(
     }, 0);
   }
 
-  /** Which slides may need other fonts after an undo or redo. None named asks for the whole deck in one question: when slides
-   *  came, went or moved, and when the engine names every slide, as it does for a change to what they all share. */
+  /** Which slides may need other fonts after an undo or redo, and the one in view, whose font may be due for another try.
+   *  None named asks for the whole deck in one question: when slides came, went or moved, and when the engine names every
+   *  slide, as it does for a change to what they all share. */
   function historyFontSlides(receipt: PresentationHistoryReceipt | undefined): readonly string[] | undefined {
     if (!receipt || receipt.slideOrderChanged || receipt.changedSlideIds.length >= revisions.size) return undefined;
-    return receipt.changedSlideIds;
+    return activeSlideId === null ? receipt.changedSlideIds : [...new Set([...receipt.changedSlideIds, activeSlideId])];
   }
 
   function clearMarks(): void {
