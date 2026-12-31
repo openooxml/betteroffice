@@ -1723,7 +1723,10 @@ impl DeckSession {
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
                 let unshared = match step {
-                    EditStep::GroupShapes { target, .. } => Some(EditTarget::Slide(target.clone())),
+                    EditStep::SetSlideHidden { target, .. }
+                    | EditStep::GroupShapes { target, .. } => {
+                        Some(EditTarget::Slide(target.clone()))
+                    }
                     EditStep::UngroupShapes { target } => Some(EditTarget::Shape(target.clone())),
                     _ => None,
                 };

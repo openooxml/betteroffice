@@ -71,6 +71,9 @@ pub(crate) struct SlideMetadata {
     index: usize,
     name: Option<String>,
     layout_part_path: Option<String>,
+    /// Left out of the slide show; only written when it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -559,11 +562,14 @@ impl DeckSession {
                 .get(&txn, &slide_id)
                 .and_then(|value| value.cast::<MapRef>().ok())
                 .ok_or_else(|| EditError::InvalidState(format!("missing slide {slide_id}")))?;
+            let source = map_string(&slide, &txn, "sourcePartPath");
+            let edit = map_bool(&slide, &txn, "hidden");
             summaries.push(SlideMetadata {
                 id: slide_id,
                 index: summaries.len(),
                 name: map_string(&slide, &txn, "name"),
                 layout_part_path: map_string(&slide, &txn, "layoutPartPath"),
+                hidden: slide_hidden(&self.package, source.as_deref(), edit) == Some(true),
             });
         }
         let layouts = self
@@ -987,6 +993,10 @@ impl DeckSession {
         slide_id: &str,
         hidden: bool,
     ) -> EditResult<SlideHiddenReceipt> {
+        // peers on the previous release would save the slide as the file shows it
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
         let read = self.doc.transact();
         let slide = slide_ref(&read, slide_id)?;
         let source = map_string(&slide, &read, "sourcePartPath");
@@ -3204,13 +3214,15 @@ pub(crate) fn slide_parts<T: ReadTxn>(
         layout_part_path.as_deref(),
     );
     let shape_order = slide_shape_order(&slide, txn)?;
+    let hidden_edit = map_bool(&slide, txn, "hidden");
+    let hidden = slide_hidden(package, source_part_path.as_deref(), hidden_edit);
     Ok(SlideParts {
         shape_ids: live_shape_order(&shape_order, txn)?,
         snapshot: SlideSnapshot {
             header_footer: None,
             title: None,
-            hidden: None,
-            hidden_edit: map_bool(&slide, txn, "hidden"),
+            hidden: hidden.filter(|hidden| *hidden),
+            hidden_edit,
             layout: None,
             id: slide_id.to_owned(),
             source_part_path,
@@ -3927,7 +3939,7 @@ fn baseline_slide(
     Ok(SlideSnapshot {
         header_footer: None,
         title: None,
-        hidden: None,
+        hidden: slide.hidden.filter(|hidden| *hidden),
         hidden_edit: None,
         layout: None,
         id: slide_id,
@@ -6294,12 +6306,16 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, slide)| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": slide.id,
                     "index": index,
                     "name": slide.name,
                     "layoutPartPath": slide.layout_part_path,
-                })
+                });
+                if let Some(hidden) = slide.hidden {
+                    entry["hidden"] = hidden.into();
+                }
+                entry
             })
             .collect();
         let layouts: Vec<_> = session

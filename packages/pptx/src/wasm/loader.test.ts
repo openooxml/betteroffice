@@ -20,6 +20,7 @@ import {
   PresentationPeerError,
   presentationPeerHydration,
   registerPresentationPeerFonts,
+  presentationMetadata,
 } from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -148,8 +149,14 @@ test('a hidden slide survives saving, and undo, redo and proposals change it bac
     const reopened = openPresentation(source.save(), { clientId: 9305 });
     try {
       expect(hidden(reopened)).toBe(true);
+      expect(reopened.snapshot().slides.map((slide) => slide.hidden === true).indexOf(true)).toBe(0);
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBe(true);
       reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, false);
       expect(hidden(reopened)).toBe(false);
+      expect(reopened.snapshot().slides[0]!.hidden).toBeNull();
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBeUndefined();
+      reopened.setCollaborative();
+      expect(() => reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, true)).toThrow('collaborative mode');
     } finally { reopened.dispose(); }
     source.undo();
     expect(source.snapshot()).toEqual(before);

@@ -3273,6 +3273,7 @@ export function PptxEditorContent({
         <PresentationOverlay
           handle={handleRef.current}
           slideCount={slideCount}
+          hidden={model?.snapshot.slides.map((slide) => slide.hidden === true)}
           startIndex={currentSlide}
           resolveImage={resolveSlideImage}
           counterLabel={(current, total) => t('presentation.slideCounter', { current, total })}

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pptx_edit::{
-    DeckSession, DocumentVersion, EditCtx, EditFailure, EditFailureCode, EditHistory, EditOutcome,
-    EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit, ProposalError,
-    ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect, ShapeSnapshot, StoryText,
-    TextField, TextRange, TextStyle, UndoCaptureMode,
+    DeckSession, DocumentVersion, EditCtx, EditError, EditFailure, EditFailureCode, EditHistory,
+    EditOutcome, EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit,
+    ProposalError, ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect,
+    ShapeSnapshot, StoryText, TextField, TextRange, TextStyle, UndoCaptureMode,
 };
 use serde_json::{Value, json};
 
@@ -918,6 +918,22 @@ fn hidden_batches_apply_once_and_undo() {
         refused(edit(&session, json!([step(true), step(false)]))).code,
         EditFailureCode::OverlappingSteps
     );
+}
+
+#[test]
+fn a_shared_session_refuses_to_hide_a_slide() {
+    let session = open();
+    session.set_collaborative().unwrap();
+    let before = session.snapshot().unwrap();
+    let slide = before.slides[0].id.clone();
+    let shared = EditError::CollaborativeStructureOperation.to_string();
+    let hidden = session.set_slide_hidden(&EditCtx::local("test"), &slide, true);
+    assert_eq!(hidden.unwrap_err().to_string(), shared);
+    let step = json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": true});
+    let failure = refused(edit(&session, json!([step])));
+    assert_eq!(failure.code, EditFailureCode::Unsupported);
+    assert_eq!(failure.message, shared);
+    assert_eq!(session.snapshot().unwrap(), before);
 }
 
 #[test]

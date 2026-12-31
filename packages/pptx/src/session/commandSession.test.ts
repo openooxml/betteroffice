@@ -1200,6 +1200,29 @@ test('command frames reuse metadata until activation or topology changes', async
   } finally { metadata.mockRestore(); await host.dispose(); }
 });
 
+test('a hidden slide is marked in the slide list, by a command, a batch and undo', async () => {
+  const host = await open();
+  try {
+    const slideId = host.state.slides[1]!.id;
+    const none = host.state.slides.map(() => false);
+    const only = host.state.slides.map((slide) => slide.id === slideId);
+    const hidden = (reply: PresentationCommandAck) => reply.slides?.map((slide) => slide.hidden === true);
+    const command = (basis: Parameters<typeof envelope>[0], seq: number, intent: PresentationCommandIntent) =>
+      host.rpc.call.command(envelope(basis, seq, intent));
+    const hide: PresentationCommandIntent = {
+      kind: 'invoke', payload: { ...input, method: 'setSlideHidden', args: [slideId, true] },
+    };
+    const invoked = await command(host.state, 1, hide);
+    expect(hidden(invoked)).toEqual(only);
+    const undone = await command(invoked, 2, { kind: 'undo', payload: input });
+    expect(hidden(undone)).toEqual(none);
+    const batched = await command(undone, 3, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: undone.version, steps: [{ op: 'setSlideHidden', target: { slideId }, hidden: true }],
+    } } });
+    expect(hidden(batched)).toEqual(only);
+  } finally { await host.dispose(); }
+});
+
 test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {
   const zip = await JSZip.loadAsync(await deck(['alpha', 'beta']));
   await addSourceLayouts(zip);

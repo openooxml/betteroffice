@@ -566,9 +566,9 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: grouping, ungrouping and structural table
-    /// operations are refused from now on, and local structural table undo and redo items are
-    /// dropped, or the whole local history where shapes were grouped or ungrouped.
+    /// Marks this session as part of a shared session: hiding slides, grouping, ungrouping and
+    /// structural table operations are refused from now on, and local structural table undo and
+    /// redo items are dropped, or the whole local history where shapes were grouped or ungrouped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
