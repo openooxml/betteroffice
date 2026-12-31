@@ -1143,7 +1143,7 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
-            json!({"method":"setSlideSize","args":[9_144_000,6_858_000]}),
+            json!({"method":"setSlideSize","args":[12_192_000,6_858_000]}),
             json!({"method":"setSlideHidden","args":[slide,true]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
