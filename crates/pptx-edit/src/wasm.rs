@@ -287,6 +287,12 @@ impl PptxDocument {
         self.inner.apply_update_json(update).map_err(to_js)
     }
 
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = applyUpdates, skip_typescript)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), JsValue> {
+        self.inner.apply_updates(updates, lengths).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = startUpdateObservation)]
     pub fn start_update_observation(&mut self) -> Result<(), JsValue> {
         self.inner.start_update_observation().map_err(to_js)
@@ -430,6 +436,11 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = setSlideNotesJson)]
     pub fn set_slide_notes_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.set_slide_notes_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = setSlideHiddenJson)]
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_hidden_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = moveSlideJson)]

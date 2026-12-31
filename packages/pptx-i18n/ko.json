@@ -6,6 +6,8 @@
     "failed": "편집할 수 없습니다. 복구된 프레젠테이션을 다운로드하세요.",
     "disabled": "이 편집 모드에서는 이 기능을 사용할 수 없습니다.",
     "recovery": "복구된 프레젠테이션 다운로드",
+    "recoveryFailed": "복구된 프레젠테이션을 다운로드할 수 없습니다. 다시 시도하세요.",
+    "recoveryIncomplete": "마지막 변경 내용이 빠져 있을 수 있습니다.",
     "image": "이미지 준비 중"
   },
   "toolbar": {
@@ -190,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "레이아웃 변경됨",
     "backgroundChanged": "배경 변경됨",
+    "slideHidden": "슬라이드 숨겨짐",
+    "slideShown": "슬라이드 표시됨",
     "rowInserted": "행 삽입됨",
     "rowDeleted": "행 삭제됨",
     "columnInserted": "열 삽입됨",

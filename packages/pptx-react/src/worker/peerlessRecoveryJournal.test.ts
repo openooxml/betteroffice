@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { peerlessRecoveryFactory } from './peerlessRecoveryJournal';
+import { peerlessRecoveryFactory, recoveryUpdateBatches } from './peerlessRecoveryJournal';
 
 const checkpoint = (throughSeq: number, recoveryUpdate?: ArrayBuffer) => ({
   session: 'session', incarnation: 'worker', epoch: 1, throughSeq, version: String(throughSeq),
@@ -133,4 +133,13 @@ test('source recovery keeps its journal when a rebase update is too large to reo
   expect(recovery.journal.map((entry) => entry.throughSeq)).toEqual([1]);
   recovery.append(2, '2', [{ bytes: new ArrayBuffer(1), origin: 'local' }]);
   expect(recovery.journal.map((entry) => entry.throughSeq)).toEqual([1, 2]);
+});
+
+test('recovery updates go in their order, as many to a command as the worker takes', () => {
+  const mebibyte = 1024 * 1024;
+  const updates = [1, 2, 9, 6, 20, 3].map((size, at) => new Uint8Array(size * mebibyte).fill(at + 1));
+  const batches = recoveryUpdateBatches(updates);
+  expect(batches.map((batch) => batch.map((update) => update.byteLength / mebibyte))).toEqual([[1, 2, 9], [6], [20], [3]]);
+  expect(batches.flat().map((update) => new Uint8Array(update)[0])).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(recoveryUpdateBatches([])).toEqual([]);
 });

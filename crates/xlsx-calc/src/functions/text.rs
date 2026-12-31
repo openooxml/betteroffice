@@ -543,10 +543,7 @@ fn convert_text_value(value: CellValue, format: &str, ctx: &EvalContext<'_>) -> 
 
 /// the number a text value stands for, if any: the plain number, percent,
 /// time, or workbook-currency reading `ctx.parse_number` (what `VALUE`
-/// uses) accepts, a year-first date with its time of day, or a date the
-/// DATEVALUE parser reads in full. a date parse the parser would only
-/// make by ignoring a time chunk (anything with a `:` it did not use)
-/// does not count.
+/// uses) accepts, or a date with or without a time of day.
 fn text_number(raw: &str, ctx: &EvalContext<'_>) -> Option<f64> {
     if let Some(n) = ctx.parse_number(raw) {
         return Some(n);
@@ -554,10 +551,8 @@ fn text_number(raw: &str, ctx: &EvalContext<'_>) -> Option<f64> {
     if let Some(n) = super::datetime::year_first_date_text(raw, ctx.date_system) {
         return Some(n);
     }
-    if raw.contains(':') {
-        return None;
-    }
-    super::datetime::parse_date_text(raw, ctx).map(|serial| serial as f64)
+    let date = || super::datetime::parse_date_text(raw, ctx).map(|serial| serial as f64);
+    super::datetime::moment_text(raw, ctx).or_else(|| (!raw.contains(':')).then(date)?)
 }
 
 /// FIXED(number, [decimals], [no_commas]): round half away from zero to

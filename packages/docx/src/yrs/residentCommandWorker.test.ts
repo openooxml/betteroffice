@@ -84,6 +84,7 @@ function syntheticDocument(headersFooters = false, notes: boolean | string = fal
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer.xml"/></Relationships>'
     ));
     parts.set('word/header.xml', toBytes(headerXml ?? '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>H</w:t></w:r></w:p></w:hdr>'));
+    if (imageMedia) parts.set('word/_rels/header.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/picture.png"/></Relationships>'));
     parts.set('word/footer.xml', toBytes('<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>F</w:t></w:r></w:p></w:ftr>'));
   }
   if (notes) {
@@ -2229,6 +2230,39 @@ test('a header keeps one watermark, the last one named, through edits and saves'
     } finally { client.destroy(); }
   }
 }, TIMEOUT * 4);
+
+test('a picture watermark stays while its header is typed in and saved, and goes when it is removed', async () => {
+  const picture = '<w:pict><v:shape id="WordPictureWatermark1" style="position:absolute;width:200pt;height:100pt"><v:imagedata r:id="rIdImage" gain="19661f" blacklevel="22938f"/></v:shape></w:pict>';
+  for (const [run, count] of [[['type', 'save', 'type'], 1], [['remove', 'type'], 0], [['remove', 'save', 'undo', 'type'], 1]] as const) {
+    const { client, engine, initial } = await openWorker({ headersFooters: true, imageMedia: true,
+      headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r>${picture}</w:r><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>` });
+    try {
+      const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id).some((entry) => entry.text.includes('Header text')))!;
+      let seq = 0, applied = 0, version = initial.frame.payload.documentVersion!;
+      const edit = async (kind: string, payload: object) => {
+        const ack = await client.edit(intent(++seq, applied, kind, payload as DocxCommandEnvelope['payload']));
+        expect(ack.outcomes[0]?.status, `${run} ${kind}`).toBe('applied');
+        applied += 1;
+        version = ack.frame?.payload.documentVersion ?? version;
+      };
+      const save = async () => {
+        const saved = await client.save({ comments: [] });
+        version = saved.version;
+        return Object.entries(unzipContainer(new Uint8Array(saved.bytes))).filter(([path]) => /^word\/header\d*\.xml$/.test(path)).map(([, part]) => new TextDecoder().decode(part)).join('');
+      };
+      for (const step of run) {
+        const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+        if (step === 'save') await save();
+        else if (step === 'undo') await edit('undo', {});
+        else if (step === 'remove') await edit('setWatermark', { watermark: null, expectVersion: version });
+        else await edit('insertText', { text: 'Q', selection: { anchor: at, focus: at } });
+      }
+      const xml = await save();
+      expect(xml.match(/<v:imagedata /g) ?? [], run.join(', ')).toHaveLength(count);
+      expect(xml).toContain('QHeader text');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT * 2);
 
 test('worker property image handles distinguish shared ids and refuse deleted targets', async () => {
   const { client, engine, initial, point } = await openWorker({ propertyImages: true });

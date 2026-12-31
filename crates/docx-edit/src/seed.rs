@@ -888,6 +888,15 @@ const GRID_KEYS: [&str; 5] = [
 ];
 
 impl SourceMetadata {
+    #[cfg(feature = "pdf")]
+    pub(crate) fn default_language(&self) -> Option<String> {
+        let language = field(field(self.styles.doc_defaults.as_ref(), "rPr"), "language");
+        ["latin", "eastAsia", "bidi"]
+            .into_iter()
+            .find_map(|slot| string(field(language, slot)))
+            .map(str::to_owned)
+    }
+
     /// The id of the table style called `name`: Word keeps the names of its own styles in English
     /// whatever their ids. Case does not count, nor do the aliases after a comma.
     /// Only a style that, with its parents, sets spacing for paragraphs, margins for cells and a

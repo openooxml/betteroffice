@@ -47,7 +47,7 @@ pub(crate) const DOCUMENT_NAMESPACES: &str = concat!(
     "xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\""
 );
 
-const HEADER_FOOTER_NAMESPACES: &str = concat!(
+pub(crate) const HEADER_FOOTER_NAMESPACES: &str = concat!(
     "xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" ",
     "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" ",
     "xmlns:o=\"urn:schemas-microsoft-com:office:office\" ",

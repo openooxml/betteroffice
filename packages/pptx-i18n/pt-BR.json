@@ -6,6 +6,8 @@
     "failed": "A edição está indisponível. Baixe a apresentação recuperada.",
     "disabled": "Este recurso está indisponível neste modo de edição.",
     "recovery": "Baixar apresentação recuperada",
+    "recoveryFailed": "Não foi possível baixar a apresentação recuperada. Tente novamente.",
+    "recoveryIncomplete": "Suas últimas alterações podem estar faltando.",
     "image": "Preparando imagem"
   },
   "toolbar": {
@@ -190,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout alterado",
     "backgroundChanged": "Plano de fundo alterado",
+    "slideHidden": "Slide ocultado",
+    "slideShown": "Slide exibido",
     "rowInserted": "Linha inserida",
     "rowDeleted": "Linha excluída",
     "columnInserted": "Coluna inserida",
