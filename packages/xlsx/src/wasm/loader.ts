@@ -8,6 +8,7 @@ import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
  */
 
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
+import type { FormulaLanguageOptions } from './formulaLanguage';
 import initWasmModule, {
   XlsxDocument,
   XlsxSnapshotBuilder,
@@ -1065,7 +1066,7 @@ export function openWorkbookPeer(
 }
 
 function openWorkbookInternal(
-  bytes: Uint8Array, options: OpenWorkbookOptions, hydration?: string
+  bytes: Uint8Array, options: FormulaLanguageOptions, hydration?: string
 ): WorkbookHandle {
   if (options.calculation !== undefined) {
     validateCalculationContext(options.calculation);
@@ -1081,22 +1082,25 @@ function openWorkbookInternal(
   }
   requireInitialized();
   const collaborativeClientId = resolveCollaborativeClientId(options);
+  const { calculation, formulaLocale } = options;
+  const context = formulaLocale ? { ...calculation, formulaLocale } : calculation;
   let doc: XlsxDocument;
   try {
     if (hydration !== undefined) {
       doc = (XlsxDocument as PeerDocumentConstructor).openWithPeerHydrationJson(bytes, hydration);
     } else if (options.recalculate === 'stale') {
       doc = XlsxDocument.openRecalculatingStale(
-        bytes, options.calculation === undefined ? undefined : JSON.stringify(options.calculation)
+        bytes, context === undefined ? undefined : JSON.stringify(context)
       );
-    } else if (options.calculation !== undefined) {
+    } else if (collaborativeClientId !== undefined) {
+      doc = XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      if (context) (doc as CalculationDocument).setCalculationContextJson(JSON.stringify(context));
+    } else if (context !== undefined) {
       doc = (XlsxDocument as CalculationDocumentConstructor).openWithCalculationJson(
-        bytes, JSON.stringify(options.calculation)
+        bytes, JSON.stringify(context)
       );
     } else {
-      doc = collaborativeClientId === undefined
-        ? XlsxDocument.open(bytes)
-        : XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      doc = XlsxDocument.open(bytes);
     }
   } catch (e) {
     throw toError(e);

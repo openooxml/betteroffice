@@ -41,7 +41,7 @@ use crate::xml::{
 };
 
 mod annotations;
-mod app_titles;
+pub(crate) mod app_titles;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;

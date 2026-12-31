@@ -606,6 +606,27 @@ pub(crate) fn parse_full_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i
     date_serial(y?, m, d, ctx)
 }
 
+/// [`parse_full_date_text`] in numbers with the day first, as every language
+/// with a table of its own writes them.
+pub(crate) fn parse_day_first_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
+    let fields = raw.split(['/', '-']).collect::<Vec<_>>();
+    let [day, month, year] = fields[..] else {
+        return None;
+    };
+    if fields
+        .iter()
+        .any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    date_serial(
+        year_field(year)?,
+        month.parse().ok()?,
+        day.parse().ok()?,
+        ctx,
+    )
+}
+
 /// whether `raw` is words and numbers with one of `/`, `-`, `,` and a space
 /// between each two, or a comma and a space.
 fn parts_stand_apart(raw: &str) -> bool {

@@ -187,8 +187,8 @@ enum Unknown {
 /// Each sheet's rules, aggregates and decided cells for one model epoch, the
 /// decided cells of the epoch before, and shifted formulas parsed in any.
 pub(crate) struct Cache {
-    /// The model epoch and the bits of the calculation date the cache holds.
-    epoch: Option<(u64, Option<u64>)>,
+    /// What [`Self::effects`] starts a new epoch at a change of.
+    epoch: Option<EpochKey>,
     /// The calculation date rules on the clock are decided with.
     now_serial: Option<f64>,
     rules: HashMap<SheetId, Arc<[Rule]>>,
@@ -297,6 +297,10 @@ enum Op {
     Between(bool),
 }
 
+/// The model epoch, the bits of the calculation date and the language criteria
+/// are read in.
+type EpochKey = (u64, Option<u64>, Option<(&'static str, bool)>);
+
 /// A rule formula as written at the anchor.
 struct Formula {
     source: String,
@@ -364,7 +368,7 @@ impl Cache {
         ConditionalStats {
             cached_cells: self.results.len(),
             previous_cells: self.previous.len(),
-            epoch: self.epoch.map_or(0, |(epoch, _)| epoch),
+            epoch: self.epoch.map_or(0, |(epoch, ..)| epoch),
             ..self.stats
         }
     }
@@ -380,7 +384,8 @@ impl Cache {
     /// from the highest-priority matching rule that sets it, and no rule
     /// below a matching `stopIfTrue` rule applies; a color scale stops none.
     /// `epoch` is the model epoch and the date its cells were last calculated
-    /// with; a change of either starts a new epoch of the cache. `limited` are
+    /// with; a change of either, or of the language criteria are read in,
+    /// starts a new epoch of the cache. `limited` are
     /// the cells whose last recalculation the calc engine refused or cut
     /// short. A color scale is painted while `axes` hold no edit that moved it.
     #[allow(clippy::too_many_arguments)]
@@ -396,7 +401,11 @@ impl Cache {
         budget: Budget<'_>,
     ) -> (CellFormats, u32) {
         let (epoch, now_serial) = epoch;
-        let key = (epoch, now_serial.map(f64::to_bits));
+        let key = (
+            epoch,
+            now_serial.map(f64::to_bits),
+            model.styles.text_language(),
+        );
         if self.epoch != Some(key) {
             self.epoch = Some(key);
             self.now_serial = now_serial;

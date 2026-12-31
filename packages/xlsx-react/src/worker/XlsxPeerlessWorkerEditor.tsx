@@ -1,4 +1,4 @@
-import { inputConventions } from '../formatLocale';
+import { useInputConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
@@ -264,8 +264,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const conventions = useMemo(() => inputConventions(props.formatLocale, props.formulaLocale),
-    [props.formatLocale, props.formulaLocale]);
+  const conventions = useInputConventions(props.formatLocale, props.formulaLocale, props.file);
   const conventionsRef = useRef(conventions);
   conventionsRef.current = conventions;
   const heldSeparators = useRef<{ value: typeof conventions } | null>(null);
@@ -345,7 +344,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
   const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
-    backend: 'peerless', initialViewport: () => {
+    backend: 'peerless', formulaLocale: () => conventionsRef.current?.formulaLocale, initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,

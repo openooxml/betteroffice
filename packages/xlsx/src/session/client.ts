@@ -15,6 +15,7 @@ import { PngExportError } from '../../../../shared/office-session/pngExportError
 import { warnSaveWarnings, type SaveResult } from '../../../../shared/office-session/saveWarnings';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import {
   createWorkbookSnapshotBuilder, initWasm, openWorkbookPeer,
   type OpenWorkbookOptions, type Viewport, type WorkbookCalculationContext, type WorkbookHandle,
@@ -161,7 +162,7 @@ async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
 
 function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessionOptions): {
   document: ArrayBuffer;
-  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean };
+  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions;
   transfer: Transferable[];
 } {
   const document = copyBytes(bytes).buffer;
@@ -170,12 +171,14 @@ function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessi
     ? sampleCalculationContext()
     : undefined);
   const fontCdn = getFontCdnConfiguration();
-  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } = {
+  const { formulaLocale }: FormulaLanguageOptions = options;
+  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions = {
     ...(fontCdn ? { fontCdn } : {}),
     collaborative: options.collaborative,
     clientId: options.clientId,
     calculation: calculation ? { ...calculation } : undefined,
     recalculate: options.recalculate,
+    ...formulaLocale && { formulaLocale },
     retainPeerHydration: options.retainPeerHydration,
     initialViewport: options.initialViewport ? { ...options.initialViewport } : undefined,
     includeEditState: options.includeEditState,
