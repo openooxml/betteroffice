@@ -10,18 +10,23 @@ import { CollaborationError, type AwarenessCursor, type AwarenessPeer, type Coll
 
 async function settle() { for (let turn = 0; turn < 12; turn++) await Promise.resolve(); }
 
+type WorkerProvider = CollaborationProvider & { onPeers: CollaborationProvider['onAwareness'] };
+
 /** A replica whose pipe runs a real provider, as the worker does. */
 function workerReplica() {
   const replica = createAsyncCollaborationReplica({ clientId: 73,
     encodeStateVector: async () => Uint8Array.of(0), encodeStateAsUpdate: async () => Uint8Array.of(0, 0),
     applyUpdate: async () => null, onUpdate: () => () => {},
   });
-  const host = createCollaborationPipeHost<CollaborationProvider, AwarenessCursor, AwarenessPeer>({
+  const host = createCollaborationPipeHost<WorkerProvider, AwarenessCursor, AwarenessPeer>({
     clientId: 73,
     read: { encodeStateVector: () => Uint8Array.of(0), encodeStateAsUpdate: () => Uint8Array.of(0, 0) },
     onUpdate: () => () => {},
     merge: () => ({ applied: null }),
-    createProvider: (source, transport, options) => new CollaborationProvider(source, transport, options),
+    createProvider: (source, transport, options) => {
+      const provider = new CollaborationProvider(source, transport, options);
+      return Object.assign(provider, { onPeers: provider.onAwareness.bind(provider) });
+    },
     arrive: providerArrival,
     leave: providerLeave,
     transportError: (error) => new CollaborationError(error.code, error.message),

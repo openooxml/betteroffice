@@ -1248,7 +1248,7 @@ describe('CollaborationProvider lifecycle', () => {
       expect(provider.ended).toBe(ended);
       provider.disconnect();
       expect(provider.ended).toBeUndefined();
-      expect(events.at(-1)).toEqual({ status: 'disconnected', synced: false });
+      expect(events[events.length - 1]).toEqual({ status: 'disconnected', synced: false });
       provider.destroy();
     });
   }
