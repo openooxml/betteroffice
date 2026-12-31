@@ -13739,12 +13739,14 @@ fn emit_table_fragment_inner(
             (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
             (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
         ];
-        let (from, to) = frag.row_band(p.g, measure);
+        // an unset diagonal gets no gridline, a cell without a size no line
+        let sized = p.g.width > 0.0 && p.cell_h > 0.0;
         for (x1, x2, e) in diagonals {
-            let x_at = |share: f64| x1 + (x2 - x1) * share;
-            // an unset diagonal gets no gridline, a cell without a size no line
-            if p.g.width > 0.0 && p.cell_h > 0.0 && from < to && e.is_some_and(border_visible) {
-                push_edge(x_at(from), cy, x_at(to), bottom, e);
+            if sized && e.is_some_and(border_visible) {
+                let (from, to) = frag.row_band(p.g, measure);
+                if from < to {
+                    push_edge(x1 + (x2 - x1) * from, cy, x1 + (x2 - x1) * to, bottom, e);
+                }
             }
         }
 
