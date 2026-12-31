@@ -319,6 +319,8 @@ pub(crate) fn plan_ungroup(
         group.y as f64 + group.height as f64 / 2.0,
     );
     let mirrored = group.flip_h != group.flip_v;
+    // a side that was there stays, however far the group was shrunk
+    let side = |drawn: f64, own: i64| (drawn.round() as i64).max(i64::from(own > 0));
     let placements = group
         .children
         .iter()
@@ -350,8 +352,8 @@ pub(crate) fn plan_ungroup(
             let rect = ShapeRect {
                 x: (center.0 + dx * cos - dy * sin - width / 2.0).round() as i64,
                 y: (center.1 + dx * sin + dy * cos - height / 2.0).round() as i64,
-                width: width.round() as i64,
-                height: height.round() as i64,
+                width: side(width, child.width),
+                height: side(height, child.height),
             };
             if child.width > 0 || child.height > 0 {
                 validate_shape_rect(rect, true)?;

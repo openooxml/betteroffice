@@ -1654,3 +1654,27 @@ fn one_edit_of_a_proposal_groups_and_ungroups_on_its_own() {
         assert_eq!(frame(same), frame(shape));
     }
 }
+
+#[test]
+fn a_shape_of_a_group_shrunk_to_nothing_keeps_a_side() {
+    let session = open(&deck());
+    let slide = slide_id(&session, 0);
+    let made = group(&session, &["Alpha", "Gamma"]);
+    let thin = ShapeRect {
+        x: 1_000_000,
+        y: 1_000_000,
+        width: 1,
+        height: 3_500_000,
+    };
+    session.set_shape_rect(&ctx(), &slide, &made, thin).unwrap();
+    session.ungroup_shapes(&ctx(), &slide, &made).unwrap();
+    let after = shapes(&session);
+    for name in ["Alpha", "Gamma"] {
+        let shape = after.iter().find(|shape| shape.name == name).unwrap();
+        assert_eq!(shape.width, 1, "{name}");
+        assert!(shape.height > 1, "{name}");
+    }
+    let reopened = shapes(&open(&session.save().unwrap()));
+    let frames = |shapes: &[ShapeSnapshot]| shapes.iter().map(frame).collect::<Vec<_>>();
+    assert_eq!(frames(&reopened), frames(&after));
+}
