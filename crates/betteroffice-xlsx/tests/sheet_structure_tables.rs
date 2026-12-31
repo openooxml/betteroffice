@@ -5,8 +5,9 @@
 //! formulas back.
 
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellValue, EditFailureCode, EditHistory, EditOperation,
-    EditRequest, EditStep, Op, RangeAddress, RangeTarget, Workbook,
+    CalculationOptions, CellRange, CellRef, CellValue, DataValidationRule, DataValidationType,
+    EditFailureCode, EditHistory, EditOperation, EditRequest, EditStep, Op, RangeAddress,
+    RangeTarget, Workbook,
 };
 use xlsx_model::{CellProvider, ErrorValue, SheetId};
 
@@ -732,6 +733,65 @@ fn refuses(workbook: &mut Workbook, redo: bool, why: &str) {
     }
 }
 
+/// Where a formula names a table, a data validation of this session follows a row edit too, comes
+/// back with its undo, after a crash as well, and is saved where it stands.
+#[test]
+fn a_data_validation_follows_a_row_edit_beside_a_table_formula() {
+    let book = growing_array("SEQUENCE(2)", 6);
+    let (sheet, count) = (SheetId(3), 1);
+    let rules = |workbook: &Workbook| {
+        let rules = workbook.data_validations(sheet, None).unwrap();
+        let rules = rules.iter();
+        let rules = rules.map(|info| (info.ranges.join(" "), info.rule.formula1.clone()));
+        rules.collect::<Vec<_>>()
+    };
+    let rule = Op::AddDataValidation {
+        sheet,
+        range: CellRange::new(at("C2"), at("C9")),
+        rule: DataValidationRule {
+            formula1: Some("$E$1:$E$6".into()),
+            ..DataValidationRule::new(DataValidationType::List)
+        },
+    };
+    let (insert, delete) = (
+        Op::InsertRows {
+            sheet,
+            at: 4,
+            count,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 4,
+            count,
+        },
+    );
+    for (op, range, list) in [
+        (insert, "C2:C10", "$E$1:$E$7"),
+        (delete, "C2:C8", "$E$1:$E$5"),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let both = vec![rule.clone(), op.clone()];
+        let error = workbook.apply_ops(both, OPTIONS).unwrap_err().to_string();
+        assert!(error.contains("in a step of their own"), "{error}");
+        assert!(rules(&workbook).is_empty());
+
+        edit(&mut workbook, rule.clone()).unwrap();
+        let before = workbook.model().clone();
+        edit(&mut workbook, op).unwrap();
+        let after = workbook.model().clone();
+        let moved = vec![(range.to_string(), Some(list.to_string()))];
+        assert_eq!(rules(&workbook), moved);
+
+        assert!(workbook.undo(OPTIONS).unwrap().applied);
+        assert_eq!(workbook.model(), &before);
+        let mut workbook = recovered(&workbook);
+        assert!(workbook.redo(OPTIONS).unwrap().applied);
+        assert_eq!(workbook.model(), &after);
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(rules(&saved), moved);
+    }
+}
+
 /// In a workbook that used to refuse every row and column edit, one beside an array is undone and
 /// redone, also in rows that its formula reads and after a crash.
 #[test]
@@ -900,7 +960,7 @@ fn a_row_edit_stands_alone_where_it_used_to_be_refused() {
     let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
     let format = Op::SetRangeNumberFormat {
         sheet,
-        range: betteroffice_xlsx::CellRange::new(at("A3"), at("A4")),
+        range: CellRange::new(at("A3"), at("A4")),
         format: betteroffice_xlsx::NumberFormatMutation::Percent,
     };
     let rename = Op::RenameSheet {
