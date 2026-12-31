@@ -4231,7 +4231,8 @@ fn paragraph_content_width(
 }
 
 /// Per-column widest unwrapped content, for `columns` only; every other entry
-/// stays zero so [`grow_content_sized_columns`] leaves it alone.
+/// stays zero so [`grow_content_sized_columns`] leaves it alone. The lines of a
+/// rotated cell count with their heights.
 fn column_content_maximums(
     table: &TableBlock,
     columns: &[usize],
@@ -4258,11 +4259,21 @@ fn column_content_maximums(
             .padding
             .as_ref()
             .map_or(DEFAULT_CELL_PADDING_X, |padding| padding.right);
-        let budget = (content_width - left - right).max(1.0);
+        let turned = is_rotated(cell);
+        let budget =
+            cell_blocks_width(table, entry.row_index, cell, content_width, content_width).max(1.0);
         let mut widest = 0.0_f64;
         for block in &cell.blocks {
             if let LayoutBlock::Paragraph(paragraph) = block {
-                widest = widest.max(paragraph_content_width(paragraph, budget, config)?);
+                if turned {
+                    let context = ParagraphMeasureContext::TABLE_CELL;
+                    let mut block = block.clone();
+                    widest += extent_height(&measure_block_with_context(
+                        &mut block, budget, config, context,
+                    )?);
+                } else {
+                    widest = widest.max(paragraph_content_width(paragraph, budget, config)?);
+                }
             }
         }
         if widest > 0.0
