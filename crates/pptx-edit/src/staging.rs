@@ -186,18 +186,19 @@ impl DeckSession {
         } else {
             IdSet::new()
         };
-        drop(txn);
+        let regrouped = stage.regrouped.borrow().clone();
+        match regrouped {
+            Some(regrouped) => {
+                self.regrouped.borrow_mut().get_or_insert_default();
+                self.commit_regrouped(txn, regrouped, adoption != Adoption::Untracked)?;
+            }
+            None => drop(txn),
+        }
         if adoption != Adoption::Untracked && !raised.is_empty() {
             self.undo.borrow_mut().leave_out(&self.doc, &raised)?;
         }
         self.typing_link.replace(stage.typing_link.borrow().clone());
         self.newer.set(self.newer.get() || stage.newer.get());
-        if let Some(regroupings) = stage.regrouped.borrow().clone() {
-            self.regrouped.borrow_mut().get_or_insert_default();
-            for regrouping in regroupings {
-                self.settle_regrouped(regrouping, adoption != Adoption::Untracked)?;
-            }
-        }
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
             self.table_edits

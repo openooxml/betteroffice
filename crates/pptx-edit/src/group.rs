@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use pptx_parse::{GraphicFrameData, GroupingReader, PptxPackage, ShapeNode};
 use yrs::types::map::MapPrelim;
-use yrs::{Array, Map, Transact};
+use yrs::{Array, Map, Transact, TransactionMut};
 
 use crate::deck::{
     CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, raise_schema_version, required_map,
@@ -12,7 +12,7 @@ use crate::deck::{
 };
 use crate::inherit::node_transform;
 use crate::staging::HOST_ORIGIN;
-use crate::undo::Regrouping;
+use crate::undo::Regrouped;
 use crate::{
     DeckSession, EditCtx, EditError, EditOrigin, EditResult, SHAPES, ShapeKind, ShapeReceipt,
     ShapeRect, ShapeSnapshot, SlideSnapshot, UngroupReceipt,
@@ -418,18 +418,25 @@ impl DeckSession {
         Ok(())
     }
 
-    /// Notes a regrouping for its undo step. Outside the undo history it drops the undo and redo
-    /// steps it has overwritten, which would put a shape back to a place on the level it has left;
-    /// a stage keeps it for the session that adopts it.
-    pub(crate) fn settle_regrouped(&self, regrouping: Regrouping, tracked: bool) -> EditResult<()> {
+    /// Commits what a regrouping did, noted in its undo step. Outside the undo history it drops the
+    /// steps that would put a shape back to a place on the level it has left; a stage keeps it for
+    /// the session that adopts it.
+    pub(crate) fn commit_regrouped(
+        &self,
+        txn: TransactionMut<'_>,
+        regrouped: Regrouped,
+        tracked: bool,
+    ) -> EditResult<()> {
+        let noted = (tracked && !self.staged).then(|| regrouped.clone());
+        self.undo.borrow().note(noted);
+        drop(txn);
+        self.undo.borrow().note(None);
         if self.staged {
-            let mut regrouped = self.regrouped.borrow_mut();
-            regrouped.get_or_insert_default().push(regrouping);
-        } else if tracked {
-            self.undo.borrow_mut().track_regrouping(regrouping);
-        } else {
+            let mut staged = self.regrouped.borrow_mut();
+            staged.get_or_insert_default().merge_with(regrouped);
+        } else if !tracked {
             let mut undo = self.undo.borrow_mut();
-            undo.drop_regroupings(&self.doc, regrouping)?;
+            undo.drop_regrouped(&self.doc, regrouped)?;
         }
         Ok(())
     }
@@ -486,16 +493,15 @@ impl DeckSession {
         group.insert(&mut txn, "textStories", string_array(&[]));
         group.insert(&mut txn, "children", string_array(&plan.shape_ids));
         order.insert(&mut txn, index, group_id.as_str());
-        let earlier = txn.insert_set().merge(txn.delete_set());
+        let reordered = txn.delete_set().clone();
         for shape_id in &plan.shape_ids {
             shape_ref(&txn, shape_id)?.insert(&mut txn, GROUP_ID, group_id.as_str());
         }
-        let changes = txn.insert_set().merge(txn.delete_set()).diff(&earlier);
-        drop(txn);
-        let mut shapes: HashSet<String> = plan.shape_ids.into_iter().collect();
+        let overwrote = txn.delete_set().diff(&reordered);
+        let mut shapes: HashSet<String> = plan.shape_ids.iter().cloned().collect();
         shapes.insert(group_id.clone());
-        let regrouping = Regrouping { shapes, changes };
-        self.settle_regrouped(regrouping, context.origin == EditOrigin::Local)?;
+        let regrouped = Regrouped { shapes, overwrote };
+        self.commit_regrouped(txn, regrouped, context.origin == EditOrigin::Local)?;
         self.automatic_undo_barrier();
         Ok(ShapeReceipt {
             slide_id: slide_id.to_owned(),
@@ -528,16 +534,12 @@ impl DeckSession {
             .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))?
             as u32;
         order.remove(&mut txn, index);
-        let earlier = txn.insert_set().merge(txn.delete_set());
-        for placement in &placements {
-            shape_ref(&txn, &placement.shape_id)?.insert(&mut txn, GROUP_ID, "");
-        }
-        let mut changes = txn.insert_set().merge(txn.delete_set()).diff(&earlier);
         let reordered = txn.delete_set().clone();
         shape_ref(&txn, shape_id)?.remove(&mut txn, "id");
         for (offset, placement) in placements.iter().enumerate() {
             order.insert(&mut txn, index + offset as u32, placement.shape_id.as_str());
             let shape = shape_ref(&txn, &placement.shape_id)?;
+            shape.insert(&mut txn, GROUP_ID, "");
             for (key, value) in [
                 ("x", placement.rect.x as f64),
                 ("y", placement.rect.y as f64),
@@ -555,16 +557,15 @@ impl DeckSession {
                 }
             }
         }
-        changes.merge_with(txn.delete_set().diff(&reordered));
-        drop(txn);
+        let overwrote = txn.delete_set().diff(&reordered);
         let shapes = placements
             .iter()
             .map(|placement| placement.shape_id.clone());
-        let regrouping = Regrouping {
+        let regrouped = Regrouped {
             shapes: shapes.chain([shape_id.to_owned()]).collect(),
-            changes,
+            overwrote,
         };
-        self.settle_regrouped(regrouping, context.origin == EditOrigin::Local)?;
+        self.commit_regrouped(txn, regrouped, context.origin == EditOrigin::Local)?;
         self.automatic_undo_barrier();
         Ok(UngroupReceipt {
             slide_id: slide_id.to_owned(),
