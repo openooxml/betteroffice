@@ -187,14 +187,21 @@ pub fn serialize_text_formatting(formatting: Option<&TextFormatting>) -> String 
 /// Serialize one run, consuming any active rendered-page-break markers.
 pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<String, ParseError> {
     let rendered_page_breaks = context.take_rendered_page_breaks();
-    let raw_run = match run.content.as_slice() {
-        [RunContent::Shape { shape, .. }] => super::smart_art::replay(shape, context, true)?,
-        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => Some(xml.clone()),
-        _ => None,
+    let (raw_run, text_box) = match run.content.as_slice() {
+        [RunContent::Shape { shape, .. }] => {
+            match super::smart_art::replay(shape, context, true)? {
+                Some(xml) => (Some(xml), false),
+                None => (super::text_box::replay_run(shape, context), true),
+            }
+        }
+        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => {
+            (Some(xml.clone()), false)
+        }
+        _ => (None, false),
     };
     if let Some(xml) = raw_run {
         validate_replayed_fragment(&xml)?;
-        let mut output = replay_run_properties(&xml, run, context)?;
+        let mut output = replay_run_properties(&xml, run, text_box, context)?;
         if rendered_page_breaks > 0 {
             let root = super::splice::root_tag(&output)
                 .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
@@ -242,9 +249,12 @@ pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<Strin
     Ok(output)
 }
 
+/// The source run with the properties the model changed. A run without formatting in the model
+/// keeps that of its source, except around a text box, where the model holds it.
 fn replay_run_properties(
     source: &str,
     run: &Run,
+    text_box: bool,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let limits = ParseLimits::default();
@@ -257,7 +267,8 @@ fn replay_run_properties(
         .root()
         .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
     let baseline = crate::inline::parse_run(root, None, None, None).run;
-    let formatting = run.formatting.as_ref().or(baseline.formatting.as_ref());
+    let held = baseline.formatting.as_ref().filter(|_| !text_box);
+    let formatting = run.formatting.as_ref().or(held);
     if baseline.formatting.as_ref() == formatting
         && baseline.property_changes == run.property_changes
     {
@@ -640,7 +651,12 @@ fn serialize_run_content(
             writer.start_element("w:noBreakHyphen").end_element();
         }
         RunContent::Drawing { image, .. } => return serialize_drawing_content(image, context),
-        RunContent::Shape { shape, .. } => return serialize_shape_content(shape, context),
+        RunContent::Shape { shape, .. } => {
+            return match super::text_box::replay_wrapper(shape, context) {
+                Some(xml) => Ok(xml),
+                None => serialize_shape_content(shape, context),
+            };
+        }
         RunContent::HorizontalRule { rule } => {
             validate_replayed_fragment(&rule.xml)?;
             return Ok(rule.xml.clone());
