@@ -201,6 +201,54 @@ describe('saving a body with XML the model cannot hold', () => {
     ]);
   });
 
+  const AUTHOR = { name: 'Reviewer', date: '2026-01-01T00:00:00Z' };
+  const EDITS: Array<[string, (session: YrsSession, story: string, paraId: string, end: number) => void]> = [
+    ['typed in as a suggestion', (session, story, paraId) => {
+      session.insertText({ story, paraId, offset: 1 }, 'Q', AUTHOR);
+    }],
+    ['made bold', (session, story, paraId, end) => {
+      session.toggleMark({ story, start: { paraId, offset: 0 }, end: { paraId, offset: end } }, 'bold');
+    }],
+    ['split', (session, story, paraId) => {
+      session.splitParagraph({ story, paraId, offset: 2 });
+    }],
+    ['replaced', (session, story, paraId, end) => {
+      session.replaceRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: end } }, 'New');
+    }],
+    ['deleted as a suggestion', (session, story, paraId, end) => {
+      session.deleteRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: end } }, AUTHOR);
+    }],
+    ['joined with the one before', (session) => {
+      const first = find(session, 'First');
+      session.mergeParagraphs(first.story, first.paraId);
+    }],
+  ];
+  for (const [kind, spot, name] of [
+    ['a comment', '<!-- note -->', '#comment'],
+    ['a processing instruction', '<?note text?>', '#processing-instruction'],
+    ['a foreign element', '<x:mark x:n="1">data</x:mark>', 'x:mark'],
+    ['a CDATA section', '<w:r><w:t><![CDATA[A & B]]></w:t></w:r>', undefined],
+  ] as Array<[string, string, string | undefined]>) {
+    for (const [edit, apply] of EDITS) {
+      it(`keeps or reports ${kind} when its paragraph is ${edit}`, async () => {
+        const holder = `<w:p><w:r><w:t>One</w:t></w:r>${spot}<w:r><w:t>Two</w:t></w:r></w:p>`;
+        const session = await open(docx(`${FIRST}${holder}${LAST}`));
+        const { story, paraId } = find(session, 'One');
+        apply(session, story, paraId, session.paragraphs(story)[1]!.text.length);
+        const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+        const xml = part(saved.bytes);
+        if (name === undefined) {
+          expect(xml.includes('A &amp; B')).toBe(edit !== 'replaced');
+          return;
+        }
+        const reported = saved.structureDropped?.flatMap(({ dropped }) => dropped) ?? [];
+        // The model writes a foreign element back with its namespace declared on it.
+        const kept = xml.includes(name.startsWith('#') ? spot : `<${name}`);
+        expect(reported.includes(name)).toBe(!kept);
+      });
+    }
+  }
+
   it('keeps it when a paragraph elsewhere is split or deleted', async () => {
     const rest = `${LAST}<!-- note -->${HOLDERS.map(([, holder]) => holder).join('')}${FRAGILE}`;
     const source = docx(`${FIRST}${paragraph('Second')}${rest}`);
