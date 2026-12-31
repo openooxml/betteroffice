@@ -96,6 +96,7 @@ use crate::authority::{
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
+use crate::data_validation::FileRules;
 use crate::move_range::{
     MoveBudget, MoveError, MovedAnswer, move_range_ops, preserved_move_unsupported_part,
 };
@@ -735,6 +736,24 @@ thread_local! {
     pub(crate) static CORRUPT_KEPT_EDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Data validation edits are read one release before they are written in shared workbooks, so none
+/// may come in with the state of one.
+fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
+    let edited = |sheet: &Sheet| !sheet.data_validation_edits.is_empty();
+    match model.sheets.iter().any(edited) {
+        true => Err(rules_cannot_be_shared()),
+        false => Ok(()),
+    }
+}
+
+fn rules_cannot_be_shared() -> Error {
+    Error::InvalidOperation(
+        "this workbook cannot be shared: data validation rules were added or removed in it; save \
+         the file and share the saved file instead"
+            .to_string(),
+    )
+}
+
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
 }
@@ -1064,6 +1083,7 @@ impl Workbook {
 
     /// Creates a replica from a model with a peer-unique client ID.
     pub fn from_model_collaborative(model: WorkbookModel, client_id: u64) -> Result<Self> {
+        ensure_rules_can_be_shared(&model)?;
         Self::from_parts(model, None, SheetId(0), true, Some(client_id))
     }
 
@@ -1399,8 +1419,31 @@ impl Workbook {
     /// Refuses once inserted or deleted rows or columns have moved a table that a cell calculates
     /// with.
     pub fn try_encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         Ok(self.authority()?.encode_state_as_update_v1())
+    }
+
+    /// The data validations of `sheet` in `model` that no edit has touched, by their number in the
+    /// file.
+    fn file_data_validations(
+        &self,
+        model: &WorkbookModel,
+        sheet: SheetId,
+        origins: &[Option<usize>],
+        axes: &[Option<xlsx_parse::SheetAxes>],
+    ) -> Result<Vec<(u32, xlsx_parse::SheetDataValidation)>> {
+        let Some(package) = &self.source_package else {
+            return Ok(Vec::new());
+        };
+        let package = package.materialize()?;
+        Ok(package.file_data_validations(model, sheet.0 as usize, origins, axes)?)
+    }
+
+    fn ensure_can_be_shared(&self) -> Result<()> {
+        if !self.is_collaborative() && self.authority()?.has_data_validation_edits() {
+            return Err(rules_cannot_be_shared());
+        }
+        self.ensure_tables_can_be_shared()
     }
 
     /// Whoever takes over this state has the tables where the opened file has them, so a cell that
@@ -1442,7 +1485,7 @@ impl Workbook {
 
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         validate_collaboration_size(remote_state_vector)?;
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         let update = self
             .authority()?
             .encode_diff_v1(remote_state_vector)
@@ -3117,7 +3160,10 @@ impl Workbook {
         }
         xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
             .map_err(|error| {
-                if matches!(error, OpError::InvalidConditionalFormat(_)) {
+                if matches!(
+                    error,
+                    OpError::InvalidConditionalFormat(_) | OpError::InvalidDataValidation(_)
+                ) {
                     MoveError::Unsupported(error.into())
                 } else {
                     MoveError::Workbook(error.into())
@@ -3327,6 +3373,7 @@ impl Workbook {
         let mut refused_before = false;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
+        let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for op in ops.iter_mut() {
@@ -3368,6 +3415,10 @@ impl Workbook {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
             refused_before |= refused.is_some();
+            let read = |sheet| self.file_data_validations(staged, sheet, &origins, &axes);
+            if let Some(taken) = file_rules.taken_over(staged, op, read)? {
+                *op = taken;
+            }
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -6182,6 +6233,9 @@ impl Workbook {
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
+                | Op::AddDataValidation { .. }
+                | Op::RemoveDataValidation { .. }
+                | Op::SetDataValidations { .. }
                 | Op::SetAutoFilter { .. }
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetDefinedName { .. }
@@ -7049,6 +7103,8 @@ fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
             Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetAutoFilter { .. } => {}
+            // data validation edits are read one release before they are written, so
+            // tabs of both releases agree
             op if is_structural_op(op) && !is_collaborative_local_layout_op(op) => {
                 return Err(Error::CollaborativeStructureOperation);
             }
@@ -7389,6 +7445,9 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::AddConditionalFormat { sheet, .. }
         | Op::RemoveConditionalFormat { sheet, .. }
         | Op::SetConditionalFormats { sheet, .. }
+        | Op::AddDataValidation { sheet, .. }
+        | Op::RemoveDataValidation { sheet, .. }
+        | Op::SetDataValidations { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
         | Op::AddTable { sheet, .. }
@@ -7662,7 +7721,9 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 .map_err(Error::InvalidOperation)?;
             validate_range(*range)?;
         }
-        Op::AddConditionalFormat { sheet, range, .. } => {
+        Op::AddConditionalFormat { sheet, range, .. }
+        | Op::AddDataValidation { sheet, range, .. }
+        | Op::RemoveDataValidation { sheet, range } => {
             require_sheet(model, *sheet)?;
             validate_range(*range)?;
         }
@@ -7748,6 +7809,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
         | Op::RestoreTableColumn { .. }
         | Op::SetCharts { .. }
         | Op::SetConditionalFormats { .. }
+        | Op::SetDataValidations { .. }
         | Op::RestoreAutoFilter { .. }
         | Op::RestoreColStyles { .. }
         | Op::RestoreRowStyles { .. } => {
@@ -9634,6 +9696,9 @@ impl CalculationScope {
             | Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetConditionalFormats { .. }
+            | Op::AddDataValidation { .. }
+            | Op::RemoveDataValidation { .. }
+            | Op::SetDataValidations { .. }
             | Op::SetAutoFilter { .. }
             | Op::RestoreAutoFilter { .. }
             | Op::RestoreColStyles { .. }

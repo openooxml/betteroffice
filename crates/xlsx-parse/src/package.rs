@@ -389,6 +389,32 @@ impl PreservedPackage {
         crate::write::annotations_follow(wb, self, origins, axes)
     }
 
+    /// The data validations a save writes on `wb`'s sheet at `index`: the ones this package
+    /// keeps, moved with the edits since it was read, under the session's own.
+    #[doc(hidden)]
+    pub fn data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<crate::SheetDataValidation>, ParseError> {
+        crate::write::sheet_data_validations(wb, index, Some(self), origins, axes)
+    }
+
+    /// Those of [`Self::data_validations`] that no edit of the session has touched, each with its
+    /// number in the sheet's part.
+    #[doc(hidden)]
+    pub fn file_data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<(u32, crate::SheetDataValidation)>, ParseError> {
+        crate::write::file_data_validations(wb, index, self, origins, axes)
+    }
+
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
     /// would strand.
     #[doc(hidden)]
