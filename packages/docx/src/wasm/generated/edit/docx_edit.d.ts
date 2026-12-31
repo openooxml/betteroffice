@@ -1378,6 +1378,12 @@ export class EditSession {
      * Sets language slots; no style ID selects document defaults. Null clears a slot.
      */
     set_style_language(style_id: string | null | undefined, slots_json: string): boolean;
+    /**
+     * Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+     * names on every page and stops every other row repeating. Always a plain
+     * local edit. Errors when the table has fewer rows.
+     */
+    set_table_header_rows(table_json: string, count: number): string;
     set_table_properties(table_json: string, patch_json: string): string;
     /**
      * Sets the preferred width, in twips, of the table `table_json`
@@ -2207,6 +2213,7 @@ export interface InitOutput {
     readonly editsession_set_shape: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_shape_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly editsession_set_style_language: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly editsession_set_table_header_rows: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_set_table_properties: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_table_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_set_undo_capture_mode: (a: number, b: number, c: number) => [number, number];

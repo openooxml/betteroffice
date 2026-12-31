@@ -654,6 +654,8 @@
       "bottom": "下罫線",
       "left": "左罫線",
       "right": "右罫線",
+      "diagonalDown": "右下がり斜め罫線",
+      "diagonalUp": "右上がり斜め罫線",
       "styleAriaLabel": "罫線のスタイル",
       "tooltip": "罫線"
     },

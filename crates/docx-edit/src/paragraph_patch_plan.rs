@@ -51,7 +51,7 @@ impl PatchContext<'_> {
                 .source_paragraph
                 .and_then(|source| source())
                 .is_some_and(|xml| {
-                    (crate::identity::holds_break(xml)
+                    (docx_parse::serializer::holds_break(xml)
                         && self.next_changes.is_some_and(|changes| changes()))
                         || crate::identity::splits_comment(xml)
                 })

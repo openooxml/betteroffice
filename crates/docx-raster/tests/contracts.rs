@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use docx_layout::display_list::{DisplayList, Primitive};
+use docx_layout::display_list::{DisplayList, Primitive, build_display_list_json};
 use docx_raster::{
     FontChains, GlyphCache, ImageCache, ImageMap, ImageScope, MAX_IMAGE_PIXELS,
     MAX_PAGE_IMAGE_PIXELS, RenderResources, render_page, render_page_cached, render_png,
@@ -2052,6 +2052,67 @@ fn scale_transforms_geometry_and_clip_masks() {
         u32::from_be_bytes(second.bytes[20..24].try_into().unwrap()),
         64
     );
+}
+
+#[test]
+fn a_thick_diagonal_border_stays_in_its_cell_on_every_page() {
+    let (fonts, chains, images) = empty_resources();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let ink = |style: &str, side: &str, pages: &[(u32, u32)]| -> Vec<(u32, u32, u32, u32)> {
+        let border = json!({ "style": style, "width": 12, "color": "#FF0000" });
+        let empty = json!({ "blocks": [] });
+        let pages: Vec<Value> = pages
+            .iter()
+            .map(|(start, end)| {
+                json!({ "size": { "w": 300, "h": 160 }, "margins": {}, "fragments": [{
+                    "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200,
+                    "height": (end - start) * 24, "rowStart": start, "rowEnd": end,
+                    "carriedToNext": *end == 1, "carriedFromPrev": *start == 1
+                }] })
+            })
+            .collect();
+        let input = json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 7, "rows": [
+                    { "cells": [
+                        { "rowSpan": 2, "blocks": [], "borders": { side: border } },
+                        empty
+                    ] },
+                    { "cells": [empty] }
+                ] },
+                "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 48,
+                    "rows": [
+                        { "height": 24, "cells": [empty, empty] },
+                        { "height": 24, "cells": [empty] }
+                    ] }
+            }],
+            "options": {},
+            "layout": { "pages": pages }
+        });
+        let json = build_display_list_json(&input.to_string()).unwrap();
+        let scene: DisplayList = serde_json::from_str(&json).unwrap();
+        (0..scene.pages.len())
+            .map(|page| {
+                let page = render_page(&scene, page, &resources).unwrap();
+                ink_bounds(&page.bytes).unwrap()
+            })
+            .collect()
+    };
+    let mut outside = Vec::new();
+    for style in ["single", "double", "wave"] {
+        for side in ["tl2br", "tr2bl"] {
+            for (pages, bottom) in [(&[(0, 2)][..], 97), (&[(0, 1), (1, 2)][..], 73)] {
+                for (page, found) in ink(style, side, pages).into_iter().enumerate() {
+                    let (left, right, top, low) = found;
+                    if left < 50 || right > 149 || top < 50 || low > bottom {
+                        outside.push((style, side, pages.len(), page, found));
+                    }
+                }
+            }
+        }
+    }
+    assert!(outside.is_empty(), "{outside:?}");
+    assert_eq!(ink("single", "tl2br", &[(0, 2)]), [(50, 149, 50, 97)]);
 }
 
 #[test]

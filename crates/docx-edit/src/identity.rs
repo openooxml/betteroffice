@@ -32,7 +32,8 @@ use docx_parse::paragraph_identity::{
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
-    ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
+    ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, holds_break,
+    numbers_in_place,
 };
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
@@ -5265,6 +5266,22 @@ impl EditingDoc {
                             })
                         })
                     };
+                    // Where the model writes one of them, the save places no break that it moved.
+                    let breaks = OnceCell::new();
+                    let several_breaks_change = || {
+                        *breaks.get_or_init(|| {
+                            let shown = |ordinal| {
+                                let key = part.backed.get(&ordinal)?.first()?;
+                                let (_, now) = live_units.get(key.as_str())?;
+                                now.segments.as_deref().map(shows_break)
+                            };
+                            let mut held = spliced.changed.iter().filter(|&&ordinal| {
+                                source_paragraph(ordinal).is_none_or(holds_break)
+                                    || shown(ordinal) == Some(true)
+                            });
+                            held.nth(1).is_some()
+                        })
+                    };
                     let known = OnceCell::new();
                     let only_text_changes = || {
                         *known.get_or_init(|| {
@@ -5339,6 +5356,7 @@ impl EditingDoc {
                         let next_changes = || {
                             let last = spliced.paragraphs.last().map_or(0, |(last, _)| *last);
                             !steady
+                                || several_breaks_change()
                                 || (ordinal + 1..=last)
                                     .find_map(|at| {
                                         if spliced.changed.binary_search(&at).is_ok() {
@@ -5829,19 +5847,6 @@ fn part_stories<'a>(
         .collect()
 }
 
-/// Whether a page or column break stands in `xml`.
-pub(crate) fn holds_break(xml: &str) -> bool {
-    let typed = |value| {
-        xml.match_indices(value).any(|(at, _)| {
-            xml[..at]
-                .strip_suffix(['"', '\''])
-                .and_then(|before| before.trim_end().strip_suffix('='))
-                .is_some_and(|name| name.trim_end().ends_with("type"))
-        })
-    };
-    ["page", "column"].into_iter().any(typed)
-}
-
 /// Whether the paragraph `xml` holds the end of a comment's range without its reference, or the
 /// reference without that end.
 pub(crate) fn splits_comment(xml: &str) -> bool {
@@ -5871,12 +5876,16 @@ fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
                     .units
                     .iter()
                     .filter_map(|unit| unit.segments.as_deref())
-                    .flatten()
-                    .any(|segment| {
-                        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
-                            if kind == "pageBreak" || kind == "columnBreak")
-                    })
+                    .any(shows_break)
         })
+}
+
+/// Whether a page or column break stands in `segments`.
+fn shows_break(segments: &[crate::StorySegment]) -> bool {
+    segments.iter().any(|segment| {
+        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
+            if kind == "pageBreak" || kind == "columnBreak")
+    })
 }
 
 fn separator_paragraphs<'a>(
