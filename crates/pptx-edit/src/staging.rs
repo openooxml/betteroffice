@@ -64,6 +64,7 @@ impl DeckSession {
         copy.undo
             .get_mut()
             .adopt_history(&copy.doc, &self.undo.borrow())?;
+        copy.regrouped = self.regrouped.clone();
         copy.table_edits = self.table_edits.clone();
         copy.discarded_tables = self.discarded_tables.clone();
         copy.proposals = self.proposals.borrow().fork().into();
@@ -175,6 +176,8 @@ impl DeckSession {
         .apply_update(update)
         .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.typing_link.replace(stage.typing_link.borrow().clone());
+        self.regrouped
+            .set(self.regrouped.get() || stage.regrouped.get());
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
             self.table_edits

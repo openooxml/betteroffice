@@ -258,9 +258,13 @@ pub(crate) fn plan_ungroup(
             "{name:?} is hidden; ungrouping would show its shapes"
         )));
     }
-    let limits = source_path(&slide.id, group)
-        .and_then(|path| reader(package, slide)?.limits(&path))
-        .unwrap_or_default();
+    let limits =
+        source_path(&slide.id, group).and_then(|path| reader(package, slide)?.limits(&path));
+    let Some(limits) = limits.or((group.source_id == 0).then(Default::default)) else {
+        return Err(refused(format!(
+            "{name:?} comes from a file that is not open here, so what ungrouping would lose is not known"
+        )));
+    };
     let blocked = [
         (limits.no_ungroup, "is locked against ungrouping"),
         (
@@ -392,6 +396,7 @@ impl DeckSession {
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
             plan_group(&self.package, &slide, shape_ids)?
         };
+        self.regrouped.set(true);
         self.automatic_undo_barrier();
         let group_id = self.next_id("shape");
         let mut txn = self.transact_for(context);
@@ -454,6 +459,7 @@ impl DeckSession {
             let slide = slide_snapshot(&txn, &self.package, slide_id)?;
             plan_ungroup(&self.package, &slide, shape_id)?
         };
+        self.regrouped.set(true);
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;

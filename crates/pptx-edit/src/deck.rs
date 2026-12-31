@@ -3037,7 +3037,9 @@ fn is_listed<T: ReadTxn>(shapes: &MapRef, txn: &T, id: &str, parent: &str, depth
         return false;
     }
     let Some(shape) = live_entry(shapes, txn, id) else {
-        return true;
+        // A group made here can outlive a new shape in it, whose addition was undone.
+        let group = live_entry(shapes, txn, parent);
+        return !group.is_some_and(|group| group.contains_key(txn, CHILD_FRAME));
     };
     let placed = match map_string(&shape, txn, GROUP_ID) {
         Some(group) if group != parent => {

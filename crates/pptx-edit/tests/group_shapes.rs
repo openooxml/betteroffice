@@ -813,6 +813,70 @@ fn a_shared_session_refuses_to_group_and_to_ungroup() {
     assert_eq!(session.snapshot().unwrap(), before);
 }
 
+#[test]
+fn undo_does_not_take_a_group_apart_once_the_deck_is_shared() {
+    for way in ["direct", "batch", "proposal"] {
+        let session = open(&deck());
+        let slide = slide_id(&session, 0);
+        let pair = ids(&shapes(&session), &["Alpha", "Beta"]);
+        match way {
+            "direct" => drop(session.group_shapes(&ctx(), &slide, &pair).unwrap()),
+            "batch" => drop(batch(
+                &session,
+                json!([{ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": pair }]),
+            )),
+            _ => {
+                let id = propose(
+                    &session,
+                    json!([{ "type": "groupShapes", "slideId": slide, "shapeIds": pair }]),
+                );
+                session.accept_proposal(&id, false).unwrap();
+            }
+        }
+        assert!(session.can_undo(), "{way}");
+        let grouped = session.snapshot().unwrap();
+        assert_eq!(names(&grouped.slides[0].shapes).len(), 3, "{way}");
+        session.set_collaborative().unwrap();
+        assert!(!session.undo() && !session.redo(), "{way}");
+        assert_eq!(session.snapshot().unwrap(), grouped, "{way}");
+    }
+}
+
+#[test]
+fn a_group_outlives_a_new_shape_whose_addition_is_undone() {
+    let session = open(&deck());
+    let slide = slide_id(&session, 0);
+    let alpha = ids(&shapes(&session), &["Alpha"]).remove(0);
+    let draft: PresetShapeDraft = serde_json::from_value(json!({
+        "name": "New", "geometry": "rect", "rect": { "x": 0, "y": 0, "width": 100, "height": 100 }
+    }))
+    .unwrap();
+    let new = session.add_shape(&ctx(), &slide, &draft).unwrap().shape_id;
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": session.version(),
+        "history": "none",
+        "steps": [{ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": [alpha, new] }],
+    }))
+    .unwrap();
+    assert!(session.apply_edits(&request).unwrap().is_ok());
+    assert!(session.undo());
+    let group = shapes(&session).pop().unwrap();
+    assert_eq!(names(&group.children), ["Alpha"]);
+    let reopened = shapes(&open(&session.save().unwrap()));
+    assert_eq!(names(&reopened.last().unwrap().children), ["Alpha"]);
+}
+
+#[test]
+fn a_group_of_a_file_that_is_not_open_here_stays_together() {
+    let bytes = deck_with(&existing_group(PLAIN, "", &format!("{ALPHA}{INK}")), "");
+    let state = open(&bytes).encode_state_as_update_v1();
+    let session = DeckSession::open_from_update(&state, 72).unwrap();
+    let slide = slide_id(&session, 0);
+    let group = ids(&shapes(&session), &["Old group"]).remove(0);
+    let message = refusal(session.ungroup_shapes(&ctx(), &slide, &group));
+    assert!(message.contains("not open here"), "{message}");
+}
+
 fn propose(session: &DeckSession, edits: Value) -> String {
     let edits = serde_json::from_value(edits).unwrap();
     session
