@@ -657,6 +657,7 @@ fn an_invalid_equation_is_refused_before_the_selection_goes() {
 
 #[test]
 fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
+    docx_parse::xml::read_fields_in_changes(true);
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
@@ -729,6 +730,7 @@ fn a_suggested_equation_over_text_is_one_revision() {
 
 #[test]
 fn an_equation_joins_a_saved_suggestion_in_its_paragraph() {
+    docx_parse::xml::read_fields_in_changes(true);
     let session = open(&package(&body()));
     suggest_equation(&session, 7..7);
     let saved = save(&session).bytes;

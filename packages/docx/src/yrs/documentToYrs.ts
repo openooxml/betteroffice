@@ -1276,11 +1276,11 @@ function trackedMark(
   };
 }
 
-/** Whether the session being seeded holds the fields inside tracked changes; one that others can join reads its source without them. */
+/** Whether the session being seeded holds the fields and equations inside tracked changes; one that others can join reads its source without them. */
 let fieldsInChanges = false;
 
 function seedsFieldInChange(child: { type: string }): boolean {
-  return fieldsInChanges && (child.type === 'simpleField' || child.type === 'complexField');
+  return fieldsInChanges && (child.type === 'simpleField' || child.type === 'complexField' || child.type === 'mathEquation');
 }
 
 function trackedToUnits(

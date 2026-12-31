@@ -416,14 +416,8 @@ impl EditingDoc {
         let carry = (!crate::segments::is_block_embed(kind))
             .then(|| Carry::capture(&story, txn, at.index, at.index, None))
             .flatten();
-        let ends = SuggestionEnds::around(
-            &story,
-            txn,
-            at.index..at.index,
-            &chunks,
-            ins.as_ref(),
-            None,
-        );
+        let ends =
+            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
         let embed = story.insert_embed_with_attributes(
             txn,
             at.index,

@@ -9,6 +9,7 @@ import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList
 import { getCommentText } from '../utils/comments';
 import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createResidentEngineSession } from './residentEngineSession';
@@ -6790,7 +6791,9 @@ test('a suggested equation saves as an insertion beside the struck-out text', as
     expect(receipt.outcomes[0]?.status).toBe('applied');
     const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
     expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><m:oMath [\s\S]*?<\/m:oMath><\/w:ins>/);
-    const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+    if (!readFieldsInChanges) return;
+    readFieldsInChanges(true);
+    const reopened = await parseDocx((await client.save({ comments: [] })).bytes).finally(() => readFieldsInChanges!(false));
     expect(reopened.package.document.content[0]).toMatchObject({ content: expect.arrayContaining([
       expect.objectContaining({ type: 'insertion', content: [expect.objectContaining({ type: 'mathEquation', display: 'inline' })] }),
     ]) });

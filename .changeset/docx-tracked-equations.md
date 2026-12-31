@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-An equation inside a tracked insertion or deletion is now shown, and saving an edited paragraph no longer drops it.
+An equation inside a tracked insertion or deletion is now shown when one person has the document open, and saving an edited paragraph keeps it.
