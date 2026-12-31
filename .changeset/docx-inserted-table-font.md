@@ -3,4 +3,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-The toolbar shows the document's font and size while the caret is in a table inserted in the editor, and the paragraph's font while it is after a field, instead of Arial 11.
+The toolbar of the worker-based DOCX editor shows the document's font and size while the caret is in a table inserted there, and the paragraph's font while it is after a field.
