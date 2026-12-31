@@ -95,6 +95,8 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['addPicture', ['ref', 'slideId', 'draft']],
       ['addTable', ['ref', 'slideId', 'draft']],
       ['removeShape', ['slideId', 'shapeId']],
+      ['groupShapes', ['ref', 'slideId', 'shapeIds']],
+      ['ungroupShapes', ['slideId', 'shapeId']],
       ['reorderShape', ['slideId', 'shapeId', 'to']],
       ['insertTableRow', ['slideId', 'shapeId', 'index', 'position', 'cells']],
       ['deleteTableRow', ['slideId', 'shapeId', 'index']],
@@ -116,6 +118,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['setSlideLayout', ['slideId', 'layoutPartPath', 'mapping']],
       ['setSlideBackground', ['slideId', 'background']],
       ['setSlideNotes', ['slideId', 'text']],
+      ['setSlideHidden', ['slideId', 'hidden']],
     ]);
     const onlyKeys = (value: unknown, keys: readonly string[]) => Boolean(value && typeof value === 'object' &&
       !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key)));
@@ -159,7 +162,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
       validLineEndProp((value as Record<string, unknown>).headEnd) &&
       validLineEndProp((value as Record<string, unknown>).tailEnd);
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'removeShape', 'groupShapes', 'ungroupShapes', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'setSlideHidden', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -188,8 +191,8 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
-        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'addTable' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
-        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
+        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'addTable' || edit.type === 'removeShape' || edit.type === 'groupShapes' || edit.type === 'ungroupShapes' || edit.type === 'reorderShape') return null;
+        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;
         const { type, ...fields } = edit;
@@ -253,6 +256,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   const slide = snapshot.slides.find((slide) => slide.id === args[0]);
   if (!slide) return null;
   if (method === 'setSlideNotes') return text(args[1]) ? () => handle.setSlideNotes(slide.id, args[1]) : null;
+  if (method === 'setSlideHidden') return typeof args[1] === 'boolean' ? () => handle.setSlideHidden(slide.id, args[1]) : null;
   if (method === 'addComment') {
     const draft = args[1];
     return commentDraft(draft) && (draft.xEmu === undefined || Number.isSafeInteger(draft.xEmu)) &&

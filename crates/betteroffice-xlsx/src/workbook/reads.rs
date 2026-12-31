@@ -464,7 +464,7 @@ impl Workbook {
                 .is_none_or(|scope| scope == name.local_sheet.map(|sheet| sheet.0))
         });
         let total = names.clone().count();
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let items = names
             .skip(offset)
             .take(limit)
@@ -492,9 +492,8 @@ impl Workbook {
         let request = serde_json::from_str(request)
             .map_err(|error| Error::InvalidOperation(error.to_string()))?;
         let result = self.list_defined_names(&request)?;
-        let value = serde_json::to_value(result)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&result)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists conditional-format rules in group and rule order.
@@ -503,7 +502,7 @@ impl Workbook {
             .model()
             .sheet(sheet)
             .ok_or_else(|| Error::InvalidOperation(format!("sheet {} not found", sheet.0)))?;
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(sheet_ref
             .conditional_formats
@@ -531,9 +530,8 @@ impl Workbook {
     /// Lists conditional-format rules using the engine's JSON response shape.
     pub fn conditional_formats_json(&self, sheet: SheetId) -> Result<String> {
         let items = self.conditional_formats(sheet)?;
-        let value = serde_json::to_value(items)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&items)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists the data validations of a sheet, or those on `range`, as a save
@@ -554,7 +552,7 @@ impl Workbook {
             )?,
             None => xlsx_parse::new_workbook_data_validations(self.model(), index)?,
         };
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(found
             .into_iter()

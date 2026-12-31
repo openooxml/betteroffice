@@ -18,6 +18,7 @@ mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
+mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
@@ -125,6 +126,13 @@ pub struct DeckSession {
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
+    /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
+    /// a stage with what that has overwritten.
+    regrouped: RefCell<Option<yrs::IdSet>>,
+    /// Whether an edit was made here that the previous release would not save.
+    newer: std::cell::Cell<bool>,
+    /// Whether this is a private replica whose changes another session adopts.
+    staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
     /// Bumped on every committed transaction via `_epoch_observer`, so a value
     /// uniquely identifies the doc's state for memoized computations.
@@ -263,6 +271,9 @@ impl DeckSession {
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
+            regrouped: Default::default(),
+            newer: Default::default(),
+            staged: false,
             proposals: Default::default(),
             epoch,
             version_nonce: AtomicU64::new(version_nonce),
@@ -558,9 +569,10 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: adding tables and structural table
-    /// operations are refused from now on, and local structural table undo and redo items are
-    /// dropped.
+    /// Marks this session as part of a shared session: adding tables, hiding slides, grouping,
+    /// ungrouping and structural table operations are refused from now on. The local undo and redo
+    /// items of hiding and of tables are dropped, or the whole local history where shapes were
+    /// grouped or ungrouped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
@@ -568,6 +580,9 @@ impl DeckSession {
         let tables: Vec<_> = undo.tracked_tables().cloned().collect();
         for id in &tables {
             undo.drop_table(&self.doc, id)?;
+        }
+        if self.regrouped.take().is_some() {
+            undo.clear();
         }
         Ok(())
     }

@@ -403,6 +403,7 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
   },
+  { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
     method: 'PptxDocument.setSlideNotesJson',
@@ -445,6 +446,25 @@ const rows: Row<Pptx>[] = [
       slideId: slideId(doc, 1),
       draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
     })),
+  },
+  {
+    method: 'PptxDocument.groupShapesJson',
+    mutates: true,
+    call: ({ doc }) => doc.groupShapesJson(json({
+      slideId: ids(doc, 'Body').slideId,
+      shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+    })),
+  },
+  {
+    method: 'PptxDocument.ungroupShapesJson',
+    mutates: true,
+    call: ({ doc }) => {
+      const group = JSON.parse(doc.groupShapesJson(json({
+        slideId: ids(doc, 'Body').slideId,
+        shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+      })));
+      return doc.ungroupShapesJson(json({ slideId: group.slideId, shapeId: group.shapeId }));
+    },
   },
   { method: 'PptxDocument.removeShapeJson', mutates: true, call: ({ doc }) => doc.removeShapeJson(json(ids(doc, 'Picture'))) },
   { method: 'PptxDocument.bringShapeToFrontJson', mutates: true, call: ({ doc }) => doc.bringShapeToFrontJson(json(ids(doc, 'Title'))) },

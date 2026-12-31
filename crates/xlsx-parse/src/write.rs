@@ -32,8 +32,8 @@ use crate::package::{
     remove_attribute, set_attribute,
 };
 use crate::patch::{
-    SheetPatch, SourceStyles, StyleMatch, keeps_source_conditional_formats, keeps_source_xf,
-    retains_source_styles, sheet_data_regeneration_loss,
+    SheetPatch, SourceStyles, StyleMatch, WrittenCells, keeps_source_conditional_formats,
+    keeps_source_xf, retains_source_styles, sheet_data_regeneration_loss,
 };
 use crate::read::{SharedStringCells, SourceCellFacts};
 use crate::xml::{
@@ -41,7 +41,7 @@ use crate::xml::{
 };
 
 mod annotations;
-mod app_titles;
+pub(crate) mod app_titles;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;
@@ -534,11 +534,14 @@ pub fn serialize_workbook_with_package_and_origins_after_edits_and_active_sheet_
         shared_string_cells,
         sheet_axes,
         edits,
+        None,
         active_sheet,
         false,
     )
 }
 
+/// `written` names the source cells, by sheet, row and column, whose content was written since
+/// the package was read; `None` where not every write is known.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_workbook_with_package_and_axes<'p>(
@@ -548,6 +551,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     shared_string_cells: &[SharedStringCells],
     sheet_axes: &[Option<SheetAxes>],
     edits: SaveEdits,
+    written: Option<&BTreeSet<(usize, u32, u32)>>,
     active_sheet: SheetId,
     _use_source_hidden_sizes: bool,
 ) -> Result<SerializedParts<'p>, ParseError> {
@@ -744,7 +748,8 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
-    let defined_functions = LazyCell::new(|| DefinedFunctionNames::new(&wb.defined_names));
+    let defined_functions =
+        LazyCell::new(|| DefinedFunctionNames::for_locale(&wb.defined_names, None));
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
@@ -801,6 +806,10 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     axes,
                     &style_match,
                     &dynamic_arrays,
+                    WrittenCells {
+                        cells: written,
+                        source_sheet: plan.origin.unwrap_or_default(),
+                    },
                     index,
                     &cf_plan,
                 )?
@@ -1673,7 +1682,7 @@ pub(crate) fn sheet_data_validations(
     let Some(sheet) = wb.sheets.get(index) else {
         return Ok(Vec::new());
     };
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(index as u32)));
     let edits = &sheet.data_validation_edits;
     let claimed = package
@@ -2770,7 +2779,7 @@ fn write_defined_names(w: &mut Writer<Vec<u8>>, wb: &Workbook) -> io::Result<()>
     if wb.defined_names.is_empty() {
         return Ok(());
     }
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     w.create_element("definedNames").write_inner_content(|w| {
         for defined in &wb.defined_names {
             write_defined_name(w, defined, names.visible_from(defined.local_sheet))?;
@@ -3014,7 +3023,7 @@ fn edited_defined_names(
     let template = root.capture_child(container)?;
     template.require_unwrapped_child("definedName")?;
     let sources = template.children_named("definedName").collect::<Vec<_>>();
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     if sources.len() != originals.len() {
         return Err(unsupported());
     }
@@ -3440,7 +3449,7 @@ fn worksheet_xml_with_namespace(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<Vec<u8>, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     doc(|writer| {
         let mut root = BytesStart::new("worksheet");
@@ -3792,6 +3801,7 @@ fn patched_grid(
     shared_string_plan: Option<&SharedStringPlan>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     names: FormulaNames<'_>,
 ) -> Result<(Option<Vec<u8>>, Vec<u8>), ParseError> {
     let mut sst_index: HashMap<&str, usize> = HashMap::with_capacity(wb.shared_strings.len());
@@ -3811,6 +3821,7 @@ fn patched_grid(
         plan: shared_string_plan,
         styles,
         dynamic_arrays,
+        written,
         names,
     };
     let columns = patch
@@ -3884,10 +3895,11 @@ fn worksheet_xml_with_template(
     sheet_axes: Option<&SheetAxes>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     let facts = &source.cell_facts.source;
     if original.is_some_and(|original| {
@@ -3915,6 +3927,7 @@ fn worksheet_xml_with_template(
             shared_string_plan,
             styles,
             dynamic_arrays,
+            written,
             names,
         )?),
         _ => None,
@@ -4549,6 +4562,7 @@ where
             stored,
             sheet.array_formula(addr),
             None,
+            None,
             names,
         )?;
     }
@@ -4589,7 +4603,8 @@ pub(crate) enum StoredText {
 /// serialize a single cell with `style` as its `s`, choosing the `t` type and
 /// body from its value and whether it carries a formula, writing the formula
 /// as Excel stores it with the defined `names` in its scope. `mark` is the
-/// cell metadata entry of a formula that spills by itself.
+/// cell metadata entry of a formula that spills by itself, `value_mark` the
+/// value metadata entry of a value the file holds more of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cell(
     w: &mut Writer<Vec<u8>>,
@@ -4600,6 +4615,7 @@ pub(crate) fn write_cell(
     stored: Option<StoredText>,
     array_ref: Option<xlsx_model::CellRange>,
     mark: Option<&str>,
+    value_mark: Option<&str>,
     names: FormulaNames<'_>,
 ) -> io::Result<()> {
     let a1 = addr.to_a1();
@@ -4616,6 +4632,9 @@ pub(crate) fn write_cell(
     }
     if let Some(mark) = mark {
         start.push_attribute(("cm", mark));
+    }
+    if let Some(mark) = value_mark {
+        start.push_attribute(("vm", mark));
     }
     w.write_event(Event::Start(start))?;
     if let Some(f) = &cell.formula {

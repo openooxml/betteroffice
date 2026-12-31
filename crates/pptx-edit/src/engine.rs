@@ -329,6 +329,13 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -376,6 +383,13 @@ struct AddLineArgs {
 struct AddTableArgs {
     slide_id: String,
     draft: TableDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -875,6 +889,29 @@ impl Document {
         )
     }
 
+    /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
+    /// they are refused, nothing of them is applied.
+    #[doc(hidden)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), EngineError> {
+        let mut rest = updates;
+        let mut parts = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let (part, after) = rest
+                .split_at_checked(*length as usize)
+                .ok_or_else(|| message_error("the updates end before their last one does"))?;
+            parts.push(part);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(message_error("the updates go on after their last one"));
+        }
+        let joined = yrs::merge_updates_v1(parts).map_err(message_error)?;
+        self.session
+            .apply_update_v1(&joined)
+            .map(drop)
+            .map_err(message_error)
+    }
+
     pub fn start_update_observation(&mut self) -> Result<(), EngineError> {
         if self.update_observer.is_some() {
             return Ok(());
@@ -1187,6 +1224,15 @@ impl Document {
         json(())
     }
 
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1246,6 +1292,24 @@ impl Document {
         json(
             self.session
                 .add_table(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }

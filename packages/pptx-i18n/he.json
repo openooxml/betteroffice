@@ -6,6 +6,8 @@
     "failed": "העריכה אינה זמינה. הורד את המצגת ששוחזרה.",
     "disabled": "תכונה זו אינה זמינה במצב עריכה זה.",
     "recovery": "הורד מצגת ששוחזרה",
+    "recoveryFailed": "לא ניתן היה להוריד את המצגת ששוחזרה. נסה שוב.",
+    "recoveryIncomplete": "ייתכן שהשינויים האחרונים שלך חסרים.",
     "image": "מכין תמונה"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "{name} נבחר",
     "editingText": "עריכת {name}"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "appLabel": "עורך שקופיות למצגת",
     "opening": "פותח מצגת…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "הפריסה השתנתה",
     "backgroundChanged": "הרקע השתנה",
+    "slideHidden": "השקופית הוסתרה",
+    "slideShown": "השקופית הוצגה",
     "rowInserted": "נוספה שורה",
     "rowDeleted": "נמחקה שורה",
     "columnInserted": "נוספה עמודה",

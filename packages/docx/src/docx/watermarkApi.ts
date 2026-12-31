@@ -31,6 +31,7 @@ import type {
   SectionProperties,
 } from '../types/document';
 import { RELATIONSHIP_TYPES } from './relsParser';
+import { layoutWatermarks } from './layoutWatermarks';
 
 /** Read the document's watermark (the first header that carries one). */
 export function getDocumentWatermark(doc: Document | null | undefined): Watermark | undefined {
@@ -44,11 +45,7 @@ export function getDocumentWatermark(doc: Document | null | undefined): Watermar
 
 /** Each header's own watermark, by relationship id. */
 export function getHeaderWatermarks(doc: Document | null | undefined): Record<string, Watermark> | undefined {
-  const entries = [...(doc?.package.headers ?? [])].filter(([, hf]) => hf.watermark);
-  return entries.length ? Object.fromEntries(entries.map(([rId, hf]) => {
-    const box = (hf as HeaderFooter & { watermarkBox?: unknown }).watermarkBox;
-    return [rId, box ? { ...hf.watermark!, box } : hf.watermark!];
-  })) : undefined;
+  return layoutWatermarks(doc).headerWatermarks;
 }
 
 /** Strip the watermark from every header. */

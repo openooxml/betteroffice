@@ -1,5 +1,5 @@
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { pipeOpBuffers, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, pipeOpBuffers, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { PptxPresencePeer } from '../collaboration/types';
 import { createPresentationCollaborationPipe, presentationCollaborationPipes } from './commandCollaboration';
 import { createSessionClient } from '../../../../shared/office-session/client';
@@ -607,7 +607,7 @@ async function createCommandClient(
       disposed = true;
       recoveryUpdate = undefined;
       pendingPipeOutputs.length = 0;
-      pipe.lose('Collaboration replica is retired');
+      pipe.lose(REPLICA_RETIRED);
       presentationCollaborationPipes.delete(client);
       unpipe();
       unack();

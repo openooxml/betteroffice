@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 const cells = (page: Page) =>
   pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.cells(0, 'A1:B4', 0));
@@ -34,7 +35,7 @@ for (const where of ['the cell', 'the formula bar'] as const) {
     await compose(page, where);
     await press(page, 3, 1);
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue('B4');
-    await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
     await page.keyboard.type('next');
     await page.keyboard.press('Enter');
     await expect.poll(() => cells(page)).toEqual([['initial', '1'], ['かんじ', ''], ['', ''], ['', 'next']]);
@@ -44,7 +45,7 @@ for (const where of ['the cell', 'the formula bar'] as const) {
     await compose(page, where);
     await page.locator('[data-testid="xlsx-column-headers"] [data-col="1"]').click();
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue('B1');
-    await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
     await page.keyboard.type('next');
     await page.keyboard.press('Enter');
     await expect.poll(() => cells(page)).toEqual([['initial', 'next'], ['かんじ', ''], ['', ''], ['', '']]);

@@ -6,6 +6,8 @@
     "failed": "Editing is unavailable. Download the recovered presentation.",
     "disabled": "This feature is unavailable in this editing mode.",
     "recovery": "Download recovered presentation",
+    "recoveryFailed": "The recovered presentation couldn't be downloaded. Try again.",
+    "recoveryIncomplete": "Your last changes may be missing.",
     "image": "Preparing image"
   },
   "toolbar": {
@@ -111,6 +113,12 @@
     "slideWithTitle": "Slide {current} of {total}: {title}",
     "objectSelected": "{name} selected",
     "editingText": "Editing {name}"
+  },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
   },
   "editor": {
     "appLabel": "Presentation slide editor",

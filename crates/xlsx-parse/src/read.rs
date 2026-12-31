@@ -1,6 +1,7 @@
 //! spreadsheetml -> `xlsx_model::Workbook`. streaming; nothing is sized from a
 //! file-supplied `count`/`dimension`, cells and shared strings are capped.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quick_xml::events::{BytesStart, Event};
@@ -12,6 +13,7 @@ use xlsx_model::{
     Hyperlink, Sheet, SheetFormat, SheetId, Stylesheet, Table, Workbook,
 };
 
+use crate::file_language::{PROPERTIES_PART, file_language, properties_part_name};
 use crate::formula::SharedFormulas;
 use crate::merges::normalize_merges;
 use crate::styles::{parse_color, parse_stylesheet};
@@ -94,6 +96,15 @@ pub(crate) fn parse_workbook_indexed_subset(
         None => Default::default(),
     };
     let (mut styles, legacy_styles) = parse_stylesheet(styles_bytes, theme_bytes)?;
+    let properties = find_part(parts, PROPERTIES_PART).or_else(|| {
+        find_part(
+            parts,
+            &properties_part_name(find_part(parts, "_rels/.rels"))?,
+        )
+    });
+    if let Some(language) = file_language(properties, || styles_bytes.map(Cow::Borrowed)) {
+        styles.set_file_language(language);
+    }
 
     let mut sheets = Vec::with_capacity(meta.sheets.len());
     let mut shared_string_cells = Vec::with_capacity(meta.sheets.len());

@@ -18,7 +18,7 @@ import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
 import type { SlideFit } from '../fitSlideScale';
 import { createPptxPaintFontForwarder, installDefaultFonts, installFonts, useStableFonts } from './peerlessFonts';
-import { peerlessRecoveryFactory } from './peerlessRecoveryJournal';
+import { peerlessRecoveryFactory, recoveryUpdateBatches } from './peerlessRecoveryJournal';
 import { generateCollaborationClientId } from '../collaborationClientId';
 import { createCommandFrameImages, createCommandFramePainter, type CommandFrameImages } from './commandFramePainter';
 import { createLocalEchoPainter } from './localEchoPainter';
@@ -686,10 +686,11 @@ export function usePeerlessPresentation(
               if (baseline.kind === 'source' && replay.state.recoveryEngine !== baseline.engine) {
                 throw new Error('Recovery baseline is unavailable');
               }
-              for (const entry of journal.filter((entry) => entry.throughSeq > baseline.throughSeq)) for (const update of entry.updates) {
+              const updates = journal.filter((entry) => entry.throughSeq > baseline.throughSeq).flatMap((entry) => entry.updates);
+              for (const batch of recoveryUpdateBatches(updates)) {
                 if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-                const ack = await replay.dispatch({ kind: 'applyRemoteUpdate', payload: { bytes: update.slice().buffer,
-                  inputTime: 0, undoGroup: 'recovery' } });
+                const ack = await replay.dispatch({ kind: 'applyRemoteUpdate', payload: Object.assign({ bytes: batch,
+                  inputTime: 0, undoGroup: 'recovery' }, { journal: true }) });
                 if (ack.outcomes.some((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled')) {
                   throw new Error('Recovery update refused');
                 }

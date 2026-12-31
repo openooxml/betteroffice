@@ -6,6 +6,8 @@
     "failed": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục.",
     "disabled": "Tính năng này không khả dụng trong chế độ chỉnh sửa này.",
     "recovery": "Tải xuống bản trình bày đã khôi phục",
+    "recoveryFailed": "Không thể tải xuống bản trình bày đã khôi phục. Hãy thử lại.",
+    "recoveryIncomplete": "Những thay đổi gần nhất của bạn có thể bị thiếu.",
     "image": "Đang chuẩn bị hình ảnh"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "Đã chọn {name}",
     "editingText": "Đang chỉnh sửa {name}"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "appLabel": "Trình chỉnh sửa trang chiếu",
     "opening": "Đang mở bản trình bày…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Đã thay đổi bố cục",
     "backgroundChanged": "Đã thay đổi nền",
+    "slideHidden": "Đã ẩn trang chiếu",
+    "slideShown": "Đã hiện trang chiếu",
     "rowInserted": "Đã chèn hàng",
     "rowDeleted": "Đã xóa hàng",
     "columnInserted": "Đã chèn cột",

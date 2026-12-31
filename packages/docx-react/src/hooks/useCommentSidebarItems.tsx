@@ -133,9 +133,13 @@ export function useCommentSidebarItems({
     }
 
     // Tracked change cards
-    trackedChanges.forEach((change, idx) => {
+    const listed = new Map<number, number>();
+    trackedChanges.forEach((change) => {
       const replies = repliesByParent.get(change.revisionId) ?? [];
-      const id = `tc-${change.revisionId}-${idx}`;
+      // Counted within the change, so a card keeps its id when a change before it goes.
+      const nth = listed.get(change.revisionId) ?? 0;
+      listed.set(change.revisionId, nth + 1);
+      const id = `tc-${change.revisionId}-${nth}`;
       append(id, [change, replies], () => ({
         id,
         review: { change, kind: 'human' },

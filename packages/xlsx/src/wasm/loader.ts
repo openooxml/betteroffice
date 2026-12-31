@@ -8,15 +8,18 @@ import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
  */
 
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
+import type { FormulaLanguageOptions } from './formulaLanguage';
 import initWasmModule, {
   XlsxDocument,
   XlsxSnapshotBuilder,
   allocationFailure,
   decodeFontFace as decodePackedFontFace,
+  delocalizeFormula as delocalize,
   displayListCellLimit,
   engineKind,
   exportXlsxMarkdownJson,
   exportXlsxStructuredJson,
+  localizeFormula as localize,
   renderXlsxMarkdownJson,
 } from './engine';
 import type { Direction, SelectionData } from '../selection/types';
@@ -70,6 +73,8 @@ export interface FormatConventions {
   decimal: string;
   group: string;
   dates?: DateConventions;
+  /** BCP-47 tag of the language formulas are typed and shown in. English when absent. */
+  formulaLocale?: string;
 }
 
 /** Excel format codes and calendar names, starting with January and Sunday. */
@@ -922,6 +927,21 @@ export function getDisplayListCellLimit(): number {
 }
 
 /**
+ * An English formula as the language of a BCP-47 tag writes it: `=SUM(A1,1.5)` in `nl` is
+ * `=SOM(A1;1,5)`. Unchanged for a language without a table, or text that is no formula. Call after `initWasm`.
+ */
+export function localizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return localize(formula, locale);
+}
+
+/** The English form of a formula in the language of a BCP-47 tag, the reverse of `localizeFormula`. */
+export function delocalizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return delocalize(formula, locale);
+}
+
+/**
  * Whether this environment exposes the WebAssembly runtime required by the core.
  */
 export function isWasmAvailable(): boolean {
@@ -1046,7 +1066,7 @@ export function openWorkbookPeer(
 }
 
 function openWorkbookInternal(
-  bytes: Uint8Array, options: OpenWorkbookOptions, hydration?: string
+  bytes: Uint8Array, options: FormulaLanguageOptions, hydration?: string
 ): WorkbookHandle {
   if (options.calculation !== undefined) {
     validateCalculationContext(options.calculation);
@@ -1062,22 +1082,25 @@ function openWorkbookInternal(
   }
   requireInitialized();
   const collaborativeClientId = resolveCollaborativeClientId(options);
+  const { calculation, formulaLocale } = options;
+  const context = formulaLocale ? { ...calculation, formulaLocale } : calculation;
   let doc: XlsxDocument;
   try {
     if (hydration !== undefined) {
       doc = (XlsxDocument as PeerDocumentConstructor).openWithPeerHydrationJson(bytes, hydration);
     } else if (options.recalculate === 'stale') {
       doc = XlsxDocument.openRecalculatingStale(
-        bytes, options.calculation === undefined ? undefined : JSON.stringify(options.calculation)
+        bytes, context === undefined ? undefined : JSON.stringify(context)
       );
-    } else if (options.calculation !== undefined) {
+    } else if (collaborativeClientId !== undefined) {
+      doc = XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      if (context) (doc as CalculationDocument).setCalculationContextJson(JSON.stringify(context));
+    } else if (context !== undefined) {
       doc = (XlsxDocument as CalculationDocumentConstructor).openWithCalculationJson(
-        bytes, JSON.stringify(options.calculation)
+        bytes, JSON.stringify(context)
       );
     } else {
-      doc = collaborativeClientId === undefined
-        ? XlsxDocument.open(bytes)
-        : XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      doc = XlsxDocument.open(bytes);
     }
   } catch (e) {
     throw toError(e);

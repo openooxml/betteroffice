@@ -723,10 +723,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     /// transaction that can write, so a replica is asked.
     fn index(&self, name: &str) -> Option<StoryIndex> {
         let replica = self.replica.get_or_init(|| {
-            let state =
-                crate::deterministic::encode_state_as_update_v1(self.txn, &StateVector::default());
+            // Not the changes that wait for others: the padding could let them in.
+            let state = crate::deterministic::encode_diff_v1(self.txn, &StateVector::default());
             let replica = EditingDoc::build(1, true);
             replica.apply_verbatim_v1(&state).ok()?;
+            let padding = padding(&self.txn.state_vector());
+            replica.apply_verbatim_v1(&padding).ok()?;
             Some(replica)
         });
         let mut txn = replica.as_ref()?.doc.transact_mut();
@@ -767,6 +769,28 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         }
         Some(index)
     }
+}
+
+/// An update with two collected units for each client of `known` that wrote only one or two. To
+/// compare snapshots Yrs divides by the clock of a client's last unit, and looks past the end of
+/// the client's list when that is one.
+fn padding(known: &StateVector) -> Vec<u8> {
+    use crate::update_chunks::write_var;
+
+    const COLLECTED: u8 = 0;
+    let short = known.iter().filter(|(_, clock)| (1..3).contains(*clock));
+    let short: Vec<_> = short.collect();
+    let mut update = Vec::new();
+    write_var(&mut update, short.len() as u64);
+    for (client, clock) in short {
+        write_var(&mut update, 1);
+        write_var(&mut update, client.get());
+        write_var(&mut update, u64::from(*clock));
+        update.push(COLLECTED);
+        write_var(&mut update, 2);
+    }
+    write_var(&mut update, 0);
+    update
 }
 
 /// The first unit of the fill that wrote a story, after which each unit stands at its place in the
@@ -1928,6 +1952,65 @@ mod tests {
         }
         let bold = Attrs::from([("bold".into(), true.into())]);
         story.format(&mut doc.transact_mut(), 3, 4, bold);
+        indexed_as_walked(&doc, &story);
+        // Somebody who wrote one character, two in a row or apart, and one who took theirs back.
+        type Colleague<'a> = (u64, &'a [(u32, &'a str)], Option<u32>);
+        let colleagues: [Colleague<'_>; 5] = [
+            (11, &[(1, "a")], None),
+            (12, &[(3, "bc")], None),
+            (13, &[(5, "d"), (0, "e")], None),
+            (14, &[(2, "f")], Some(2)),
+            (15, &[(7, "g"), (1, "h")], Some(1)),
+        ];
+        for (client, typed, removed) in colleagues {
+            let colleague = joined(client, &doc);
+            for (at, typed) in typed {
+                body(&colleague).insert(&mut colleague.transact_mut(), *at, typed);
+            }
+            if let Some(at) = removed {
+                body(&colleague).remove_range(&mut colleague.transact_mut(), at, 1);
+            }
+            let known = doc.transact().state_vector();
+            receive(&doc, &colleague, &known);
+            indexed_as_walked(&doc, &story);
+        }
+        // Text behind a letter that is still on its way is not in the document yet.
+        for (client, waiting) in [(21, "x"), (31, "xyz")] {
+            let first = joined(client, &doc);
+            body(&first).insert(&mut first.transact_mut(), 1, "ab");
+            let known = doc.transact().state_vector();
+            receive(&doc, &first, &known);
+            body(&first).insert(&mut first.transact_mut(), 3, "c");
+            let second = joined(client + 1, &first);
+            let known = second.transact().state_vector();
+            body(&second).insert(&mut second.transact_mut(), 4, waiting);
+            let before = story.len(&doc.transact());
+            receive(&doc, &second, &known);
+            assert!(doc.transact().store().pending_update().is_some());
+            assert_eq!(story.len(&doc.transact()), before);
+            indexed_as_walked(&doc, &story);
+        }
+    }
+
+    fn body(doc: &Doc) -> TextRef {
+        crate::story_text(&doc.transact(), "body").unwrap()
+    }
+
+    /// A participant who opens `doc` as it is.
+    fn joined(client: u64, doc: &Doc) -> Doc {
+        let colleague = EditingDoc::build(client, true).doc;
+        receive(&colleague, doc, &StateVector::default());
+        colleague
+    }
+
+    /// Gives `doc` what `from` holds beyond `known`.
+    fn receive(doc: &Doc, from: &Doc, known: &StateVector) {
+        let update = from.transact().encode_diff_v1(known);
+        let update = yrs::Update::decode_v1(&update).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+    }
+
+    fn indexed_as_walked(doc: &Doc, story: &TextRef) {
         let txn = doc.transact();
         let positions = UnitPositions::new(&txn);
         let index = positions.index("body").unwrap();

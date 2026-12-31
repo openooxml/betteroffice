@@ -6,6 +6,8 @@
     "failed": "Edycja jest niedostępna. Pobierz odzyskaną prezentację.",
     "disabled": "Ta funkcja jest niedostępna w tym trybie edycji.",
     "recovery": "Pobierz odzyskaną prezentację",
+    "recoveryFailed": "Nie można pobrać odzyskanej prezentacji. Spróbuj ponownie.",
+    "recoveryIncomplete": "Może brakować ostatnich zmian.",
     "image": "Przygotowywanie obrazu"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "Zaznaczono: {name}",
     "editingText": "Edytowanie: {name}"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "appLabel": "Edytor slajdów prezentacji",
     "opening": "Otwieranie prezentacji…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Zmieniono układ",
     "backgroundChanged": "Zmieniono tło",
+    "slideHidden": "Ukryto slajd",
+    "slideShown": "Pokazano slajd",
     "rowInserted": "Wstawiono wiersz",
     "rowDeleted": "Usunięto wiersz",
     "columnInserted": "Wstawiono kolumnę",

@@ -60,6 +60,7 @@ import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm
 import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
+import { isAddedFootnote, withAddedFootnotes } from './addedFootnotes';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
 import { residentBodyPositions } from './residentSearch';
 import { frameDeltaEpoch, type RetainedFrame } from '../layout/render/frameDelta';
@@ -67,7 +68,8 @@ import type { DrawnPages } from './residentDisplayListQueries';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
 import { withPackageMetadata, type ResidentPackageMetadata } from './residentProperties';
-import { getDocumentWatermark, getHeaderWatermarks } from '../docx/watermarkApi';
+import { getDocumentWatermark } from '../docx/watermarkApi';
+import { layoutWatermarks } from '../docx/layoutWatermarks';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
 import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
 import { pageBreakTarget, splitSection } from './sectionBreak';
@@ -105,6 +107,7 @@ export type ResidentEngineSession = Pick<
   | 'setCellShading'
   | 'setCellBorders'
   | 'setTableProperties'
+  | 'setTableHeaderRows'
   | 'insertTable'
   | 'insertTableFragment'
   | 'validateTableFragment'
@@ -227,6 +230,9 @@ export type ResidentEngineSession = Pick<
   /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
+  /** The ids of every footnote in the opened package, the separators included, and of those with a mark of their own; empty until `loadFootnotes` has run. */
+  readonly openedFootnotes: { ids: readonly number[]; ownMarks: readonly number[] };
+  loadFootnotes(): Promise<void>;
   partStory(relationshipId: string): string;
   partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
   propertyDocument(): Document;
@@ -370,6 +376,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let commentsInitialized = false;
   let commentsImported = false;
   let partsTouched = false;
+  /** Whether anybody added a footnote; `noteRevision` is the story revision at which other people's edits were last looked at. */
+  let footnotesAdded = false;
+  let noteRevision = 0;
+  let noteStories: { version: string; ids: string[] } | null = null;
   let marginsTouched = false;
   let sectionsTouched = false;
   const seededSectionMarks = new Map<string, string>();
@@ -398,12 +408,25 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }));
     commentsInitialized = true;
   };
+  const footnoteStories = (): string[] => {
+    const version = session.version();
+    if (noteStories?.version !== version) noteStories = { version, ids: session.story_ids().filter((story) => story.startsWith('fn:')) };
+    return noteStories.ids;
+  };
+  const noticeFootnotes = (): void => {
+    const opened = partBase;
+    if (!opened || footnotesAdded) return;
+    const changes = JSON.parse(session.stories_changed_since(noteRevision)) as { revision: number; stories: string[] };
+    noteRevision = changes.revision;
+    footnotesAdded = changes.stories.some((story) => isAddedFootnote(story, opened));
+  };
   const partDocument = (): Document => {
     if (!partBase) throw new Error('Part metadata requires an opened package');
     const stored = JSON.parse(session.part_metadata_json()) as ResidentPartMetadata;
     const properties = JSON.parse(session.document_properties_json()) as { metadata?: ResidentPackageMetadata };
-    const document = stored.body ? withPackageMetadata(withPartMetadata(partBase, stored), stored)
+    const listed = stored.body ? withPackageMetadata(withPartMetadata(partBase, stored), stored)
       : properties.metadata ? withPackageMetadata(partBase, properties.metadata) : partBase;
+    const document = footnotesAdded ? withAddedFootnotes(listed, partBase, footnoteStories()) : listed;
     const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
     if (sectionsTouched) {
       const revision = JSON.stringify([session.resident_section_revision(),
@@ -424,26 +447,32 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const before = session.resident_section_revision().split(':')[1];
     const result = mergeBesideReviewLists(resident, apply);
     if (session.resident_section_revision().split(':')[1] !== before) sectionsTouched = true;
+    noticeFootnotes();
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
-  /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
-  const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    const saved = await save();
+  const savedNotes = new Set<string>();
+  let footnotes: { opened: ArrayBuffer | undefined; ids: number[]; ownMarks: number[] } | null = null;
+  /** What `save` writes, without references to new headers and footers whose part is gone, and without notes whose reference is. Later saves start from what `save` wrote. */
+  const withoutMissingReferences = async (record: ResidentSaveRecord, save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    const written = await save();
+    const { mainDocument, missingHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    let read: ReturnType<typeof mainDocument> | undefined;
+    const main = () => read ??= mainDocument(written);
+    const saved = record.base ? (await import('./noteSave')).withoutUnreferencedNotes(written, record.base, partBase ?? null, savedNotes, main) : written;
     if (!partBase) return saved;
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
     const opened = new Set([...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []]);
-    const { missingHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // Reading all paragraphs is dear in a long document, and only a file with such a reference needs it.
-    if (!missingHeadersFooters(saved, opened).size) return saved;
+    if (!missingHeadersFooters(saved, opened, main()).size) return saved;
     const marks = resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined);
     const added = new Set([...marks.flatMap(named), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
     return added.size ? withoutMissingHeadersFooters(saved, added) : saved;
   };
   const partLayoutInput = (input: string): string => {
-    if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
+    if (!partsTouched && !footnotesAdded && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
       session.document_properties_json() === '{}' && session.section_margins_json() === '{}') return input;
     const document = hostDocument();
     const request = JSON.parse(input);
@@ -453,10 +482,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       (section.properties[kind === 'header' ? 'headerReferences' : 'footerReferences'] ?? []).map(ref => ({ kind, type: ref.type, rId: ref.rId, sectionIndex }))));
     const contents = [...(document.package.footnotes ?? []).map(note => ({ id: note.id, noteKind: 'footnote', height: 0 })),
       ...(document.package.endnotes ?? []).map(note => ({ id: note.id, noteKind: 'endnote', height: 0 }))];
-    const watermark = getDocumentWatermark(document);
-    const headerWatermarks = getHeaderWatermarks(document);
-    return JSON.stringify({ ...request, regions: { ...request.regions, sections, watermark, headerWatermarks,
-      headersFooters: request.regions?.headersFooters ? { ...request.regions.headersFooters, watermark } : undefined }, notes: { ...request.notes, contents },
+    const marks = layoutWatermarks(document, sections, getDocumentWatermark(document));
+    return JSON.stringify({ ...request, regions: { ...request.regions, ...marks,
+      headersFooters: request.regions?.headersFooters ? { ...request.regions.headersFooters, watermark: marks.watermark } : undefined }, notes: { ...request.notes, contents },
       ...(request.workerOwned ? { workerHeadersFooters: { ...request.workerHeadersFooters, variants } } : {}) });
   };
   const keySections = (document: Document): Document => {
@@ -522,7 +550,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
   const sourceProjectionHost = (host: Document | undefined) => {
-    let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
+    let projectedHost = partsTouched || footnotesAdded || session.part_metadata_json() !== '{}'
       ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
     if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
     return projectedHost;
@@ -820,6 +848,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       if (changed) { marginsTouched = true; sectionLayout = sectionSnapshot = null; projectionStories.add('body'); }
       return changed;
     },
+    get openedFootnotes() { return footnotes && footnotes.opened === partBase?.originalBuffer ? footnotes : { ids: [], ownMarks: [] }; },
+    loadFootnotes: async () => {
+      const opened = partBase?.originalBuffer;
+      if (footnotes?.opened !== opened || !footnotes) footnotes = { opened, ...(await import('./noteSave')).openedFootnotes(opened) };
+    },
     propertyDocument: hostDocument,
     setPropertyDocument: input => {
       sectionLayout = sectionSnapshot = null;
@@ -889,6 +922,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       }
       changed = session.set_part_metadata(JSON.stringify(partMetadata(document)), JSON.stringify(removeStories)) || changed;
       if (changed) { partsTouched = true; markProjectionStories(['body', ...session.story_ids()]); }
+      footnotesAdded ||= !!partBase && !!document.package.footnotes?.some(({ id }) => isAddedFootnote(`fn:${id}`, partBase!));
       return changed;
     },
     proposalEngine,
@@ -961,6 +995,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     setTableProperties: (table, patch) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.set_table_properties(JSON.stringify(table), JSON.stringify(patch)));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    setTableHeaderRows: (table, count) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.set_table_header_rows(JSON.stringify(table), count));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
@@ -1160,6 +1199,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       parsedFacade = wrapSession(session, clientId);
       const nativeMediaDataUrl = parsedFacade.mediaDataUrl;
       parsedFacade.mediaDataUrl = token => parsedMedia.get(token) ?? nativeMediaDataUrl(token);
+      footnotesAdded = false;
+      noteRevision = 0;
+      noteStories = null;
       if (options.initialUpdate) {
         resident.loadState(options.initialUpdate);
         partBase = keySections(document);
@@ -1203,7 +1245,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { saveWorkerDocument } = await import('./residentSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
-      return withoutMissingReferences(async () => {
+      return withoutMissingReferences(record, async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
         const saved = await saveWorkerDocument(facade, document, comments, record);
         document.originalBuffer = saved;
@@ -1230,6 +1272,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       );
       partBase = keySections(decodeDocxHostJson(json, bytes).document);
       partsTouched = false;
+      footnotesAdded = false;
+      noteRevision = 0;
+      noteStories = null;
       marginsTouched = false;
       sectionsTouched = false;
       sectionLayout = sectionSnapshot = null;
@@ -1290,7 +1335,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      return withoutMissingReferences(() => saveResidentDocument(
+      return withoutMissingReferences(record, () => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       ));
     },
@@ -1398,6 +1443,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       geometryStories.clear();
       sectionLayout = sectionSnapshot = null;
       mergeBesideReviewLists(resident, () => session.load(update));
+      noticeFootnotes();
     },
     applyUpdate: (update) => mergeRemote(() => JSON.parse(session.apply_update_with_inference(update)) as CollaborationTextInsertion | null),
     applyUpdateChunks: (updates) => mergeRemote(() => session.apply_update_chunks([...updates])),

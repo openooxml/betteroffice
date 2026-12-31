@@ -31,6 +31,8 @@ export type CollaborationStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface CollaborationStatusChange {
   status: CollaborationStatus;
   synced: boolean;
+  /** When sharing ends, call `connect()` for `retry` or reload the page for `reload`. */
+  ended?: 'retry' | 'reload';
 }
 
 export interface CollaborationUser {

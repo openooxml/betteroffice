@@ -6,6 +6,8 @@
     "failed": "Pengeditan tidak tersedia. Unduh presentasi yang dipulihkan.",
     "disabled": "Fitur ini tidak tersedia dalam mode pengeditan ini.",
     "recovery": "Unduh presentasi yang dipulihkan",
+    "recoveryFailed": "Presentasi yang dipulihkan tidak dapat diunduh. Coba lagi.",
+    "recoveryIncomplete": "Perubahan terakhir Anda mungkin tidak ada.",
     "image": "Menyiapkan gambar"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "{name} dipilih",
     "editingText": "Mengedit {name}"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "appLabel": "Editor slide presentasi",
     "opening": "Membuka presentasi…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Tata letak diubah",
     "backgroundChanged": "Latar belakang diubah",
+    "slideHidden": "Slide disembunyikan",
+    "slideShown": "Slide ditampilkan",
     "rowInserted": "Baris disisipkan",
     "rowDeleted": "Baris dihapus",
     "columnInserted": "Kolom disisipkan",

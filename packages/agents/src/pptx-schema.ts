@@ -96,6 +96,9 @@ export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setSlideBackground'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
     background: proposalBackground.nullable().describe('Solid or gradient fill with RGB hex without # or theme colors. Null removes the slide background and inherits from the layout or master.'),
   }).strict(),
+  z.object({ type: z.literal('setSlideHidden'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
+    hidden: z.boolean().describe('True leaves the slide out of the slide show; false shows it again.'),
+  }).strict(),
 ]);
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
 
@@ -113,6 +116,8 @@ export const pptxProposalShapeEditSchema = z.discriminatedUnion('type', [
     cells: z.array(z.array(text)).optional().describe('Cell texts row by row, one line each; missing cells stay empty.'),
   }).strict() }).strict(),
   z.object({ type: z.literal('removeShape'), slideId: id, shapeId: id }).strict(),
+  z.object({ type: z.literal('groupShapes'), ref: proposalRef, slideId: id, shapeIds: z.array(id).min(2) }).strict(),
+  z.object({ type: z.literal('ungroupShapes'), slideId: id, shapeId: id }).strict(),
   z.object({ type: z.literal('reorderShape'), slideId: id, shapeId: id, to: z.enum(['front', 'back', 'forward', 'backward']) }).strict(),
   z.object({ type: z.literal('insertTableRow'), slideId: id, shapeId: id,
     index: z.number().int().nonnegative().max(4294967295), position: z.enum(['before', 'after']), cells: z.array(text).optional(),

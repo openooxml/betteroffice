@@ -6,6 +6,8 @@
     "failed": "La edición no está disponible. Descargue la presentación recuperada.",
     "disabled": "Esta característica no está disponible en este modo de edición.",
     "recovery": "Descargar la presentación recuperada",
+    "recoveryFailed": "No se pudo descargar la presentación recuperada. Inténtelo de nuevo.",
+    "recoveryIncomplete": "Es posible que falten los últimos cambios.",
     "image": "Preparando la imagen"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "{name} seleccionado",
     "editingText": "Editando {name}"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "appLabel": "Editor de diapositivas de presentación",
     "opening": "Abriendo la presentación…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Diseño cambiado",
     "backgroundChanged": "Fondo cambiado",
+    "slideHidden": "Diapositiva ocultada",
+    "slideShown": "Diapositiva mostrada",
     "rowInserted": "Fila insertada",
     "rowDeleted": "Fila eliminada",
     "columnInserted": "Columna insertada",

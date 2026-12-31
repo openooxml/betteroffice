@@ -1,7 +1,7 @@
 import { engineProgress } from '../utils/engineProgress';
-import type { BlockContent, Document, HeaderFooter, Hyperlink, Image, Run } from '../types/document';
+import type { BlockContent, Document, Hyperlink, Image, Run } from '../types/document';
 import { visitTrackedControlContent } from '../utils/trackedControlContent';
-import { isWrittenByCanonical } from './headerFooterAliasProjection';
+import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import {
   PARAGRAPH_PATCH_WRITER_VERSION,
   paragraphPatchWriterVersionWire,
@@ -12,14 +12,6 @@ import type { RustParagraphIds, RustSaveDeterminism, RustSaveOptions, RustSaveRe
 import { withSessionRevisionIds } from './sessionRevisionIds';
 import { collectParts, headerFooterFilename, partText } from './rezip/parts';
 import { preloadOpcWasm, unzipContainer } from './wasm';
-
-function headerFooterSaveEntries(
-  entries: Map<string, HeaderFooter> | undefined
-): Array<[string, HeaderFooter]> {
-  return entries
-    ? [...entries].filter(([, part]) => !isWrittenByCanonical(part, entries))
-    : [];
-}
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);

@@ -6,6 +6,8 @@
     "failed": "无法编辑。请下载恢复的演示文稿。",
     "disabled": "此编辑模式下无法使用此功能。",
     "recovery": "下载恢复的演示文稿",
+    "recoveryFailed": "无法下载恢复的演示文稿。请重试。",
+    "recoveryIncomplete": "您最近的更改可能缺失。",
     "image": "正在准备图片"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "已选择 {name}",
     "editingText": "正在编辑 {name}"
   },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
+  },
   "editor": {
     "appLabel": "演示文稿幻灯片编辑器",
     "opening": "正在打开演示文稿…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "布局已更改",
     "backgroundChanged": "背景已更改",
+    "slideHidden": "已隐藏幻灯片",
+    "slideShown": "已显示幻灯片",
     "rowInserted": "已插入行",
     "rowDeleted": "已删除行",
     "columnInserted": "已插入列",

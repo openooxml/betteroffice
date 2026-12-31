@@ -15,6 +15,8 @@ pub(super) struct StagedProposal {
     pub(super) touched: Vec<(SheetId, CellRef, Option<String>)>,
     pub(super) ops: Vec<Op>,
     pub(super) inverses: Vec<Vec<Op>>,
+    /// The cells set to what they held.
+    pub(super) rewritten: Vec<(SheetId, CellRange)>,
 }
 
 pub(super) fn proposal_targets(proposal: &Proposal) -> Vec<CellAddress> {
@@ -195,8 +197,9 @@ impl Workbook {
             touched: Vec::with_capacity(proposal.edits.len()),
             ops: Vec::with_capacity(proposal.edits.len()),
             inverses: Vec::with_capacity(proposal.edits.len()),
+            rewritten: Vec::new(),
         };
-        let names = DefinedFunctionNames::new(&model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&model.defined_names, None);
         for edit in &proposal.edits {
             let sheet = SheetId(edit.sheet);
             let cell = CellRef::new(edit.row, edit.col);
@@ -219,6 +222,8 @@ impl Workbook {
                 };
                 self.ensure_table_header_write(model, &self.preserved.origins, &op)?;
                 staged.apply(model, op)?;
+            } else if format.is_none() && edit.number_format.is_none() {
+                staged.rewritten.push((sheet, CellRange::new(cell, cell)));
             }
             if let Some(format) = format {
                 staged.apply(model, format)?;

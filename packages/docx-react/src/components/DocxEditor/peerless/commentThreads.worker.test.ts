@@ -121,6 +121,60 @@ test('a thread in which somebody changes the last letter of a very long comment 
   }
 }, 20_000);
 
+test('a changed thread is refused once when others type under the press, and the next press is about the new version', async () => {
+  let typed = 0;
+  const thread = await openThread((engine, command) => { if (typed++ === 0) typesElsewhere(engine, command); });
+  try {
+    const body = JSON.parse(JSON.stringify((await thread.comments())[0]!.content).replace('a link', 'another link'));
+    expect(body).not.toEqual((await thread.comments())[0]!.content);
+    thread.engine.updateComment('0', { body });
+    expect(await thread.controller.comment({ kind: 'resolve', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(thread.controller.displayComments().find(({ id }) => id === 0)!.content).toEqual(body);
+    typed = 0;
+    expect(await thread.controller.comment({ kind: 'resolve', id: 0 })).toEqual({ ok: true, status: 'executed' });
+  } finally { await thread.close(); }
+}, 20_000);
+
+test('a comment answered and resolved in one go is resolved, whether somebody types or not', async () => {
+  for (const typing of [false, true]) {
+    const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); });
+    try {
+      const results = await Promise.all([thread.controller.comment({ kind: 'reply', id: 0, text: 'Fixed' }), thread.controller.comment({ kind: 'resolve', id: 0 })]);
+      expect({ typing, results }).toEqual({ typing, results: [{ ok: true, status: 'executed' }, { ok: true, status: 'executed' }] });
+      expect(await thread.ids()).toHaveLength(4);
+      expect((await thread.comments())[0]!.done).toBe(true);
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
+test('a resolved comment answered and opened again in one go stays resolved until the answer is on the page', async () => {
+  for (const typing of [false, true]) {
+    const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); }, true);
+    try {
+      const [answered, reopened] = await Promise.all([thread.controller.comment({ kind: 'reply', id: 0, text: 'Wait' }), thread.controller.comment({ kind: 'reopen', id: 0 })]);
+      expect(answered).toEqual({ ok: true, status: 'executed' });
+      expect(reopened).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+      expect({ typing, done: (await thread.comments())[0]!.done }).toEqual({ typing, done: true });
+      expect(await thread.controller.comment({ kind: 'reopen', id: 0 })).toEqual({ ok: true, status: 'executed' });
+      expect((await thread.comments())[0]!.done).toBeFalsy();
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
+test('a comment answered and deleted in one go stays whole with its answer, whether somebody types or not', async () => {
+  for (const typing of [false, true]) {
+    const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); });
+    try {
+      const [answered, deleted] = await Promise.all([thread.controller.comment({ kind: 'reply', id: 0, text: 'Wait' }), thread.controller.comment({ kind: 'delete', id: 0 })]);
+      expect(answered).toEqual({ ok: true, status: 'executed' });
+      expect(deleted).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+      expect({ typing, held: (await thread.ids()).length }).toEqual({ typing, held: 4 });
+      expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
+      expect(await thread.ids()).toEqual([]);
+    } finally { await thread.close(); }
+  }
+}, 20_000);
+
 test('a thread that somebody resolves, dates or anchors anew while it is deleted goes whole', async () => {
   const thread = await openThread((engine, command) => {
     if (command === 2) engine.updateComment('0', { done: true, date: '2026-02-02T00:00:00Z' });

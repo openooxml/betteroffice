@@ -8,7 +8,9 @@ mod chart;
 mod drawing_anchors;
 mod drawing_objects;
 mod facts_codec;
+mod file_language;
 mod formula;
+mod formula_locale;
 mod future_functions;
 mod header_footer;
 #[cfg(test)]
@@ -51,7 +53,10 @@ pub use drawing_anchors::{
     sheet_drawings_may_move,
 };
 pub use facts_codec::{PackageFactsBuilder, PackageFactsEncoder, SNAPSHOT_RECORD_MAX_BYTES};
+#[doc(hidden)]
+pub use file_language::{PROPERTIES_PART, file_language, properties_part_name};
 pub use formula::translate_formula;
+pub use formula_locale::{formula_from_locale, formula_to_locale};
 pub use future_functions::{
     DefinedFunctionNames, FormulaNames, display_formula, excel_formula, saves_as,
 };

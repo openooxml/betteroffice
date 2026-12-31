@@ -6,6 +6,8 @@
     "failed": "Redigering er ikke tilgængelig. Download den gendannede præsentation.",
     "disabled": "Denne funktion er ikke tilgængelig i denne redigeringstilstand.",
     "recovery": "Download gendannet præsentation",
+    "recoveryFailed": "Den gendannede præsentation kunne ikke downloades. Prøv igen.",
+    "recoveryIncomplete": "Dine seneste ændringer mangler muligvis.",
     "image": "Forbereder billede"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "{name} valgt",
     "editingText": "Redigerer {name}"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "appLabel": "Editor til præsentationsdias",
     "opening": "Åbner præsentation…",
@@ -186,6 +194,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout ændret",
     "backgroundChanged": "Baggrund ændret",
+    "slideHidden": "Dias skjult",
+    "slideShown": "Dias vist",
     "rowInserted": "Række indsat",
     "rowDeleted": "Række slettet",
     "columnInserted": "Kolonne indsat",

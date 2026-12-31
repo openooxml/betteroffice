@@ -83,6 +83,7 @@ use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
 use crate::table_grid::MergedColumns;
+use crate::transcode::{Both, Transcoder, read_by_kind};
 use crate::types::RevisionPaint;
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
@@ -959,6 +960,9 @@ pub struct GlyphRunPrimitive {
     pub font_id: u32,
     /// font size in px.
     pub size: f64,
+    /// The percentage of `size`, the size of the text, that the glyphs are drawn at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_caps_scale: Option<std::num::NonZeroU8>,
     pub color: String,
     /// SOURCE TEXT — the a11y mirror renders this as real characters and the
     /// glyph `cluster`s index into it. REQUIRED.
@@ -1625,28 +1629,23 @@ impl<'de> Deserialize<'de> for BuildInput {
     where
         D: serde::Deserializer<'de>,
     {
-        let mut wire = BuildInputWire::deserialize(deserializer)?;
-        let headers_footers = wire
-            .headers_footers
-            .clone()
-            .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let headers_footers_content = wire
-            .headers_footers
-            .take()
-            .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        Ok(Self::from_wire(
-            wire,
-            headers_footers,
-            headers_footers_content,
-        ))
+        let wire = Value::deserialize(deserializer)?;
+        Self::read(&wire).map_err(serde::de::Error::custom)
     }
 }
 
 impl BuildInput {
+    /// Every input is read from the tape, which has one reader for all of them.
+    fn read(wire: &Value) -> Result<Self, String> {
+        let mut transcoder = Transcoder::default();
+        let mut wire: BuildInputWire = transcoder.convert(wire)?;
+        let headers = wire.headers_footers.take();
+        let headers = headers.as_ref();
+        let bands = headers.map(|value| transcoder.convert(value)).transpose()?;
+        let content = headers.map(|value| transcoder.convert(value)).transpose()?;
+        Ok(Self::from_wire(wire, bands, content))
+    }
+
     fn from_wire(
         wire: BuildInputWire,
         headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
@@ -1795,14 +1794,16 @@ struct PageBorderSpecIn {
     space: Option<f64>,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(tag = "kind")]
+#[derive(Clone)]
 pub(crate) enum WatermarkIn {
-    #[serde(rename = "text")]
     Text(TextWatermarkIn),
-    #[serde(rename = "picture")]
     Picture(PictureWatermarkIn),
 }
+
+read_by_kind!(WatermarkIn {
+    "text" => Text,
+    "picture" => Picture,
+});
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1874,26 +1875,26 @@ pub(crate) struct MeasuredBlockIn {
 
 // variants boxed: a transient deserialization mirror, but the enum nests
 // inside cell block lists so the size difference would multiply
-#[derive(Deserialize)]
-#[serde(tag = "kind")]
 pub(crate) enum BlockIn {
-    #[serde(rename = "paragraph")]
     Paragraph(Box<ParagraphBlockIn>),
-    #[serde(rename = "table")]
     Table(Box<TableBlockIn>),
-    #[serde(rename = "image")]
     Image(Box<ImageBlockIn>),
-    #[serde(rename = "textBox")]
     TextBox(Box<TextBoxBlockIn>),
-    #[serde(rename = "shape")]
     Shape(Box<ShapeBlockIn>),
-    #[serde(rename = "chart")]
     Chart(Box<ChartBlockIn>),
-    #[serde(rename = "reserved")]
     Reserved(Box<ReservedBlockIn>),
-    #[serde(other)]
     Unsupported,
 }
+
+read_by_kind!(BlockIn {
+    "paragraph" => Paragraph,
+    "table" => Table,
+    "image" => Image,
+    "textBox" => TextBox,
+    "shape" => Shape,
+    "chart" => Chart,
+    "reserved" => Reserved,
+} else Unsupported);
 
 #[derive(Deserialize, Clone, Default)]
 struct ReservationRefIn {
@@ -1954,24 +1955,25 @@ pub(crate) struct SdtGroupIn {
     repeating_item: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(tag = "kind")]
+#[derive(Clone)]
 enum RunIn {
-    #[serde(rename = "text")]
     Text(TextRunIn),
-    #[serde(rename = "tab")]
     Tab(TabRunIn),
-    #[serde(rename = "image")]
     Image(ImageRunIn),
-    #[serde(rename = "lineBreak")]
     LineBreak(LineBreakRunIn),
-    #[serde(rename = "field")]
     Field(FieldRunIn),
-    #[serde(rename = "reserved")]
     Reserved(ReservedRunIn),
-    #[serde(other)]
     Unsupported,
 }
+
+read_by_kind!(RunIn {
+    "text" => Text,
+    "tab" => Tab,
+    "image" => Image,
+    "lineBreak" => LineBreak,
+    "field" => Field,
+    "reserved" => Reserved,
+} else Unsupported);
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -2130,32 +2132,81 @@ struct HyperlinkIn {
 }
 
 #[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "Both<TextRunOwnIn, RunFormattingIn>")]
 struct TextRunIn {
+    text: String,
+    pm_start: Option<i64>,
+    pm_end: Option<i64>,
+    fmt: RunFormattingIn,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextRunOwnIn {
     #[serde(default)]
     text: String,
     #[serde(default)]
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
-    #[serde(flatten)]
-    fmt: RunFormattingIn,
+}
+
+impl From<Both<TextRunOwnIn, RunFormattingIn>> for TextRunIn {
+    fn from(Both(own, fmt): Both<TextRunOwnIn, RunFormattingIn>) -> Self {
+        let TextRunOwnIn {
+            text,
+            pm_start,
+            pm_end,
+        } = own;
+        Self {
+            text,
+            pm_start,
+            pm_end,
+            fmt,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "Both<TabRunOwnIn, RunFormattingIn>")]
 struct TabRunIn {
+    pm_start: Option<i64>,
+    pm_end: Option<i64>,
+    /// resolved advance in px, filled in by measurement
+    width: Option<f64>,
+    leader_glyphs: Option<LeaderGlyphIn>,
+    fmt: RunFormattingIn,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabRunOwnIn {
     #[serde(default)]
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
-    /// resolved advance in px, filled in by measurement
     #[serde(default)]
     width: Option<f64>,
     #[serde(default)]
     leader_glyphs: Option<LeaderGlyphIn>,
-    #[serde(flatten)]
-    fmt: RunFormattingIn,
+}
+
+impl From<Both<TabRunOwnIn, RunFormattingIn>> for TabRunIn {
+    fn from(Both(own, fmt): Both<TabRunOwnIn, RunFormattingIn>) -> Self {
+        let TabRunOwnIn {
+            pm_start,
+            pm_end,
+            width,
+            leader_glyphs,
+        } = own;
+        Self {
+            pm_start,
+            pm_end,
+            width,
+            leader_glyphs,
+            fmt,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -2315,14 +2366,26 @@ struct LineBreakRunIn {
 }
 
 #[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "Both<FieldRunOwnIn, RunFormattingIn>")]
 struct FieldRunIn {
-    #[serde(default)]
     field_type: Option<String>,
     /// raw Word field type token (a11y identity; never evaluated)
-    #[serde(default)]
     raw_type: Option<String>,
     /// raw instruction text (a11y identity; INERT — never parsed/executed)
+    instruction: Option<String>,
+    fallback: Option<String>,
+    pm_start: Option<i64>,
+    pm_end: Option<i64>,
+    fmt: RunFormattingIn,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FieldRunOwnIn {
+    #[serde(default)]
+    field_type: Option<String>,
+    #[serde(default)]
+    raw_type: Option<String>,
     #[serde(default)]
     instruction: Option<String>,
     #[serde(default)]
@@ -2331,8 +2394,28 @@ struct FieldRunIn {
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
-    #[serde(flatten)]
-    fmt: RunFormattingIn,
+}
+
+impl From<Both<FieldRunOwnIn, RunFormattingIn>> for FieldRunIn {
+    fn from(Both(own, fmt): Both<FieldRunOwnIn, RunFormattingIn>) -> Self {
+        let FieldRunOwnIn {
+            field_type,
+            raw_type,
+            instruction,
+            fallback,
+            pm_start,
+            pm_end,
+        } = own;
+        Self {
+            field_type,
+            raw_type,
+            instruction,
+            fallback,
+            pm_start,
+            pm_end,
+            fmt,
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -2590,6 +2673,10 @@ struct CellBordersIn {
     bottom: Option<BorderEdgeIn>,
     #[serde(default)]
     left: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tl2br: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tr2bl: Option<BorderEdgeIn>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -3144,24 +3231,24 @@ const DEFAULT_TEXTBOX_MARGINS: TextBoxMarginsIn = TextBoxMarginsIn {
     right: 7.0,
 };
 
-#[derive(Deserialize)]
-#[serde(tag = "kind")]
 pub(crate) enum MeasureIn {
-    #[serde(rename = "paragraph")]
     Paragraph(ParagraphExtentIn),
-    #[serde(rename = "table")]
     Table(TableExtentIn),
-    #[serde(rename = "image")]
     Image(ImageExtentIn),
-    #[serde(rename = "textBox")]
     TextBox(TextBoxExtentIn),
-    #[serde(rename = "shape")]
     Shape(BoxExtentIn),
-    #[serde(rename = "chart")]
     Chart(BoxExtentIn),
-    #[serde(other)]
     Unsupported,
 }
+
+read_by_kind!(MeasureIn {
+    "paragraph" => Paragraph,
+    "table" => Table,
+    "image" => Image,
+    "textBox" => TextBox,
+    "shape" => Shape,
+    "chart" => Chart,
+} else Unsupported);
 
 /// text-box measure (mirrors `TextBoxExtent`): the box's resolved size plus its
 /// inner paragraphs pre-measured, index-aligned with `TextBoxBlockIn.content`.
@@ -3529,26 +3616,26 @@ pub(crate) struct MarginsIn {
     pub(crate) footer: Option<f64>,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind")]
 enum FragmentIn {
-    #[serde(rename = "paragraph")]
     Paragraph(ParagraphFragmentIn),
-    #[serde(rename = "table")]
     Table(TableFragmentIn),
-    #[serde(rename = "image")]
     Image(ImageFragmentIn),
-    #[serde(rename = "textBox")]
     TextBox(TextBoxFragmentIn),
-    #[serde(rename = "shape")]
     Shape(ShapeFragmentIn),
-    #[serde(rename = "chart")]
     Chart(ChartFragmentIn),
-    #[serde(rename = "reserved")]
     Reserved(ReservedFragmentIn),
-    #[serde(other)]
     Unsupported,
 }
+
+read_by_kind!(FragmentIn {
+    "paragraph" => Paragraph,
+    "table" => Table,
+    "image" => Image,
+    "textBox" => TextBox,
+    "shape" => Shape,
+    "chart" => Chart,
+    "reserved" => Reserved,
+} else Unsupported);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3650,6 +3737,42 @@ impl TableFragmentIn {
                 || (g.row_index == self.row_start && self.clip_top.unwrap_or(0.0) > 0.0),
             cell_end > self.row_end || (cell_end == self.row_end && self.clip_bottom.is_some()),
         )
+    }
+
+    /// Where this fragment's band of a row broken inside its cells starts and ends, as shares of
+    /// the whole row. The end on one page is the start on the next.
+    fn row_band(&self, g: &GridCell, measure: &TableExtentIn) -> (f64, f64) {
+        let clips = match &self.cell_clips {
+            Some(clips) if self.cell_window(g).is_some() => clips,
+            _ => return (0.0, 1.0),
+        };
+        let share = |painted: f64, edge: fn(&crate::types::CellClip) -> f64| {
+            let left = clips
+                .iter()
+                .filter(|clip| clip.row == g.row_index)
+                .filter_map(|clip| {
+                    let cell = measure.rows.get(clip.row)?.cells.get(clip.cell)?;
+                    Some(cell.height - edge(clip))
+                })
+                .fold(0.0, f64::max);
+            if left > 0.0 {
+                painted / (painted + left)
+            } else {
+                1.0
+            }
+        };
+        let (cut_above, cut_below) = self.cell_row_cuts(g);
+        let start = if cut_above {
+            share(self.clip_top.unwrap_or(0.0), |clip| clip.top)
+        } else {
+            0.0
+        };
+        let end = if cut_below {
+            share(self.clip_bottom.unwrap_or(0.0), |clip| clip.bottom)
+        } else {
+            1.0
+        };
+        (start, end)
     }
 }
 
@@ -3917,9 +4040,20 @@ fn text_shadow_of(fmt: &RunFormattingIn) -> Option<String> {
     }
 }
 
+fn in_small_capitals(fmt: &RunFormattingIn) -> bool {
+    fmt.small_caps == Some(true) && fmt.all_caps != Some(true)
+}
+
+/// The glyph painter draws every outline solid.
+fn has_dashed_outline(fmt: &RunFormattingIn) -> bool {
+    fmt.modern_effects
+        .as_ref()
+        .and_then(|effects| effects.pointer("/textOutline/dash")?.as_str())
+        .is_some_and(|dash| dash != "solid")
+}
+
 fn text_primitive_requires_browser_path(fmt: &RunFormattingIn) -> bool {
-    (fmt.small_caps == Some(true) && fmt.all_caps != Some(true))
-        || fmt.hidden == Some(true)
+    fmt.hidden == Some(true)
         || fmt.text_shadow == Some(true)
         || fmt.emboss == Some(true)
         || fmt.imprint == Some(true)
@@ -4632,6 +4766,7 @@ fn emit_text_watermark(
         prims.push(Primitive::GlyphRun(GlyphRunPrimitive {
             font_id: face.to_u32(),
             size: round3(font_px),
+            small_caps_scale: None,
             color,
             paint_text: glyph_paint_text(fonts.store, face, &text).map(Box::new),
             text,
@@ -5000,6 +5135,7 @@ struct LineTextItem<'a> {
 struct MeasuredSlice {
     font: ooxml_text::FontId,
     size_px: f64,
+    small_caps: bool,
     glyphs: Vec<ooxml_text::MeasuredGlyph>,
     clusters: Vec<MeasuredCluster>,
 }
@@ -6772,9 +6908,8 @@ fn build_display_list_selected(
 ) -> DisplayList {
     // Without font chains every text run stays a TextRunPrimitive.
     let shape_fonts = ShapeFonts::build(input, fonts);
-    let render_options = serde_json::to_string(&input.options)
-        .ok()
-        .and_then(|s| serde_json::from_str::<RenderOptionsIn>(&s).ok())
+    let render_options: RenderOptionsIn = Transcoder::default()
+        .convert(&input.options)
         .unwrap_or_default();
     let mark_styles = appearance_mark_styles(render_options.tracked_change_appearance.as_deref());
     #[cfg(test)]
@@ -8069,7 +8204,8 @@ fn authoritative_line_items<'a>(
 /// Hands the line's measured glyphs to the text items of joining and Indic
 /// scripts, and of Latin, Greek or Cyrillic text that asks for optional
 /// ligatures or contextual alternates, which reshaping cluster by cluster would
-/// break apart. Consecutive clusters of one glyph run become one item. Other
+/// break apart, and of small capitals, whose size and face the measure chose.
+/// Consecutive clusters of one glyph run become one item. Other
 /// text keeps its items and their reshape, as does text with no glyph run: a
 /// field, a dropped run, an older payload, or a format that paints through the
 /// browser.
@@ -8090,7 +8226,8 @@ fn attach_measured_glyphs<'a>(
                 .ligatures
                 .as_deref()
                 .is_some_and(|value| value != "none");
-        item.text.chars().any(ooxml_text::is_joining_or_indic)
+        in_small_capitals(item.fmt)
+            || item.text.chars().any(ooxml_text::is_joining_or_indic)
             || (optional
                 && ooxml_text::word_typography_mask(&item.text)
                     .into_iter()
@@ -8119,12 +8256,13 @@ fn attach_measured_glyphs<'a>(
         let glyph_run = first
             .run_index
             .filter(|_| joins(&first) && !text_primitive_requires_browser_path(first.fmt))
+            .filter(|_| !in_small_capitals(first.fmt) || !has_dashed_outline(first.fmt))
             .and_then(|run_index| {
                 runs.iter().find(|run| {
                     run.head.run_index as usize == run_index
                         && run.head.bidi_level == first.level
-                        && (run.head.start_char as usize..run.head.end_char as usize)
-                            .contains(&first.source_start)
+                        && first.source_start >= run.head.start_char as usize
+                        && first.source_end <= run.head.end_char as usize
                 })
             })
             .filter(|run| {
@@ -8132,7 +8270,7 @@ fn attach_measured_glyphs<'a>(
                     .store
                     .metrics(ooxml_text::FontId::from_u32(run.head.font_id))
                     .is_ok()
-                    && (first.fmt.all_caps != Some(true)
+                    && (first.fmt.all_caps != Some(true) && !in_small_capitals(first.fmt)
                         || run.glyphs.iter().all(|glyph| glyph.id != 0))
             });
         let Some(glyph_run) = glyph_run else {
@@ -8290,6 +8428,7 @@ fn measured_slice(
         .then_some(MeasuredSlice {
             font: ooxml_text::FontId::from_u32(glyph_run.head.font_id),
             size_px: points * 96.0 / 72.0 * script_scale_of(first.fmt),
+            small_caps: glyph_run.head.small_caps,
             glyphs,
             clusters,
         })
@@ -8339,13 +8478,7 @@ pub(crate) fn line_text_insets(
 }
 
 fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
-    let text = serde_json::to_string(value).ok()?;
-    let mut deserializer = serde_json::Deserializer::from_str(&text);
-    // The text comes from an in-memory value, so its depth is already bounded.
-    deserializer.disable_recursion_limit();
-    let shape = ShapeBlockIn::deserialize(&mut deserializer).ok()?;
-    deserializer.end().ok()?;
-    Some(shape)
+    Transcoder::default().convert(value).ok()
 }
 
 // Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
@@ -9215,6 +9348,7 @@ fn emit_line<'a>(
                     }
                     if let Some(decoration) = underline_decoration(
                         &run.fmt,
+                        effective_font_px_of(&run.fmt),
                         &attrs,
                         pen_x,
                         baseline_y_of(&run.fmt, baseline),
@@ -9638,6 +9772,7 @@ fn emit_tab_leader(
 
 fn underline_decoration(
     fmt: &RunFormattingIn,
+    font_px: f64,
     attrs: &DocAttrs,
     x: f64,
     baseline: f64,
@@ -9656,7 +9791,6 @@ fn underline_decoration(
         ),
         _ => return None,
     };
-    let font_px = effective_font_px_of(fmt);
     let mut attrs = attrs.clone();
     attrs.style = Some(style);
     Some(DecorationPrimitive {
@@ -9727,7 +9861,9 @@ fn emit_text_segment(
 ) {
     let word_revisions = ctx.mark_styles.is_word();
     let shape = ctx.shape;
-    let font_px = effective_font_px_of(fmt);
+    let font_px = measured
+        .filter(|_| in_small_capitals(fmt))
+        .map_or_else(|| effective_font_px_of(fmt), |(slice, _)| slice.size_px);
     let paint_baseline = baseline_y_of(fmt, baseline);
     let comment_ids: Option<Vec<String>> = fmt
         .comment_ids
@@ -9992,9 +10128,15 @@ fn emit_text_segment(
             thickness,
             word_revisions,
         )));
-    } else if let Some(mut decoration) =
-        underline_decoration(fmt, &attrs, x, paint_baseline, width, ctx.mark_styles)
-    {
+    } else if let Some(mut decoration) = underline_decoration(
+        fmt,
+        font_px,
+        &attrs,
+        x,
+        paint_baseline,
+        width,
+        ctx.mark_styles,
+    ) {
         if let Some(deletion_color) = word_deletion_color {
             decoration.color = deletion_color.to_owned();
         }
@@ -10190,7 +10332,7 @@ fn emit_measured_glyph_run(
         glyph_start = cluster.glyph_end;
         cluster_x += target;
     }
-    prims.push(Primitive::GlyphRun(glyph_run_primitive(
+    let mut run = glyph_run_primitive(
         store,
         slice.font,
         slice.size_px,
@@ -10203,7 +10345,12 @@ fn emit_measured_glyph_run(
         bidi_level,
         attrs.clone(),
         paint_clip,
-    )));
+    );
+    if slice.small_caps {
+        let percentage = ooxml_text::WORD_SMALL_CAPS_ADVANCE_SCALE * 100.0;
+        run.small_caps_scale = std::num::NonZeroU8::new(percentage.round() as u8);
+    }
+    prims.push(Primitive::GlyphRun(run));
 }
 
 /// A glyph run of `font` carrying `fmt`'s paint state.
@@ -10234,6 +10381,7 @@ fn glyph_run_primitive(
     GlyphRunPrimitive {
         font_id: font.to_u32(),
         size: round3(size_px),
+        small_caps_scale: None,
         color: color.to_string(),
         paint_text: glyph_paint_text(store, font, &text).map(Box::new),
         text,
@@ -10388,7 +10536,7 @@ fn try_emit_glyph_runs(
     }
     // Browser-shaped text primitives are still the faithful path for CSS-only
     // effects such as small-caps, text-emphasis, and hidden dotted underlines.
-    if text_primitive_requires_browser_path(fmt) {
+    if text_primitive_requires_browser_path(fmt) || in_small_capitals(fmt) {
         return false;
     }
     let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
@@ -13553,6 +13701,20 @@ fn emit_table_fragment_inner(
             }
         }
 
+        let cell_clip_top = cy.max(clip_top_y);
+        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
+        let cell_clip = ClipRect {
+            x: Some(px(cx)),
+            y: Some(px(cell_clip_top)),
+            w: Some(px(p.g.width)),
+            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
+        };
+        let clip_id = format!(
+            "clip-{table_id}-r{}-c{}",
+            block.source_row(p.g.row_index),
+            p.g.column_index
+        );
+
         // shared-edge collapse: every cell owns bottom and right, resolved against
         // the neighbour's facing edge; top and left draw only on the outer boundary
         let borders = cell.borders.as_ref();
@@ -13571,6 +13733,13 @@ fn emit_table_fragment_inner(
             if y1 == y2 && (y1 < clip_top_y || y1 > clip_bottom_y) {
                 return;
             }
+            // a clipped diagonal keeps its slope
+            let (x1, x2) = if x1 == x2 || y1 == y2 {
+                (x1, x2)
+            } else {
+                let x_at = |y: f64| x1 + (x2 - x1) * (y - y1) / (y2 - y1);
+                (x_at(y1c), x_at(y2c))
+            };
             let (y1, y2) = if y1 == y2 { (y1, y2) } else { (y1c, y2c) };
             let Some(e) = visible else {
                 if let Some(gridlines) = gridlines {
@@ -13587,10 +13756,14 @@ fn emit_table_fragment_inner(
             let width = e.width.unwrap_or(1.0);
             // explicit ownership: the owning grid cell rides on the line so
             // consumers associate borders exactly (no geometric fallback)
-            let line_attrs = DocAttrs {
+            let mut line_attrs = DocAttrs {
                 cell: Some(Box::new(cell_ref.clone())),
                 ..DocAttrs::default()
             };
+            // a thick diagonal ends at the corners, not in the neighbouring cells
+            if x1 != x2 && y1 != y2 {
+                apply_clip_group(&mut line_attrs, clip_id.clone(), cell_clip.clone());
+            }
             prims.push(Primitive::Line(LinePrimitive {
                 x1: px(x1),
                 y1: px(y1),
@@ -13764,6 +13937,21 @@ fn emit_table_fragment_inner(
                 borders.and_then(|b| b.left.as_ref()),
             );
         }
+        let (right, bottom) = (cx + p.g.width, cy + p.cell_h);
+        let diagonals = [
+            (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
+            (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
+        ];
+        // an unset diagonal gets no gridline, a cell without a size no line
+        let sized = p.g.width > 0.0 && p.cell_h > 0.0;
+        for (x1, x2, e) in diagonals {
+            if sized && e.is_some_and(border_visible) {
+                let (from, to) = frag.row_band(p.g, measure);
+                if from < to {
+                    push_edge(x1 + (x2 - x1) * from, cy, x1 + (x2 - x1) * to, bottom, e);
+                }
+            }
+        }
 
         let content_stamp_from = prims.len();
         let cell_window = frag.cell_window(g);
@@ -13791,14 +13979,6 @@ fn emit_table_fragment_inner(
                 .as_ref()
                 .is_some_and(|(frame, _)| frame.content_end > frame.clip_bottom_y + 1e-6);
 
-        let cell_clip_top = cy.max(clip_top_y);
-        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
-        let cell_clip = ClipRect {
-            x: Some(px(cx)),
-            y: Some(px(cell_clip_top)),
-            w: Some(px(p.g.width)),
-            h: Some(px((cell_clip_bottom - cell_clip_top).max(0.0))),
-        };
         let line_clip_top = if cell_window.is_some_and(|clip| clip.top > 0.0) {
             content_clip_top.max(cell_clip_top)
         } else {
@@ -13830,11 +14010,6 @@ fn emit_table_fragment_inner(
                 place_cell_shapes,
             );
         }
-        let clip_id = format!(
-            "clip-{table_id}-r{}-c{}",
-            block.source_row(p.g.row_index),
-            p.g.column_index
-        );
         for (index, primitive) in prims.iter_mut().enumerate().skip(cell_stamp_from) {
             if windowed_lines
                 && index >= content_stamp_from
@@ -15310,7 +15485,7 @@ pub(crate) fn table_mirror(
     block: &crate::types::TableBlock,
     measure: &crate::types::TableExtent,
 ) -> Option<(TableBlockIn, TableExtentIn)> {
-    let mut transcoder = crate::transcode::Transcoder::default();
+    let mut transcoder = Transcoder::default();
     let BlockIn::Table(block) = transcoder.convert(&Tagged::Table(block)).ok()? else {
         return None;
     };
@@ -15324,7 +15499,7 @@ pub(crate) fn table_mirror(
 pub(crate) fn table_fragment_mirror(
     fragment: &crate::types::TableFragment,
 ) -> Option<TableFragmentIn> {
-    let mut transcoder = crate::transcode::Transcoder::default();
+    let mut transcoder = Transcoder::default();
     match transcoder.convert(&Tagged::Table(fragment)).ok()? {
         FragmentIn::Table(fragment) => Some(fragment),
         _ => None,
@@ -15333,7 +15508,7 @@ pub(crate) fn table_fragment_mirror(
 
 /// The chart an inline image run carries.
 fn inline_chart_block(value: &Value) -> Option<Box<ChartBlockIn>> {
-    let mut transcoder = crate::transcode::Transcoder::default();
+    let mut transcoder = Transcoder::default();
     match transcoder.convert(&InlineChart(value.as_object()?)).ok()? {
         BlockIn::Chart(chart) => Some(chart),
         _ => None,
@@ -15557,35 +15732,17 @@ pub fn build_display_list_value_with_fonts(
     input: &str,
     fonts: &ooxml_text::FontStore,
 ) -> Result<DisplayList, String> {
-    let mut wire: Value = serde_json::from_str(input).map_err(|e| format!("parse: {e}"))?;
-    normalize_integral_json_numbers(&mut wire);
-    let parsed: BuildInput = serde_json::to_string(&wire)
-        .map_err(|e| format!("parse: {e}"))
-        .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("parse: {e}")))?;
-    Ok(build_display_list(&parsed, fonts))
+    let wire: Value = serde_json::from_str(input).map_err(|e| format!("parse: {e}"))?;
+    build_display_list_from_layout(wire, fonts)
 }
 
 pub(crate) fn build_display_list_from_layout(
-    mut wire: Value,
+    wire: Value,
     fonts: &ooxml_text::FontStore,
 ) -> Result<DisplayList, String> {
-    normalize_integral_json_numbers(&mut wire);
-    let mut wire: BuildInputWire =
-        serde_json::from_value(wire).map_err(|error| format!("parse: {error}"))?;
-    let headers = wire.headers_footers.take();
-    let bands = headers
-        .clone()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("parse: {error}"))?;
-    let content = headers
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("parse: {error}"))?;
-    Ok(build_display_list(
-        &BuildInput::from_wire(wire, bands, content),
-        fonts,
-    ))
+    let input = BuildInput::read(&wire).map_err(|error| format!("parse: {error}"))?;
+    drop(wire);
+    Ok(build_display_list(&input, fonts))
 }
 
 /// Build from the pagination arena already retained by the editing engine.
@@ -15774,7 +15931,7 @@ pub fn release_resident_display_pages(
     wanted.sort_unstable();
     wanted.dedup();
     let blocks = source_blocks_by_key(pagination, wanted.iter().map(|&index| &layout.pages[index]));
-    let mut transcoder = crate::transcode::Transcoder::default();
+    let mut transcoder = Transcoder::default();
     let replacements = wanted
         .iter()
         .map(|&index| {
@@ -15973,12 +16130,10 @@ fn resident_build_input_for(
     for key in ["measured", "options", "layout"] {
         fields.remove(key);
     }
-    let mut wire = Value::Object(fields);
-    normalize_integral_json_numbers(&mut wire);
-    let extras: ResidentExtrasWire = serde_json::to_string(&wire)
-        .and_then(|s| serde_json::from_str(&s))
+    let mut transcoder = Transcoder::default();
+    let extras: ResidentExtrasWire = transcoder
+        .convert(&Value::Object(fields))
         .map_err(|e| format!("parse resident display input: {e}"))?;
-    let mut transcoder = crate::transcode::Transcoder::default();
     let mut unreadable = Vec::new();
     let layout = convert_resident_layout(&mut transcoder, layout, pages, &mut unreadable)
         .map_err(|e| format!("parse resident display input: {e}"))?;
@@ -16019,15 +16174,13 @@ fn resident_build_input_for(
     let options = transcoder
         .convert(&pagination.options)
         .map_err(|e| format!("parse resident display input: {e}"))?;
-    let headers_footers = extras
-        .headers_footers
-        .clone()
-        .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+    let headers = extras.headers_footers.as_ref();
+    let headers_footers = headers
+        .map(|value| transcoder.convert(value))
         .transpose()
         .map_err(|e| format!("parse resident display input: {e}"))?;
-    let headers_footers_content = extras
-        .headers_footers
-        .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
+    let headers_footers_content = headers
+        .map(|value| transcoder.convert(value))
         .transpose()
         .map_err(|e| format!("parse resident display input: {e}"))?;
     Ok(BuildInput {
@@ -16067,7 +16220,7 @@ fn prune_unreadable_blocks(input: &mut BuildInput) {
 /// Converts one measured block, or records it as unreadable and leaves it out
 /// so that only its own fragments go unpainted.
 fn convert_measured_block(
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
     measured: &crate::types::MeasuredBlock,
     unreadable: &mut Vec<UnreadableDisplayInput>,
 ) -> Option<MeasuredBlockIn> {
@@ -16098,7 +16251,7 @@ fn convert_measured_block(
 fn refresh_paragraph_positions(
     block: &mut ParagraphBlockIn,
     source: &crate::types::ParagraphBlock,
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
 ) -> Result<(), String> {
     (block.pm_start, block.pm_end) = transcoder.convert(&(source.pm_start, source.pm_end))?;
     for (run, source) in block.runs.iter_mut().zip(&source.runs) {
@@ -16127,7 +16280,7 @@ fn refresh_paragraph_positions(
 fn refresh_shape_positions(
     block: &mut ShapeBlockIn,
     source: &crate::types::ShapeBlock,
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
 ) -> Result<(), String> {
     (block.pm_start, block.pm_end, block.doc_start, block.doc_end) = transcoder.convert(&(
         source.pm_start,
@@ -16151,7 +16304,7 @@ fn refresh_shape_positions(
 fn refresh_block_positions(
     block: &mut BlockIn,
     source: &crate::types::LayoutBlock,
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
 ) -> Result<(), String> {
     use crate::types::LayoutBlock;
 
@@ -16223,7 +16376,7 @@ struct ResidentPageMetadata<'a> {
 }
 
 fn convert_resident_page(
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
     page: &crate::types::Page,
     index: usize,
     build: bool,
@@ -16287,7 +16440,7 @@ fn convert_resident_page(
 }
 
 fn convert_resident_layout(
-    transcoder: &mut crate::transcode::Transcoder,
+    transcoder: &mut Transcoder,
     layout: &crate::types::Layout,
     pages: Option<&HashSet<usize>>,
     unreadable: &mut Vec<UnreadableDisplayInput>,
@@ -16746,7 +16899,7 @@ fn refresh_resident_display_pages_reading(
         });
     }
     let mut selected_blocks = HashSet::new();
-    let mut transcoder = crate::transcode::Transcoder::default();
+    let mut transcoder = Transcoder::default();
     for page_index in rebuilt_pages {
         let mut recorded = Vec::new();
         let page = convert_resident_page(
@@ -17070,6 +17223,7 @@ fn shift_page_body_positions(
 /// values reach this builder as `f64` when they come from typed Rust state
 /// rather than through a host with a single number type. Canonicalizing here
 /// makes both paths parse identically.
+#[cfg(test)]
 fn normalize_integral_json_numbers(value: &mut Value) {
     match value {
         Value::Array(values) => {
@@ -17191,7 +17345,7 @@ mod tests {
         for _ in 0..1500 {
             let runs: Vec<RunIn> = runs(&mut rng)
                 .into_iter()
-                .map(|run| serde_json::from_value(run).unwrap())
+                .map(|run| crate::transcode::transcode(&run).unwrap())
                 .collect();
             let units: Vec<usize> = runs
                 .iter()
@@ -17243,7 +17397,7 @@ mod tests {
             texts
                 .iter()
                 .map(|text| {
-                    serde_json::from_value(serde_json::json!({"kind": "text", "text": text}))
+                    crate::transcode::transcode(&serde_json::json!({"kind": "text", "text": text}))
                         .unwrap()
                 })
                 .collect()
@@ -18339,7 +18493,7 @@ mod tests {
                 .unwrap()
                 .into_owned();
             let metadata = convert_resident_page(
-                &mut crate::transcode::Transcoder::default(),
+                &mut Transcoder::default(),
                 &layout.pages[0],
                 0,
                 false,
@@ -18913,7 +19067,7 @@ mod tests {
             shift_unbuilt_span(&mut page, None, &deltas),
             DisplayShift::Unchanged
         );
-        let layout: PageIn = serde_json::from_value(serde_json::json!({
+        let layout: PageIn = crate::transcode::transcode(&serde_json::json!({
             "size": {"width": 816, "height": 1056},
             "fragments": [{"kind": "paragraph", "blockId": "a"}]
         }))
@@ -18932,19 +19086,17 @@ mod tests {
             DisplayShift::Uniform(3)
         );
         assert_eq!(page.position_span, Some([13, 23]));
-        for id in [
-            serde_json::json!(7),
-            serde_json::json!(7.5),
-            serde_json::json!(-0.0),
+        // The tape reads a whole number however it was written.
+        for (id, read) in [
+            (serde_json::json!(7), "7"),
+            (serde_json::json!(7.5), "7.5"),
+            (serde_json::json!(-0.0), "0"),
         ] {
-            let fragment: FragmentIn = serde_json::from_value(serde_json::json!({
+            let fragment: FragmentIn = crate::transcode::transcode(&serde_json::json!({
                 "kind": "paragraph", "blockId": id
             }))
             .unwrap();
-            assert_eq!(
-                fragment_block_key_ref(&fragment).unwrap().as_ref(),
-                block_key(&id).as_ref()
-            );
+            assert_eq!(fragment_block_key_ref(&fragment).unwrap(), read);
         }
         assert_eq!(
             DisplayShift::Inert.combine(DisplayShift::Uniform(3)),

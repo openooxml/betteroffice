@@ -7620,6 +7620,45 @@ describe('async editor host props', () => {
     await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('80,5'));
   });
 
+  it('uses formulaLocale for typing and showing formulas in the in-thread editor', async () => {
+    let api!: XlsxAsyncEditorApi;
+    const mounted = readySignal<XlsxAsyncEditorApi>();
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} formulaLocale="nl" file={plain.bytes}
+      onReady={(value) => { api = value; mounted.onReady(value); }} />);
+    await mounted.ready();
+    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+    const editor = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    fireEvent.change(editor, { target: { value: '=SOM(1,5;2)' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    await waitFor(async () => {
+      const result = await api.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }] });
+      expect(result).toMatchObject({ ok: true,
+        ranges: [{ cells: [[{ value: { kind: 'number', value: 3.5 }, formula: 'SUM(1.5,2)' }]] }] });
+    });
+    const nameBox = view.getByTestId('xlsx-name-box');
+    fireEvent.change(nameBox, { target: { value: 'A1' } });
+    fireEvent.keyDown(nameBox, { key: 'Enter' });
+    await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('=SOM(1,5;2)'));
+  });
+
+  it('reads conditions in formulaLocale from opening on in the in-thread editor', async () => {
+    const book = openWorkbook(plain.bytes.slice());
+    book.editCell(0, 19, 0, '2');
+    book.editCell(0, 19, 1, '=COUNTIF(A20,">0,5")');
+    const bytes = book.save();
+    book.dispose();
+    for (const [formulaLocale, displayText] of [['nl', '1'], [undefined, '0']] as const) {
+      let api!: XlsxAsyncEditorApi;
+      const mounted = readySignal<XlsxAsyncEditorApi>();
+      const view = render(<XlsxEditor experimentalWorkerOpen={false} formulaLocale={formulaLocale} file={bytes}
+        onReady={(value) => { api = value; mounted.onReady(value); }} />);
+      await mounted.ready();
+      expect(await api.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B20' } }] }))
+        .toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText }]] }] });
+      view.unmount();
+    }
+  });
+
   it('reports remote document changes to onChange and onDocumentChange once, like the worker route', async () => {
     type Api = import('./worker/createAsyncEditorApi').XlsxAsyncEditorApi;
     let source!: Api;

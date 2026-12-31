@@ -49,7 +49,7 @@ use super::part_links;
 use super::parts::{
     document_root, serialize_comments_extended_part, serialize_comments_extensible_part,
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
-    serialize_footnotes_part, serialize_header_footer_part,
+    serialize_footnotes_part, serialize_header_footer_over,
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
@@ -58,6 +58,7 @@ use super::splice::{
     changes_comment_references, dropped_by_formatting, dropped_structure, required_prefixes,
     root_bindings,
 };
+use super::watermark::{is_text, names_picture_of, text_watermark_of};
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -852,6 +853,7 @@ fn write_package(
         &mut package,
         &mut context,
         &stories,
+        &paragraph_ids.opened_watermarks,
     )?;
     let story_parts: Vec<String> = relationships
         .values()
@@ -2093,6 +2095,32 @@ impl StoryParts<'_> {
         self.write_keeping(package, path, context, |written| written, serialize)
     }
 
+    /// The part at `path` written whole, also where the save has only some of its paragraphs to
+    /// write.
+    fn write_anew(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, WriteError> {
+        let path = package.resolve_path(path);
+        set_story_drawings(context, &package.text(path).unwrap_or_default());
+        self.processed.borrow_mut().insert(path.to_owned());
+        context.field_spans.whole = true;
+        let xml = serialize(context)?;
+        let touched = match self.spliced.get(path) {
+            Some(part) => self.edited(path, part),
+            None => self
+                .touched
+                .get(path)
+                .map(|part| part.touched.clone())
+                .unwrap_or_default(),
+        };
+        self.report_dropped(package, path, &xml, &touched, context);
+        Ok(xml)
+    }
+
     /// As [`Self::write`], with `keep` given the XML of a part written whole before what that
     /// write dropped is reported.
     fn write_keeping(
@@ -2441,6 +2469,12 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         let is_document = part.part == "word/document.xml";
+        let unpatched: Vec<u32> = part
+            .changed
+            .iter()
+            .copied()
+            .filter(|ordinal| model_only || !patched.contains_key(ordinal))
+            .collect();
         let record = |context: &mut SerializerContext| {
             context.begin_splice(part.paragraphs.iter().copied(), token_prefix.clone());
             if !self.strict
@@ -2448,12 +2482,7 @@ impl StoryParts<'_> {
                 && self.spliced.contains_key("word/document.xml")
                 && source.is_some()
             {
-                context.record_sections(
-                    part.changed
-                        .iter()
-                        .copied()
-                        .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
-                );
+                context.record_sections(unpatched.iter().copied());
             }
             let serialized = serialize(context);
             let written = context.end_splice();
@@ -2485,6 +2514,9 @@ impl StoryParts<'_> {
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
+        if context.keeps_picture {
+            super::watermark::keep(source, part, &mut written, &mut patched);
+        }
         if !written.conflict && !part.replaced.is_empty() {
             written.conflict =
                 super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
@@ -2808,6 +2840,7 @@ fn serialize_header_footer_parts(
     package: &mut Package,
     context: &mut SerializerContext,
     stories: &StoryParts,
+    opened_watermarks: &[(String, Option<Watermark>)],
 ) -> Result<(), WriteError> {
     for (entries, relationship_type) in [
         (headers, relationship_types::HEADER),
@@ -2821,10 +2854,20 @@ fn serialize_header_footer_parts(
             };
             let path = resolve_relative_path(&package.document_path, &relationship.target)?;
             let source_path = package.resolve_path(&path);
-            if let Some(source) = package
+            let source = package
                 .original_bytes(source_path)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            {
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
+            let header = source.filter(|_| relationship_type == relationship_types::HEADER);
+            let had = header.and_then(|header| {
+                match opened_watermarks
+                    .iter()
+                    .find(|(id, _)| id == relationship_id)
+                {
+                    Some((_, opened)) => opened.clone().filter(is_text),
+                    None => text_watermark_of(header),
+                }
+            });
+            if let Some(source) = source {
                 context.field_spans = FieldSpans::from_part(
                     source,
                     source_path,
@@ -2833,9 +2876,19 @@ fn serialize_header_footer_parts(
                     |_, _| true,
                 );
             }
-            let xml = stories.write(package, &path, context, |context| {
-                serialize_header_footer_part(story, context)
-            });
+            let named = story.watermark.as_ref().filter(|mark| is_text(mark));
+            let serialize = |context: &mut SerializerContext| {
+                serialize_header_footer_over(story, had.as_ref(), context)
+            };
+            context.keeps_picture =
+                header.is_some_and(|header| names_picture_of(story.watermark.as_ref(), header));
+            // Paragraphs spliced into the source would leave its watermark in place.
+            let xml = if header.is_some() && named != had.as_ref() {
+                stories.write_anew(package, &path, context, serialize)
+            } else {
+                stories.write(package, &path, context, serialize)
+            };
+            context.keeps_picture = false;
             context.field_spans = FieldSpans::default();
             package.set_text(path, xml?);
         }

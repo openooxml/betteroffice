@@ -46,6 +46,7 @@ import {
   tableCellRunFormatting,
   tableCellStyleProperties,
   tableColumnCount,
+  leftRightBorders,
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
@@ -1834,13 +1835,15 @@ function revisionAttrs(info: TrackedChangeInfo): Attrs {
 
 function cellBorders(
   formatting: TableCellFormatting | undefined,
-  tableBorders: TableBorders | undefined,
+  namedBorders: TableBorders | undefined,
   styleBorders: TableBorders | undefined,
+  bidi: boolean,
   firstRow: boolean,
   lastRow: boolean,
   firstColumn: boolean,
   lastColumn: boolean
 ): TableBorders | undefined {
+  const tableBorders = leftRightBorders(namedBorders, bidi), own = leftRightBorders(formatting?.borders, bidi);
   const inherited = tableBorders
     ? {
         top: firstRow ? tableBorders.top : tableBorders.insideH,
@@ -1849,8 +1852,8 @@ function cellBorders(
         right: lastColumn ? tableBorders.right : tableBorders.insideV,
       }
     : undefined;
-  return inherited || styleBorders || formatting?.borders
-    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(formatting?.borders ?? {}) }
+  return inherited || styleBorders || own
+    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(own ?? {}) }
     : undefined;
 }
 
@@ -1892,6 +1895,7 @@ function projectCell(
         formatting,
         options.tableBorders,
         options.styleCell?.borders,
+        options.tableBidi,
         options.firstRow,
         options.lastRow,
         options.firstColumn,

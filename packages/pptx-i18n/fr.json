@@ -6,6 +6,8 @@
     "failed": "La modification est indisponible. Téléchargez la présentation récupérée.",
     "disabled": "Cette fonctionnalité est indisponible dans ce mode de modification.",
     "recovery": "Télécharger la présentation récupérée",
+    "recoveryFailed": "Impossible de télécharger la présentation récupérée. Réessayez.",
+    "recoveryIncomplete": "Vos dernières modifications peuvent manquer.",
     "image": "Préparation de l’image"
   },
   "toolbar": {
@@ -112,6 +114,12 @@
     "objectSelected": "{name} sélectionné",
     "editingText": "Modification de {name}"
   },
+  "connection": {
+    "ended": "La connexion a été interrompue.",
+    "notShared": "Les autres ne verront pas ce que vous écrivez maintenant.",
+    "saveCopy": "Enregistrez d’abord une copie.",
+    "connectAgain": "Se reconnecter"
+  },
   "editor": {
     "appLabel": "Éditeur de diapositives de présentation",
     "opening": "Ouverture de la présentation…",
@@ -184,6 +192,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Disposition modifiée",
     "backgroundChanged": "Arrière-plan modifié",
+    "slideHidden": "Diapositive masquée",
+    "slideShown": "Diapositive affichée",
     "rowInserted": "Ligne insérée",
     "rowDeleted": "Ligne supprimée",
     "columnInserted": "Colonne insérée",

@@ -763,7 +763,7 @@ impl DeckSession {
             let mut changes = yrs::IdSet::new();
             let first = yrs::ID::new(yrs::ClientID::new(self.client_id), start);
             changes.insert(first, end - start);
-            self.undo.borrow_mut().track_table(shape_id, changes);
+            self.undo.borrow_mut().track_structure(shape_id, changes);
         }
     }
 }

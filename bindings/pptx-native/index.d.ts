@@ -51,6 +51,7 @@ export declare class PptxDocument {
   encodeDiff(remoteStateVector: Uint8Array): Uint8Array
   setCollaborative(): void
   applyUpdateJson(update: Uint8Array): string
+  applyUpdates(updates: Uint8Array, lengths: Uint32Array): void
   startUpdateObservation(): void
   clearUpdateObservation(): void
   drainUpdateEvent(): Uint8Array
@@ -80,6 +81,7 @@ export declare class PptxDocument {
   deleteSlideJson(args: string): string
   setSlideLayoutJson(args: string): string
   setSlideNotesJson(args: string): string
+  setSlideHiddenJson(args: string): string
   moveSlideJson(args: string): string
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string
@@ -87,6 +89,8 @@ export declare class PptxDocument {
   addLineJson(args: string): string
   addPictureJson(args: string): string
   addTableJson(args: string): string
+  groupShapesJson(args: string): string
+  ungroupShapesJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string
   sendShapeToBackJson(args: string): string

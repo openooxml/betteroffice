@@ -565,6 +565,19 @@ fn empty_cells_of_a_new_table_keep_the_look_of_their_row() {
 }
 
 #[test]
+fn a_new_table_does_not_go_into_a_group() {
+    let (deck, slide) = open(932);
+    let table = deck.add_table(&local(), &slide, &draft()).unwrap().shape_id;
+    let before = deck.snapshot().unwrap();
+    let other = before.slides[0].shapes[0].id.clone();
+    let error = deck
+        .group_shapes(&local(), &slide, &[other, table])
+        .unwrap_err();
+    assert!(error.to_string().contains("table"), "{error}");
+    assert_eq!(deck.snapshot().unwrap(), before);
+}
+
+#[test]
 fn a_proposal_edit_adds_a_table_by_itself() {
     let (deck, slide) = open(930);
     let edit = ProposalEdit::AddTable {

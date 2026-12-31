@@ -13,6 +13,277 @@ use betteroffice_pptx::{
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
+const BLIPS: &[u8] = include_bytes!("../../pptx-render/tests/fixtures/blip-effects.pptx");
+
+#[test]
+fn the_facade_reports_picture_effects_only_when_dropped() {
+    let output = open(BLIPS).export_pdf(&PdfOptions::default()).unwrap();
+    assert!(contains(&output.bytes, b"/Subtype /Image"));
+    assert_eq!(
+        output
+            .warnings
+            .iter()
+            .any(|w| w.kind == PdfWarningKind::EffectDropped),
+        !cfg!(feature = "raster")
+    );
+}
+
+#[cfg(feature = "raster")]
+mod pictures {
+    use ooxml_pdf::{Document, ImageSource, Op};
+    use pptx_render::pdf::{PdfBuilder, PdfSlide, PdfWarning};
+    use pptx_render::{SlideRenderer, SurfaceDisplayList};
+    use serde_json::{Value, json};
+
+    use super::{BLIPS, PdfOptions, PdfWarningKind, contains, open};
+
+    fn document(items: Value, bytes: &[u8], pages: u32) -> (Document, Vec<PdfWarning>) {
+        let list: SurfaceDisplayList = serde_json::from_value(json!({
+            "contractVersion": 1, "width": 10000, "height": 10000,
+            "primitives": items
+        }))
+        .unwrap();
+        let renderer = SlideRenderer::new();
+        let mut builder = PdfBuilder::new();
+        let mut pictures = pptx_raster::PdfPictures::default();
+        for index in 0..pages {
+            let slide = PdfSlide {
+                list: &list,
+                fonts: renderer.fonts(),
+                media: &|_| Some(bytes.to_vec()),
+                index,
+                destination: &|_| None,
+            };
+            builder
+                .add_slide_with_pictures(slide, Some(&mut pictures), None)
+                .unwrap();
+        }
+        builder.finish()
+    }
+
+    fn image() -> Value {
+        json!({
+            "kind": "image", "objectId": 0, "name": "Background",
+            "x": 0, "y": 0, "w": 16, "h": 4, "assetId": "picture"
+        })
+    }
+
+    #[test]
+    fn duotone_pixels_match_png_and_are_shared_across_slides() {
+        let deck = open(BLIPS);
+        let list = deck.render_slide(0).unwrap().display_list;
+        let duo = list.primitives.iter().find(
+            |item| matches!(item, pptx_render::Primitive::Image { name, .. } if name == "Duotone"),
+        );
+        let duo = duo.unwrap();
+        let (doc, warnings) = document(json!([duo]), &deck.media()[0].bytes, 2);
+        assert!(warnings.is_empty());
+        assert_eq!(doc.images.len(), 1);
+        let ImageSource::Rgba8 { pixels, .. } = &doc.images[0].source else {
+            panic!("expected duotone pixels");
+        };
+        assert_eq!(&pixels[..4], &[216, 216, 216, 255]);
+        for page in doc.pages {
+            assert!(
+                page.ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Image { image, .. } if image.0 == 0))
+            );
+        }
+    }
+
+    #[test]
+    fn jpeg_stays_encoded_under_a_crop_and_opacity() {
+        let jpeg = include_bytes!("../../ooxml-raster/tests/fixtures/progressive-444.jpg");
+        let mut crop = image();
+        crop["crop"] = json!({"left": 0.25});
+        crop["effects"] = json!([{"kind": "alpha", "amount": 0.5}]);
+        let (doc, warnings) = document(json!([image(), crop]), jpeg, 1);
+        assert!(warnings.is_empty());
+        assert_eq!(doc.images.len(), 1);
+        assert!(
+            doc.pages[0]
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::Image { opacity: 0.5, .. }))
+        );
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        assert!(contains(&output.bytes, jpeg));
+    }
+
+    #[test]
+    fn svg_and_its_cropped_tile_have_distinct_pixels() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="2" height="4" fill="#ff0000"/></svg>"##;
+        let mut tile = image();
+        tile["crop"] = json!({"right": 0.5});
+        tile["tile"] = json!({"scaleX": 1, "scaleY": 1});
+        let (doc, warnings) = document(json!([image(), tile]), svg, 1);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, PdfWarningKind::PictureRasterized);
+        assert_eq!(doc.images.len(), 2);
+        let ImageSource::Rgba8 {
+            width,
+            height,
+            pixels,
+        } = &doc.images[1].source
+        else {
+            panic!("expected tile pixels");
+        };
+        assert_eq!((*width, *height), (32, 8));
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] == 255 && p[3] > 250)
+        );
+        assert!(doc.pages[0].ops.iter().any(|op| {
+            matches!(op, Op::Image { image, rect, .. } if image.0 == 1 && rect.width == 12.0)
+        }));
+    }
+
+    #[test]
+    fn only_unexpanded_metafiles_warn() {
+        let paths = include_bytes!("../../pptx-render/tests/fixtures/metafile-pictures.pptx");
+        let fallback =
+            include_bytes!("../../pptx-render/tests/fixtures/metafile-svg-pictures.pptx");
+        for (bytes, rasterized) in [(paths.as_slice(), false), (fallback.as_slice(), true)] {
+            let output = open(bytes).export_pdf(&PdfOptions::default()).unwrap();
+            assert_eq!(
+                output
+                    .warnings
+                    .iter()
+                    .any(|w| w.kind == PdfWarningKind::PictureRasterized),
+                rasterized
+            );
+            assert_eq!(contains(&output.bytes, b"/Subtype /Image"), rasterized);
+        }
+    }
+
+    fn shadowed_shape() -> Value {
+        json!({
+            "kind": "shape", "objectId": 2, "name": "card", "geometry": "rect",
+            "x": 50, "y": 50, "w": 40, "h": 10,
+            "transform": {"rotationDeg": 90},
+            "path": [{"type":"move","x":0,"y":0},{"type":"line","x":1,"y":0},
+                     {"type":"line","x":1,"y":1},{"type":"line","x":0,"y":1},{"type":"close"}],
+            "fill": {"kind":"solid","color":"#000000"},
+            "shadow": {"color":"#00000080","blur":2,"dx":5}
+        })
+    }
+
+    #[test]
+    fn shadow_reuse_ignores_shape_identity_but_preserves_each_paint_change() {
+        let mut card = shadowed_shape();
+        card["transform"] = json!({});
+        let mut renamed = card.clone();
+        renamed["objectId"] = json!(17);
+        renamed["shapeId"] = json!("copy");
+        renamed["name"] = json!("Copy");
+        for (field, value) in [
+            ("/shadow/blur", json!(5)),
+            ("/shadow/color", json!("#FF000080")),
+            ("/x", json!(51)),
+            ("/fill/color", json!("#00000040")),
+            ("/path/1/x", json!(0.5)),
+            ("/transform", json!({"rotationDeg": 90})),
+        ] {
+            let mut changed = card.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            let (doc, warnings) = document(json!([card, renamed, changed]), &[], 2);
+            assert!(warnings.is_empty(), "{field}: {warnings:?}");
+            assert_eq!(doc.images.len(), 2, "{field}");
+            let layers: Vec<_> = doc.pages[0]
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Image { image, rect, .. } => Some((&doc.images[image.0 as usize], rect)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(layers[0], layers[1], "{field}");
+            assert_ne!(layers[0], layers[2], "{field}");
+            assert_eq!(doc.pages[0].ops[1..], doc.pages[1].ops[1..]);
+        }
+    }
+
+    #[test]
+    fn a_picture_shadow_depends_on_opacity_crop_and_source() {
+        let mut original = image();
+        original["shadow"] = json!({"color":"#00000080", "blur":2, "dy":5});
+        let mut faded = original.clone();
+        faded["effects"] = json!([{"kind":"alpha","amount":0.5}]);
+        let mut cropped = original.clone();
+        cropped["crop"] = json!({"left":0.25});
+        let mut other = original.clone();
+        other["assetId"] = json!("other");
+        let jpeg = include_bytes!("../../ooxml-raster/tests/fixtures/progressive-444.jpg");
+        let (doc, warnings) = document(json!([original, faded, cropped, other]), jpeg, 2);
+        assert!(warnings.is_empty());
+        assert_eq!(doc.images.len(), 6);
+        assert_ne!(doc.images[1], doc.images[2]);
+        assert_eq!(doc.pages[0].ops[1..], doc.pages[1].ops[1..]);
+    }
+
+    #[test]
+    fn rotated_shadow_is_already_in_page_space() {
+        let (doc, warnings) = document(json!([shadowed_shape()]), &[], 1);
+        assert!(warnings.is_empty());
+        let ops = &doc.pages[0].ops;
+        let pos = ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &ops[pos] else {
+            unreachable!()
+        };
+        assert!(rect.height > rect.width);
+        assert!((rect.x + rect.width / 2.0 - 75.0 * 0.75).abs() < 0.5);
+        let Op::Transform(inverse) = &ops[pos - 1] else {
+            panic!("missing inverse")
+        };
+        assert!((inverse.0[1] + 1.0).abs() < 0.001);
+        assert!(matches!(ops[pos + 2], Op::FillPath { .. }));
+    }
+
+    #[test]
+    fn oversized_shadows_and_refused_vectors_leave_the_shape() {
+        let mut card = shadowed_shape();
+        card["w"] = json!(9000);
+        card["h"] = json!(9000);
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9999999" height="9999999"/>"#;
+        let (doc, warnings) = document(json!([card, image()]), svg, 1);
+        let kinds: Vec<_> = warnings.into_iter().map(|w| w.kind).collect();
+        assert!(kinds.contains(&PdfWarningKind::EffectDropped));
+        assert!(kinds.contains(&PdfWarningKind::ImageUndecodable));
+        assert!(doc.images.is_empty());
+        let fills = doc.pages[0]
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::FillPath { .. }));
+        assert_eq!(fills.count(), 2);
+    }
+
+    #[test]
+    fn a_refused_tile_does_not_hide_the_next_picture_or_its_shadow() {
+        let mut tile = image();
+        tile["tile"] = json!({"scaleX":1, "scaleY":1});
+        tile["w"] = json!(100000);
+        let mut mark = image();
+        mark["shadow"] = json!({"color":"#00000080", "blur":2, "dy":5});
+        let deck = open(BLIPS);
+        let (doc, warnings) = document(json!([tile, mark]), &deck.media()[0].bytes, 1);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, PdfWarningKind::ImageUndecodable);
+        let mut images = doc.pages[0].ops.iter().filter_map(|op| match op {
+            Op::Image { image, .. } => Some(&doc.images[image.0 as usize].source),
+            _ => None,
+        });
+        assert!(matches!(images.next(), Some(ImageSource::Rgba8 { .. })));
+        assert!(matches!(images.next(), Some(ImageSource::Encoded(_))));
+    }
+}
+
 fn open(bytes: &[u8]) -> Presentation {
     with_fonts(Presentation::open(bytes).unwrap())
 }
@@ -92,6 +363,17 @@ fn moving_a_hidden_slide_to_the_front() {
     let ids = deck.slide_ids().unwrap();
     deck.move_slide(&EditCtx::local("pdf"), &ids[1], 0).unwrap();
     assert_pages(&deck, &["a", "c"], &["b", "a", "c"]);
+}
+
+#[test]
+fn hiding_one_slide_and_showing_another() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    let ctx = EditCtx::local("pdf");
+    deck.set_slide_hidden(&ctx, &ids[0], true).unwrap();
+    assert_pages(&deck, &["c"], &["a", "b", "c"]);
+    deck.set_slide_hidden(&ctx, &ids[1], false).unwrap();
+    assert_pages(&deck, &["b", "c"], &["a", "b", "c"]);
 }
 
 #[test]

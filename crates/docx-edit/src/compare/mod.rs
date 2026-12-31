@@ -1983,40 +1983,22 @@ fn settle_comparison(
         Err(diagnostic) => return Ok((refused(diagnostic).map_err(internal)?, None)),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(diagnostics) = input_size_refusal(original, revised, &options) {
-            return Ok((
-                Settled::new(
-                    false,
-                    false,
-                    Vec::new(),
-                    diagnostics.items,
-                    options.limits.max_result_bytes,
-                )
-                .map_err(internal)?,
-                None,
-            ));
-        }
-        std::thread::scope(|scope| {
-            let compare = || settle_valid_comparison(original, revised, &options);
-            match std::thread::Builder::new()
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, compare)
-            {
-                Ok(thread) => thread
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                Err(_) => docx_parse::nesting::with_nesting_stack(
-                    docx_parse::nesting::MAX_NESTING_CEILING,
-                    compare,
-                ),
-            }
-        })
+    if let Some(diagnostics) = input_size_refusal(original, revised, &options) {
+        return Ok((
+            Settled::new(
+                false,
+                false,
+                Vec::new(),
+                diagnostics.items,
+                options.limits.max_result_bytes,
+            )
+            .map_err(internal)?,
+            None,
+        ));
     }
-    #[cfg(target_arch = "wasm32")]
-    {
+    docx_parse::nesting::with_nesting_stack(docx_parse::nesting::MAX_NESTING_CEILING, || {
         settle_valid_comparison(original, revised, &options)
-    }
+    })
 }
 
 fn settle_valid_comparison(

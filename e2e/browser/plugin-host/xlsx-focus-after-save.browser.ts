@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 async function open(page: Page) {
   await page.goto('/xlsx-worker-editor.html?asyncApi=1');
@@ -25,7 +26,7 @@ for (const [next, at] of [
     await expect(page.getByTestId('xlsx-cell-editor')).toBeFocused();
     await page.keyboard.press('ControlOrMeta+s');
     await expect.poll(() => saves(page)).toBe(1);
-    await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
     await page.keyboard.press(next);
     await page.keyboard.type('after');
     await page.keyboard.press('Enter');

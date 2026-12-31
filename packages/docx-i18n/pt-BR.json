@@ -654,6 +654,8 @@
       "bottom": "Borda inferior",
       "left": "Borda esquerda",
       "right": "Borda direita",
+      "diagonalDown": "Borda diagonal para baixo",
+      "diagonalUp": "Borda diagonal para cima",
       "styleAriaLabel": "Estilo da borda",
       "tooltip": "Bordas"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Comentário resolvido",
     "comment": "Comentário"
+  },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
   },
   "editor": {
     "toggleCommentsSidebar": "Alternar barra lateral de comentários",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Remover item"
   },
   "commands": {
+    "insertFootnote": "Inserir nota de rodapé",
+    "deleteFootnote": "Remover nota de rodapé",
     "paragraphStyle": "Estilo de parágrafo",
     "fontFamily": "Fonte",
     "imageWrap": "Quebra de texto",

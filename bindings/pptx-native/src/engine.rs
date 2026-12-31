@@ -7,7 +7,7 @@ use betteroffice_fonts::{
     BundledFonts, FontLoading, FontManager, FontPack, FontSource, set_default_font_source,
 };
 use napi::bindgen_prelude::{
-    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Undefined,
+    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
 };
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -773,6 +773,15 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn apply_updates(&self, env: Env, updates: Uint8Array, lengths: Uint32Array) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let (updates, lengths) = (updates.to_vec(), lengths.to_vec());
+        self.document(env)?
+            .apply_updates(&updates, &lengths)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn start_update_observation(&mut self, env: Env) -> Result<()> {
         let _call = EngineCall::new(env);
         self.document_mut(env)?
@@ -1002,6 +1011,14 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn set_slide_hidden_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_slide_hidden_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn move_slide_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
@@ -1054,6 +1071,22 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .add_table_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn group_shapes_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .group_shapes_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn ungroup_shapes_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .ungroup_shapes_json(&args)
             .map_err(|error| map_error(env, error))
     }
 

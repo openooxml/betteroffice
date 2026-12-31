@@ -654,6 +654,8 @@
       "bottom": "Obramowanie dolne",
       "left": "Obramowanie lewe",
       "right": "Obramowanie prawe",
+      "diagonalDown": "Obramowanie ukośne w dół",
+      "diagonalUp": "Obramowanie ukośne w górę",
       "styleAriaLabel": "Styl obramowania",
       "tooltip": "Obramowania"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Rozwiązany komentarz",
     "comment": "Komentarz"
+  },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
   },
   "editor": {
     "toggleCommentsSidebar": "Przełącz panel komentarzy",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Usuń element"
   },
   "commands": {
+    "insertFootnote": "Wstaw przypis dolny",
+    "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
     "imageWrap": "Zawijanie tekstu",

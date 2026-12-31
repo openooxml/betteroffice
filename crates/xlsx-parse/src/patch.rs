@@ -49,6 +49,14 @@ thread_local! {
     static DETECTOR_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The cells of a source sheet whose content was written since it was read, or `None` where not
+/// every write is known.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WrittenCells<'a> {
+    pub(crate) cells: Option<&'a BTreeSet<(usize, u32, u32)>>,
+    pub(crate) source_sheet: usize,
+}
+
 /// One edited sheet against the source it was read from.
 pub(crate) struct SheetPatch<'a> {
     pub(crate) sheet: &'a Sheet,
@@ -61,6 +69,7 @@ pub(crate) struct SheetPatch<'a> {
     pub(crate) plan: Option<&'a SharedStringPlan>,
     pub(crate) styles: &'a StyleMatch<'a>,
     pub(crate) dynamic_arrays: &'a DynamicArrayMarks<'a>,
+    pub(crate) written: WrittenCells<'a>,
     /// The defined names this sheet's formulas resolve.
     pub(crate) names: FormulaNames<'a>,
 }
@@ -117,6 +126,9 @@ struct KeptAttributes<'d> {
     error: bool,
     /// The `cm` of a formula that spills by itself.
     mark: Option<&'d str>,
+    /// The `vm` of a value the file holds more of: a picture, a stock. Not that of a formula,
+    /// whose next result can be another picture with the same value.
+    value_mark: Option<&'d str>,
 }
 
 struct SourceCol {
@@ -1076,7 +1088,23 @@ impl SheetPatch<'_> {
                 .then(|| tag_attribute(&data[source.tag.clone()], "cm"))
                 .flatten()
                 .filter(|mark| self.dynamic_arrays.contains(mark)),
+            value_mark: (cell.formula.is_none() && original.formula.is_none())
+                .then(|| tag_attribute(&data[source.tag.clone()], "vm"))
+                .flatten()
+                .filter(|_| cell.value == original.value && self.was_not_written(source.at, at)),
         }
+    }
+
+    /// Whether the cell read at `source` and now at `at` is known to hold what it held. Its value
+    /// does not tell: all pictures in cells have the same one, and an array can fill it in.
+    fn was_not_written(&self, source: CellRef, at: CellRef) -> bool {
+        let cell = (self.written.source_sheet, source.row, source.col);
+        let known = self
+            .written
+            .cells
+            .is_some_and(|cells| !cells.contains(&cell));
+        let mut arrays = self.sheet.array_formulas();
+        known && !arrays.any(|(_, range)| range.contains(at))
     }
 
     fn emit_cell(
@@ -1123,6 +1151,7 @@ impl SheetPatch<'_> {
             stored,
             self.sheet.array_formula(at),
             kept.mark,
+            kept.value_mark,
             self.names,
         )
         .map_err(xml_err)?;
