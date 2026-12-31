@@ -36,12 +36,26 @@ pub(crate) const BY_KIND: &str = "$kind";
 /// The struct name under which [`Both`] asks for one object twice.
 const TWICE: &str = "$twice";
 
-/// Implements `Deserialize` for an enum whose variant an object names in its `kind`. Only a tape
-/// can be read this way: it looks the kind up, where a derived reader copies the object first.
+/// Reads a value that only a tape can be read for from any other reader, by way of a tape.
+pub(crate) fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Transcoder::default()
+        .convert(&value)
+        .map_err(de::Error::custom)
+}
+
+/// Implements `Deserialize` for an enum whose variant an object names in its `kind`. The tape
+/// looks the kind up, where a derived reader copies the object first; it is the one reader here
+/// that does not call itself human readable, and any other goes over a tape.
 macro_rules! read_by_kind {
     ($name:ident { $($kind:literal => $variant:ident),+ $(,)? } $(else $other:ident)?) => {
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                if deserializer.is_human_readable() {
+                    return crate::transcode::over_a_tape(deserializer);
+                }
                 const KINDS: &[&str] = &[$($kind),+];
                 struct ByKind;
                 impl<'de> serde::de::Visitor<'de> for ByKind {
@@ -93,12 +107,15 @@ impl Visitor<'_> for Kind {
     }
 }
 
-/// Two values read from one object, each of the fields it knows. Only a tape can be read this
-/// way; a flattened field makes a derived reader copy what the other value leaves over.
+/// Two values read from one object, each of the fields it knows. A tape is read twice; a flattened
+/// field makes a derived reader copy what the other value leaves over.
 pub(crate) struct Both<A, B>(pub(crate) A, pub(crate) B);
 
-impl<'de, A: Deserialize<'de>, B: Deserialize<'de>> Deserialize<'de> for Both<A, B> {
+impl<'de, A: DeserializeOwned, B: DeserializeOwned> Deserialize<'de> for Both<A, B> {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            return over_a_tape(deserializer);
+        }
         struct Values<A, B>(PhantomData<(A, B)>);
         impl<'de, A: Deserialize<'de>, B: Deserialize<'de>> Visitor<'de> for Values<A, B> {
             type Value = Both<A, B>;
@@ -860,6 +877,10 @@ fn visit_signed<'de, V: Visitor<'de>>(value: i64, visitor: V) -> Result<V::Value
 impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
     type Error = Error;
 
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.token()? {
             Token::Null => {
@@ -1480,7 +1501,11 @@ mod tests {
             let copied = transcode::<_, Copied>(&value)
                 .map(Seen::from)
                 .map_err(|error| error.replace("Copied", "Seen"));
-            assert_eq!(transcode::<_, Seen>(&value), copied, "{value}");
+            let seen = transcode::<_, Seen>(&value);
+            let text = value.to_string();
+            assert_eq!(serde_json::from_value(value).ok(), seen.as_ref().ok(), "{text}");
+            assert_eq!(serde_json::from_str(&text).ok(), seen.as_ref().ok(), "{text}");
+            assert_eq!(seen, copied, "{text}");
         }
     }
 
