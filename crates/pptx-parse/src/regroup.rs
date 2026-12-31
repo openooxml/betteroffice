@@ -420,6 +420,16 @@ impl GroupingReader {
         }
         Some(read_limits(shape, alternate, self.elements))
     }
+
+    /// The ids of the shapes with another version for programs that cannot read this one.
+    pub fn alternates(&self) -> HashSet<u32> {
+        let versions = self.root.descendants_named("AlternateContent").into_iter();
+        versions
+            .flat_map(|versions| versions.descendants_named("cNvPr"))
+            .filter_map(|properties| properties.attribute("id")?.parse().ok())
+            .filter(|id| *id != 0)
+            .collect()
+    }
 }
 
 fn read_limits(shape: &XmlElement, alternate: bool, elements: ShapeElements) -> GroupingLimits {

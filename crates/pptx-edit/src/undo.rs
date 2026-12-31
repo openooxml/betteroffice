@@ -460,6 +460,22 @@ impl DeckUndoManager {
         Ok(())
     }
 
+    /// Takes `changes` out of the last step, so that its undo leaves them as they are.
+    pub(crate) fn leave_out(&mut self, doc: &Doc, changes: &IdSet) -> EditResult<()> {
+        let mut undo = self.inner.undo_stack().to_vec();
+        let redo = self.inner.redo_stack().to_vec();
+        if let Some(last) = undo.last_mut() {
+            let (deletions, insertions) = (last.deletions(), last.insertions());
+            *last = StackItem::new(
+                doc.guid(),
+                deletions.diff(changes),
+                insertions.diff(changes),
+            );
+        }
+        self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
+        Ok(())
+    }
+
     /// Drops what the last undo or redo left for its way back.
     pub(crate) fn forget_step(&mut self, doc: &Doc, redo: bool) {
         let mut undo = self.inner.undo_stack().to_vec();

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use yrs::{Any, Array, ClientID, ID, IdSet, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
 use crate::batch::mint_nonce;
+use crate::deck::mark_regrouped;
 use crate::{
     DeckSession, DeckSnapshot, EditError, EditResult, SLIDE_ORDER, collect_garbage,
     decode_update_v1, doc_with_client_id, hydrate_doc, session_doc, written_items,
@@ -171,15 +172,25 @@ impl DeckSession {
             Adoption::Tracked | Adoption::Untracked => self.add_undo_barrier(),
         };
         boundary();
-        match adoption {
+        let mut txn = match adoption {
             Adoption::Untracked => self.doc.transact_mut_with(HOST_ORIGIN),
             _ => self.doc.transact_mut_with(self.client_id),
+        };
+        txn.apply_update(update)
+            .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        // in the update of the edits: a peer that stops between two would hold them unmarked
+        let marked = if stage.regrouped.borrow().is_some() && !self.staged {
+            mark_regrouped(&mut txn)?
+        } else {
+            IdSet::new()
+        };
+        drop(txn);
+        if adoption != Adoption::Untracked && !marked.is_empty() {
+            self.undo.borrow_mut().leave_out(&self.doc, &marked)?;
         }
-        .apply_update(update)
-        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.typing_link.replace(stage.typing_link.borrow().clone());
         if let Some(overwritten) = stage.regrouped.borrow().clone() {
-            self.mark_regrouped()?;
+            self.regrouped.borrow_mut().get_or_insert_default();
             self.settle_regrouped(overwritten, adoption != Adoption::Untracked)?;
         }
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());

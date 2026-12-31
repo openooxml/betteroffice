@@ -11,6 +11,7 @@ use crate::deck::{
     slide_ref, slide_shape_order, slide_snapshot, string_array, validate_shape_rect,
 };
 use crate::inherit::node_transform;
+use crate::staging::HOST_ORIGIN;
 use crate::{
     DeckSession, EditCtx, EditError, EditOrigin, EditResult, SHAPES, ShapeKind, ShapeReceipt,
     ShapeRect, ShapeSnapshot, SlideSnapshot, UngroupReceipt,
@@ -36,6 +37,16 @@ pub(crate) struct Placement {
     pub rotation_deg: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+}
+
+impl Placement {
+    /// Whether the shape says the same of itself without its group.
+    fn keeps(&self, shape: &ShapeSnapshot) -> bool {
+        let rect = (self.rect.x, self.rect.y, self.rect.width, self.rect.height);
+        rect == (shape.x, shape.y, shape.width, shape.height)
+            && self.rotation_deg == shape.rotation_deg
+            && (self.flip_h, self.flip_v) == (shape.flip_h, shape.flip_v)
+    }
 }
 
 fn refused(message: impl Into<String>) -> EditError {
@@ -258,8 +269,8 @@ pub(crate) fn plan_ungroup(
             "{name:?} is hidden; ungrouping would show its shapes"
         )));
     }
-    let limits =
-        source_path(&slide.id, group).and_then(|path| reader(package, slide)?.limits(&path));
+    let reader = reader(package, slide);
+    let limits = source_path(&slide.id, group).and_then(|path| reader.as_ref()?.limits(&path));
     let Some(limits) = limits.or((group.source_id == 0).then(Default::default)) else {
         return Err(refused(format!(
             "{name:?} comes from a file that is not open here, so what ungrouping would lose is not known"
@@ -313,7 +324,7 @@ pub(crate) fn plan_ungroup(
         group.y as f64 + group.height as f64 / 2.0,
     );
     let mirrored = group.flip_h != group.flip_v;
-    group
+    let placements = group
         .children
         .iter()
         .map(|child| {
@@ -370,7 +381,24 @@ pub(crate) fn plan_ungroup(
                 flip_v: child.flip_v != group.flip_v,
             })
         })
-        .collect()
+        .collect::<EditResult<Vec<_>>>()?;
+    let mut moved = group
+        .children
+        .iter()
+        .zip(&placements)
+        .filter(|(child, placement)| !placement.keeps(child))
+        .peekable();
+    // only the version read here is written anew; the other one is placed by the group alone
+    if moved.peek().is_some() {
+        let alternates = reader.map(|reader| reader.alternates()).unwrap_or_default();
+        if let Some((child, _)) = moved.find(|(child, _)| alternates.contains(&child.source_id)) {
+            return Err(refused(format!(
+                "{:?} in {name:?} has a second version for older programs, which ungrouping would leave behind",
+                child.name
+            )));
+        }
+    }
+    Ok(placements)
 }
 
 impl DeckSession {
@@ -390,7 +418,8 @@ impl DeckSession {
         if self.staged {
             return Ok(());
         }
-        mark_regrouped(&self.doc)
+        mark_regrouped(&mut self.doc.transact_mut_with(HOST_ORIGIN))?;
+        Ok(())
     }
 
     /// Takes what a regrouping has `overwritten` in its shapes. Outside the undo history it drops

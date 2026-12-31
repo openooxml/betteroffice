@@ -5,6 +5,8 @@ use pptx_edit::{
     EditTarget, PresetShapeDraft, ProposalRequest, ShapeKind, ShapeRect, ShapeSnapshot,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
 use yrs::updates::decoder::Decode;
 use yrs::{Map, Transact};
 
@@ -599,6 +601,74 @@ fn what_cannot_be_ungrouped_without_a_visible_change_is_refused() {
     }
 }
 
+/// Gamma as the newer and as the older version of one shape.
+fn versions() -> String {
+    format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14">{GAMMA}</mc:Choice><mc:Fallback>{GAMMA}</mc:Fallback></mc:AlternateContent>"#
+    )
+}
+
+#[test]
+fn a_moved_group_with_two_versions_of_a_shape_is_not_ungrouped() {
+    let children = versions() + ALPHA;
+    let still = deck_with(&existing_group(PLAIN, "", &children), "");
+    let changes = [
+        ("<a:off x=\"0\"", "<a:off x=\"500000\""),
+        (
+            "cx=\"12000000\" cy=\"6000000\"",
+            "cx=\"6000000\" cy=\"3000000\"",
+        ),
+        ("<a:xfrm>", "<a:xfrm rot=\"5400000\">"),
+        ("<a:xfrm>", "<a:xfrm flipH=\"1\">"),
+    ];
+    for (from, to) in changes {
+        let transform = PLAIN.replacen(from, to, 1);
+        assert_ne!(transform, PLAIN);
+        let source = deck_with(&existing_group(&transform, "", &children), "");
+        let message = refusal(ungroup_old(&source).map(|_| ()));
+        assert!(message.contains("second version"), "{to}: {message}");
+    }
+
+    let session = open(&still);
+    let slide = slide_id(&session, 0);
+    let old = ids(&shapes(&session), &["Old group"]).remove(0);
+    let moved = ShapeRect {
+        x: 500_000,
+        y: 0,
+        width: 12_000_000,
+        height: 6_000_000,
+    };
+    session.set_shape_rect(&ctx(), &slide, &old, moved).unwrap();
+    let before = session.snapshot().unwrap();
+    let message = refusal(session.ungroup_shapes(&ctx(), &slide, &old));
+    assert!(message.contains("second version"), "{message}");
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert!(session.undo());
+    session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+    assert_eq!(names(&shapes(&session)), ["Gamma", "Alpha"]);
+    assert!(part(&session.save().unwrap(), SLIDE).contains(&versions()));
+}
+
+#[test]
+fn a_group_in_a_moved_group_keeps_both_versions_of_its_shape() {
+    let inner = existing_group(PLAIN, "", &versions())
+        .replace(r#"id="9" name="Old group""#, r#"id="40" name="Inner""#);
+    let moved = PLAIN.replacen("<a:off x=\"0\"", "<a:off x=\"500000\"", 1);
+    let bytes = deck_with(&existing_group(&moved, "", &(inner + ALPHA)), "");
+    let (session, after) = ungroup_old(&bytes).unwrap();
+    assert_eq!(names(&after), ["Inner", "Alpha"]);
+    assert_eq!(frame(&after[0]), [500_000, 0, 12_000_000, 6_000_000]);
+    let saved = session.save().unwrap();
+    let place = r#"<a:off x="7000000" y="4000000"/><a:ext cx="1000000" cy="500000"/>"#;
+    assert_eq!(part(&saved, SLIDE).matches(place).count(), 2);
+    let reopened = shapes(&open(&saved));
+    assert_eq!(frame(&reopened[0]), frame(&after[0]));
+    assert_eq!(
+        frame(&reopened[0].children[0]),
+        frame(&after[0].children[0])
+    );
+}
+
 fn effect(node: &str, target: u32, id: u32) -> String {
     format!(
         r#"<p:par><p:cTn id="{id}" presetID="1" presetClass="entr" presetSubtype="0" fill="hold" nodeType="{node}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:set><p:cBhvr><p:cTn id="{}" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{target}"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set></p:childTnLst></p:cTn></p:par>"#,
@@ -915,6 +985,50 @@ fn only_a_deck_with_regrouped_shapes_asks_for_this_release() {
     }
     let saved = open(&session.save().unwrap());
     assert_eq!(stored_version(&saved), 2.5);
+}
+
+#[test]
+fn the_update_that_brings_a_grouping_brings_its_version() {
+    let has_group =
+        |session: &DeckSession| shapes(session).iter().any(|s| s.kind == ShapeKind::Group);
+    for accepted in [false, true] {
+        let bytes = deck();
+        let session = open(&bytes);
+        let state = session.encode_state_as_update_v1();
+        let peer = DeckSession::open_from_update_with_source(&state, &bytes, 74).unwrap();
+        let updates = Rc::new(RefCell::new(Vec::new()));
+        let sent = updates.clone();
+        let _watch = session
+            .observe_update_v1(move |event| sent.borrow_mut().push(event.update))
+            .unwrap();
+        let slide = slide_id(&session, 0);
+        let shape_ids = ids(&shapes(&session), &["Alpha", "Gamma"]);
+        if accepted {
+            let edit = json!({ "type": "groupShapes", "slideId": slide, "shapeIds": shape_ids });
+            let proposal = propose(&session, json!([edit]));
+            session.accept_proposal(&proposal, false).unwrap();
+        } else {
+            let step = json!({
+                "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": shape_ids,
+            });
+            assert!(batch(&session, json!([step])).unwrap().applied);
+        }
+        for update in updates.borrow().iter() {
+            peer.apply_update_v1(update).unwrap();
+            assert!(!has_group(&peer) || stored_version(&peer) == 2.6);
+        }
+        assert!(has_group(&peer));
+        assert_eq!(peer.snapshot().unwrap(), session.snapshot().unwrap());
+        for grouped in [false, true] {
+            assert!(if grouped {
+                session.redo()
+            } else {
+                session.undo()
+            });
+            assert_eq!(has_group(&session), grouped);
+            assert_eq!(stored_version(&session), 2.6);
+        }
+    }
 }
 
 /// One step outside the undo history that groups the shapes of these names.

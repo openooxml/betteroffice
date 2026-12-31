@@ -19,8 +19,8 @@ use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn,
-    StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
+    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef, Out,
+    ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
 };
 
 use crate::comments::{
@@ -3035,15 +3035,16 @@ fn collect_hidden_shape_ids(slide_id: &str, path: &str, shape: &ShapeNode, ids: 
     }
 }
 
-/// Raises the stored version where it is lower. No step of the undo history, which would take it
-/// back: a copy of a regrouped shape, or another replica, outlives the undo of its grouping.
-pub(crate) fn mark_regrouped(doc: &Doc) -> EditResult<()> {
-    let mut txn = doc.transact_mut_with(crate::staging::HOST_ORIGIN);
-    let meta = required_map(&txn, META)?;
-    if schema_version(&meta, &txn)? < REGROUPED_SCHEMA_VERSION {
-        meta.insert(&mut txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
+/// Raises the stored version where it is lower, and tells what that wrote. No step of the undo
+/// history may hold it, which would take it back: a copy of a regrouped shape, or another
+/// replica, outlives the undo of its grouping.
+pub(crate) fn mark_regrouped(txn: &mut TransactionMut<'_>) -> EditResult<IdSet> {
+    let earlier = txn.insert_set().merge(txn.delete_set());
+    let meta = required_map(&*txn, META)?;
+    if schema_version(&meta, &*txn)? < REGROUPED_SCHEMA_VERSION {
+        meta.insert(txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
     }
-    Ok(())
+    Ok(txn.insert_set().merge(txn.delete_set()).diff(&earlier))
 }
 
 fn schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<f64> {
