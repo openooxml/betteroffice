@@ -236,10 +236,21 @@ fn spend(steps: &mut usize, count: usize) -> Result<(), ()> {
 /// Whether the subtables of an extension lookup are of one type. `read-fonts` reads
 /// them all as the type of the first, shaping reads each as its own.
 fn one_type<T>(mut subtables: impl Iterator<Item = Result<T, ReadError>>) -> bool {
-    let Some(Ok(first)) = subtables.next() else {
-        return false;
+    let first = match subtables.next() {
+        Some(Ok(first)) => first,
+        Some(Err(_)) => return false,
+        None => return true,
     };
     subtables.all(|next| next.is_ok_and(|next| discriminant(&next) == discriminant(&first)))
+}
+
+/// A list of a layout table, `None` where the table has none: then no lookup applies.
+fn listed<T>(list: Result<T, ReadError>) -> Result<Option<T>, ()> {
+    match list {
+        Ok(list) => Ok(Some(list)),
+        Err(ReadError::NullOffset) => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
 fn shaping_barriers(
@@ -248,9 +259,9 @@ fn shaping_barriers(
     alphabet: &[char],
     glyph_ids: &mut [u32],
     kern: bool,
-) -> Result<Vec<[u32; 2]>, FontError> {
+) -> Result<BTreeSet<[u32; 2]>, FontError> {
     // pairs whose left glyph starts a ligature that continues with the right glyph
-    let mut ligatures = Vec::new();
+    let mut ligatures = BTreeSet::new();
     let Ok(face) = FontRef::new(store.font_bytes(font)?) else {
         glyph_ids.fill(0);
         return Ok(ligatures);
@@ -296,11 +307,15 @@ fn gsub_barriers(
     nominal: &[Option<u16>],
     glyph_ids: &mut [u32],
     kern: bool,
-    ligatures: &mut Vec<[u32; 2]>,
+    ligatures: &mut BTreeSet<[u32; 2]>,
 ) -> Result<(), ()> {
-    let script_list = table.script_list().map_err(|_| ())?;
-    let feature_list = table.feature_list().map_err(|_| ())?;
-    let lookup_list = table.lookup_list().map_err(|_| ())?;
+    let (Some(script_list), Some(feature_list), Some(lookup_list)) = (
+        listed(table.script_list())?,
+        listed(table.feature_list())?,
+        listed(table.lookup_list())?,
+    ) else {
+        return Ok(());
+    };
     let mut steps = MAX_LAYOUT_STEPS;
     let mut required = BTreeSet::new();
     for index in 0..script_list.script_count() {
@@ -351,7 +366,7 @@ fn gsub_barriers(
         }
         let subtables = lookup.subtables().map_err(|_| ())?;
         match subtables {
-            SubstitutionSubtables::EmptyExtension => return Err(()),
+            SubstitutionSubtables::EmptyExtension => {}
             SubstitutionSubtables::Ligature(set) => {
                 for index in 0..set.len() {
                     let subtable = set.get(index).map_err(|_| ())?;
@@ -468,7 +483,7 @@ fn ligature_barriers(
     steps: &mut usize,
     nominal: &[Option<u16>],
     glyph_ids: &mut [u32],
-    ligatures: &mut Vec<[u32; 2]>,
+    ligatures: &mut BTreeSet<[u32; 2]>,
 ) -> Result<(), ()> {
     spend(steps, 1)?;
     let LigatureSubst::Format1(table) = subtable else {
@@ -494,7 +509,7 @@ fn ligature_barriers(
                 if *right_glyph == Some(next)
                     || glyph_ids[right] != 0 && glyph_ids[right] == u32::from(next)
                 {
-                    ligatures.push([index as u32, right as u32]);
+                    ligatures.insert([index as u32, right as u32]);
                 }
             }
         }
@@ -670,7 +685,7 @@ fn contextual_positioning(
     if table.feature_variations().is_some() {
         return true;
     }
-    let Ok(script_list) = table.script_list() else {
+    let Ok(script_list) = listed(table.script_list()) else {
         return true;
     };
     let mut scripts = BTreeSet::new();
@@ -690,20 +705,23 @@ fn contextual_positioning(
             }
             _ => return true,
         };
-        if let Some(&selected) = tags
-            .iter()
-            .find(|&&tag| script_list.index_for_tag(tag).is_some())
+        if let Some(list) = &script_list
+            && let Some(&selected) = tags.iter().find(|&&tag| list.index_for_tag(tag).is_some())
         {
             scripts.insert(selected);
         }
     }
-    let Ok(feature_list) = table.feature_list() else {
+    let (Ok(feature_list), Ok(lookup_list)) =
+        (listed(table.feature_list()), listed(table.lookup_list()))
+    else {
         return true;
+    };
+    let (Some(script_list), Some(feature_list), Some(lookup_list)) =
+        (script_list, feature_list, lookup_list)
+    else {
+        return false;
     };
     let feature_data = feature_list.offset_data();
-    let Ok(lookup_list) = table.lookup_list() else {
-        return true;
-    };
     let lookup_offsets = lookup_list.lookups();
     let mut steps = MAX_LAYOUT_STEPS;
     let mut lookups = BTreeSet::new();
@@ -772,9 +790,12 @@ fn contextual_positioning(
             return true;
         };
         match subtables {
-            PositionSubtables::Contextual(_)
-            | PositionSubtables::ChainContextual(_)
-            | PositionSubtables::EmptyExtension => return true,
+            PositionSubtables::EmptyExtension => {}
+            PositionSubtables::Contextual(set) if set.is_empty() => {}
+            PositionSubtables::ChainContextual(set) if set.is_empty() => {}
+            PositionSubtables::Contextual(_) | PositionSubtables::ChainContextual(_) => {
+                return true;
+            }
             PositionSubtables::Single(set) => {
                 if set
                     .iter()
@@ -1233,6 +1254,30 @@ mod tests {
             let (store, font) = font_with_layout(tag, &table);
             let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
             assert_eq!(set.glyph_ids, [0, 0], "{}", String::from_utf8_lossy(tag));
+        }
+    }
+
+    #[test]
+    fn a_lookup_without_subtables_and_a_table_without_lists_keep_echo() {
+        let (store, font) = store();
+        let plain = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+        for (tag, kinds) in [(b"GSUB", 1..=8), (b"GPOS", 1..=9)] {
+            for kind in kinds {
+                let mut table: Vec<u16> = vec![1, 0, 10, 28, 42, 1];
+                table.extend([u16::from_be_bytes(*b"DF"), u16::from_be_bytes(*b"LT")]);
+                table.extend([8, 4, 0, 0, 0, 0, 1]);
+                table.extend([u16::from_be_bytes(*b"te"), u16::from_be_bytes(*b"st")]);
+                table.extend([8, 0, 1, 0, 1, 4, kind, 0, 0]);
+                for absent in [None, Some(2), Some(3), Some(4)] {
+                    let mut table = table.clone();
+                    if let Some(list) = absent {
+                        table[list] = 0;
+                    }
+                    let (store, font) = font_with_layout(tag, &table);
+                    let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+                    assert_eq!(set.glyph_ids, plain.glyph_ids, "{tag:?} {kind} {absent:?}");
+                }
+            }
         }
     }
 
