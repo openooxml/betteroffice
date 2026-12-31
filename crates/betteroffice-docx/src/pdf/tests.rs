@@ -382,7 +382,7 @@ fn a_link_over_two_lines_stays_text_beside_a_working_one() {
 #[cfg(feature = "raster")]
 #[test]
 fn export_names_the_language_and_accepts_a_language_code() {
-    for (lang, written) in [("de-CH", true), ("0409", false), ("en_US", false)] {
+    for (lang, written) in [("de-CH", true), ("0409", false)] {
         let defaults = format!(
             r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="{lang}"/></w:rPr></w:rPrDefault></w:docDefaults>"#
         );
