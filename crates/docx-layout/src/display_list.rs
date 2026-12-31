@@ -18935,19 +18935,17 @@ mod tests {
             DisplayShift::Uniform(3)
         );
         assert_eq!(page.position_span, Some([13, 23]));
-        for id in [
-            serde_json::json!(7),
-            serde_json::json!(7.5),
-            serde_json::json!(-0.0),
+        // The tape reads a whole number however it was written.
+        for (id, read) in [
+            (serde_json::json!(7), "7"),
+            (serde_json::json!(7.5), "7.5"),
+            (serde_json::json!(-0.0), "0"),
         ] {
             let fragment: FragmentIn = crate::transcode::transcode(&serde_json::json!({
                 "kind": "paragraph", "blockId": id
             }))
             .unwrap();
-            assert_eq!(
-                fragment_block_key_ref(&fragment).unwrap().as_ref(),
-                block_key(&id).as_ref()
-            );
+            assert_eq!(fragment_block_key_ref(&fragment).unwrap(), read);
         }
         assert_eq!(
             DisplayShift::Inert.combine(DisplayShift::Uniform(3)),
