@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::comment_patch::{Span, spans};
@@ -54,6 +54,52 @@ fn splice_slide_with_limit(
 const SPLICE_WORK_PER_NODE: usize = 64;
 const SPLICE_WORK_SLACK: usize = 4_096;
 const BYTES_PER_WEIGHT_UNIT: usize = 64;
+
+/// The slide's drawings by object id, for shapes that changed level.
+struct Drawings<'a> {
+    root: &'a XmlElement,
+    span: &'a Span,
+    by_id: OnceCell<HashMap<&'a str, Vec<(&'a XmlElement, &'a Span)>>>,
+}
+
+impl<'a> Drawings<'a> {
+    fn find(&self, element: &XmlElement) -> Option<(&'a XmlElement, &'a Span)> {
+        let id = drawing_object_id(element)?;
+        let found = self
+            .by_id
+            .get_or_init(|| {
+                let mut by_id = HashMap::new();
+                collect_drawings(self.root, self.span, &mut by_id);
+                by_id
+            })
+            .get(id)?;
+        found
+            .iter()
+            .find(|(before, _)| *before == element)
+            .or_else(|| found.iter().find(|(before, _)| before.name == element.name))
+            .copied()
+    }
+}
+
+fn collect_drawings<'a>(
+    element: &'a XmlElement,
+    span: &'a Span,
+    by_id: &mut HashMap<&'a str, Vec<(&'a XmlElement, &'a Span)>>,
+) {
+    if span.children.len() != element.child_elements().count() {
+        return;
+    }
+    for (child, span) in element.child_elements().zip(&span.children) {
+        if matches!(
+            child.local_name(),
+            "sp" | "pic" | "graphicFrame" | "cxnSp" | "grpSp" | "AlternateContent"
+        ) && let Some(id) = drawing_object_id(child)
+        {
+            by_id.entry(id).or_default().push((child, span));
+        }
+        collect_drawings(child, span, by_id);
+    }
+}
 
 struct Splicer<'a> {
     source: &'a [u8],
@@ -127,7 +173,12 @@ impl Splicer<'_> {
             return Some(self.source.to_vec());
         }
         let span = spans(self.source, "slide").ok()?;
-        let body = self.splice_unequal(before, after, &span)?;
+        let drawings = Drawings {
+            root: before,
+            span: &span,
+            by_id: OnceCell::new(),
+        };
+        let body = self.splice_unequal(before, after, &span, &drawings)?;
         let mut output = Vec::with_capacity(self.source.len());
         output.extend_from_slice(&self.source[..span.range.start]);
         output.extend_from_slice(&body);
@@ -146,8 +197,9 @@ impl Splicer<'_> {
         before: &XmlElement,
         after: &XmlElement,
         span: &Span,
+        drawings: &Drawings<'_>,
     ) -> Option<Vec<u8>> {
-        match self.splice_unequal(before, after, span) {
+        match self.splice_unequal(before, after, span, drawings) {
             Some(bytes) => Some(bytes),
             None if self.exhausted.get() => None,
             None => self.checked_fragment(after),
@@ -159,6 +211,7 @@ impl Splicer<'_> {
         before: &XmlElement,
         after: &XmlElement,
         span: &Span,
+        drawings: &Drawings<'_>,
     ) -> Option<Vec<u8>> {
         if before.name != after.name {
             return None;
@@ -166,7 +219,7 @@ impl Splicer<'_> {
         if span.children.len() != before.child_elements().count() {
             return None;
         }
-        let inner = self.splice_children(before, after, span)?;
+        let inner = self.splice_children(before, after, span, drawings)?;
         let opening = &self.source[span.range.start..span.opening_end];
         let mut start =
             crate::attribute_patch::patch_start(opening, &before.attributes, &after.attributes)?;
@@ -203,6 +256,7 @@ impl Splicer<'_> {
         before: &XmlElement,
         after: &XmlElement,
         span: &Span,
+        drawings: &Drawings<'_>,
     ) -> Option<Vec<u8>> {
         if before.children.len() == after.children.len() {
             self.charge(children_weight(before, 0))?;
@@ -286,6 +340,7 @@ impl Splicer<'_> {
                             before_elems[before_index],
                             after_elems[after_index],
                             child_span,
+                            drawings,
                         )?);
                     }
                     cursor = child_span.range.end;
@@ -309,12 +364,42 @@ impl Splicer<'_> {
                         let child_span = &span.children[index];
                         output.extend_from_slice(&self.source[child_span.range.clone()]);
                     } else {
-                        output.extend_from_slice(&self.checked_fragment(patched)?);
+                        output.extend_from_slice(&self.inserted(patched, drawings)?);
                     }
                 }
             }
         }
         output.extend_from_slice(&self.source[cursor..span.closing_start]);
+        Some(output)
+    }
+
+    /// An element without a counterpart at its level: a shape that moved here
+    /// keeps its source bytes, and so do the shapes in a new group.
+    fn inserted(&self, element: &XmlElement, drawings: &Drawings<'_>) -> Option<Vec<u8>> {
+        if let Some((before, span)) = drawings.find(element) {
+            self.charge(weight(before))?;
+            if before == element {
+                return Some(self.source[span.range.clone()].to_vec());
+            }
+            return self.splice_or_fragment(before, element, span, drawings);
+        }
+        if element.local_name() != "grpSp" {
+            return self.checked_fragment(element);
+        }
+        let mut shell = element.clone();
+        shell.children.clear();
+        let mut output = self.checked_fragment(&shell)?;
+        output.truncate(output.len() - 2);
+        output.push(b'>');
+        for child in &element.children {
+            match child {
+                XmlNode::Element(child) => {
+                    output.extend_from_slice(&self.inserted(child, drawings)?);
+                }
+                XmlNode::Text(_) => return self.checked_fragment(element),
+            }
+        }
+        output.extend_from_slice(format!("</{}>", element.name).as_bytes());
         Some(output)
     }
 
@@ -572,7 +657,7 @@ fn collect_declared(element: &XmlElement, declared: &mut HashSet<String>) {
     }
 }
 
-fn collect_used(element: &XmlElement, used: &mut HashSet<String>) {
+pub(crate) fn collect_used(element: &XmlElement, used: &mut HashSet<String>) {
     if let Some((prefix, _)) = element.name.split_once(':') {
         used.insert(prefix.to_owned());
     }
@@ -598,8 +683,12 @@ fn equivalent(before: &XmlElement, after: &XmlElement) -> bool {
         Text(String),
     }
     fn merged(element: &XmlElement) -> Vec<Child<'_>> {
+        let layout_only = matches!(element.local_name(), "spTree" | "grpSp");
         let mut children: Vec<Child<'_>> = Vec::new();
         for child in &element.children {
+            if layout_only && matches!(child, XmlNode::Text(text) if text.trim().is_empty()) {
+                continue;
+            }
             match (children.last_mut(), child) {
                 (Some(Child::Text(previous)), XmlNode::Text(text)) => previous.push_str(text),
                 (_, XmlNode::Text(text)) => children.push(Child::Text(text.clone())),

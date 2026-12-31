@@ -19,8 +19,8 @@ use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn,
-    StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
+    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef, Out,
+    ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
 };
 
 use crate::comments::{
@@ -29,19 +29,32 @@ use crate::comments::{
 use crate::inherit::{
     SlideContext, inherited_transform, layout_geometry, layout_transform, record_inherited,
 };
+use crate::paragraph::slide_hidden;
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
     ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
     MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot,
-    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
+    SlideSnapshot, TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
+/// Of a deck in which shapes were grouped or ungrouped or a slide was hidden or shown, so that
+/// releases which would save that incompletely do not open it.
+const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
-const MIGRATABLE_SCHEMA_VERSIONS: [f64; 7] = [1.0, 2.0, 2.1, 2.2, 2.3, 2.4, SCHEMA_VERSION];
+const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
+    1.0,
+    2.0,
+    2.1,
+    2.2,
+    2.3,
+    2.4,
+    SCHEMA_VERSION,
+    NEWER_SCHEMA_VERSION,
+];
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
 const EMU_PER_POINT: f64 = 12_700.0;
@@ -58,6 +71,9 @@ pub(crate) struct SlideMetadata {
     index: usize,
     name: Option<String>,
     layout_part_path: Option<String>,
+    /// Left out of the slide show; only written when it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -397,7 +413,7 @@ pub(crate) fn shape_base(shape: &ShapeNode) -> &ShapeBase {
     }
 }
 
-fn insert_json<T: serde::Serialize>(
+pub(crate) fn insert_json<T: serde::Serialize>(
     map: &MapRef,
     txn: &mut TransactionMut<'_>,
     key: &str,
@@ -412,10 +428,21 @@ fn insert_json<T: serde::Serialize>(
 }
 
 #[cfg(any(feature = "engine", test))]
+fn change_json(value: &impl Serialize) -> EditResult<String> {
+    serde_json::to_string(value).map_err(|error| EditError::Json(error.to_string()))
+}
+
+/// Unsaved picture texts by shape, each with the id that stands for it in a published slide.
+#[cfg(any(feature = "engine", test))]
+type SlidePictures = BTreeMap<String, (u64, Arc<str>)>;
+
+/// The deck the reader of the published changes holds.
+#[cfg(any(feature = "engine", test))]
 #[derive(Default)]
-pub(crate) struct ChangeMedia {
-    pictures: BTreeMap<String, (u64, Arc<str>)>,
-    last_id: u64,
+pub(crate) struct PublishedDeck {
+    state: u64,
+    slides: BTreeMap<String, SlidePictures>,
+    last_picture: u64,
 }
 
 impl DeckSession {
@@ -423,64 +450,109 @@ impl DeckSession {
         snapshot_doc(&self.doc, &self.package)
     }
 
+    /// The deck with only this slide, without unsaved picture texts; with none when it does not
+    /// show such a slide.
     #[cfg(any(feature = "engine", test))]
-    pub(crate) fn change_snapshot_json(
-        &self,
-        cache: &mut ChangeMedia,
-        publish: bool,
-    ) -> EditResult<String> {
-        #[derive(Serialize)]
-        struct Change<'a> {
-            snapshot: DeckSnapshot,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            media: Option<Media<'a>>,
-        }
-
-        #[derive(Serialize)]
-        struct Media<'a> {
-            added: Vec<(String, &'a str)>,
-        }
-
-        let mut pictures = BTreeMap::new();
-        let mut last_id = cache.last_id;
-        let mut reference = |shape_id: &str, text: Arc<str>| {
-            if !publish {
-                return String::new();
-            }
-            let (id, _) = pictures.entry(shape_id.to_owned()).or_insert_with(|| {
-                let id = match cache.pictures.get(shape_id) {
-                    Some((id, previous)) if Arc::ptr_eq(previous, &text) => *id,
-                    _ => {
-                        last_id += 1;
-                        last_id
-                    }
-                };
-                (id, text)
-            });
-            id.to_string()
-        };
-        let snapshot = snapshot_with_media(
+    pub(crate) fn slide_snapshot_json(&self, slide_id: &str) -> EditResult<String> {
+        let mut ids = live_slide_ids(&self.doc.transact())?;
+        ids.retain(|id| id == slide_id);
+        change_json(&snapshot_selected_slides(
             &self.doc,
             &self.package,
+            &ids,
             &mut ShapeWalk {
-                media: Some(&mut reference),
+                media: Some(&mut |_: &str, _: Arc<str>| String::new()),
                 ..Default::default()
             },
-        )?;
-        let media = (!pictures.is_empty()).then(|| Media {
-            added: pictures
-                .values()
-                .filter(|(id, _)| *id > cache.last_id)
-                .map(|(id, text)| (id.to_string(), text.as_ref()))
-                .collect(),
-        });
-        let change = serde_json::to_string(&Change { snapshot, media })
-            .map_err(|error| EditError::Json(error.to_string()))?;
-        if publish {
-            cache.last_id = last_id;
-            cache.pictures = pictures;
+        )?)
+    }
+
+    /// The deck as a change to `published`, one JSON value per line: which state it makes out of
+    /// which, the deck without its slides, then each slide the reader does not hold as it is now.
+    #[cfg(any(feature = "engine", test))]
+    pub(crate) fn publish_change(&self, published: &mut PublishedDeck) -> EditResult<String> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Head<'a> {
+            state: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base: Option<u64>,
+            slide_ids: &'a [String],
+            changed: Vec<&'a String>,
+            pictures: Vec<u64>,
+            added: Vec<(u64, &'a str)>,
         }
-        Ok(change)
+
+        let unpublished = self.unpublished_slides()?;
+        let txn = self.doc.transact();
+        let slides = required_map(&txn, SLIDES)?;
+        let shapes = required_map(&txn, SHAPES)?;
+        let stories = required_map(&txn, STORIES)?;
+        let slide_ids = live_slide_ids(&txn)?;
+        let mut last_picture = published.last_picture;
+        let mut changed = Vec::new();
+        let mut lines = change_json(&snapshot_with_slides(&txn, Vec::new())?)?;
+        for id in &slide_ids {
+            let held = published.slides.get(id);
+            if held.is_some() && unpublished.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                continue;
+            }
+            let mut pictures = SlidePictures::new();
+            let mut reference = |shape_id: &str, text: Arc<str>| {
+                let (id, _) = pictures.entry(shape_id.to_owned()).or_insert_with(|| {
+                    let id = match held.and_then(|pictures| pictures.get(shape_id)) {
+                        Some((id, previous)) if Arc::ptr_eq(previous, &text) => *id,
+                        _ => {
+                            last_picture += 1;
+                            last_picture
+                        }
+                    };
+                    (id, text)
+                });
+                id.to_string()
+            };
+            let slide = snapshot_slide(
+                &slides,
+                &shapes,
+                &stories,
+                &self.package,
+                &txn,
+                id,
+                &mut ShapeWalk {
+                    media: Some(&mut reference),
+                    ..Default::default()
+                },
+            )?;
+            lines.push('\n');
+            lines.push_str(&change_json(&slide)?);
+            changed.push((id, pictures));
+        }
+        let base = (published.state > 0).then_some(published.state);
+        let sent_pictures = std::mem::replace(&mut published.last_picture, last_picture);
+        published.state += 1;
+        let live: HashSet<_> = slide_ids.iter().collect();
+        published.slides.retain(|id, _| live.contains(id));
+        let changed = changed
+            .into_iter()
+            .map(|(id, pictures)| {
+                published.slides.insert(id.clone(), pictures);
+                id
+            })
+            .collect();
+        self.mark_published();
+        let pictures = || published.slides.values().flat_map(BTreeMap::values);
+        let head = change_json(&Head {
+            state: published.state,
+            base,
+            slide_ids: &slide_ids,
+            changed,
+            pictures: pictures().map(|(id, _)| *id).collect(),
+            added: pictures()
+                .filter(|(id, _)| *id > sent_pictures)
+                .map(|(id, text)| (*id, text.as_ref()))
+                .collect(),
+        })?;
+        Ok(format!("{head}\n{lines}"))
     }
 
     #[cfg(any(feature = "engine", test))]
@@ -488,17 +560,27 @@ impl DeckSession {
         let txn = self.doc.transact();
         let meta = required_map(&txn, META)?;
         let slides = required_map(&txn, SLIDES)?;
+        let declared = self.package.slides.iter();
+        let hidden_parts: HashSet<&str> = declared
+            .filter(|slide| slide.hidden == Some(true))
+            .map(|slide| slide.part_path.as_str())
+            .collect();
         let mut summaries = Vec::new();
         for slide_id in live_slide_ids(&txn)? {
             let slide = slides
                 .get(&txn, &slide_id)
                 .and_then(|value| value.cast::<MapRef>().ok())
                 .ok_or_else(|| EditError::InvalidState(format!("missing slide {slide_id}")))?;
+            let source = map_string(&slide, &txn, "sourcePartPath");
+            let hidden = map_bool(&slide, &txn, "hidden").unwrap_or_else(|| {
+                source.is_some_and(|source| hidden_parts.contains(source.as_str()))
+            });
             summaries.push(SlideMetadata {
                 id: slide_id,
                 index: summaries.len(),
                 name: map_string(&slide, &txn, "name"),
                 layout_part_path: map_string(&slide, &txn, "layoutPartPath"),
+                hidden,
             });
         }
         let layouts = self
@@ -525,6 +607,27 @@ impl DeckSession {
     /// Slide ids in deck order, matching `snapshot().slides` without walking shapes.
     pub fn slide_ids(&self) -> EditResult<Vec<String>> {
         live_slide_ids(&self.doc.transact())
+    }
+
+    #[doc(hidden)]
+    pub fn slide_hidden_flags(&self) -> EditResult<Vec<Option<bool>>> {
+        let txn = self.doc.transact();
+        live_slide_ids(&txn)?
+            .into_iter()
+            .map(|id| {
+                let slide = slide_ref(&txn, &id)?;
+                let path = map_string(&slide, &txn, "sourcePartPath");
+                let edit = map_bool(&slide, &txn, "hidden");
+                Ok(slide_hidden(&self.package, path.as_deref(), edit))
+            })
+            .collect()
+    }
+
+    #[doc(hidden)]
+    pub fn link_part_paths(&self) -> EditResult<Vec<Option<String>>> {
+        let txn = self.doc.transact();
+        let slides = required_map(&txn, SLIDES)?;
+        live_link_part_paths(&txn, &self.package, &slides, &live_slide_ids(&txn)?)
     }
 
     /// Snapshot one slide without materializing the rest of the deck.
@@ -684,9 +787,8 @@ impl DeckSession {
         }
         let mut source_shapes = ShapeEntries::default();
         if !mapping.is_empty() {
-            let shapes = required_map(&txn, SHAPES)?;
             for id in live_shape_order(&slide_shape_order(&slide, &txn)?, &txn)? {
-                collect_shape_entries(&shapes, &txn, &id, &mut HashSet::new(), &mut source_shapes)?;
+                collect_shape_entries(&txn, &id, &mut HashSet::new(), &mut source_shapes)?;
             }
         }
         let mut used_targets = HashSet::new();
@@ -755,7 +857,7 @@ impl DeckSession {
             let roots = live_shape_order(&slide_shape_order(&source, &txn)?, &txn)?;
             let mut entries = ShapeEntries::default();
             for id in &roots {
-                collect_shape_entries(&shapes, &txn, id, &mut HashSet::new(), &mut entries)?;
+                collect_shape_entries(&txn, id, &mut HashSet::new(), &mut entries)?;
             }
             let new_id = self.next_free_id("slide", &slides, &txn);
             let rename = |id: &str| -> String {
@@ -771,7 +873,12 @@ impl DeckSession {
                 let mut shape = source_shape.as_prelim(&txn);
                 let new_shape_id = rename(&id);
                 shape.insert("id".into(), new_shape_id.clone().into());
-                let children = map_string_array(&source_shape, &txn, "children")?;
+                if let Some(group) =
+                    map_string(&source_shape, &txn, GROUP_ID).filter(|group| !group.is_empty())
+                {
+                    shape.insert(GROUP_ID.into(), rename(&group).into());
+                }
+                let children = live_children(&txn, &id)?;
                 shape.insert(
                     "children".into(),
                     string_array(&children.iter().map(|id| rename(id)).collect::<Vec<_>>()).into(),
@@ -908,6 +1015,44 @@ impl DeckSession {
             slide_id: slide_id.to_owned(),
             before,
             after: background,
+        })
+    }
+
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> EditResult<SlideHiddenReceipt> {
+        // peers on the previous release would save the slide as the file shows it
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let read = self.doc.transact();
+        let slide = slide_ref(&read, slide_id)?;
+        let source = map_string(&slide, &read, "sourcePartPath");
+        let declared = slide_hidden(&self.package, source.as_deref(), None);
+        let before = map_bool(&slide, &read, "hidden").or(declared);
+        drop(read);
+        if before != Some(hidden) {
+            self.automatic_undo_barrier();
+            self.raise_version()?;
+            let mut txn = self.transact_for(context);
+            if declared == Some(hidden) {
+                slide.remove(&mut txn, "hidden");
+            } else {
+                slide.insert(&mut txn, "hidden", hidden);
+            }
+            let changes = txn.insert_set().merge(txn.delete_set());
+            drop(txn);
+            self.undo.borrow_mut().track_structure(slide_id, changes);
+            self.automatic_undo_barrier();
+        }
+        Ok(SlideHiddenReceipt {
+            slide_id: slide_id.to_owned(),
+            before,
+            after: hidden,
         })
     }
 
@@ -1606,25 +1751,13 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let slide = slide_ref(&txn, slide_id)?;
         let order = slide_shape_order(&slide, &txn)?;
-        let ids = live_shape_order(&order, &txn)?;
+        let ids = clean_shape_order(&order, &mut txn)?;
         let length = ids.len() as u32;
         let from_index =
             ids.iter()
                 .position(|id| id == shape_id)
                 .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))? as u32;
         let target = to_index(length, from_index).min(length - 1);
-        let mut seen = HashSet::new();
-        let live: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let stale: Vec<u32> = string_array_ref(&order, &txn)
-            .iter()
-            .enumerate()
-            .filter_map(|(index, id)| {
-                (!live.contains(id.as_str()) || !seen.insert(id.clone())).then_some(index as u32)
-            })
-            .collect();
-        for index in stale.into_iter().rev() {
-            order.remove(&mut txn, index);
-        }
         if target != from_index {
             order.remove(&mut txn, from_index);
             order.insert(&mut txn, target, shape_id);
@@ -1989,6 +2122,7 @@ pub(crate) struct SourceImport<'a> {
     /// The doc's package, mutated by each pass and synced back once.
     pub(crate) package: PptxPackage,
     source_snapshot: Option<DeckSnapshot>,
+    source_json: Option<Arc<serde_json::Value>>,
     pub(crate) recovery: crate::source_run_properties::RecoveryCache,
 }
 
@@ -1998,6 +2132,7 @@ impl<'a> SourceImport<'a> {
             source,
             package,
             source_snapshot: None,
+            source_json: None,
             recovery: Default::default(),
         }
     }
@@ -2008,6 +2143,16 @@ impl<'a> SourceImport<'a> {
             self.source_snapshot = Some(baseline_snapshot(self.source)?);
         }
         Ok(self.source_snapshot.as_ref().unwrap())
+    }
+
+    /// `source` as JSON, built once and reused across passes.
+    pub(crate) fn source_json(&mut self) -> EditResult<Arc<serde_json::Value>> {
+        if self.source_json.is_none() {
+            let json = serde_json::to_value(self.source)
+                .map_err(|error| EditError::Json(error.to_string()))?;
+            self.source_json = Some(Arc::new(json));
+        }
+        Ok(self.source_json.clone().unwrap())
     }
 
     /// Writes the accumulated package back iff an import changed it.
@@ -2898,6 +3043,18 @@ fn collect_hidden_shape_ids(slide_id: &str, path: &str, shape: &ShapeNode, ids: 
     }
 }
 
+/// Raises the stored version where it is lower, and tells what that wrote. No step of the undo
+/// history may hold it, which would take it back: a copy of a regrouped shape or hidden slide, or
+/// another replica, outlives the undo.
+pub(crate) fn raise_schema_version(txn: &mut TransactionMut<'_>) -> EditResult<IdSet> {
+    let earlier = txn.insert_set().merge(txn.delete_set());
+    let meta = required_map(&*txn, META)?;
+    if schema_version(&meta, &*txn)? < NEWER_SCHEMA_VERSION {
+        meta.insert(txn, "schemaVersion", NEWER_SCHEMA_VERSION);
+    }
+    Ok(txn.insert_set().merge(txn.delete_set()).diff(&earlier))
+}
+
 fn schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<f64> {
     map_number(meta, txn, "schemaVersion")
         .filter(|version| MIGRATABLE_SCHEMA_VERSIONS.contains(version))
@@ -2906,6 +3063,16 @@ fn schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<f64> {
 
 fn validate_schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<()> {
     schema_version(meta, txn).map(|_| ())
+}
+
+/// Reads a package that was changed as JSON. It takes the reader that opens stored packages: one
+/// for `Value` would be a second copy of everything a package holds.
+pub(crate) fn reread_package(package: serde_json::Value) -> EditResult<PptxPackage> {
+    let bytes = serde_json::to_vec(&package);
+    drop(package);
+    bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| EditError::Json(crate::model::message_without_place(&error)))
 }
 
 fn package_from_meta<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<PptxPackage> {
@@ -2922,10 +3089,102 @@ pub(crate) fn live_shape_order<T: ReadTxn>(order: &ArrayRef, txn: &T) -> EditRes
         .into_iter()
         .filter(|id| {
             shapes.contains_key(txn, id)
-                && !entry_is_deleted(&shapes, txn, id)
+                && is_listed(&shapes, txn, id, "", 0)
                 && seen.insert(id.clone())
         })
         .collect())
+}
+
+/// The group a shape was put in, or empty once it is back on the slide. When peers group
+/// the same shape at once, this one value settles which of their groups holds it.
+pub(crate) const GROUP_ID: &str = "groupId";
+/// The rectangle a group made here places its shapes in.
+pub(crate) const CHILD_FRAME: &str = "childFrameJson";
+
+fn is_listed<T: ReadTxn>(shapes: &MapRef, txn: &T, id: &str, parent: &str, depth: usize) -> bool {
+    if entry_is_deleted(shapes, txn, id) {
+        return false;
+    }
+    let Some(shape) = live_entry(shapes, txn, id) else {
+        // A group made here can outlive a new shape in it, whose addition was undone.
+        let group = live_entry(shapes, txn, parent);
+        return !group.is_some_and(|group| group.contains_key(txn, CHILD_FRAME));
+    };
+    let placed = match map_string(&shape, txn, GROUP_ID) {
+        Some(group) if group != parent => {
+            parent.is_empty() && live_entry(shapes, txn, &group).is_none()
+        }
+        _ => true,
+    };
+    placed && !is_vacated(shapes, txn, id, &shape, depth)
+}
+
+/// Whether every shape of a group made here ended up elsewhere.
+fn is_vacated<T: ReadTxn>(
+    shapes: &MapRef,
+    txn: &T,
+    id: &str,
+    shape: &MapRef,
+    depth: usize,
+) -> bool {
+    depth < MAX_SHAPE_DEPTH
+        && shape.contains_key(txn, CHILD_FRAME)
+        && !map_string_array(shape, txn, "children")
+            .unwrap_or_default()
+            .iter()
+            .any(|child| is_listed(shapes, txn, child, id, depth + 1))
+}
+
+/// A group's shapes, without those that were deleted or are in another group by now.
+pub(crate) fn live_children<T: ReadTxn>(txn: &T, shape_id: &str) -> EditResult<Vec<String>> {
+    let shapes = required_map(txn, SHAPES)?;
+    let Some(shape) = shapes
+        .get(txn, shape_id)
+        .and_then(|value| value.cast::<MapRef>().ok())
+    else {
+        return Err(EditError::ShapeNotFound(shape_id.to_owned()));
+    };
+    let mut children = map_string_array(&shape, txn, "children")?;
+    children.retain(|id| is_listed(&shapes, txn, id, shape_id, 0));
+    Ok(children)
+}
+
+/// Drops stale and repeated entries, so positions in `order` count live shapes.
+pub(crate) fn clean_shape_order(
+    order: &ArrayRef,
+    txn: &mut TransactionMut<'_>,
+) -> EditResult<Vec<String>> {
+    let ids = live_shape_order(order, txn)?;
+    let mut seen = HashSet::new();
+    let live: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let stale: Vec<u32> = string_array_ref(order, txn)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            (!live.contains(id.as_str()) || !seen.insert(id.clone())).then_some(index as u32)
+        })
+        .collect();
+    for index in stale.into_iter().rev() {
+        order.remove(txn, index);
+    }
+    Ok(ids)
+}
+
+pub(crate) fn slide_snapshot<T: ReadTxn>(
+    txn: &T,
+    package: &PptxPackage,
+    slide_id: &str,
+) -> EditResult<SlideSnapshot> {
+    slide_ref(txn, slide_id)?;
+    snapshot_slide(
+        &required_map(txn, SLIDES)?,
+        &required_map(txn, SHAPES)?,
+        &required_map(txn, STORIES)?,
+        package,
+        txn,
+        slide_id,
+        &mut ShapeWalk::default(),
+    )
 }
 
 fn snapshot_slide<T: ReadTxn>(
@@ -2937,6 +3196,8 @@ fn snapshot_slide<T: ReadTxn>(
     slide_id: &str,
     walk: &mut ShapeWalk<'_>,
 ) -> EditResult<SlideSnapshot> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_slide_read();
     let SlideParts {
         mut snapshot,
         shape_ids,
@@ -2950,6 +3211,10 @@ fn snapshot_slide<T: ReadTxn>(
         snapshot.source_part_path.as_deref(),
         snapshot.layout_part_path.as_deref(),
     );
+    snapshot.hidden = snapshot
+        .hidden_edit
+        .unwrap_or(context.hidden)
+        .then_some(true);
     let source_nodes = context.source_nodes_by_id();
     for shape_id in shape_ids {
         snapshot.shapes.push(snapshot_shape(
@@ -2966,7 +3231,8 @@ fn snapshot_slide<T: ReadTxn>(
     Ok(snapshot)
 }
 
-/// A slide's own fields, without its notes or shapes, and the ids of its live top-level shapes.
+/// A slide's own fields, without its notes, shapes and visibility, and the ids of its live
+/// top-level shapes.
 pub(crate) struct SlideParts {
     pub snapshot: SlideSnapshot,
     pub shape_ids: Vec<String>,
@@ -2989,12 +3255,14 @@ pub(crate) fn slide_parts<T: ReadTxn>(
         layout_part_path.as_deref(),
     );
     let shape_order = slide_shape_order(&slide, txn)?;
+    let hidden_edit = map_bool(&slide, txn, "hidden");
     Ok(SlideParts {
         shape_ids: live_shape_order(&shape_order, txn)?,
         snapshot: SlideSnapshot {
             header_footer: None,
             title: None,
             hidden: None,
+            hidden_edit,
             layout: None,
             id: slide_id.to_owned(),
             source_part_path,
@@ -3007,6 +3275,67 @@ pub(crate) fn slide_parts<T: ReadTxn>(
         },
         theme,
     })
+}
+
+impl DeckSnapshot {
+    #[doc(hidden)]
+    pub fn link_part_paths(&self, package: &PptxPackage) -> Vec<Option<String>> {
+        let slides: Vec<_> = self
+            .slides
+            .iter()
+            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
+            .collect();
+        SlideScope::link_part_paths(package, &slides)
+    }
+}
+
+impl SlideScope {
+    /// The part each live slide answers to when a link names it. A copy shares its original's
+    /// part, so it answers only once the original is gone.
+    #[doc(hidden)]
+    pub fn link_part_paths(
+        package: &PptxPackage,
+        slides: &[(&str, Option<&str>)],
+    ) -> Vec<Option<String>> {
+        let live: HashSet<&str> = slides.iter().map(|(id, _)| *id).collect();
+        let originals: HashMap<&str, String> = package
+            .presentation
+            .slides
+            .iter()
+            .enumerate()
+            .map(|(index, slide)| (slide.part_path.as_str(), seeded_slide_id(index, slide.id)))
+            .filter(|(_, id)| live.contains(id.as_str()))
+            .collect();
+        slides
+            .iter()
+            .map(|(id, path)| {
+                path.filter(|path| originals.get(path).is_none_or(|original| original == id))
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+}
+
+fn live_link_part_paths(
+    txn: &impl ReadTxn,
+    package: &PptxPackage,
+    slides: &MapRef,
+    ids: &[String],
+) -> EditResult<Vec<Option<String>>> {
+    let paths = ids
+        .iter()
+        .map(|id| {
+            let slide =
+                live_entry(slides, txn, id).ok_or_else(|| EditError::SlideNotFound(id.clone()))?;
+            Ok(map_string(&slide, txn, "sourcePartPath"))
+        })
+        .collect::<EditResult<Vec<_>>>()?;
+    let slides: Vec<_> = ids
+        .iter()
+        .zip(&paths)
+        .map(|(id, path)| (id.as_str(), path.as_deref()))
+        .collect();
+    Ok(SlideScope::link_part_paths(package, &slides))
 }
 
 pub(crate) fn slide_scope(
@@ -3037,13 +3366,7 @@ pub(crate) fn slide_scope(
     )?;
     let marks = crate::links::SlideLinks::collect(&txn, &slide)?;
     let slide_part_paths = if crate::paragraph::slide_link_dependencies(package, &slide, &marks) {
-        ids.iter()
-            .map(|id| {
-                let slide = live_entry(&slides, &txn, id)
-                    .ok_or_else(|| EditError::SlideNotFound(id.clone()))?;
-                Ok(map_string(&slide, &txn, "sourcePartPath"))
-            })
-            .collect::<EditResult<Vec<_>>>()?
+        live_link_part_paths(&txn, package, &slides, &ids)?
     } else {
         Vec::new()
     };
@@ -3068,7 +3391,6 @@ fn snapshot_with_media(
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.live_snapshots += 1);
     let txn = doc.transact();
-    let meta = required_map(&txn, META)?;
     let slides = required_map(&txn, SLIDES)?;
     let shapes = required_map(&txn, SHAPES)?;
     let stories = required_map(&txn, STORIES)?;
@@ -3078,20 +3400,28 @@ fn snapshot_with_media(
             &slides, &shapes, &stories, package, &txn, &slide_id, walk,
         )?);
     }
+    snapshot_with_slides(&txn, slide_snapshots)
+}
+
+fn snapshot_with_slides<T: ReadTxn>(
+    txn: &T,
+    slides: Vec<SlideSnapshot>,
+) -> EditResult<DeckSnapshot> {
+    let meta = required_map(txn, META)?;
     Ok(DeckSnapshot {
-        width_emu: required_i64(&meta, &txn, "widthEmu")?,
-        height_emu: required_i64(&meta, &txn, "heightEmu")?,
-        slides: slide_snapshots,
-        comment_flavor: snapshot_flavor(&txn)?,
-        comments: snapshot_comments(&txn)?,
+        width_emu: required_i64(&meta, txn, "widthEmu")?,
+        height_emu: required_i64(&meta, txn, "heightEmu")?,
+        slides,
+        comment_flavor: snapshot_flavor(txn)?,
+        comments: snapshot_comments(txn)?,
     })
 }
 
-#[cfg(any(feature = "engine", test))]
 pub(crate) fn snapshot_selected_slides(
     doc: &Doc,
     package: &PptxPackage,
     ids: &[String],
+    walk: &mut ShapeWalk<'_>,
 ) -> EditResult<DeckSnapshot> {
     let txn = doc.transact();
     let meta = required_map(&txn, META)?;
@@ -3103,13 +3433,7 @@ pub(crate) fn snapshot_selected_slides(
     for id in ids {
         if seen.insert(id) {
             selected.push(snapshot_slide(
-                &slides,
-                &shapes,
-                &stories,
-                package,
-                &txn,
-                id,
-                &mut ShapeWalk::default(),
+                &slides, &shapes, &stories, package, &txn, id, walk,
             )?);
         }
     }
@@ -3529,7 +3853,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
     let shape = live_entry(shapes, txn, shape_id)
         .ok_or_else(|| EditError::InvalidState(format!("missing shape {shape_id}")))?;
     let story_ids = map_string_array(&shape, txn, "textStories")?;
-    let child_ids = map_string_array(&shape, txn, "children")?;
+    let child_ids = live_children(txn, shape_id)?;
     let fill: Option<ShapeFill> = optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?
         .filter(|fill| fill.pattern.is_none());
     let outline: Option<ShapeOutline> = optional_json(&shape, txn, "outlineJson")?;
@@ -3564,6 +3888,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         rotation_deg: map_number(&shape, txn, "rotationDeg").unwrap_or_default(),
         flip_h: map_bool(&shape, txn, "flipH").unwrap_or_default(),
         flip_v: map_bool(&shape, txn, "flipV").unwrap_or_default(),
+        child_frame: optional_json(&shape, txn, CHILD_FRAME)?,
         inherited: None,
         hidden: map_bool(&shape, txn, "hidden").unwrap_or_default(),
         text_box: map_bool(&shape, txn, "textBox").unwrap_or_default(),
@@ -3596,16 +3921,69 @@ pub(crate) fn shape_parts<T: ReadTxn>(
 /// The seed state `snapshot_doc` reads back for `package`, computed without
 /// materializing a scratch document. `save` diffs the live doc against this.
 pub fn baseline_snapshot(package: &PptxPackage) -> EditResult<DeckSnapshot> {
-    seeded_snapshot(package, true)
+    seeded_snapshot(package, true, &HashSet::new())
+}
+
+/// The deck as it is and as its package has it. The slides of `unread` are the same in both and
+/// have only their place and their parts.
+pub(crate) fn snapshots_to_save<T: ReadTxn>(
+    txn: &T,
+    package: &PptxPackage,
+    unread: &HashSet<String>,
+) -> EditResult<(DeckSnapshot, DeckSnapshot)> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::bump(|work| work.live_snapshots += 1);
+    let before = seeded_snapshot(package, true, unread)?;
+    let as_before: HashMap<&str, &SlideSnapshot> = before
+        .slides
+        .iter()
+        .filter(|slide| unread.contains(&slide.id))
+        .map(|slide| (slide.id.as_str(), slide))
+        .collect();
+    let slides = required_map(txn, SLIDES)?;
+    let shapes = required_map(txn, SHAPES)?;
+    let stories = required_map(txn, STORIES)?;
+    let mut walk = ShapeWalk::default();
+    let mut now = Vec::new();
+    for id in live_slide_ids(txn)? {
+        now.push(match as_before.get(id.as_str()) {
+            Some(slide) => (*slide).clone(),
+            None => snapshot_slide(&slides, &shapes, &stories, package, txn, &id, &mut walk)?,
+        });
+    }
+    let now = snapshot_with_slides(txn, now)?;
+    Ok((now, before))
+}
+
+fn unread_slide(slide: &Slide, id: String) -> SlideSnapshot {
+    SlideSnapshot {
+        header_footer: None,
+        title: None,
+        hidden: None,
+        hidden_edit: None,
+        layout: None,
+        id,
+        source_part_path: Some(slide.part_path.clone()),
+        layout_part_path: slide.layout_part_path.clone(),
+        name: None,
+        notes: String::new(),
+        background: None,
+        background_edited: false,
+        shapes: Vec::new(),
+    }
 }
 
 /// [`baseline_snapshot`] as seeds before schema 2.2 resolved run colours:
 /// without the slide colour map.
 pub(crate) fn legacy_baseline_snapshot(package: &PptxPackage) -> EditResult<DeckSnapshot> {
-    seeded_snapshot(package, false)
+    seeded_snapshot(package, false, &HashSet::new())
 }
 
-fn seeded_snapshot(package: &PptxPackage, color_map: bool) -> EditResult<DeckSnapshot> {
+fn seeded_snapshot(
+    package: &PptxPackage,
+    color_map: bool,
+    unread: &HashSet<String>,
+) -> EditResult<DeckSnapshot> {
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.seeded_snapshots += 1);
     let mut slide_id_by_part = HashMap::new();
@@ -3625,7 +4003,11 @@ fn seeded_snapshot(package: &PptxPackage, color_map: bool) -> EditResult<DeckSna
                 .id,
         );
         slide_id_by_part.insert(slide.part_path.clone(), slide_id.clone());
-        slides.push(baseline_slide(package, slide, slide_id, color_map)?);
+        slides.push(if unread.contains(&slide_id) {
+            unread_slide(slide, slide_id)
+        } else {
+            baseline_slide(package, slide, slide_id, color_map)?
+        });
     }
     Ok(DeckSnapshot {
         width_emu: baseline_integer("widthEmu", package.presentation.width_emu)?,
@@ -3642,6 +4024,8 @@ fn baseline_slide(
     slide_id: String,
     color_map: bool,
 ) -> EditResult<SlideSnapshot> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_source_slide_read();
     let mut theme = pptx_parse::slide_theme(
         package,
         Some(&slide.part_path),
@@ -3670,7 +4054,8 @@ fn baseline_slide(
     Ok(SlideSnapshot {
         header_footer: None,
         title: None,
-        hidden: None,
+        hidden: slide.hidden.filter(|hidden| *hidden),
+        hidden_edit: None,
         layout: None,
         id: slide_id,
         source_part_path: Some(slide.part_path.clone()),
@@ -3788,6 +4173,7 @@ fn baseline_shape(
         },
         flip_h: transform.flip_h,
         flip_v: transform.flip_v,
+        child_frame: None,
         inherited: None,
         hidden: base.hidden,
         text_box: false,
@@ -4017,7 +4403,9 @@ pub(crate) fn slide_shape_order<T: ReadTxn>(slide: &MapRef, txn: &T) -> EditResu
 fn require_shape_membership<T: ReadTxn>(txn: &T, slide_id: &str, shape_id: &str) -> EditResult<()> {
     let slide = slide_ref(txn, slide_id)?;
     let order = slide_shape_order(&slide, txn)?;
-    if array_index(&order, txn, shape_id).is_some() {
+    if array_index(&order, txn, shape_id).is_some()
+        && is_listed(&required_map(txn, SHAPES)?, txn, shape_id, "", 0)
+    {
         Ok(())
     } else {
         Err(EditError::ShapeNotFound(shape_id.to_owned()))
@@ -4025,10 +4413,9 @@ fn require_shape_membership<T: ReadTxn>(txn: &T, slide_id: &str, shape_id: &str)
 }
 
 fn tombstone_shapes(txn: &mut TransactionMut<'_>, root_shape_ids: &[String]) -> EditResult<()> {
-    let shapes = required_map(txn, SHAPES)?;
     let mut entries = ShapeEntries::default();
     for shape_id in root_shape_ids {
-        collect_shape_entries(&shapes, txn, shape_id, &mut HashSet::new(), &mut entries)?;
+        collect_shape_entries(txn, shape_id, &mut HashSet::new(), &mut entries)?;
     }
     for shape_id in entries.shape_ids {
         shape_ref(txn, &shape_id)?.remove(txn, "id");
@@ -4043,7 +4430,6 @@ struct ShapeEntries {
 }
 
 fn collect_shape_entries<T: ReadTxn>(
-    shapes: &MapRef,
     txn: &T,
     shape_id: &str,
     visiting: &mut HashSet<String>,
@@ -4063,12 +4449,8 @@ fn collect_shape_entries<T: ReadTxn>(
         visiting.remove(shape_id);
         return Ok(());
     }
-    let shape = shapes
-        .get(txn, shape_id)
-        .and_then(|value| value.cast::<MapRef>().ok())
-        .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))?;
-    for child_id in map_string_array(&shape, txn, "children")? {
-        collect_shape_entries(shapes, txn, &child_id, visiting, entries)?;
+    for child_id in live_children(txn, shape_id)? {
+        collect_shape_entries(txn, &child_id, visiting, entries)?;
     }
     visiting.remove(shape_id);
     entries.seen_shape_ids.insert(shape_id.to_owned());
@@ -4109,7 +4491,7 @@ pub(crate) fn map_string_array<T: ReadTxn>(
     }
 }
 
-fn string_array(values: &[String]) -> Any {
+pub(crate) fn string_array(values: &[String]) -> Any {
     Any::Array(Arc::from(
         values
             .iter()
@@ -4856,8 +5238,63 @@ mod tests {
         assert_eq!(session.save().unwrap(), peer.save().unwrap());
     }
 
-    fn change_read(session: &DeckSession, media: &mut ChangeMedia) -> serde_json::Value {
-        serde_json::from_str(&session.change_snapshot_json(media, true).unwrap()).unwrap()
+    /// Puts the deck together from the published changes alone, as the page does.
+    #[derive(Default)]
+    struct ChangeReader {
+        published: PublishedDeck,
+        state: u64,
+        slides: HashMap<String, serde_json::Value>,
+        pictures: HashMap<String, serde_json::Value>,
+    }
+
+    impl ChangeReader {
+        fn read(&mut self, session: &DeckSession) -> serde_json::Value {
+            fn restore(
+                value: &mut serde_json::Value,
+                pictures: &HashMap<String, serde_json::Value>,
+            ) {
+                if let Some(text) = value.pointer_mut("/pendingMedia/base64") {
+                    *text = pictures[text.as_str().unwrap()].clone();
+                }
+                for key in ["shapes", "children"] {
+                    let shapes = value.get_mut(key).and_then(|shapes| shapes.as_array_mut());
+                    for shape in shapes.into_iter().flatten() {
+                        restore(shape, pictures);
+                    }
+                }
+            }
+            let text = session.publish_change(&mut self.published).unwrap();
+            let mut lines = text
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+            let head = lines.next().unwrap();
+            let mut deck = lines.next().unwrap();
+            assert_eq!(head["base"].as_u64().unwrap_or(0), self.state);
+            self.state = head["state"].as_u64().unwrap();
+            for added in head["added"].as_array().unwrap() {
+                self.pictures.insert(added[0].to_string(), added[1].clone());
+            }
+            for id in head["changed"].as_array().unwrap() {
+                let mut slide = lines.next().unwrap();
+                assert_eq!(&slide["id"], id);
+                restore(&mut slide, &self.pictures);
+                self.slides.insert(id.as_str().unwrap().to_owned(), slide);
+            }
+            assert!(lines.next().is_none());
+            deck["slides"] = head["slideIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| self.slides[id.as_str().unwrap()].clone())
+                .collect();
+            assert_eq!(deck, serde_json::json!(session.snapshot().unwrap()));
+            head
+        }
+
+        fn picture(&self, receipt: &ShapeReceipt) -> Option<u64> {
+            let pictures = self.published.slides.get(&receipt.slide_id)?;
+            pictures.get(&receipt.shape_id).map(|(id, _)| *id)
+        }
     }
 
     fn insert_png(session: &DeckSession, bytes: &[u8]) -> ShapeReceipt {
@@ -4881,67 +5318,402 @@ mod tests {
     }
 
     #[test]
-    fn change_snapshots_send_each_picture_once_while_typing() {
+    fn changes_send_each_picture_once_while_typing() {
         let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
-        let mut media = ChangeMedia::default();
-        let first = change_read(&session, &mut media);
-        assert!(first.get("media").is_none());
-        assert_eq!(
-            first["snapshot"],
-            serde_json::json!(session.snapshot().unwrap())
-        );
+        let mut reader = ChangeReader::default();
+        let first = reader.read(&session);
+        assert!(first.get("base").is_none());
+        assert_eq!(first["changed"], first["slideIds"]);
         let story = session.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
             .id
             .clone();
         let picture = insert_png(&session, b"abc");
-        let selection = session.change_snapshot_json(&mut media, false).unwrap();
+        let selection = session.slide_snapshot_json(&picture.slide_id).unwrap();
         assert!(!selection.contains("YWJj"));
-        let inserted = change_read(&session, &mut media);
-        let shapes = &inserted["snapshot"]["slides"][0]["shapes"];
-        let key = &shapes[2]["pendingMedia"]["base64"];
-        assert_eq!(
-            inserted["media"]["added"],
-            serde_json::json!([[key, "YWJj"]])
-        );
+        let inserted = reader.read(&session);
+        let id = reader.picture(&picture).unwrap();
+        assert_eq!(inserted["pictures"], serde_json::json!([id]));
+        assert_eq!(inserted["added"], serde_json::json!([[id, "YWJj"]]));
         let context = EditCtx::local("test");
         for letter in ["x", "y", "z"] {
             session
                 .insert_text(&context, &story, 0, letter, &TextStyle::default())
                 .unwrap();
-            let mut change = change_read(&session, &mut media);
-            assert!(!change.to_string().contains("YWJj"));
-            let text = &mut change["snapshot"]["slides"][0]["shapes"][2]["pendingMedia"]["base64"];
-            assert_eq!(&*text, key);
-            *text = "YWJj".into();
-            assert_eq!(
-                change["snapshot"],
-                serde_json::json!(session.snapshot().unwrap())
-            );
+            let change = reader.read(&session);
+            assert_eq!(change["changed"], serde_json::json!([picture.slide_id]));
+            assert_eq!(change["pictures"], serde_json::json!([id]));
+            assert_eq!(change["added"], serde_json::json!([]));
         }
         session
             .remove_shape(&context, &picture.slide_id, &picture.shape_id)
             .unwrap();
-        let removed = change_read(&session, &mut media);
-        assert!(removed.get("media").is_none());
-        assert!(media.pictures.is_empty());
-        assert!(change_read(&session, &mut media).get("media").is_none());
+        assert_eq!(reader.read(&session)["pictures"], serde_json::json!([]));
+        assert_eq!(reader.picture(&picture), None);
+        assert_eq!(reader.read(&session)["changed"], serde_json::json!([]));
     }
 
     #[test]
-    fn change_media_tracks_live_shapes_and_peer_replacements_by_identity() {
+    fn changes_name_the_slides_the_reader_does_not_hold() {
         let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
-        let mut media = ChangeMedia::default();
+        let context = EditCtx::local("test");
+        session.set_undo_capture_mode(crate::UndoCaptureMode::Manual);
+        let mut reader = ChangeReader::default();
+        reader.read(&session);
+        let first = session.slide_ids().unwrap()[0].clone();
+        let added = session.insert_slide(&context, 1, None).unwrap().slide_id;
+        assert_eq!(reader.read(&session)["changed"], serde_json::json!([added]));
+        session.add_undo_barrier();
+        session.move_slide(&context, &first, 1).unwrap();
+        assert_eq!(reader.read(&session)["changed"], serde_json::json!([]));
+        session.add_undo_barrier();
+        session.delete_slide(&context, &first).unwrap();
+        assert_eq!(reader.read(&session)["changed"], serde_json::json!([]));
+        assert!(session.undo());
+        assert_eq!(reader.read(&session)["changed"], serde_json::json!([first]));
+        let picture = insert_png(&session, b"abc");
+        let copy = session
+            .duplicate_slide(&context, &picture.slide_id, 1)
+            .unwrap();
+        session
+            .set_slide_notes(&context, &added, "unread change")
+            .unwrap();
+        let change = reader.read(&session);
+        for id in [&picture.slide_id, &copy.slide_id, &added] {
+            assert!(
+                change["changed"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!(id))
+            );
+        }
+        assert_eq!(change["added"].as_array().unwrap().len(), 2);
+    }
+
+    fn shape_on_two_slides(reader: &mut ChangeReader) -> (DeckSession, String, String) {
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
+        let shape = insert_png(&session, b"abc");
+        let second = session.insert_slide(&context, 1, None).unwrap().slide_id;
+        reader.read(&session);
+        {
+            let mut txn = session.transact_for(&context);
+            let slide = slide_ref(&txn, &second).unwrap();
+            let order = slide_shape_order(&slide, &txn).unwrap();
+            order.push_back(&mut txn, shape.shape_id.as_str());
+        }
+        reader.read(&session);
+        assert_ne!(shape.slide_id, second);
+        (session, second, shape.shape_id)
+    }
+
+    #[test]
+    fn changes_to_a_shape_on_two_slides_reach_both() {
+        let mut reader = ChangeReader::default();
+        let (session, slide, shape) = shape_on_two_slides(&mut reader);
+        session
+            .move_shape(&EditCtx::local("test"), &slide, &shape, 9, 9)
+            .unwrap();
+        reader.read(&session);
+    }
+
+    #[test]
+    fn changes_reach_both_slides_a_deleted_shape_returns_to() {
+        let (session, slide, shape) = shape_on_two_slides(&mut ChangeReader::default());
+        let removed = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 102);
+        let removed = removed.unwrap();
+        removed
+            .remove_shape(&EditCtx::local("test"), &slide, &shape)
+            .unwrap();
+        let mut reader = ChangeReader::default();
+        reader.read(&removed);
+        assert!(removed.undo());
+        reader.read(&removed);
+    }
+
+    #[test]
+    fn a_slide_for_a_selection_is_the_one_of_the_whole_deck() {
+        fn without_pictures(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    if let Some(media) = fields.get_mut("pendingMedia") {
+                        media["base64"] = "".into();
+                    }
+                    fields.values_mut().for_each(without_pictures);
+                }
+                serde_json::Value::Array(values) => values.iter_mut().for_each(without_pictures),
+                _ => {}
+            }
+        }
+        let read = |session: &DeckSession, id: &str| -> serde_json::Value {
+            serde_json::from_str(&session.slide_snapshot_json(id).unwrap()).unwrap()
+        };
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let session = DeckSession::open(deck, 101).unwrap();
+        let picture = insert_png(&session, b"abc");
+        let context = EditCtx::local("test");
+        let last = session.slide_ids().unwrap().pop().unwrap();
+        session.delete_slide(&context, &last).unwrap();
+        let mut whole = serde_json::to_value(session.snapshot().unwrap()).unwrap();
+        without_pictures(&mut whole);
+        let slides = whole["slides"].as_array().unwrap();
+        assert!(slides.len() > 1 && slides.iter().any(|slide| slide["id"] == picture.slide_id));
+        for slide in slides {
+            let alone = read(&session, slide["id"].as_str().unwrap());
+            assert_eq!(alone["slides"], serde_json::json!([slide]));
+            assert_eq!(alone["widthEmu"], whole["widthEmu"]);
+            assert_eq!(alone["heightEmu"], whole["heightEmu"]);
+        }
+        for id in [last.as_str(), "nobody"] {
+            assert_eq!(read(&session, id)["slides"], serde_json::json!([]));
+        }
+    }
+
+    #[test]
+    fn changes_reach_a_slide_that_returned_through_the_order_alone() {
+        let context = EditCtx::local("test");
+        let (session, slide, shape) = shape_on_two_slides(&mut ChangeReader::default());
+        let first = session.slide_ids().unwrap()[0].clone();
+        let order = |edit: &dyn Fn(&ArrayRef, &mut TransactionMut<'_>)| {
+            let mut txn = session.transact_for(&context);
+            let order = required_order(&txn).unwrap();
+            edit(&order, &mut txn);
+        };
+        order(&|order, txn| remove_slide_entries(order, txn, &slide));
+        let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 102);
+        let peer = peer.unwrap();
+        let mut reader = ChangeReader::default();
+        reader.read(&peer);
+        assert_eq!(peer.slide_ids().unwrap(), std::slice::from_ref(&first));
+        order(&|order, txn| {
+            order.push_back(txn, slide.as_str());
+        });
+        peer.apply_update_v1(&session.encode_state_as_update_v1())
+            .unwrap();
+        reader.read(&peer);
+        assert_eq!(peer.slide_ids().unwrap(), [first.clone(), slide]);
+        peer.move_shape(&context, &first, &shape, 9, 9).unwrap();
+        reader.read(&peer);
+    }
+
+    #[test]
+    fn a_letter_after_any_ordinary_edit_changes_one_slide() {
+        let context = &EditCtx::local("test");
+        let session = &crate::owner_lookup_tests::table_session(101);
+        let first = &session.slide_ids().unwrap()[0];
+        let table = || {
+            let snapshot = session.snapshot().unwrap();
+            let slide = snapshot.slides.into_iter().find(|it| it.id == *first);
+            let shapes = slide.unwrap().shapes.into_iter();
+            shapes.into_iter().find(|it| it.graphic.is_some()).unwrap()
+        };
+        let table_id = &table().id;
+        let picture = &insert_png(session, b"abc");
+        let other = &session.insert_slide(context, 1, None).unwrap().slide_id;
+        let created = "2026-10-05T10:00:00Z";
+        let comment = |slide: &str| {
+            session
+                .add_comment(context, slide, "Human", "H", "text", created, 0, 0)
+                .unwrap()
+                .comment_id
+        };
+        let thread = &comment(first);
+        let after = crate::TableInsertPosition::After;
+        let edits: [(&str, &dyn Fn()); 15] = [
+            ("insert slide", &|| {
+                session.insert_slide(context, 1, None).unwrap();
+            }),
+            ("duplicate slide", &|| {
+                session.duplicate_slide(context, first, 1).unwrap();
+            }),
+            ("move slide", &|| {
+                session.move_slide(context, first, 1).unwrap();
+            }),
+            ("delete slide", &|| {
+                session.delete_slide(context, other).unwrap();
+            }),
+            ("add picture", &|| {
+                insert_png(session, b"def");
+            }),
+            ("rotate shape", &|| {
+                session
+                    .set_shape_rotation(context, &picture.slide_id, &picture.shape_id, 30.0)
+                    .unwrap();
+            }),
+            ("remove shape", &|| {
+                session
+                    .remove_shape(context, &picture.slide_id, &picture.shape_id)
+                    .unwrap();
+            }),
+            ("insert row", &|| {
+                session
+                    .insert_table_row(context, first, table_id, 0, after, &[])
+                    .unwrap();
+            }),
+            ("delete row", &|| {
+                session
+                    .delete_table_row(context, first, table_id, 1)
+                    .unwrap();
+            }),
+            ("insert column", &|| {
+                session
+                    .insert_table_column(context, first, table_id, 0, after, &[])
+                    .unwrap();
+            }),
+            ("delete column", &|| {
+                session
+                    .delete_table_column(context, first, table_id, 1)
+                    .unwrap();
+            }),
+            ("add comment", &|| {
+                comment(other);
+            }),
+            ("reply", &|| {
+                session
+                    .reply_to_comment(context, thread, "Human", "H", "reply", created)
+                    .unwrap();
+            }),
+            ("move comment", &|| {
+                session.set_comment_position(context, thread, 5, 5).unwrap();
+            }),
+            ("remove comment", &|| {
+                session.remove_comment(context, thread).unwrap();
+            }),
+        ];
+        let mut reader = ChangeReader::default();
+        let mut letter = |label: &str| {
+            reader.read(session);
+            session.add_undo_barrier();
+            let story = &table().text_stories[0].id;
+            session
+                .insert_text(context, story, 0, "a", &TextStyle::default())
+                .unwrap();
+            let change = reader.read(session);
+            assert_eq!(change["changed"], serde_json::json!([first]), "{label}");
+        };
+        for (label, edit) in edits {
+            session.add_undo_barrier();
+            edit();
+            letter(label);
+            assert!(session.undo() && session.undo() && session.redo());
+            letter(&format!("{label}, redone"));
+            assert!(session.undo() && session.undo());
+            letter(&format!("{label}, undone"));
+        }
+        let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 102);
+        let peer = peer.unwrap();
+        insert_png(&peer, b"ghi");
+        peer.duplicate_slide(context, first, 1).unwrap();
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+        letter("a peer's edits");
+    }
+
+    #[test]
+    fn a_comment_with_the_id_of_a_shape_leaves_its_slide_alone() {
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
+        let shape = insert_png(&session, b"abc");
+        let second = session.insert_slide(&context, 1, None).unwrap().slide_id;
+        let mut reader = ChangeReader::default();
+        reader.read(&session);
+        {
+            let mut txn = session.transact_for(&context);
+            let comments = required_map(&txn, crate::COMMENTS).unwrap();
+            let entry = comments.insert(&mut txn, shape.shape_id.as_str(), MapPrelim::default());
+            for (key, value) in [
+                ("id", shape.shape_id.as_str()),
+                ("slideId", second.as_str()),
+                ("author", "Human"),
+                ("initials", "H"),
+                ("text", "text"),
+                ("created", "2026-10-05T10:00:00Z"),
+            ] {
+                entry.insert(&mut txn, key, value);
+            }
+            entry.insert(&mut txn, "x", 0_f64);
+            entry.insert(&mut txn, "y", 0_f64);
+            entry.insert(&mut txn, "resolved", false);
+        }
+        reader.read(&session);
+        session
+            .move_shape(&context, &shape.slide_id, &shape.shape_id, 9, 9)
+            .unwrap();
+        let change = reader.read(&session);
+        assert_eq!(change["changed"], serde_json::json!([shape.slide_id]));
+    }
+
+    #[test]
+    fn changes_to_a_table_cell_on_two_slides_reach_both() {
+        let context = EditCtx::local("test");
+        let session = crate::owner_lookup_tests::table_session(101);
+        let first = session.slide_ids().unwrap()[0].clone();
+        session.duplicate_slide(&context, &first, 1).unwrap();
+        let mut reader = ChangeReader::default();
+        reader.read(&session);
+        let table = |index: usize| {
+            let slide = session.snapshot().unwrap().slides.swap_remove(index);
+            let table = slide.shapes.into_iter().find(|it| it.graphic.is_some());
+            (slide.id, table.unwrap())
+        };
+        let generations = [0, 1].map(|index| {
+            let (slide_id, before) = table(index);
+            session
+                .insert_table_row(
+                    &context,
+                    &slide_id,
+                    &before.id,
+                    0,
+                    crate::TableInsertPosition::After,
+                    &["new".to_owned()],
+                )
+                .unwrap();
+            table(index).1.table_structure.unwrap().generation
+        });
+        reader.read(&session);
+        {
+            let shape = table(1).1;
+            let mut structure = shape.table_structure.unwrap();
+            for key in &mut structure.story_keys {
+                *key = key.replace(&generations[1], &generations[0]);
+            }
+            let keys = structure.story_keys.iter().map(|key| key.as_str().into());
+            let mut txn = session.transact_for(&context);
+            let entry = shape_ref(&txn, &shape.id).unwrap();
+            entry.insert(&mut txn, "tableStoryKeys", Any::Array(keys.collect()));
+            insert_json(&entry, &mut txn, "tableStructureJson", Some(&structure)).unwrap();
+        }
+        reader.read(&session);
+        let stories = table(1).1.text_stories;
+        let cell = stories.iter().find(|it| it.plain_text().starts_with("new"));
+        session
+            .insert_text(&context, &cell.unwrap().id, 0, "a ", &TextStyle::default())
+            .unwrap();
+        let texts = |index| {
+            let stories = table(index).1.text_stories;
+            stories
+                .iter()
+                .any(|it| it.plain_text().starts_with("a new"))
+        };
+        assert!(texts(0) && texts(1));
+        reader.read(&session);
+    }
+
+    #[test]
+    fn changes_track_live_pictures_and_peer_replacements_by_identity() {
+        let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
+        let mut reader = ChangeReader::default();
         let picture = insert_png(&session, b"abc");
         insert_png(&session, b"abc");
-        let both = change_read(&session, &mut media);
-        let added = both["media"]["added"].as_array().unwrap();
+        let both = reader.read(&session);
+        let added = both["added"].as_array().unwrap();
         assert_eq!(added.len(), 2);
         assert_ne!(added[0][0], added[1][0]);
 
         let seed = session.encode_state_as_update_v1();
         let peer = DeckSession::open_from_update(&seed, 102).unwrap();
         for base64 in ["ZGVm", "ZGVm"] {
-            let previous = media.pictures[&picture.shape_id].0;
+            let previous = reader.picture(&picture).unwrap();
             {
                 let mut txn = peer.doc.transact_mut();
                 let shape = shape_ref(&txn, &picture.shape_id).unwrap();
@@ -4950,13 +5722,10 @@ mod tests {
             session
                 .apply_update_v1(&peer.encode_state_as_update_v1())
                 .unwrap();
-            let change = change_read(&session, &mut media);
-            let key = &change["snapshot"]["slides"][0]["shapes"][2]["pendingMedia"]["base64"];
-            assert_ne!(key, &serde_json::json!(previous.to_string()));
-            assert_eq!(change["media"]["added"], serde_json::json!([[key, base64]]));
-            let snapshot = session.snapshot().unwrap();
-            let pending = snapshot.slides[0].shapes[2].pending_media.as_ref().unwrap();
-            assert_eq!(pending.base64, base64);
+            let change = reader.read(&session);
+            let id = reader.picture(&picture).unwrap();
+            assert_ne!(id, previous);
+            assert_eq!(change["added"], serde_json::json!([[id, base64]]));
         }
         session.add_undo_barrier();
         session
@@ -4966,16 +5735,18 @@ mod tests {
                 &picture.shape_id,
             )
             .unwrap();
-        let last = media.pictures[&picture.shape_id].0;
-        change_read(&session, &mut media);
-        assert!(!media.pictures.contains_key(&picture.shape_id));
+        let last = reader.picture(&picture).unwrap();
+        reader.read(&session);
+        assert_eq!(reader.picture(&picture), None);
         assert!(session.undo());
-        let restored = change_read(&session, &mut media);
-        assert!(media.pictures[&picture.shape_id].0 > last);
-        assert_eq!(restored["media"]["added"][0][1], "ZGVm");
+        let restored = reader.read(&session);
+        assert!(reader.picture(&picture).unwrap() > last);
+        assert_eq!(restored["added"][0][1], "ZGVm");
         assert!(session.redo());
-        change_read(&session, &mut media);
-        assert_eq!(media.pictures.len(), 1);
+        assert_eq!(
+            reader.read(&session)["pictures"].as_array().unwrap().len(),
+            1
+        );
     }
 
     fn add_test_comment(
@@ -5688,12 +6459,16 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, slide)| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": slide.id,
                     "index": index,
                     "name": slide.name,
                     "layoutPartPath": slide.layout_part_path,
-                })
+                });
+                if let Some(hidden) = slide.hidden {
+                    entry["hidden"] = hidden.into();
+                }
+                entry
             })
             .collect();
         let layouts: Vec<_> = session

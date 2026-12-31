@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 const grid = (page: Page) => page.getByTestId('xlsx-scroll');
 const editor = (page: Page) => page.getByTestId('xlsx-cell-editor');
@@ -34,14 +35,14 @@ test.beforeEach(async ({ page }) => {
 for (const { name, locate, cell } of targets) {
   test(`typing after a ${name} click edits the active cell`, async ({ page }) => {
     await locate(page).click();
-    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+    await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
     await typeInto(page, cell);
   });
 
   test(`typing after a read-only ${name} click opens no editor`, async ({ page }) => {
     await page.evaluate(() => window.__xlsxWorkerEditor.setReadOnly(true));
     await locate(page).click();
-    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+    await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
     await page.keyboard.type('x');
     await page.waitForTimeout(300);
     await expect(editor(page)).toHaveCount(0);
@@ -62,7 +63,7 @@ test('a header click commits the open cell draft and keeps the keyboard', async 
   await expect(editor(page)).toHaveValue('draft');
   await column(page, 1).click();
   await expect(editor(page)).toHaveCount(0);
-  await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+  await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
   await typeInto(page, 'B1');
   expect(await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.cells(0, 'A1'))).toEqual([['draft']]);
 });
@@ -76,7 +77,7 @@ test('a drag across the headers selects the run and keeps the keyboard', async (
   await page.mouse.up();
   await expect.poll(() => pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.selection()))
     .toMatchObject({ cells: { anchor: { row: 0, col: 0 }, focus: { col: 1 } } });
-  await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+  await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
 });
 
 for (const { name, locate, axis, choice } of [
@@ -95,7 +96,7 @@ for (const { name, locate, axis, choice } of [
     await page.mouse.up();
     await expect.poll(async () => (await locate(page).boundingBox())![axis]).toBeGreaterThan(box[axis] + 30);
     await expect(editor(page)).toHaveCount(0);
-    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+    await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
   });
 
   test(`a ${name} header right click opens its menu and Escape returns to the grid`, async ({ page }) => {
@@ -104,7 +105,7 @@ for (const { name, locate, axis, choice } of [
     await expect(menu).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
-    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+    await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
   });
 
   test(`a ${name} header menu choice returns to the grid`, async ({ page }) => {
@@ -112,7 +113,7 @@ for (const { name, locate, axis, choice } of [
     const menu = page.getByTestId(`xlsx-${name}-header-menu`);
     await menu.getByRole('menuitem', { name: choice }).click();
     await expect(menu).toHaveCount(0);
-    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+    await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
   });
 }
 
@@ -121,7 +122,7 @@ test.describe('touch', () => {
   for (const { name, locate, cell } of targets) {
     test(`typing after a ${name} tap edits the active cell`, async ({ page }) => {
       await locate(page).tap();
-      await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+      await expect(sheetKeyboard(page)).toHaveCount(1, { timeout: 3_000 });
       await typeInto(page, cell);
     });
   }

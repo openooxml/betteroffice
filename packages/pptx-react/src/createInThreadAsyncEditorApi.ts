@@ -3,7 +3,7 @@ import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCom
 import type { PptxFontFace, SavePresentationOptions } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { guardedSaves } from './guardedSaves';
-import { checkProposalPictureMedia, copyExportFaceBytes } from './worker/peerlessObjectCommands';
+import { checkProposalPictureMedia, copyExportFaceBytes, proposalSnapshot, proposeChanges } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 
@@ -75,6 +75,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
   });
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
+  const positionAtPoint = (x: number, y: number) => read(() => api.getPositionAtPoint(x, y));
   const save = async (options?: SavePresentationOptions) => {
     const snapshot = options ? structuredClone(options) : undefined;
     return read(() => {
@@ -98,9 +99,14 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     findText: api.findText,
     exportStructured: access.exportStructured,
     exportMarkdown: access.exportMarkdown,
+    mediaBytes: access.mediaBytes,
+    renderPng: access.renderPng,
+    proposeChanges: (request) => proposeChanges(access, request),
+    readProposals: () => read(() => proposalSnapshot(handle.version(), handle.listProposals())),
     validateEdits: api.validateEdits,
     applyEdits: api.applyEdits,
-    getPositionAtPoint: (x, y) => read(() => api.getPositionAtPoint(x, y)),
+    getPositionAtPoint: positionAtPoint,
+    readPositionAtPoint: positionAtPoint,
     clearSelection: () => read(api.clearSelection),
     selectText: (target) => read(() => api.selectText(target)),
     goToSlide: navigate,

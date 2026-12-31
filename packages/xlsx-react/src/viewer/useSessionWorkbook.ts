@@ -1,3 +1,4 @@
+import { withEngineLoadReason } from '../../../../shared/office-session/engineLoad';
 import type { NavigationContext, NavigationOptions } from '../selectionData';
 import { createSelectionDataNavigation, selectionFrameContains, selectionHidden, selectionMerges } from '../selectionData';
 import { openWorkbookSession, rangeRect, selectionAt } from '@betteroffice/xlsx';
@@ -366,15 +367,15 @@ export function useSessionWorkbook(
   const generation = useRef(0);
   const [run, setRun] = useState<ViewerSession | null>(null);
   const [, setRevision] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const [loading, setLoading] = useState(false);
   const collaboration = (props as XlsxWorkerViewerProps & Pick<XlsxInThreadEditorProps, 'collaboration'>).collaboration;
   const reportError = useCallback((value: unknown) => {
     const error = value instanceof Error ? value : new Error(
       value && typeof value === 'object' && 'message' in value ? String(value.message) : String(value)
     );
-    setError(error.message);
-    latest.current.props.onError?.(error);
+    setError(error);
+    latest.current.props.onError?.(withEngineLoadReason(error));
   }, []);
 
   useEffect(() => {

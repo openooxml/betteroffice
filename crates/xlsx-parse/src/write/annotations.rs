@@ -47,7 +47,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
-enum Refusal {
+pub(super) enum Refusal {
     /// Every cell of an x14 validation group was deleted, which would leave its `ext` empty.
     Deleted,
     PushedOffSheet,
@@ -618,6 +618,10 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            // a link to another workbook
+            Expr::Name { name, .. } if name.starts_with('[') && !name.starts_with("[0]!") => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
     }
@@ -991,13 +995,13 @@ fn numbers<const N: usize>(
     found.try_into().map_err(|_| Refusal::Unreadable)
 }
 
-fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
+pub(super) fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
     (Reader::from_str(body), source.len() - body.len())
 }
 
 /// The span and raw text of attribute `name` on an element read from `source`.
-fn attribute_span<'s>(
+pub(super) fn attribute_span<'s>(
     source: &'s str,
     element: &BytesStart<'_>,
     name: &[u8],
@@ -1025,7 +1029,7 @@ fn attribute_span<'s>(
 
 /// `source` with each span replaced, or `None` when there is nothing to replace. Spans never
 /// overlap.
-fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
+pub(super) fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
     if edits.is_empty() {
         return None;
     }
@@ -1087,6 +1091,10 @@ mod tests {
             Some("SUM(A3:A7)>Data!B10".into())
         );
         assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
+        assert_eq!(
+            formula("OFFSET(Data!B9,,,2,)"),
+            Some("OFFSET(Data!B10,,,2,)".into())
+        );
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())

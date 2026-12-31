@@ -4,12 +4,12 @@ import { resolve } from 'node:path';
 
 import { compareDocx, type DocxCompareOptions, type DocxCompareResult } from '../docx/compare';
 import {
-  BOLD_CHAIN_OPTIONS, fixture, OPTIONS, redlines, refusalCases, serviceAgreement, text, type ComparePair,
+  BOLD_CHAIN_OPTIONS, fixture, OPTIONS, paragraphCases, redlines, refusalCases, serviceAgreement, text, type ComparePair,
 } from '../docx/compare.fixtures';
 import { preloadEditWasm } from '../wasm/edit';
 import { compare_docx_native } from '../wasm/generated/edit/docx_edit.js';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { preloadProjectionWasm } from './projectionParity.support';
+import { preloadEditGlue } from './projectionParity.support';
 
 interface Case {
   name: string;
@@ -22,6 +22,7 @@ function cases(): Case[] {
   const service = serviceAgreement();
   const pair: ComparePair = [service.original, service.revised];
   const identical: ComparePair = [service.original, service.original];
+  const [short, long] = redlines.trailingParagraphs();
   const one = fixture({ body: text('One') });
   const many = fixture({ body: [text('a'), text('b'), text('c'), text('d')].join('') });
   const inserted = fixture({
@@ -35,6 +36,9 @@ function cases(): Case[] {
     { name: 'maxOutputBytes', pair, options: { ...OPTIONS, limits: { maxOutputBytes: 64 } } },
     { name: 'formatting', pair: redlines.formatting(), options: OPTIONS },
     { name: 'shared formatting', pair: redlines.sharedFormatting(), options: { ...OPTIONS, granularity: 'char' } },
+    { name: 'mixed paragraphs', pair: redlines.mixedParagraphs(), options: OPTIONS },
+    { name: 'whole trailing insertions', pair: [short, long], options: OPTIONS },
+    { name: 'whole trailing deletions', pair: [long, short], options: OPTIONS },
     ...(['implicit', 'explicit'] as const).map((defaults) => ({ name: `complex script ${defaults}`, pair: redlines.complexScript(defaults), options: OPTIONS })),
     ...(['Off', 'Toggled'] as const).map((style) => ({ name: `style toggle ${style}`, pair: redlines.styleToggle(style), options: OPTIONS })),
     { name: 'bold styles', pair: redlines.boldStyles(), options: OPTIONS },
@@ -48,6 +52,12 @@ function cases(): Case[] {
     { name: 'properties', pair: redlines.properties(), options: OPTIONS },
     { name: 'blocks', pair: redlines.blocks(), options: OPTIONS },
     { name: 'repeated ids', pair: redlines.repeatedIds(), options: OPTIONS },
+    ...paragraphCases().flatMap(([original, revised, code]) =>
+      (['fail', 'report'] as const).map((unsupported) => ({
+        name: `whole ${code} ${unsupported}`, pair: [original, revised] as ComparePair, options: { ...OPTIONS, unsupported },
+      }))
+    ),
+    { name: 'whole maxChanges', pair: [many, inserted], options: { ...OPTIONS, limits: { maxChanges: 2 } } },
     ...refusalCases().flatMap(([original, revised, code]) =>
       (['fail', 'report'] as const).map((unsupported) => ({ name: `${code} ${unsupported}`, pair: [original, revised] as ComparePair, options: { ...OPTIONS, unsupported } }))
     ),
@@ -85,7 +95,7 @@ function differences(native: Uint8Array, typescript: Uint8Array): string[] {
 
 beforeAll(async () => {
   const wasm = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
-  await preloadProjectionWasm();
+  await preloadEditGlue();
   await preloadEditWasm(wasm('../wasm/generated/edit/docx_edit_bg.wasm'));
   await preloadOpcWasm(wasm('../wasm/generated/opc/ooxml_opc_bg.wasm'));
 }, 30_000);
@@ -96,7 +106,12 @@ describe('native compare', () => {
     for (const { name, pair, options, nativeRefusal } of cases()) {
       const typescript = await compareDocx(pair[0], pair[1], options);
       const native = nativeCompare(pair, options);
-      if (name === 'shared formatting') {
+      if (name.startsWith('whole ') && !options.limits) {
+        expect(typescript.ok, name).toBe(true);
+        expect(native.ok, name).toBe(true);
+        expect(typescript.diagnostics[0]?.severity).toBe('info');
+      }
+      if (name === 'shared formatting' || name === 'mixed paragraphs' || name.startsWith('whole trailing ')) {
         expect(typescript.ok).toBe(true);
         expect(typescript.diagnostics[0]).toMatchObject({ code: 'formatting-change', severity: 'info' });
       } else if (typescript.ok) {

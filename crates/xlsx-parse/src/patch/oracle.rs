@@ -168,7 +168,8 @@ impl SheetPatch<'_> {
                         cell,
                         dirty,
                     )? {
-                        self.emit_cell_oracle(&mut body, at, cell, original)?;
+                        let kept = self.kept(data, source_cell, at, cell, original);
+                        self.emit_cell_oracle(&mut body, at, cell, original, kept)?;
                     }
                 }
                 None => self.emit_cell_oracle(
@@ -176,6 +177,7 @@ impl SheetPatch<'_> {
                     at,
                     model_cell.expect("one side is present"),
                     None,
+                    KeptAttributes::default(),
                 )?,
             }
             columns = Some(match columns {
@@ -337,6 +339,7 @@ impl SheetPatch<'_> {
             return Ok(false);
         };
 
+        let stored = keeps_error(data, source, cell, original).then_some(StoredText::Error);
         let mut writer = Writer::new(Vec::new());
         write_cell(
             &mut writer,
@@ -344,6 +347,8 @@ impl SheetPatch<'_> {
             cell,
             cell.style,
             self.sst_index,
+            stored,
+            None,
             None,
             None,
             self.names,
@@ -433,15 +438,21 @@ impl SheetPatch<'_> {
         at: CellRef,
         cell: &Cell,
         original: Option<&Cell>,
+        kept: KeptAttributes<'_>,
     ) -> Result<(), ParseError> {
-        let retained = shared_string_index(
-            cell,
-            at,
-            self.workbook,
-            self.sst_index,
-            self.retained,
-            self.plan,
-        );
+        let stored = if kept.error {
+            Some(StoredText::Error)
+        } else {
+            shared_string_index(
+                cell,
+                at,
+                self.workbook,
+                self.sst_index,
+                self.retained,
+                self.plan,
+            )
+            .map(StoredText::SharedString)
+        };
         let mut writer = Writer::new(std::mem::take(out));
         let mut style = original
             .filter(|source| self.equivalent_style_oracle(source.style, cell.style))
@@ -463,8 +474,10 @@ impl SheetPatch<'_> {
             cell,
             style,
             self.sst_index,
-            retained,
+            stored,
             self.sheet.array_formula(at),
+            kept.mark,
+            kept.value_mark,
             self.names,
         )
         .map_err(xml_err)?;

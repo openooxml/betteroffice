@@ -12,7 +12,7 @@ import type {
   WorkbookHandle,
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
-import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
+import type { TFunction, TranslationKey, Translations } from '@betteroffice/xlsx-i18n';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
@@ -110,7 +110,6 @@ const STRUCTURE_STEP_REFUSALS = [
   /^sheet \d+ is not an editable worksheet$/,
   /^(?:invalid|duplicate) sheet name: /,
   /^(?:row|column) operation (?:count must be positive|exceeds sheet bounds)$/,
-  /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
   /^the anchor of .+ would leave the sheet grid$/,
   /^defined name .+ has a formula above the length limit$/s,
   /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry)$/,
@@ -336,19 +335,22 @@ export function useXlsxCommandBinding(
           current.apply(result);
           return done(result.applied);
         });
-      const structure = (ops: unknown[], apply = current.apply) => attempt(() => {
+      /** An engine refusal that left the workbook as it was declines the edit; it is no failure. */
+      const declinable = (work: () => XlsxCommandResult, step = false) => attempt(() => {
         const version = handle.version();
-        let result: EditResult;
         try {
-          result = handle.applyOps(ops);
+          return work();
         } catch (error) {
           if (!(error instanceof Error) || isEngineTrap(error) || handle.version() !== version) throw error;
           const refusal = engineStructuralRefusal(error, 'applyOps');
-          if (!refusal && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
+          if (!refusal && !step && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
           const message = env.translate(REFUSAL_CAUSE_KEYS[refusal?.cause ?? 'other']);
           current.refuse('edit-unsupported', message);
           return { ok: false, failure: { code: 'edit-unsupported', message } };
         }
+      });
+      const structure = (ops: unknown[], apply = current.apply) => declinable(() => {
+        const result = handle.applyOps(ops);
         if (result.applied) apply(result);
         return done(result.applied);
       });
@@ -516,7 +518,7 @@ export function useXlsxCommandBinding(
           return editSheetOrder({ type: 'moveSheet', from: active, to: next }, next, false);
         }
         case 'undo':
-          return attempt(() => {
+          return declinable(() => {
             const step = sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             const result = handle.undo();
             if (result.applied && step && workbook && sameSheetOrder(workbook.sheets, step.after) &&
@@ -527,9 +529,9 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'redo':
-          return attempt(() => {
+          return declinable(() => {
             const result = handle.redo();
             const step = result.applied && sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             if (step && workbook && sameSheetOrder(workbook.sheets, step.before) &&
@@ -540,12 +542,20 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'save':
-          return attempt(() => {
+          try {
             current.deliver(handle.save());
             return done();
-          });
+          } catch (error) {
+            if (isEngineTrap(error)) {
+              current.fail(error);
+              return fail('command-failed');
+            }
+            const message = current.translate('editor.failedToSave' as string as TranslationKey);
+            current.refuse('command-failed', message);
+            return { ok: false, failure: { code: 'command-failed', message } };
+          }
         case 'exportPng': {
           const generation = current.generation();
           let exported: Promise<void>;

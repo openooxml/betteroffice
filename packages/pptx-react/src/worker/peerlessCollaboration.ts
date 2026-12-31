@@ -1,6 +1,7 @@
 import { type AsyncCollaborationReplica } from '@betteroffice/pptx';
 import { attachCollaborationPipe } from '@betteroffice/pptx/collaboration';
 import { presentationCollaborationPipes } from '@betteroffice/pptx/worker';
+import { REPLICA_RETIRED } from '../../../../shared/collaboration-pipe/protocol';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const retirements = new WeakMap<AsyncCollaborationReplica, () => void>();
@@ -59,12 +60,12 @@ export function createPeerlessReplica(run: PeerlessPresentation, clientId: numbe
     });
     const endpoints = new Map<(reason: string) => void, { endpoint: ReturnType<typeof channel.open>; seq: number }>();
     attachCollaborationPipe(replica, { open(receive, lost) {
-      if (retired) queueMicrotask(() => lost('Collaboration replica is retired'));
+      if (retired) queueMicrotask(() => lost(REPLICA_RETIRED));
       const endpoint = channel.open(receive, lost);
       const state = { endpoint, seq: 0 };
       endpoints.set(lost, state);
       return { post(ops, transfer) {
-        if (retired) return Promise.reject(new Error('Collaboration replica is retired'));
+        if (retired) return Promise.reject(new Error(REPLICA_RETIRED));
         for (const op of ops) state.seq = Math.max(state.seq, op.seq);
         return endpoint.post(ops, transfer);
       }, close() { endpoints.delete(lost); endpoint.close(); } };
@@ -75,7 +76,7 @@ export function createPeerlessReplica(run: PeerlessPresentation, clientId: numbe
         void state.endpoint.post([{ op: 'destroy', seq: state.seq + 1 }], []).catch(() => {}).then(() => {
           if (!endpoints.delete(lost)) return;
           state.endpoint.close();
-          lost('Collaboration replica is retired');
+          lost(REPLICA_RETIRED);
         });
       }
     });

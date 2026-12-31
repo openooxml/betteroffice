@@ -10,6 +10,8 @@ use super::model::{ChartSpace, ChartUserShape};
 
 mod user_shapes;
 
+pub use user_shapes::plot_shapes_into;
+
 pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";
@@ -28,6 +30,8 @@ pub const CHART_SERIES_COLORS: [&str; 8] = [
 pub const CHART_FONT_FAMILY: &str = "Calibri, sans-serif";
 pub const CHART_LABEL_SIZE_PX: f64 = 10.0;
 pub const CHART_TITLE_SIZE_PX: f64 = 13.0;
+/// How much larger than the chart's text Office sets a title without a size.
+const TITLE_SIZE_RATIO: f64 = 1.2;
 
 /// The label font of a chart whose `c:txPr` says nothing.
 pub fn chart_label_font() -> PlotFont {
@@ -234,7 +238,8 @@ pub enum PlotOp {
         color: String,
         align: PlotTextAlign,
         /// Clockwise turn about the text box's own centre. `0.0` for all but a
-        /// value-axis title, which PowerPoint stands on its side.
+        /// value-axis title, which PowerPoint stands on its side, and the text
+        /// of a turned shape.
         rotation_deg: f64,
     },
     Line {
@@ -1042,11 +1047,15 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
     }
 
     let title_h = if let Some(title) = chart.title.filter(|s| !s.is_empty()) {
-        let mut style = chart
-            .text
-            .title
-            .over(chart_text)
-            .resolve(CHART_TITLE_SIZE_PX, 600);
+        let mut style = PlotTextStyle {
+            size_pt: chart
+                .text
+                .title
+                .size_pt
+                .or(chart_text.size_pt.map(|size| size * TITLE_SIZE_RATIO)),
+            ..chart.text.title.over(chart_text)
+        }
+        .resolve(CHART_TITLE_SIZE_PX, 600);
         // A title never takes more than half the chart: past that its type
         // shrinks to the band.
         let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / TITLE_LINE_EM;
@@ -3525,7 +3534,7 @@ fn point_label(
         parts.push(label_part(name));
     }
     if spec.show_category_name {
-        parts.push(label_category(family.series, index));
+        parts.push(label_category(family, series, index));
     }
     let value = series.value(index);
     if spec.show_value {
@@ -3560,11 +3569,22 @@ fn label_part(text: &str) -> String {
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
 
-fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
-    series
+/// Series share their categories, except in an x-y chart, where each has its own x values.
+fn label_category(family: PlotFamily<'_>, series: &SeriesView<'_>, index: usize) -> String {
+    let own_x = matches!(family.chart_type, "scatter" | "bubble");
+    let sources = if own_x {
+        std::slice::from_ref(series)
+    } else {
+        family.series
+    };
+    sources
         .iter()
         .find_map(|series| series.series.categories.get(index))
         .map(|text| label_part(text))
+        .or_else(|| {
+            let x = series.x_value(index).filter(|_| own_x)?;
+            Some(label_part(&x.to_string()))
+        })
         .unwrap_or_else(|| (index + 1).to_string())
 }
 
@@ -3579,7 +3599,7 @@ fn label_field(
 ) -> String {
     match field {
         "SERIESNAME" => label_part(series.series.name.unwrap_or_default()),
-        "CATEGORYNAME" => label_category(family.series, index),
+        "CATEGORYNAME" => label_category(family, series, index),
         "VALUE" => format_value(
             series.value(index),
             number_format.or(series.series.value_format),
@@ -4395,6 +4415,33 @@ fn emit_area<S: PlotSink + ?Sized>(
     }
 }
 
+/// Whether an x axis can hold its ticks, and no two neighbouring labels touch or read the same.
+fn x_labels_stand_apart(family: PlotFamily<'_>, plot: PlotArea, scale: ValueScale) -> bool {
+    // Arial's digits, wider than the ones the estimate knows.
+    const DIGIT_EM: f64 = 0.56;
+    if (scale.max - scale.min) / scale.unit >= MAX_PLOT_AXIS_TICKS as f64 {
+        return false;
+    }
+    if axis_labels_hidden(family.x_axis) {
+        return true;
+    }
+    let format = family.x_axis.and_then(|axis| axis.number_format);
+    let labels: Vec<(f64, f64, String)> = axis_ticks(scale, None)
+        .into_iter()
+        .map(|value| {
+            let text = scale.format(value, format);
+            let width = estimated_width(&text, &family.label().font, |character| {
+                fallback_advance(character).max(DIGIT_EM)
+            });
+            (scale.x(plot, value), width, text)
+        })
+        .collect();
+    labels.windows(2).all(|pair| {
+        let ((x, width, text), (next_x, next_width, next_text)) = (&pair[0], &pair[1]);
+        text != next_text && (next_x - x).abs() > (width + next_width) / 2.0
+    })
+}
+
 /// The x scale of a scatter or bubble family.
 fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
     let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -4446,26 +4493,60 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
     {
         max = value;
     }
-    if !(max - min).is_finite()
-        || constant && axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none())
-    {
+    let normalized = |data, rule| {
         let (min, max, unit, log_base) = normalize_value_range(
-            Some((min, max)),
+            Some(data),
             axis.map(|axis| axis.range).unwrap_or_default(),
-            ValueRangeRule::Scatter {
-                intervals: target_intervals(plot.w),
-            },
+            rule,
             axis.and_then(|axis| axis.log_base),
             axis.and_then(|axis| axis.major_unit),
         );
-        return ValueScale {
+        ValueScale {
             min,
             max,
             unit,
             log_base,
             reversed: axis.is_some_and(|axis| axis.reversed),
             percent: false,
+        }
+    };
+    let unpinned = axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none());
+    if !(max - min).is_finite() || constant && unpinned {
+        return normalized(
+            (min, max),
+            ValueRangeRule::Scatter {
+                intervals: target_intervals(plot.w),
+            },
+        );
+    }
+    // Office starts an automatic axis at zero unless the values lie within a
+    // sixth of their maximum, then scales it like any other value axis. Where that
+    // leaves the labels no room, the axis stays with the values.
+    if seen
+        && unpinned
+        && axis.is_none_or(|axis| axis.log_base.is_none())
+        && max > 0.0
+        && max - min > max / 6.0
+    {
+        let scale = normalized((min.min(0.0), max), ValueRangeRule::Value);
+        let span = scale.max - scale.min;
+        let roomy = nice_unit(span / target_intervals(plot.w));
+        let scale = if axis.is_some_and(|axis| axis.major_unit.is_some())
+            || scale.unit >= roomy
+            || roomy >= span
+        {
+            scale
+        } else {
+            ValueScale {
+                min: round_to_unit(scale.min, roomy, false),
+                max: round_to_unit(scale.max, roomy, true),
+                unit: roomy,
+                ..scale
+            }
         };
+        if x_labels_stand_apart(family, plot, scale) {
+            return scale;
+        }
     }
     if !(max - min).is_finite() || max <= min {
         (min, max) = (min.min(0.0), min.min(0.0) + 1.0);
@@ -7352,6 +7433,211 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_scatter_x_axis_starts_at_zero_and_leaves_headroom() {
+        for (x, bounds, unit) in [
+            (vec![1.0, 2.0, 3.0, 4.0], (0.0, 5.0), 1.0),
+            (vec![1.0, 10.0], (0.0, 12.0), 2.0),
+            (vec![2010.0, 2020.0], (2010.0, 2020.0), 1.0),
+        ] {
+            let data = source(&vec![1.0; x.len()]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let (scale, _) = xy_scales(&grouped("scatter", group("scatter", vec![xy])));
+            assert_eq!((scale.min, scale.max), bounds, "{x:?}");
+            assert_eq!(scale.unit, unit, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_scatter_chart_labels_fewer_x_ticks() {
+        let x = [1.0, 9.0];
+        let data = source(&[1.0, 2.0]);
+        let ticks = |width: f64, unit: Option<f64>| {
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                major_unit: unit,
+                ..PlotAxis::default()
+            }];
+            let label = PlotTextStyle::default().resolve(CHART_LABEL_SIZE_PX, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            axis_ticks(
+                scatter_x_scale(plot_families(&chart, &views, &label)[0], plot),
+                None,
+            )
+        };
+        assert_eq!(ticks(240.0, None).len(), 11);
+        assert_eq!(ticks(80.0, None), [0.0, 5.0, 10.0]);
+        assert_eq!(ticks(80.0, Some(0.0)), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+    }
+
+    #[test]
+    fn an_x_axis_from_zero_gives_way_where_its_labels_touch_or_repeat() {
+        let drawn = |x: [f64; 2], (width, px): (f64, f64), axis: PlotAxis<'_>| {
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                ..axis
+            }];
+            let label = PlotTextStyle::default().resolve(px, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            let scale = scatter_x_scale(plot_families(&chart, &views, &label)[0], plot);
+            (scale.min, scale.max, scale.unit)
+        };
+        let plain = PlotAxis::default();
+        let hidden = PlotAxis {
+            tick_label_position: Some("none"),
+            ..plain
+        };
+        let ones = PlotAxis {
+            major_unit: Some(1.0),
+            ..plain
+        };
+        let tenths = PlotAxis {
+            number_format: Some("0.0"),
+            ..plain
+        };
+        let money = PlotAxis {
+            number_format: Some("$#,##0"),
+            ..plain
+        };
+        let wide = PlotAxis {
+            number_format: Some("0\"万元\""),
+            ..plain
+        };
+        for (x, size, axis, expected) in [
+            ([6e4, 9e4], (480.0, 12.0), plain, (0.0, 1e5, 1e4)),
+            ([6e4, 9e4], (240.0, 12.0), plain, (6e4, 9e4, 5e3)),
+            ([6e4, 9e4], (240.0, 12.0), hidden, (0.0, 1e5, 1e4)),
+            ([4e4, 5e4], (160.0, 10.0), money, (4e4, 5e4, 2e3)),
+            ([2.0, 9.0], (210.0, 10.0), wide, (2.0, 9.0, 1.0)),
+            ([60.0, 80.0], (600.0, 10.0), ones, (60.0, 80.0, 1.0)),
+            ([0.0, 0.045], (44.0, 10.0), tenths, (0.0, 0.05, 0.05)),
+            ([0.0, 0.04], (240.0, 10.0), tenths, (0.0, 0.04, 0.005)),
+        ] {
+            assert_eq!(drawn(x, size, axis), expected, "{x:?} {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_without_a_size_is_a_fifth_larger_than_the_charts_text() {
+        let data = source(&[1.0, 2.0]);
+        let title_size = |own: Option<f64>| {
+            let mut chart = grouped("line", group("line", vec![series("Sales", &data)]));
+            chart.title = Some("Revenue");
+            chart.text.chart.size_pt = Some(15.0);
+            chart.text.title.size_pt = own;
+            plot_chart(&chart, rect())
+                .iter()
+                .find_map(|op| match op {
+                    PlotOp::Text { text, font, .. } if text == "Revenue" => Some(font.size_px),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(title_size(None), 24.0);
+        assert_eq!(title_size(Some(12.0)), 16.0);
+    }
+
+    #[test]
+    fn a_category_label_of_a_scatter_point_reads_its_own_series() {
+        let named = |first: &str, second: &str| Source {
+            categories: vec![first.to_owned(), second.to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let (texts_x, numbers_x) = (named("North", "South"), named("3.25", "4.75"));
+        let mut first = series("A", &texts_x);
+        first.x_values = &[1.0, 2.0];
+        let mut second = series("B", &numbers_x);
+        second.x_values = &[3.25, 4.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for (text, shown) in [("3.25", true), ("4.75", true), ("North", false)] {
+            assert_eq!(drawn.iter().any(|drawn| drawn == text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_scatter_point_without_a_text_is_labelled_by_its_x_value() {
+        let shared = Source {
+            categories: vec!["10".to_owned(), "20".to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let own = Source {
+            categories: Vec::new(),
+            values: vec![1.5, 2.5],
+        };
+        let mut first = series("A", &shared);
+        first.x_values = &[10.0, 20.0];
+        let mut second = series("B", &own);
+        second.x_values = &[12.25, 17.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for text in ["12.25", "17.75"] {
+            assert!(drawn.iter().any(|drawn| drawn == text), "{text}: {drawn:?}");
+        }
+    }
+
+    #[test]
+    fn headroom_never_takes_a_fixed_x_unit_past_the_tick_limit() {
+        for (last, count) in [(20.0, 22), (61.0, 62)] {
+            let x = [0.0, last];
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let axis = |id| PlotAxis {
+                id: Some(id),
+                kind: PlotAxisKind::Value,
+                major_unit: Some(1.0),
+                ..PlotAxis::default()
+            };
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![axis("x"), axis("y")];
+            let ticks = axis_ticks(xy_scales(&chart).0, Some(1.0));
+            assert_eq!((ticks[1], ticks.len()), (1.0, count), "0 to {last}");
+        }
+    }
+
+    #[test]
     fn scatter_and_bubble_never_substitute_indexes_for_missing_x_values() {
         let data = source(&[10.0, 20.0]);
         let x = [3.0];
@@ -7777,6 +8063,25 @@ mod tests {
         }
     }
 
+    fn keeps_zero(family: PlotFamily<'_>, (low, high): (f64, f64), unit: Option<f64>) -> bool {
+        let (min, max, unit, log_base) = normalize_value_range(
+            Some((low.min(0.0), high)),
+            PlotAxisRange::default(),
+            ValueRangeRule::Value,
+            None,
+            unit,
+        );
+        let scale = ValueScale {
+            min,
+            max,
+            unit,
+            log_base,
+            reversed: false,
+            percent: false,
+        };
+        x_labels_stand_apart(family, xy_plot(), scale)
+    }
+
     #[test]
     fn value_axes_extreme_range_sweep() {
         let values = [
@@ -7875,6 +8180,17 @@ mod tests {
                                         && data_bounds.0 == data_bounds.1
                                         && min.is_none()
                                         && max.is_none();
+                                    let from_zero = is_x
+                                        && !sample.is_empty()
+                                        && min.is_none()
+                                        && max.is_none()
+                                        && data_bounds.1 > 0.0
+                                        && data_bounds.1 - data_bounds.0 > data_bounds.1 / 6.0
+                                        && keeps_zero(family, data_bounds, major_unit);
+                                    if from_zero {
+                                        expected_min = expected_min.min(0.0);
+                                    }
+                                    let value_rule = !is_x || from_zero;
                                     let inverted_pins =
                                         min.zip(max).is_some_and(|(min, max)| min > max);
                                     let mut normalized = !(expected_max - expected_min).is_finite()
@@ -7896,7 +8212,7 @@ mod tests {
                                         {
                                             (expected_min, expected_max) = (0.0, 1.0);
                                         }
-                                        if !is_x {
+                                        if value_rule {
                                             let padding = (expected_max - expected_min) * 0.05;
                                             if max.is_none() && expected_max > 0.0 {
                                                 expected_max += padding;
@@ -7907,15 +8223,16 @@ mod tests {
                                         }
                                         normalized = !(expected_max - expected_min).is_finite();
                                         let unit = major_unit.unwrap_or_else(|| {
-                                            if is_x {
+                                            if value_rule {
+                                                excel_unit(expected_max - expected_min)
+                                            } else {
                                                 nice_unit(
                                                     (expected_max - expected_min)
                                                         / target_intervals(xy_plot().w),
                                                 )
-                                            } else {
-                                                excel_unit(expected_max - expected_min)
                                             }
                                         });
+                                        let unrounded = (expected_min, expected_max);
                                         if min.is_none() {
                                             expected_min = round_to_unit(expected_min, unit, false);
                                         } else {
@@ -7933,6 +8250,9 @@ mod tests {
                                                 expected_max.to_bits(),
                                                 "{context:?}"
                                             );
+                                        }
+                                        if from_zero && expected_max <= expected_min {
+                                            (expected_min, expected_max) = unrounded;
                                         }
                                         if !normalized {
                                             assert_eq!(

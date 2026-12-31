@@ -110,6 +110,8 @@ export interface XlsxEditorCollaborationOptions {
   initialUpdate?: Uint8Array;
   /** Receive the editor-owned collaboration replica. */
   onReplica?: (replica: CollaborationReplica | null) => void;
+  /** Publishes cursors and shows peers, taking precedence over `provider`. */
+  presence?: CollaborationAwareness | null;
   /** Presence-capable provider connected to the editor-owned replica. */
   provider?: CollaborationAwareness | null;
 }
@@ -119,6 +121,12 @@ export interface XlsxDocumentChange { version: string }
 interface XlsxHostProps {
   /** BCP-47 tag for how numbers and dates are shown and typed. Defaults to en-US. */
   formatLocale?: string;
+  /**
+   * BCP-47 tag of the language formulas are typed and shown in, such as `nl`. The workbook keeps English formulas,
+   * and a language without translations shows English. Conditions in quotes, such as `">0,5"`, are read in it after
+   * English. Defaults to English.
+   */
+  formulaLocale?: string;
   /** Receives the version after a committed edit changes the workbook. */
   onDocumentChange?: (change: XlsxDocumentChange) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
@@ -154,9 +162,10 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   fontFamilies?: readonly string[];
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: false;
-  onError?: (error: Error) => void;
-  /** Raw .xlsx bytes to open. When omitted the shell paints a demo frame. */
-  file?: Uint8Array | ArrayBuffer;
+  /** `info.recoverable` is true when the editor keeps working; fatal reports and `legacySyncApi` omit `info`. */
+  onError?: (error: Error, info?: { recoverable: boolean }) => void;
+  /** Workbook bytes, Blob or File to open. Without one the editor asks for a file. */
+  file?: Uint8Array | ArrayBuffer | Blob | File | null | undefined;
   /** Download name for the save button; falls back to `workbook.xlsx`. */
   fileName?: string;
   /** Receives saved workbook bytes. */
@@ -229,6 +238,8 @@ type XlsxFontProps = {
 };
 
 export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & {
+  /** Receives the ready workbook API until the workbook closes. */
+  ref?: React.Ref<XlsxAsyncEditorApi>;
   /**
    * Saves the workbook after the host's quiet period, through the editor's own
    * `save()`: `onSave` receives the bytes and nothing is downloaded, and
@@ -248,6 +259,11 @@ export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'ex
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
+};
+
+export type XlsxAsyncSessionProps = Omit<XlsxAsyncEditorProps, 'file' | 'ref'> & {
+  file?: Uint8Array;
+  editorRef?: XlsxAsyncEditorProps['ref'];
 };
 
 /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorProps. */

@@ -8,8 +8,8 @@ use crate::control_values::{guard_embed_insert, guard_embed_write};
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::Carry;
 use crate::ops::{
-    ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, past_leading_blocks,
-    position_chunks,
+    ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
+    past_leading_blocks, position_chunks,
 };
 use crate::{
     EditCtx, EditingDoc, INS, KIND_KEY, PILCROW_KIND, Position, check_position, insertion_attrs,
@@ -289,7 +289,17 @@ impl EditingDoc {
             to.index -= 1;
         }
         let carry = Carry::capture(&destination, &txn, to.index, to.index, None);
+        let chunks = position_chunks(&destination, &txn, &mut to.index);
+        let ends = SuggestionEnds::around(
+            &destination,
+            &txn,
+            to.index..to.index,
+            &chunks,
+            attrs.get(INS),
+            None,
+        );
         destination.insert_embed_with_attributes(&mut txn, to.index, payload, attrs);
+        ends.write(&mut txn, &destination, to.index + 1);
         if let Some(carry) = carry {
             carry.inserted(&mut txn, to.index, 1);
         }
@@ -356,12 +366,21 @@ impl EditingDoc {
         let carry = (!crate::segments::is_block_embed(kind))
             .then(|| Carry::capture(&story, &txn, at.index, at.index, None))
             .flatten();
+        let ends = SuggestionEnds::around(
+            &story,
+            &txn,
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            None,
+        );
         let embed = story.insert_embed_with_attributes(
             &mut txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(ins, None),
         );
+        ends.write(&mut txn, &story, at.index + 1);
         embed.insert(&mut txn, KIND_KEY, kind);
         for (key, value) in payload {
             embed.insert(&mut txn, key, value);

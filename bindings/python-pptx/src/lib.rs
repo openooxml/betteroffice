@@ -2011,6 +2011,16 @@ impl PyPresentation {
         Ok(PySlideEdit::from_core(receipt))
     }
 
+    fn set_slide_hidden(&self, slide: &Bound<'_, PyAny>, hidden: bool) -> PyResult<bool> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_slide_hidden(
+            &self.edit_ctx(),
+            &slide_id,
+            hidden,
+        ))?;
+        Ok(receipt.before != Some(receipt.after))
+    }
+
     fn set_slide_notes(&self, slide: &Bound<'_, PyAny>, text: &str) -> PyResult<()> {
         let slide_id = self.resolve_slide_id(slide)?;
         self.committed(
@@ -2334,6 +2344,30 @@ impl PyPresentation {
             &adjustments,
         ))?;
         Ok(PyAdjustEdit::from_core(receipt))
+    }
+
+    fn group_shapes(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        shape_ids: Vec<String>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.group_shapes(
+            &self.edit_ctx(),
+            &slide_id,
+            &shape_ids,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
+    fn ungroup_shapes(&self, slide: &Bound<'_, PyAny>, shape_id: &str) -> PyResult<Vec<String>> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.ungroup_shapes(
+            &self.edit_ctx(),
+            &slide_id,
+            shape_id,
+        ))?;
+        Ok(receipt.shape_ids)
     }
 
     fn set_shape_rotation(

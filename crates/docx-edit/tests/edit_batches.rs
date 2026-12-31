@@ -2741,6 +2741,7 @@ fn save_numbered_insertion(
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
             format_only: part.format_only,
+            stayed: part.stayed,
         }],
         patched_parts: plan
             .patched_parts

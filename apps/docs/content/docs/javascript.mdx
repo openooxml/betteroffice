@@ -17,46 +17,105 @@ package.
 
 ```tsx
 import { DocxEditor } from "@betteroffice/docx-react";
-import "@betteroffice/docx-react/styles.css";
-
-<DocxEditor documentBuffer={bytes} onSave={(saved) => upload(saved)} />;
-```
-
-`documentBuffer` accepts an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`.
-`file` and `fileName` are aliases of `documentBuffer` and `documentName`; when
-both names are set, `documentBuffer` and `documentName` win.
-`DocxEditor` reads asynchronously by default and supports `collaboration`.
-The deprecated `legacySyncApi` prop enables the synchronous API. It stays available
-through 0.x and is planned for removal in 1.0.0. See [Migrating to 0.5](./migrating-to-0-5).
-Without `onSave`, File > Save downloads the edited bytes. Configure
-[fonts](./packages#fonts) before mounting the DOCX editor for consistent text
-measurement and pagination.
-
-The spreadsheet and presentation editors take a `Uint8Array` or an `ArrayBuffer`:
-
-```tsx
 import { XlsxEditor } from "@betteroffice/xlsx-react";
 import { PptxEditor } from "@betteroffice/pptx-react";
+import "@betteroffice/docx-react/styles.css";
 
-<XlsxEditor file={bytes} fileName="report.xlsx" />;
-<PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
+<DocxEditor file={file} fileName="report.docx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
+<XlsxEditor file={file} fileName="report.xlsx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
+<PptxEditor file={file} fileName="report.pptx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
 ```
 
-`fonts` is optional: by default `PptxEditor` loads bundled faces for the document families that
-`fonts` does not supply. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
-`onDocumentChange({ version })` fires
-alongside `onChange` after a committed edit; `downloadOnSave` (default: true
-only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
-`DocxEditor`, and a `collaboration.clientId` is generated when omitted.
-Both default to the worker-owned async editor, whose `onReady` API answers reads
-and exports with promises. The deprecated `legacySyncApi` prop enables the synchronous API.
+Give the editor's container a height. Pass an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`
+to `file`. Until the user picks a file, `null` works like omitting `file`.
+
+```tsx
+import { useState } from "react";
+import { DocxEditor } from "@betteroffice/docx-react";
+import "@betteroffice/docx-react/styles.css";
+
+export function Editor({ onSave }: { onSave: (bytes: ArrayBuffer) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  return (
+    <>
+      <input type="file" accept=".docx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      <div style={{ height: 600 }}>
+        <DocxEditor
+          file={file}
+          fileName={file?.name ?? "report.docx"}
+          onSave={onSave}
+          onError={(error, info) => {
+            if (info?.recoverable) console.warn(error);
+            else console.error(error);
+          }}
+        />
+      </div>
+    </>
+  );
+}
+```
+
+The same file picker works with `XlsxEditor` for `.xlsx` files and `PptxEditor` for `.pptx` files.
+
+- Only `DocxEditor` needs the stylesheet.
+- Word calls `onSave` with an `ArrayBuffer` and an optional second argument (`info`), while Excel and PowerPoint pass a `Uint8Array`.
+- File > Save downloads a copy when `downloadOnSave` is `true`. Word defaults to `true` even with `onSave`. Excel and PowerPoint default to `true` only without `onSave`.
+- In Word, the deprecated `documentBuffer` and `documentName` take precedence over `file` and `fileName`, respectively. They work through 0.x and are planned for removal in 1.0.0.
+
+All three editors call `onError(error, info?)`. When the editor can keep working,
+`info.recoverable` is `true`. After a committed edit, all three call
+`onDocumentChange({ version })`. Excel and PowerPoint also call `onChange`.
+
+All three support `initialZoom`, `loadingIndicator`, `style`, and `collaboration`.
+Excel and PowerPoint generate `collaboration.clientId` if you omit it.
+By default, the editors run in a worker. Reads and exports on the API passed to
+`onReady` return promises. The deprecated `legacySyncApi` prop enables the synchronous API.
 It stays available through 0.x and is planned for removal in 1.0.0.
 See [Migrating to 0.5](./migrating-to-0-5).
+
+A React `ref` and `onReady` give you the editor's functions in all three. Read `ref.current` each
+time you need it. A function you return from `onReady` runs once, when another file opens or the
+editor unmounts.
+
+```tsx
+const editor = useRef<XlsxAsyncEditorApi>(null);
+
+<XlsxEditor ref={editor} file={file} />
+<button onClick={async () => console.log(await editor.current?.version())}>Version</button>
+```
+
+These work the same way in Word, Excel and PowerPoint, and return promises:
+
+| Method | What it does |
+| --- | --- |
+| `flushPendingInput()` | Writes what is being typed. |
+| `version()` | Returns the version of the document, for `expectVersion` in `applyEdits`. |
+| `clearSelection()` | Drops the selection. In Word the caret stays at the end of it that moved last. |
+| `readPositionAtPoint(clientX, clientY)` | Returns the text, cell or shape under the pointer, or `null`. |
+| `proposeChanges(request)` | Adds changes for people to accept or reject. |
+| `readProposals()` | Returns the open proposals with the version they were read at. |
+
+Excel and PowerPoint also offer `renderPng(target, options?)` and `mediaBytes(path)`.
+`collaboration.presence` shows who else is in the document in all three.
+
+All three accept optional fonts such as `fonts={[{ family: "Inter", data: fontBytes }]}`
+or `fonts={[{ family: "Inter", src: "/Inter.ttf" }]}`. By default, `PptxEditor` loads
+bundled faces for families you omit. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
+For consistent text measurement and pagination, [configure fonts](./packages#fonts)
+before mounting `DocxEditor`.
+
+In the default Word editor, Tab and Shift+Tab stay in the document while editing.
+Press Escape, then Tab or Shift+Tab, to move focus out.
 
 Pass `formatLocale="de-DE"` to the async `XlsxEditor` to display and enter numbers like `2.135,00` and dates like `31.12.2026`.
 The BCP-47 tag selects number separators and date conventions independently of the UI language. The default is `en-US`.
 Typed amounts with a unit after the number and numbers grouped with an ordinary space stay text.
 Formula syntax, chart labels, search, find and replace (also the replacement text), proposal previews, clipboard data, API reads and PNG export stay unchanged. They are read and shown with en-US separators and date formats, and a `beforeCellCommit` plugin receives the text as the user typed it.
+
+Pass `formulaLocale="nl"` to type and show formulas in Dutch in the cell editor and formula bar: `=ALS(A1>0,5;"ja";"nee")`. It is separate from `formatLocale`, which sets how numbers and dates in cells are written: a Dutch user usually needs both.
+The workbook, API reads and collaboration keep `=IF(A1>0.5,"ja","nee")`. English formulas such as `=IF(A1>0,1)` are accepted too.
+Conditions in quotes work in Dutch as well: `=AANTAL.ALS(A1:A9;">0,5")`, `"WAAR"`, `">31-7-2023"`. English is read first, except in a workbook saved by a Dutch Excel.
+Structured reference keywords such as `[#Headers]` stay English. A language without translations shows English formulas. `localizeFormula(formula, locale)` and `delocalizeFormula(formula, locale)` from `@betteroffice/xlsx` translate a formula either way after `initWasm`.
 
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
@@ -64,6 +123,9 @@ After pending input commits, `readConditionalFormats({ sheetId })` returns a she
 version. An unknown sheet returns `ok: false` and an empty `rules` array. `readDefinedNames(request?)`
 returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
 zero-based sheet index for local names.
+
+`readDataValidations({ sheetId, range? })` returns a sheet's data validation rules, or only those on an A1
+`range`, each with the `ranges` it covers and the `rule` that `addDataValidation` takes.
 
 `readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
 commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
@@ -89,7 +151,7 @@ const [state, setState] = useState<AutosaveState>("idle");
 const allowed = enabled && connection.online && !writeLockedElsewhere;
 
 <DocxEditor
-  documentBuffer={bytes}
+  file={bytes}
   onSave={(saved) => upload(saved)}
   autosave={allowed ? { idleMs: 2_000, maxMs: 60_000 } : false}
   onSaveState={(next) => setState(next)}
@@ -217,6 +279,18 @@ is `input-failed`, `document-replaced`, `target-changed` or `editor-unavailable`
 document and selection they opened with. At narrow widths, groups move into an
 accessible More menu that keeps every built-in choice; wrap other host content
 in `ToolbarOverflow` to give it an entry there.
+
+`insertFootnote` adds a footnote after the selection and puts the caret in the
+empty note; `deleteFootnote` removes the one the caret is in or whose number it
+touches. Only the worker-based editor runs them, outside suggesting mode:
+
+```ts
+await ref.commands.execute("insertFootnote", null);
+await ref.commands.execute("deleteFootnote", null);
+```
+
+Footnotes are numbered in document order, and saving leaves out a note whose
+number was deleted from the text.
 
 ## Host DOCX editor plugins
 
@@ -1319,10 +1393,12 @@ support appending sheets.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
 
-### XLSX conditional format and defined name edits
+### XLSX conditional format, data validation and defined name edits
 
 - `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.
 - `removeConditionalFormat` removes an editable rule by `sheetId` and `ruleId`.
+- `addDataValidation` puts `rule` on `target`; a rule already on some of those cells keeps the others. `rule.type` is `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom` or `any`. A list takes `values` (at most 255 characters together) or a range in `formula1`; the comparing types take an `operator` and `formula1`, plus `formula2` for `between` and `notBetween`. Set `promptTitle` and `prompt`, or `errorStyle`, `errorTitle` and `error`, for the messages.
+- `removeDataValidation` leaves the cells of `target` without a rule. Both data validation edits are for workbooks outside a collaborative session and are refused in one; there a workbook reads and keeps its rules.
 - `setDefinedName` creates or updates `name` with `refersTo` and optional `hidden`. Pass a sheet ID as `scope`, or omit it or pass `null` for workbook scope.
 - `deleteDefinedName` removes `name` at the given `scope`. An absent name succeeds with `changed: false`.
 
@@ -1330,7 +1406,7 @@ A request can include one conditional-format step per sheet alongside cell and
 layout steps. Two conditional-format steps on the same sheet return
 `overlapping-steps`. A structure or defined-name edit must be the sole step in
 its request. Combining either with any other step returns `invalid-step`.
-Structure, table, conditional-format and defined-name edits refuse `history: 'none'`.
+Structure, table, conditional-format, data-validation and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 
@@ -1556,9 +1632,9 @@ exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
 ## Compare DOCX files into tracked changes
 
-`compareDocx` compares body paragraph text and supported run formatting in two
+`compareDocx` compares body paragraphs, text and supported run formatting in two
 DOCX files and returns the original with tracked changes attributed to the
-author and date you pass. Everything else in the
+author and date you pass. The redline lists the fonts of both files. Everything else in the
 package keeps the original's bytes.
 
 ```ts
@@ -1576,12 +1652,20 @@ if (result.ok) {
 }
 ```
 
-Only body paragraphs of unchanged structure are compared. `changes` lists text
-edits only and can be empty. In a successful
-result, each formatting change on shared text appears in `diagnostics` as a
-`formatting-change` entry with severity `info`.
-Whole-paragraph additions, removals and moves, table and content-control
-changes, paragraph formatting or style definition changes, field, hyperlink and object changes,
+`changes` lists text edits and whole paragraphs. Each added or removed paragraph
+also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
+Moves and most paragraph formatting changes appear as deletions and insertions.
+When paragraphs are added or removed at the end of a group, a change to the
+preceding paragraph's properties has a `formatting-change` info diagnostic.
+The empty span points to the start of the next retained paragraph in the other file.
+At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
+Run formatting changes on shared text appear in `formatting-change` info
+diagnostics, so `changes` can be empty.
+
+Each group of consecutive body paragraphs must keep its last paragraph mark
+and its properties. Its text can change. Whole paragraphs can contain text
+runs, tabs, special hyphens and line breaks. Changes to tables, content controls,
+style definitions, fields, hyperlinks and objects,
 edits in paragraphs holding such content, and existing tracked changes return
 `{ ok: false, diagnostics }` and never a partial redline. Differences outside
 the body also block comparison, with a few exceptions for settings that do
@@ -1595,8 +1679,9 @@ last save date and who last saved the file usually do not block comparison.
 bounds. The result is reopened and checked against both inputs before it is
 returned: accepting every change gives the revised text and formatting,
 rejecting every change gives the original. Review in BetterOffice is tested;
-Word validation is reported separately. Native Rust and Python comparison is
-not available.
+Word validation is reported separately. In Rust, use
+[`compare_docx`](./rust), which refuses some documents that this function can
+redline. Python does not offer comparison.
 
 ## Operation profiles
 
