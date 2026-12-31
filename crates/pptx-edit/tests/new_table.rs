@@ -1,7 +1,8 @@
 use pptx_edit::{
     DeckSession, EditCtx, EditError, EditFailureCode, EditOutcome, EditRequest, EditTarget,
     ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeSnapshot, TableDraft,
-    TableInsertPosition, TextParagraphDraft, TextRunDraft, TextStyle, TextStylePatch,
+    TableInsertPosition, TextParagraphDraft, TextRunDraft, TextRunSnapshot, TextStyle,
+    TextStylePatch,
 };
 use pptx_parse::{GraphicFrameData, Table};
 use serde_json::{Value, json};
@@ -185,28 +186,33 @@ fn a_new_table_takes_row_column_and_text_edits_before_and_after_saving() {
 }
 
 #[test]
-fn a_shared_session_refuses_a_new_table_and_takes_one_from_a_peer() {
+fn a_shared_session_refuses_a_new_table() {
+    let (deck, slide) = open(931);
+    deck.set_collaborative().unwrap();
+    let before = deck.snapshot().unwrap();
+    let refused = EditError::CollaborativeStructureOperation;
+    let error = deck.add_table(&local(), &slide, &draft()).unwrap_err();
+    assert_eq!(error.to_string(), refused.to_string());
+    let steps = json!([{"op": "addTable", "target": {"slideId": slide}, "draft": draft()}]);
+    let request: EditRequest =
+        serde_json::from_value(json!({"expectVersion": deck.version(), "steps": steps})).unwrap();
+    for refusal in [
+        deck.validate_edits(&request).unwrap().unwrap_err(),
+        deck.apply_edits(&request).unwrap().unwrap_err(),
+    ] {
+        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+        assert_eq!(refusal.failure.message, refused.to_string());
+    }
+    assert_eq!(deck.snapshot().unwrap(), before);
+}
+
+#[test]
+fn a_new_table_reaches_a_collaborating_replica() {
     let (left, slide) = open(908);
     let (right, _) = open(909);
     left.add_table(&local(), &slide, &draft()).unwrap();
     left.set_collaborative().unwrap();
     right.set_collaborative().unwrap();
-    let before = right.snapshot().unwrap();
-    let refused = EditError::CollaborativeStructureOperation;
-    let error = right.add_table(&local(), &slide, &draft()).unwrap_err();
-    assert_eq!(error.to_string(), refused.to_string());
-    let steps = json!([{"op": "addTable", "target": {"slideId": slide}, "draft": draft()}]);
-    let request: EditRequest =
-        serde_json::from_value(json!({"expectVersion": right.version(), "steps": steps})).unwrap();
-    for refusal in [
-        right.validate_edits(&request).unwrap().unwrap_err(),
-        right.apply_edits(&request).unwrap().unwrap_err(),
-    ] {
-        assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
-        assert_eq!(refusal.failure.message, refused.to_string());
-    }
-    assert_eq!(right.snapshot().unwrap(), before);
-
     right
         .apply_update_v1(&left.encode_state_as_update_v1())
         .unwrap();
@@ -529,23 +535,33 @@ fn empty_cells_of_a_new_table_keep_the_look_of_their_row() {
     let after = TableInsertPosition::After;
     deck.insert_table_row(&local(), &slide, &id, 1, after, &[])
         .unwrap();
-    let bytes = deck.save().unwrap();
-    let reopened = DeckSession::open(&bytes, 929).unwrap();
-    for deck in [&deck, &reopened] {
+    let look = |deck: &DeckSession, cell: usize| {
         let slide = deck.snapshot().unwrap().slides[0].id.clone();
         let table = last(deck, 0);
-        let look = |cell: usize| {
-            let story = &table.text_stories[cell].id;
-            let shown = deck.story_formatting(&slide, &table.id, story).unwrap();
-            let run = &shown.paragraphs[0].runs[0];
-            let style = &run.style;
-            (run.text.clone(), style.bold, style.font_size_pt, style.color.clone())
-        };
-        let red = Some("#FF0000".to_owned());
-        assert_eq!(look(6), (String::new(), Some(true), Some(24.0), red));
-        assert_ne!(look(7).2, Some(24.0));
-    }
-    assert_eq!(slide_xml(&bytes, 1).matches("<a:t/>").count(), 1);
+        let story = &table.text_stories[cell].id;
+        let shown = deck.story_formatting(&slide, &table.id, story).unwrap();
+        let TextRunSnapshot { text, style } = shown.paragraphs[0].runs[0].clone();
+        (text, style.bold, style.font_size_pt, style.color)
+    };
+    let red = |text: &str| {
+        let color = Some("#FF0000".to_owned());
+        (text.to_owned(), Some(true), Some(24.0), color)
+    };
+    assert_eq!(look(&deck, 6), red(""));
+    assert_ne!(look(&deck, 7).2, Some(24.0));
+
+    let bytes = deck.save().unwrap();
+    let reopened = DeckSession::open(&bytes, 929).unwrap();
+    let saved = last(&reopened, 0);
+    let run = &table(&saved).rows[2].cells[0].text.paragraphs[0].runs[0];
+    assert_eq!(run.text, "");
+    assert_eq!(run.properties.bold, Some(true));
+    assert_eq!(run.properties.font_size_pt, Some(24.0));
+    let slide = reopened.snapshot().unwrap().slides[0].id.clone();
+    reopened
+        .insert_table_row(&local(), &slide, &saved.id, 2, after, &["New".into()])
+        .unwrap();
+    assert_eq!(look(&reopened, 9), red("New"));
 }
 
 #[test]
