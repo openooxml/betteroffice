@@ -211,13 +211,17 @@ fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
     }
 }
 
-/// The background of a table style is not stored: a deck is opened with its file, which has it.
-fn stored_table_styles(source: &TableStyleList) -> TableStyleList {
-    let mut stored = source.clone();
-    for style in &mut stored.styles {
-        style.table_bg = None;
-    }
-    stored
+/// Whether both lists are stored alike: the background of a style is read from the file instead.
+fn stored_alike(one: &TableStyleList, other: &TableStyleList) -> bool {
+    let stored = |styles: &TableStyleList| {
+        let mut styles = styles.clone();
+        styles
+            .styles
+            .iter_mut()
+            .for_each(|style| style.table_bg = None);
+        styles
+    };
+    stored(one) == stored(other)
 }
 
 fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
@@ -242,16 +246,10 @@ fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
             .diagram_drawings
             .iter()
             .any(|drawing| has_shape_pattern(&drawing.shapes))
-        && !package
-            .table_styles
-            .styles
-            .iter()
-            .any(|style| style.table_bg.is_some())
     {
         return Cow::Borrowed(package);
     }
     let mut package = package.clone();
-    package.table_styles = stored_table_styles(&package.table_styles);
     let parts = package
         .slides
         .iter_mut()
@@ -2318,9 +2316,8 @@ pub(crate) fn import_source_render_data(
             changed = true;
         }
     }
-    let table_styles = stored_table_styles(&source.table_styles);
-    if package.table_styles != table_styles {
-        package.table_styles = table_styles;
+    if !stored_alike(&package.table_styles, &source.table_styles) {
+        package.table_styles.clone_from(&source.table_styles);
         changed = true;
     }
     if !changed {
@@ -5026,6 +5023,15 @@ mod tests {
     use std::sync::atomic::Ordering;
     use yrs::Text;
     use yrs::types::text::YChange;
+
+    #[test]
+    fn a_table_background_is_no_reason_to_copy_the_package() {
+        let deck =
+            include_bytes!("../../betteroffice-pptx/tests/fixtures/table-background-fill.pptx");
+        let package = pptx_parse::parse_pptx(deck).unwrap();
+        assert!(package.table_styles.styles[0].table_bg.is_some());
+        assert!(matches!(package_for_seed(&package), Cow::Borrowed(_)));
+    }
 
     fn deterministic_deck_bytes() -> Vec<u8> {
         let shapes = (2..=3)

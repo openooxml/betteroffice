@@ -69,6 +69,10 @@ fn a_table_styles_background_comes_from_the_file_and_is_not_stored() {
     let attached = DeckSession::open_from_update_with_source(&update, source, 34122).unwrap();
     assert!(has_background(&attached));
     assert_eq!(attached.encode_state_as_update_v1(), update);
+
+    let same = session.attach_source_if_matching(source).unwrap();
+    assert!(has_background(&same));
+    assert_eq!(same.encode_state_as_update_v1(), update);
 }
 
 #[test]
