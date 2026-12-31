@@ -1052,8 +1052,7 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) return { result: replacedComment, added: null };
     if (!target.value?.ranges.length) {
       if (target.value || !hostOnly(commentId)) return { result: unknownComment, added: null };
-      const id = Math.max(-1, ...knownComments().map(comment => comment.id), ...(commentList?.comments ?? []).map(comment => comment.id)) + 1;
-      const added: Comment = { id, author, date: new Date().toISOString(), parentId: commentId,
+      const added: Comment = { id: hostCommentId([...knownComments(), ...commentList?.comments ?? []]), author, date: new Date().toISOString(), parentId: commentId,
         content: [{ type: 'paragraph', formatting: {}, content: [{ type: 'run', formatting: {}, content: [{ type: 'text', text }] }] }] };
       commentsChanged(current, undefined, comments => [...comments, added]);
       return { result: { ok: true, status: 'executed' }, added };
@@ -1823,6 +1822,14 @@ export function createPeerlessShellController(initial: Options) {
       closed = true; closeReadyDocument(); publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear();
     },
   };
+}
+
+/** A free number for a comment only the app holds: far above those each session counts up from the document's, and at random, as another person may answer at the same moment. */
+function hostCommentId(used: readonly Comment[]): number {
+  for (;;) {
+    const id = 2 ** 30 + (crypto.getRandomValues(new Uint32Array(1))[0]! >>> 3);
+    if (!used.some(comment => comment.id === id)) return id;
+  }
 }
 
 function sameIdentity(first: PeerlessViewSnapshot['identity'], second: PeerlessViewSnapshot['identity']) {
