@@ -615,6 +615,7 @@ impl FontRequirementCollector {
 
     /// [`Self::finish`], and names the families that may draw each requirement whose own face is
     /// missing: those the document gives in `alternates`, by lowercase family.
+    #[doc(hidden)]
     pub fn finish_with_alternates(
         self,
         alternates: Option<&BTreeMap<String, Vec<String>>>,
