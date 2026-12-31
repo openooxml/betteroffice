@@ -10,6 +10,7 @@ pub(super) static LOCALE: FormulaLocale = FormulaLocale {
     },
     errors: &[
         ("#DIV/0!", "#DELING.DOOR.0!"),
+        ("#DIV/0!", "#DEEL/0!"),
         ("#N/A", "#N/B"),
         ("#NAME?", "#NAAM?"),
         ("#NULL!", "#LEEG!"),

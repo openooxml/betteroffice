@@ -24,7 +24,8 @@ pub struct FormulaSeparators {
 pub struct FormulaLocale {
     language: &'static str,
     separators: FormulaSeparators,
-    /// English error values and their translations.
+    /// English error values and their translations. One with two is shown as
+    /// the first and read as either.
     errors: &'static [(&'static str, &'static str)],
     /// English function names, sorted, and their translations.
     functions: &'static [(&'static str, &'static str)],

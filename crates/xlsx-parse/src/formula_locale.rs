@@ -7,17 +7,21 @@ use std::ops::Range;
 use xlsx_calc::parser::is_formula_source;
 use xlsx_calc::{FormulaLocale, TokKind, Token, lex, lex_localized};
 
+use crate::formula::MAX_FORMULA_BYTES;
 use crate::future_functions::{FormulaNames, function_names};
 
 /// English `formula`, as [`display_formula`](crate::display_formula) shows it,
-/// written in `locale`. A formula that would not read back as the same one
-/// stays English.
+/// written in `locale`. A formula that would not read back as the same one,
+/// or is past the length limit, stays English.
 #[doc(hidden)]
 pub fn formula_to_locale<'a>(
     formula: &'a str,
     locale: &FormulaLocale,
     names: FormulaNames<'_>,
 ) -> Cow<'a, str> {
+    if formula.len() > MAX_FORMULA_BYTES {
+        return Cow::Borrowed(formula);
+    }
     localize(formula, locale, names)
         .filter(|shown| formula_from_locale(shown, locale, names).eq_ignore_ascii_case(formula))
         .map_or(Cow::Borrowed(formula), Cow::Owned)
@@ -32,6 +36,9 @@ pub fn formula_from_locale<'a>(
     locale: &FormulaLocale,
     names: FormulaNames<'_>,
 ) -> Cow<'a, str> {
+    if text.len() > MAX_FORMULA_BYTES {
+        return Cow::Borrowed(text);
+    }
     let rename = |text: &str, prefer_english| {
         let functions = function_names(text, names, Some(locale), prefer_english);
         let edits = functions

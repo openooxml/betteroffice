@@ -662,11 +662,11 @@ impl FormulaNames<'_> {
     pub(crate) fn defines(self, text: &str) -> bool {
         self.names.is_some_and(|names| {
             !names.localized.is_empty() && {
-                let text = text.to_uppercase();
-                names
-                    .localized
-                    .iter()
-                    .any(|(scope, name)| (scope.is_none() || *scope == self.sheet) && *name == text)
+                let mut name = (None, text.to_uppercase());
+                names.localized.contains(&name) || {
+                    name.0 = self.sheet;
+                    names.localized.contains(&name)
+                }
             }
         })
     }
@@ -726,13 +726,16 @@ pub fn display_formula<'a>(formula: &'a str, names: FormulaNames<'_>) -> Cow<'a,
 /// Where `formula` names a worksheet function or, given a locale, a boolean,
 /// with its English name, read in English and in that language. Names a `LET`, `LAMBDA`
 /// or defined name gives keep out; `prefer_english` settles a name both
-/// languages have.
+/// languages have. Text past the formula length limit names none.
 pub(crate) fn function_names(
     formula: &str,
     names: FormulaNames<'_>,
     locale: Option<&FormulaLocale>,
     prefer_english: bool,
 ) -> Vec<(Range<usize>, &'static str)> {
+    if formula.len() > MAX_FORMULA_BYTES {
+        return Vec::new();
+    }
     let tokens = tokenize(formula);
     let mut pass = Pass::new(formula, &tokens, names);
     pass.locale = locale;
@@ -1107,8 +1110,14 @@ impl<'a> Pass<'a> {
         }
         let text = &self.source[token.start..token.end];
         let parameter = strip_prefix(text, PARAMETER_PREFIX);
-        let call = self.kind(index + 1) == Some(Kind::Open);
-        let used = if call {
+        // a pass that collects names finds one before a spaced bracket too
+        let open = if self.functions.is_some() {
+            self.after(index, 1)
+        } else {
+            Some(index + 1)
+        };
+        let open = open.filter(|&open| self.kind(open) == Some(Kind::Open));
+        let used = if open.is_some() {
             !builtin(parameter.unwrap_or(text))
         } else {
             !self.reference_part(index, text)
@@ -1120,7 +1129,7 @@ impl<'a> Pass<'a> {
             return;
         }
         let text = self.english(text);
-        if !call {
+        let Some(open) = open else {
             if used
                 && self.locale.is_some()
                 && let Some(functions) = &mut self.functions
@@ -1143,7 +1152,7 @@ impl<'a> Pass<'a> {
                 });
             }
             return;
-        }
+        };
         let bare = match strip_prefix(text, FUNCTION_PREFIX) {
             Some(rest) => strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest),
             None => {
@@ -1170,9 +1179,9 @@ impl<'a> Pass<'a> {
         } else {
             if let Ok(helper) =
                 LAMBDA_HELPERS.binary_search_by(|(probe, _)| compare_upper(probe, bare))
-                && let Some(close) = self.partners[index + 1]
+                && let Some(close) = self.partners[open]
             {
-                let arguments = self.arguments(index + 1, close);
+                let arguments = self.arguments(open, close);
                 let slot = match LAMBDA_HELPERS[helper].1 {
                     Callback::At(slot) => Some(slot),
                     Callback::Last => arguments.len().checked_sub(1).filter(|&last| last > 0),
@@ -1186,8 +1195,8 @@ impl<'a> Pass<'a> {
             }
             return;
         };
-        if let Some(close) = self.partners[index + 1] {
-            let arguments = self.arguments(index + 1, close);
+        if let Some(close) = self.partners[open] {
+            let arguments = self.arguments(open, close);
             self.bind(binder, &arguments, close);
         }
     }

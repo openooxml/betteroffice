@@ -118,7 +118,14 @@ fn every_part_of_a_formula_is_translated() {
     ] {
         both_ways(english, dutch);
     }
+    assert_eq!(
+        delocalize_formula("=ALS(B1=0;#DEEL/0!;1)", "nl"),
+        "=IF(B1=0,#DIV/0!,1)"
+    );
     for (english, dutch) in FormulaLocale::find("nl").unwrap().errors() {
+        if *dutch == "#DEEL/0!" {
+            continue;
+        }
         both_ways(
             &format!("=ISERROR({english})"),
             &format!("=ISFOUT({dutch})"),
@@ -173,6 +180,146 @@ fn english_is_read_where_it_is_unambiguous() {
         ("=SUM({1,2;3,4})", "=SUM({1.2;3.4})"),
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+}
+
+#[test]
+fn a_comma_without_a_digit_behind_it_is_no_decimal() {
+    for (typed, english) in [
+        ("=AVERAGE(10,-2)", "=AVERAGE(10,-2)"),
+        ("=GEMIDDELDE(10,-2)", "=AVERAGE(10,-2)"),
+        ("=SUM(1,-2,3)", "=SUM(1,-2,3)"),
+        ("=SUM(1,+2)", "=SUM(1,+2)"),
+        ("=ROUND(123,-1)", "=ROUND(123,-1)"),
+        ("=AVERAGE(1,)", "=AVERAGE(1,)"),
+        ("=SUM(1, 2)", "=SUM(1, 2)"),
+        ("=IF(1,\"a\",2)", "=IF(1,\"a\",2)"),
+        ("=SUM(1,E2)", "=SUM(1,E2)"),
+        ("=SUM(1,(2))", "=SUM(1,(2))"),
+        ("={1,-2;3,-4}", "={1,-2;3,-4}"),
+        ("=SOM(1,5;-2)", "=SUM(1.5,-2)"),
+        ("=SOM(1;,5)", "=SUM(1,.5)"),
+        ("=SOM({1,5\\-2;3\\-4})", "=SUM({1.5,-2;3,-4})"),
+    ] {
+        assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+}
+
+/// What stands before and behind the comma between two arguments.
+const BEFORE: [&str; 13] = [
+    "10", "1.5", "5%", "-3", "A1", "$A$1", "A1:B2", "\"a\"", "(2)", "{1,2}", "TRUE", "#N/A",
+    "SUM(1)",
+];
+const BEHIND: [&str; 24] = [
+    "",
+    "2",
+    "-2",
+    "+2",
+    " 2",
+    ".5",
+    "2.5",
+    "-.5",
+    "\"a\"",
+    "\"1,5\"",
+    "A2",
+    "-A2",
+    "$A$2",
+    "E2",
+    "A1:B2",
+    "Blad1!A1",
+    "'SOM'!A1",
+    "{3,4}",
+    "{-1;2}",
+    "(2)",
+    "TRUE",
+    "#N/A",
+    "SUM(1)",
+    "SUM(1,-2)",
+];
+
+/// Two whole numbers around a comma are one Dutch number.
+fn one_dutch_number(before: &str, behind: &str) -> bool {
+    before
+        .bytes()
+        .all(|byte| matches!(byte, b'-' | b'0'..=b'9'))
+        && behind == "2"
+}
+
+#[test]
+fn every_function_keeps_its_english_arguments() {
+    for (english, _) in FormulaLocale::find("nl").unwrap().functions() {
+        for arguments in [
+            "10,-2", "10,+2", "1,", "10,\"a\"", "10,A1", "A1,2", "10,{1,2}", "10,,-2",
+        ] {
+            let typed = format!("={english}({arguments})");
+            assert_eq!(delocalize_formula(&typed, "nl"), typed);
+            assert_eq!(
+                delocalize_formula(&localize_formula(&typed, "nl"), "nl"),
+                typed
+            );
+        }
+    }
+}
+
+#[test]
+fn english_typed_with_dutch_on_is_the_same_formula() {
+    let values = |workbook: &mut Workbook| {
+        for (address, value) in [
+            ("A1", "3"),
+            ("B1", "5"),
+            ("A2", "-7"),
+            ("B2", "x"),
+            ("E2", "4"),
+        ] {
+            workbook
+                .edit_cell(SHEET, at(address), value, CalculationOptions::default())
+                .unwrap();
+        }
+    };
+    let (mut dutch, mut plain) = (workbook(&[]), workbook(&[]));
+    values(&mut dutch);
+    values(&mut plain);
+    let typed_in = |workbook: &mut Workbook, text: &str, conventions: &FormatConventions| {
+        let edit = workbook.edit_cell_with_separators(
+            SHEET,
+            at("D1"),
+            text,
+            CalculationOptions::default(),
+            ProtectedSheets::Refuse,
+            conventions,
+        );
+        let cell = workbook.sheet(SHEET).unwrap().cell(at("D1"));
+        let cell = cell.map(|cell| (cell.formula.clone(), cell.value.clone()));
+        (edit.is_ok(), cell)
+    };
+    for function in ["SUM", "AVERAGE", "ROUND", "IF", "COUNTIF"] {
+        for before in BEFORE {
+            for behind in BEHIND {
+                if one_dutch_number(before, behind) {
+                    continue;
+                }
+                let typed = format!("={function}({before},{behind})");
+                let english = FormatConventions::default();
+                typed_in(&mut plain, "", &english);
+                let expected = typed_in(&mut plain, &typed, &english);
+                for entry in [typed.clone(), localize_formula(&typed, "nl")] {
+                    typed_in(&mut dutch, "", &self::dutch());
+                    let stored = typed_in(&mut dutch, &entry, &self::dutch());
+                    assert_eq!(stored, expected, "{entry} for {typed}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_space_before_the_bracket_is_part_of_the_call() {
+    for (english, dutch) in [
+        ("=SUM (A1,B1)", "=SOM (A1;B1)"),
+        ("=IF (TRUE,1,2)", "=ALS (WAAR;1;2)"),
+        ("=LET (x,1,x+SUM (2,3))", "=LET (x;1;x+SOM (2;3))"),
+    ] {
+        both_ways(english, dutch);
     }
 }
 

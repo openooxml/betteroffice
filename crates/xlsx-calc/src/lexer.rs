@@ -768,13 +768,14 @@ impl Lexer<'_> {
     fn error_literal(&self) -> Option<(usize, ErrorValue)> {
         let rest = &self.input[self.pos..];
         ERROR_LITERALS.iter().find_map(|&(literal, value)| {
-            let localized = self.locale.and_then(|locale| {
-                let (_, localized) = locale.errors().iter().find(|(key, _)| *key == literal)?;
-                Some(*localized)
-            });
-            [Some(literal), localized]
+            let localized = self
+                .locale
                 .into_iter()
-                .flatten()
+                .flat_map(FormulaLocale::errors)
+                .filter(|(key, _)| *key == literal)
+                .map(|(_, localized)| *localized);
+            std::iter::once(literal)
+                .chain(localized)
                 .find(|text| rest.starts_with(text))
                 .map(|text| (text.len(), value))
         })
@@ -846,13 +847,19 @@ impl Lexer<'_> {
             self.bump();
         }
         let decimal = self.decimal();
-        // Where the decimal is a comma, `1,E2` holds the cell E2 and `1,E-2` is a number.
-        let before_name = decimal != '.'
-            && self.input[self.pos..]
-                .strip_prefix(decimal)
-                .and_then(|rest| rest.strip_prefix(['e', 'E']))
-                .is_some_and(|rest| !starts_signed_digits(rest));
-        if self.peek() == Some(decimal) && !before_name {
+        // Where the decimal is a comma, one without a digit or a signed exponent
+        // behind it parts two arguments: `10,-2`, `1,)` and `1,E2`, not `1,E-2`.
+        let fraction = |rest: &str| {
+            decimal == '.'
+                || rest.starts_with(|c: char| c.is_ascii_digit())
+                || rest
+                    .strip_prefix(['e', 'E'])
+                    .is_some_and(starts_signed_digits)
+        };
+        if self.input[self.pos..]
+            .strip_prefix(decimal)
+            .is_some_and(fraction)
+        {
             self.bump();
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();
