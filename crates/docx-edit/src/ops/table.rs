@@ -2396,36 +2396,31 @@ impl EditingDoc {
         let txn = self.yrs_doc().transact();
         let (_, table, _) = table_at(&txn, locator)?;
         let data = read_table(&table, &txn)?;
-        drop(txn);
-        Ok((self.rows_sharing_ranges(locator, &data).into_iter())
+        Ok((self.rows_sharing_ranges(&txn, locator, &data).into_iter())
             .map(|row| row as u32)
             .collect())
     }
 
-    fn rows_sharing_ranges(&self, locator: &TableLocator, data: &TableData) -> BTreeSet<usize> {
+    fn rows_sharing_ranges<T: ReadTxn>(
+        &self,
+        txn: &T,
+        locator: &TableLocator,
+        data: &TableData,
+    ) -> BTreeSet<usize> {
         let xml = || {
             let part = self.source_metadata()?.read().story_part(&locator.story)?;
             let bytes = self.source_index()?.bytes();
             let package = ooxml_opc::RetainedPackage::from_bytes(bytes).ok()?;
             let at = package.parts().position(|(path, _)| path == part)?;
-            String::from_utf8(package.read(at).ok()?).ok()
+            Some((String::from_utf8(package.read(at).ok()?).ok()?, part))
         };
-        let Some(xml) = xml() else {
+        let Some((xml, part)) = xml() else {
             return BTreeSet::new();
         };
         let cells: HashMap<&str, usize> = (data.rows.iter().enumerate())
             .flat_map(|(at, row)| row.cells.iter().map(move |cell| (cell.story.as_str(), at)))
             .collect();
-        let mut rows = vec![BTreeSet::new(); data.rows.len()];
-        for (story, ordinals) in self.seeded_ordinals_by_story() {
-            // The story of a content control or of a cell in the cell starts with the cell's.
-            let mut holders = std::iter::successors(Some(story.as_str()), |story| {
-                story.rsplit_once(':').map(|(outer, _)| outer)
-            });
-            if let Some(row) = holders.find_map(|story| cells.get(story)) {
-                rows[*row].extend(ordinals);
-            }
-        }
+        let rows = self.ordinals_in_rows(txn, &part, &cells, data.rows.len());
         docx_parse::row_ranges::rows_sharing_ranges(&xml, &rows).unwrap_or_default()
     }
 
@@ -3900,7 +3895,10 @@ impl EditingDoc {
         }
         let moves = |row: &usize| order[*row] as usize != *row;
         if (0..order.len()).any(|row| moves(&row))
-            && self.rows_sharing_ranges(locator, &data).iter().any(moves)
+            && self
+                .rows_sharing_ranges(&txn, locator, &data)
+                .iter()
+                .any(moves)
         {
             return Err(invalid("cannot reorder rows that share a range"));
         }
@@ -4465,7 +4463,11 @@ mod tests {
         assert!(doc.reorder_rows(&direct(), &at, &[1, 0]).is_err());
 
         let rows = [("B", ""), ("A", ""), ("X", "Start"), ("Y", "End")].map(|(text, name)| {
-            let mark = if name.is_empty() { String::new() } else { mark(name) };
+            let mark = if name.is_empty() {
+                String::new()
+            } else {
+                mark(name)
+            };
             row(p(text, &mark))
         });
         let doc = opened(rows.concat());
@@ -4476,6 +4478,23 @@ mod tests {
         }
         assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [0; 0]);
         doc.reorder_rows(&direct(), &at, &[1, 0]).unwrap();
+
+        let rows = [("B", ""), ("X", "Start"), ("A", ""), ("Y", "End")].map(|(text, name)| {
+            let mark = if name.is_empty() {
+                String::new()
+            } else {
+                mark(name)
+            };
+            row(p(text, &mark))
+        });
+        let doc = opened(rows.concat());
+        for first in [0, 2] {
+            let pair = TableRange::new(cell(first, 0), cell(first + 1, 0));
+            doc.merge_cells(&direct(), &pair).unwrap();
+            doc.split_cell(&direct(), &cell(first, 0)).unwrap();
+        }
+        assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [0, 1, 2]);
+        assert!(doc.reorder_rows(&direct(), &at, &[2, 0, 1, 3]).is_err());
     }
 
     #[test]

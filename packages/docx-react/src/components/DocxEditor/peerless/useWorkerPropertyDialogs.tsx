@@ -88,12 +88,15 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
   const closeTableSort = () => { setTableSort(null); controller.ref.focus(); };
   const applyTableSort = (sort: Omit<TableSort, 'type'>): Promise<DocxCommandResult> => {
     const { table, command } = tableSort!;
-    return command.execute({ type: 'sortTable', ...sort }, () => {
+    const refuse = (): DocxCommandResult | null => {
       const now = controller.commands.store.getState('tableAction').value;
       // Somebody else's new or deleted column gives the columns other numbers.
       return now?.columnIndex === table.columnIndex && now?.columnCount === table.columnCount ? null
         : { ok: false, failure: { code: 'target-changed', message: 'The columns of the table changed.' } };
-    });
+    };
+    // Asked at once too: one column less now and one more until the sort runs is the same number.
+    const refused = refuse();
+    return refused ? Promise.resolve(refused) : command.execute({ type: 'sortTable', ...sort }, refuse);
   };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
   useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setParagraphSpacing(null);

@@ -126,3 +126,16 @@ test('a column that somebody else adds or removes while the dialog is open stops
     cleanup();
   }
 });
+
+test('one column less before the sort and one more while it waits stop it too', async () => {
+  const opened = { columnIndex: 0, columnCount: 3, headerRow: true };
+  const { form, apply, now, waitFor, execute } = open(opened);
+  const typed = Promise.withResolvers<void>();
+  waitFor(typed.promise);
+  now({ ...opened, columnCount: 2 });
+  await apply();
+  now({ ...opened, headerRow: false });
+  await act(async () => typed.resolve());
+  expect(execute).not.toHaveBeenCalled();
+  expect(form.getByRole('alert').textContent).toBe('The content this action was opened for changed before it could be applied.');
+});

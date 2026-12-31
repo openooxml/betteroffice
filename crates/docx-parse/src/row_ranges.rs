@@ -1,6 +1,6 @@
 //! Ranges that start in one table row and end in another, which reordering their rows would break.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::paragraph_identity::{attribute, tags, unescaped};
 
@@ -12,10 +12,14 @@ const RANGES: [&str; 5] = [
     "moveToRange",
 ];
 
-/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold at any depth, that
-/// a range with an end in one of them covers beyond that row, from its first to its last; all of
-/// them when an end sits between two rows. A range around the whole table covers none, and a marker
-/// without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
+/// The open tables and rows around a marker, and the row its paragraph stands in now.
+type End = (Vec<(bool, usize)>, Option<usize>);
+
+/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold now at any depth,
+/// that a range with an end in one of them covers beyond that row, from its first to its last; all
+/// of them when an end sits between two rows. An end moves with its paragraph. A range around the
+/// whole table covers none, and a marker without a counterpart in `xml` is no range. `None` when
+/// `xml` cannot be scanned.
 pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet<usize>> {
     let row_of: HashMap<u32, usize> = (rows.iter().enumerate())
         .flat_map(|(row, paragraphs)| paragraphs.iter().map(move |ordinal| (*ordinal, row)))
@@ -24,14 +28,21 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
     // The open `w:tbl` and `w:tr` elements, each as whether it is a row and where it starts.
     let mut open: Vec<(bool, usize)> = Vec::new();
     let mut held = Vec::new();
-    let mut starts: HashMap<(&str, String), Vec<Vec<(bool, usize)>>> = HashMap::new();
-    let mut ranges = Vec::new();
+    let mut paragraphs = Vec::new();
+    let mut starts: HashMap<(&str, String), Vec<End>> = HashMap::new();
+    let mut ranges: Vec<[End; 2]> = Vec::new();
     for tag in tags(xml)? {
-        if tag.name == "w:p"
-            && !tag.end
-            && let Some(row) = ordinals.next().and_then(|ordinal| row_of.get(&ordinal))
-        {
-            held.push((*row, open.clone()));
+        if tag.name == "w:p" {
+            if tag.end {
+                paragraphs.pop();
+                continue;
+            }
+            let row = ordinals.next().and_then(|ordinal| row_of.get(&ordinal));
+            held.extend(row.map(|row| (*row, open.clone())));
+            if !tag.empty {
+                paragraphs.push(row.copied());
+            }
+            continue;
         }
         let name = tag.name.strip_prefix("w:").unwrap_or_default();
         if matches!(name, "tbl" | "tr") {
@@ -61,32 +72,43 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
             };
             ((kind, value("w:id").unwrap_or_default()), starting)
         };
+        let at = (open.clone(), paragraphs.last().copied().flatten());
         if starting {
-            starts.entry(key).or_default().push(open.clone());
+            starts.entry(key).or_default().push(at);
         } else if let Some(start) = starts.get_mut(&key).and_then(Vec::pop) {
-            ranges.push([start, open.clone()]);
+            ranges.push([start, at]);
         }
     }
-    // The table of the rows is the innermost around the paragraphs of them all.
-    let around = held.iter().map(|(_, open)| &open[..]).reduce(|all, open| {
-        let same = all.iter().zip(open).take_while(|(a, b)| a == b).count();
-        &all[..same]
-    });
-    let depth = around.and_then(|around| around.iter().rposition(|(row, _)| !row));
-    let table = depth.zip(around).map(|(depth, around)| around[depth]);
+    // The table of the rows is the one that holds paragraphs of the most of them, the innermost of
+    // those: a table in a cell holds only what one row does.
+    let mut tables: BTreeMap<usize, (BTreeSet<usize>, usize, usize)> = BTreeMap::new();
+    for (row, open) in &held {
+        let around = open.iter().enumerate().filter(|(_, (row, _))| !row);
+        for (depth, (_, table)) in around {
+            let (rows, paragraphs, at) = tables.entry(*table).or_default();
+            rows.insert(*row);
+            (*paragraphs, *at) = (*paragraphs + 1, depth);
+        }
+    }
+    let table = (tables.iter())
+        .max_by_key(|(_, (rows, paragraphs, at))| (rows.len(), *paragraphs, *at))
+        .map(|(table, _)| (false, *table));
+    let source_row = |open: &[(bool, usize)]| {
+        let at = open.iter().position(|open| Some(*open) == table)?;
+        open.get(at + 1).map(|(_, row)| *row)
+    };
     let source_rows: HashMap<usize, usize> = (held.iter())
-        .filter_map(|(row, open)| Some((open.get(depth? + 1)?.1, *row)))
+        .filter_map(|(row, open)| Some((source_row(open)?, *row)))
         .collect();
-    let between = |at: &Vec<(bool, usize)>| table.is_some() && at.last() == table.as_ref();
+    let between = |at: &[(bool, usize)]| table.is_some() && at.last().copied() == table;
     let mut spans = Vec::new();
     for ends in &ranges {
-        if ends.iter().any(between) {
+        if ends.iter().any(|(open, _)| between(open)) {
             return Some((0..rows.len()).collect());
         }
-        let [start, end] = ends.each_ref().map(|at| {
-            at.iter()
-                .find_map(|(_, element)| source_rows.get(element).copied())
-        });
+        let [start, end] = ends
+            .each_ref()
+            .map(|(open, own)| own.or_else(|| source_rows.get(&source_row(open)?).copied()));
         if start != end {
             let (start, end) = (start.unwrap_or(0), end.unwrap_or(rows.len() - 1));
             spans.push((start.min(end), start.max(end)));
@@ -190,6 +212,37 @@ mod tests {
         };
         assert_eq!(found(["", "", start, end]), BTreeSet::new());
         assert_eq!(found([start, end, "", ""]), BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn a_range_follows_its_paragraphs_into_other_rows() {
+        let xml = |b: &str, x: &str, a: &str, y: &str| {
+            let rows = [b, x, a, y].map(|p| format!("<w:tr><w:tc><w:p>{p}</w:p></w:tc></w:tr>"));
+            format!("<w:p/><w:tbl>{}</w:tbl>", rows.concat())
+        };
+        let (start, end) = (
+            "<w:bookmarkStart w:id=\"1\"/>",
+            "<w:bookmarkEnd w:id=\"1\"/>",
+        );
+        // The first two and the last two rows were merged and split again.
+        let rows = [
+            BTreeSet::from([1, 2]),
+            BTreeSet::new(),
+            BTreeSet::from([3, 4]),
+            BTreeSet::new(),
+        ];
+        let found = |xml: String, rows: &[BTreeSet<u32>]| rows_sharing_ranges(&xml, rows).unwrap();
+        assert_eq!(
+            found(xml("", start, "", end), &rows),
+            BTreeSet::from([0, 1, 2])
+        );
+        assert_eq!(found(xml(start, end, "", ""), &rows), BTreeSet::new());
+        // A paragraph from in front of the table stands in the last row.
+        let taken = [[1], [2], [3], [0]].map(BTreeSet::from);
+        assert_eq!(
+            found(xml(start, end, "", ""), &taken),
+            BTreeSet::from([0, 1])
+        );
     }
 
     #[test]
