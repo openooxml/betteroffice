@@ -332,7 +332,7 @@ async function expectDirectError(operation: Promise<unknown>, expected: Error, m
 }
 
 const directMutationMembers = Object.keys(directMutationCases('', '')) as (keyof ReturnType<typeof directMutationCases>)[];
-const engineValidatedMethods: readonly string[] = [...directMutationMembers, 'setSlideLayout'];
+const engineValidatedMethods: readonly string[] = [...directMutationMembers, 'setSlideLayout', 'groupShapes', 'ungroupShapes'];
 
 type SetSlideLayoutArgs = Parameters<PresentationHandle['setSlideLayout']>;
 type SlideLayoutAccess = PptxAsyncEditorAccess & {
@@ -428,6 +428,34 @@ for (const route of ['worker', 'in-thread'] as const) {
       } finally { direct.dispose(); view.unmount(); }
     }, 30_000);
   }
+
+  test(`${route} handleAsync groups and ungroups shapes like the direct handle`, async () => {
+    const file = await deck();
+    const clientId = 7811;
+    const direct = openPresentation(file, { clientId });
+    try {
+      const { api, view } = await openAsyncEditor(route, false, file, undefined, clientId);
+      try {
+        const access = await api.handleAsync();
+        const { slideId, storyId } = await story(api);
+        const [, card] = directMutationCases(slideId, storyId).addShape.valid;
+        await act(async () => {
+          const added = direct.addShape(slideId, card);
+          expect(await access.addShape(slideId, card)).toEqual(added);
+          const text = direct.snapshot().slides[0]!.shapes[0]!.id;
+          await expectDirectError(access.groupShapes(slideId, [text]),
+            directMutationError(() => direct.groupShapes(slideId, [text])));
+          const group = direct.groupShapes(slideId, [text, added.shapeId]);
+          expect(await access.groupShapes(slideId, [text, added.shapeId])).toEqual(group);
+          expect(await access.snapshot()).toEqual(direct.snapshot());
+          const ungrouped = direct.ungroupShapes(slideId, group.shapeId);
+          expect(ungrouped.shapeIds).toEqual([text, added.shapeId]);
+          expect(await access.ungroupShapes(slideId, group.shapeId)).toEqual(ungrouped);
+        });
+        expect(await access.snapshot()).toEqual(direct.snapshot());
+      } finally { view.unmount(); }
+    } finally { direct.dispose(); }
+  }, 30_000);
 
   for (const mapped of [false, true]) {
     test(`${route} handleAsync setSlideLayout matches the direct state and save ${mapped ? 'with' : 'without'} mapping`, async () => {
@@ -907,6 +935,8 @@ for (const route of ['worker', 'in-thread'] as const) {
           setShapeAdjust: [slide.id, shapeId, { 'invalid-name': 1 }],
           setShapeRotation: [slide.id, shapeId, Number.NaN],
           removeShape: [slide.id, 'missing-shape'],
+          groupShapes: [slide.id, [shapeId]],
+          ungroupShapes: [slide.id, 'missing-shape'],
           bringShapeToFront: [slide.id, 'missing-shape'],
           sendShapeToBack: [slide.id, 'missing-shape'],
           bringShapeForward: [slide.id, 'missing-shape'],
