@@ -196,6 +196,8 @@ export function TableMoreDropdown({
           <div style={separatorStyles} role="separator" />
 
           {/* Select */}
+          {menuItem('selectRow', 'table_rows', t('table.selectRow'), 'selectRow')}
+          {menuItem('selectColumn', 'view_column', t('table.selectColumn'), 'selectColumn')}
           {menuItem('selectTable', 'select_all', t('table.selectTable'), 'selectTable')}
 
           <div style={separatorStyles} role="separator" />
