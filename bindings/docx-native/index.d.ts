@@ -223,6 +223,7 @@ export declare class EditSession {
   set_cell_selection(rangeJson: string): void
   set_cell_shading(rangeJson: string, color?: string | undefined | null): string
   set_cell_text_format(rangeJson: string, patchJson: string): string
+  style_no_wrap(atJson: string): boolean
   set_column_width(atJson: string, widthTwips: number): string
   set_row_height(atJson: string, heightTwips: number, rule: string): string
   set_comment_ranges(commentId: string, rangesJson: string): void
