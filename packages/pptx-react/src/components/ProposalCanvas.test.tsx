@@ -8,7 +8,6 @@ import { createT, en, de, deepMerge, type LocaleStrings } from '@betteroffice/pp
 import { ProposalChangeDetails } from './ProposalDetails';
 import { proposalSlideLabels } from './proposalLabels';
 import { ProposalSlideStrip } from './ProposalSlideStrip';
-import { proposalSlideLabels } from './proposalLabels';
 import { ProposalCanvasOverlay, useProposalCanvas } from './ProposalCanvas';
 import { LocaleProvider } from '../i18n/LocaleContext';
 import { useProposalTranslation } from '../i18n/useProposalTranslation';
