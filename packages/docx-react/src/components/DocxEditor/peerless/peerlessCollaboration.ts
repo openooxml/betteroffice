@@ -3,7 +3,7 @@ import { attachCollaborationPipe, createAsyncCollaborationReplica, type AsyncRep
 import type { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import { flushAdmittedInput, type PeerlessInputAdmission } from './inputAdmission';
-import type { PipeOutput } from '../../../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, type PipeOutput } from '../../../../../../shared/collaboration-pipe/protocol';
 
 const owned = (update: Uint8Array): ArrayBuffer =>
   update.buffer instanceof ArrayBuffer && update.byteOffset === 0 && update.byteLength === update.buffer.byteLength
@@ -15,7 +15,7 @@ export function createPeerlessCollaborationReplica<X>(client: ResidentEngineWork
   let retired = false;
   const listeners = new Set<(update: Uint8Array, origin: CollaborationUpdateOrigin) => void>();
   const inferences = new Map<number, CollaborationTextInsertion>();
-  const requireActive = () => { if (retired) throw new Error('Collaboration replica is retired'); };
+  const requireActive = () => { if (retired) throw new Error(REPLICA_RETIRED); };
   const fenced = async <T>(read: () => Promise<{ value: T }>): Promise<T> => {
     requireActive(); await flushAdmittedInput(binding); requireActive();
     const reply = await read(); requireActive(); return reply.value;
@@ -63,7 +63,7 @@ export function createPeerlessCollaborationReplica<X>(client: ResidentEngineWork
   attachCollaborationPipe(adapter, {
     open(receive, lost) {
       const id = nextPipe++;
-      if (retired) queueMicrotask(() => lost('Collaboration replica is retired'));
+      if (retired) queueMicrotask(() => lost(REPLICA_RETIRED));
       else pipes.set(id, { receive, lost });
       return {
         async post(ops) {
@@ -78,6 +78,6 @@ export function createPeerlessCollaborationReplica<X>(client: ResidentEngineWork
     if (retired) return;
     retired = true; off(); offPipe(); listeners.clear(); inferences.clear();
     const lost = [...pipes.values()]; pipes.clear();
-    for (const pipe of lost) { try { pipe.lost('Collaboration replica is retired'); } catch {} }
+    for (const pipe of lost) { try { pipe.lost(REPLICA_RETIRED); } catch {} }
   } });
 }

@@ -3245,6 +3245,35 @@ function replacePrint(value: (() => void) | undefined) {
   });
 }
 
+for (const worker of [true, false]) {
+  it(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing ends`, async () => {
+    let notify!: (event: { status: string; ended?: 'reload' }) => void;
+    const plain = { peers: [], setCursor() {}, onAwareness: () => () => {}, ended: 'retry' };
+    const source = {
+      ...plain,
+      onStatus(listener: typeof notify) { notify = listener; return () => {}; },
+      connect() { notify({ status: 'connecting' }); },
+    };
+    const ui = (provider: typeof plain, readOnly = false) => <XlsxEditor experimentalWorkerOpen={worker}
+      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, provider }} />;
+    const view = render(ui(source));
+    const line = await view.findByTestId('connection-ended', {}, MOUNTED);
+    expect(line.getAttribute('role')).toBe('status');
+    expect(line.textContent).toContain('What you type now');
+    act(() => view.getByRole('button', { name: 'Connect again' }).click());
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+    act(() => notify({ status: 'disconnected', ended: 'reload' }));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    view.rerender(ui(source, true));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+    view.rerender(ui(plain));
+    expect(view.getByTestId('xlsx-workspace')).toBeTruthy();
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+  });
+}
+
 describe('XlsxEditor async API', () => {
   for (const source of ['cell', 'formula'] as const) {
     it(`restores ${source} keyboard focus after submitting composed text once and running a toolbar command`, async () => {

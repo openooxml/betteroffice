@@ -220,6 +220,12 @@
     "moveSheetLeft": "Move left",
     "moveSheetRight": "Move right"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "appLabel": "Spreadsheet editor",
     "demoCellText": "OpenOOXML xlsx",

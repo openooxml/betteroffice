@@ -220,6 +220,12 @@
     "moveSheetLeft": "Przenieś w lewo",
     "moveSheetRight": "Przenieś w prawo"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "appLabel": "Edytor arkuszy kalkulacyjnych",
     "demoCellText": "OpenOOXML xlsx",
