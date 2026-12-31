@@ -48,7 +48,8 @@ pub(crate) fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
 
 /// Implements `Deserialize` for an enum whose variant an object names in its `kind`. The tape
 /// looks the kind up, where a derived reader copies the object first; it is the one reader here
-/// that does not call itself human readable, and any other goes over a tape.
+/// that does not call itself human readable, and any other goes over a tape. The variants are read
+/// through a table, so that the reader of each stays a function of its own.
 macro_rules! read_by_kind {
     ($name:ident { $($kind:literal => $variant:ident),+ $(,)? } $(else $other:ident)?) => {
         impl<'de> serde::Deserialize<'de> for $name {
@@ -68,8 +69,10 @@ macro_rules! read_by_kind {
                     fn visit_enum<A: serde::de::EnumAccess<'de>>(self, object: A) -> Result<$name, A::Error> {
                         use serde::de::{Error, VariantAccess};
                         let (kind, value) = object.variant_seed(crate::transcode::Kind(KINDS))?;
-                        match KINDS.get(kind).copied() {
-                            $(Some($kind) => value.newtype_variant().map($name::$variant),)+
+                        let readers: &[fn(A::Variant) -> Result<$name, A::Error>] =
+                            &[$(|value| value.newtype_variant().map($name::$variant)),+];
+                        match readers.get(kind) {
+                            Some(read) => read(value),
                             $(None => value.unit_variant().map(|()| $name::$other),)?
                             #[allow(unreachable_patterns)]
                             _ => Err(A::Error::unknown_variant("another kind", KINDS)),

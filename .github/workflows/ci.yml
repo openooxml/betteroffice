@@ -360,7 +360,7 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: target/wasm-pack
-          key: wasm-pack-${{ steps.wasm.outputs.key }}
+          key: wasm-pack-parity-${{ steps.wasm.outputs.key }}
 
       - uses: taiki-e/install-action@v2
         with:
@@ -1078,7 +1078,7 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: target/wasm-pack
-          key: wasm-pack-${{ steps.wasm.outputs.key }}
+          key: wasm-pack-parity-${{ steps.wasm.outputs.key }}
 
       - uses: taiki-e/install-action@v2
         with:
@@ -1096,6 +1096,7 @@ jobs:
           bun run --filter @betteroffice/xlsx build:wasm
           bun run --filter @betteroffice/pptx build:wasm
           bun run --filter @betteroffice/docx build:wasm
+          bun run build:docx-wasm --parity
           bun run --filter @betteroffice/vsdx build:wasm
 
       - name: Build the font packages and decoder
@@ -1143,6 +1144,7 @@ jobs:
             packages/xlsx/src/wasm/generated
             packages/pptx/src/wasm/generated
             packages/docx/src/wasm/generated
+            packages/docx/src/wasm/generated-parity
             packages/vsdx/src/wasm/generated
             packages/fonts/dist
             packages/fonts-*/dist

@@ -24,12 +24,27 @@ pub struct FormulaSeparators {
 pub struct FormulaLocale {
     language: &'static str,
     separators: FormulaSeparators,
+    /// The character between groups of thousands.
+    group: char,
+    /// What Excel in this language calls the list of sheets in a file's
+    /// properties.
+    sheets_heading: &'static str,
+    /// The name Excel in this language gives the style Normal.
+    normal_style: &'static str,
     /// English error values and their translations. One with two is shown as
     /// the first and read as either.
     errors: &'static [(&'static str, &'static str)],
     /// English function names, sorted, and their translations.
     functions: &'static [(&'static str, &'static str)],
 }
+
+impl PartialEq for FormulaLocale {
+    fn eq(&self, other: &Self) -> bool {
+        self.language == other.language
+    }
+}
+
+impl Eq for FormulaLocale {}
 
 impl FormulaLocale {
     pub fn all() -> &'static [&'static Self] {
@@ -43,6 +58,18 @@ impl FormulaLocale {
             .iter()
             .find(|locale| locale.language.eq_ignore_ascii_case(language))
             .copied()
+    }
+
+    pub fn language(&self) -> &'static str {
+        self.language
+    }
+
+    pub fn sheets_heading(&self) -> &'static str {
+        self.sheets_heading
+    }
+
+    pub fn normal_style(&self) -> &'static str {
+        self.normal_style
     }
 
     pub fn separators(&self) -> FormulaSeparators {
@@ -70,6 +97,48 @@ impl FormulaLocale {
             .iter()
             .position(|locale| std::ptr::eq(*locale, self))?;
         find(&by_translation()[index], localized)
+    }
+
+    /// A text with a number in this language as English writes it: `1.234,5 %`
+    /// as `1234.5 %`. `None` when the separators stand where no number has them.
+    pub(crate) fn english_number(&self, text: &str) -> Option<String> {
+        let decimal = self.separators.decimal;
+        let start = text.find(|ch: char| ch.is_ascii_digit() || ch == decimal)?;
+        let end = text.rfind(|ch: char| ch.is_ascii_digit() || ch == decimal)? + 1;
+        let (integer, fraction) = match text[start..end].split_once(decimal) {
+            Some((integer, fraction)) => (integer, Some(fraction)),
+            None => (&text[start..end], None),
+        };
+        if fraction.is_some_and(|fraction| fraction.contains([decimal, self.group])) {
+            return None;
+        }
+        let mut groups = integer.split(self.group);
+        let digits = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
+        let first = groups.next()?;
+        if integer.contains(self.group)
+            && !(digits(first)
+                && (1..=3).contains(&first.len())
+                && !first.starts_with('0')
+                && groups.all(|group| group.len() == 3 && digits(group)))
+        {
+            return None;
+        }
+        let mut english = String::with_capacity(text.len());
+        english.push_str(&text[..start]);
+        english.extend(integer.chars().filter(|ch| *ch != self.group));
+        if let Some(fraction) = fraction {
+            english.push('.');
+            english.push_str(fraction);
+        }
+        english.push_str(&text[end..]);
+        Some(english)
+    }
+
+    /// Whether `text` has a separator of this language. A number without one
+    /// is the same in English.
+    pub(crate) fn separates(&self, text: &str) -> bool {
+        text.chars()
+            .any(|ch| ch == self.separators.decimal || ch == self.group)
     }
 
     pub(crate) fn boolean(&self, word: &str) -> Option<bool> {
@@ -128,6 +197,39 @@ mod tests {
             assert_ne!(separators.argument, separators.decimal);
             assert_ne!(separators.array_column, separators.array_row);
             assert_ne!(separators.array_column, separators.decimal);
+            assert_ne!(locale.group, separators.decimal);
+        }
+    }
+
+    #[test]
+    fn reads_numbers_as_the_language_writes_them() {
+        let nl = FormulaLocale::find("nl").unwrap();
+        for (text, english) in [
+            ("0,5", "0.5"),
+            (",5", ".5"),
+            ("-0,5", "-0.5"),
+            ("1.500", "1500"),
+            ("1.234.567,25", "1234567.25"),
+            ("12,5 %", "12.5 %"),
+            ("1,5E-3", "1.5E-3"),
+            ("42", "42"),
+            ("0:15", "0:15"),
+        ] {
+            assert_eq!(nl.english_number(text).as_deref(), Some(english), "{text}");
+        }
+        for text in [
+            "0.5",
+            "0.375",
+            "1.5",
+            "1.2.3",
+            "1.5000",
+            "1,2,3",
+            "1,500.25",
+            "31.12.2023",
+            "a",
+            "",
+        ] {
+            assert_eq!(nl.english_number(text), None, "{text}");
         }
     }
 

@@ -2159,6 +2159,26 @@ describe('workbook commands', () => {
     });
   }
 
+  test('a table header refused after a change of the formula language keeps a shared session', async () => {
+    const session = await createTestWorkbookSession(await formatPaintBytes(), undefined, { collaborative: true, clientId: 9307 });
+    const edit = (seq: number, row: number, col: number, input: string, formulaLocale?: string) =>
+      session.submit(command(session, seq, 'editCell', { args: [0, row, col, input],
+        ...formulaLocale && { formatConventions: { decimal: '.', group: ',', formulaLocale } } }));
+    const count = async () => {
+      const read = await session.call.readCells({ ranges: [a1Target('sheet:0', 'N1')] });
+      return read.ok && read.ranges[0].cells[0][0].displayText;
+    };
+    try {
+      expect(await edit(1, 0, 13, '=COUNTIF(B1,">0,5")')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('0');
+      expect(await edit(2, 0, 14, 'Total', 'nl')).toMatchObject({ status: 'refused' });
+      expect(await count()).toBe('0');
+      expect(await edit(3, 0, 2, '1', 'nl')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('1');
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
   test('refuses deletion of an empty legacy defined name in a collaborative workbook', async () => {
     const zip = await JSZip.loadAsync(plainBytes);
     const path = 'xl/workbook.xml';

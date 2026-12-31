@@ -1076,7 +1076,7 @@ echo "$answer"`);
     expect(parityJob.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(parityJob.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
     const wasmCache = parityJob.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
-    expect(wasmCache.with.key).toBe('wasm-pack-${{ steps.wasm.outputs.key }}');
+    expect(wasmCache.with.key).toBe('wasm-pack-parity-${{ steps.wasm.outputs.key }}');
     expect(packageJob.env.DENO_VERSION).toBe('2.9.0');
     const deno = packageJob.steps.find((step: any) => step.uses === 'denoland/setup-deno@v2');
     expect(deno.with['deno-version']).toBe('${{ env.DENO_VERSION }}');
@@ -1114,6 +1114,7 @@ echo "$answer"`);
     expect(wasm.run).toContain('bun run --filter @betteroffice/xlsx build:wasm');
     expect(wasm.run).toContain('bun run --filter @betteroffice/pptx build:wasm');
     expect(wasm.run).toContain('bun run --filter @betteroffice/docx build:wasm');
+    expect(wasm.run).toContain('bun run build:docx-wasm --parity');
     expect(wasm.run).toContain('bun run --filter @betteroffice/vsdx build:wasm');
     const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
     expect(parity.run).toBe(
@@ -1209,7 +1210,7 @@ echo "$answer"`);
         producer: 'native-parity', downloadId: 'wasm', name: 'native-wasm', ready: 'Build the font packages and decoder',
         paths: [
           'packages/xlsx/src/wasm/generated', 'packages/pptx/src/wasm/generated', 'packages/docx/src/wasm/generated',
-          'packages/vsdx/src/wasm/generated',
+          'packages/docx/src/wasm/generated-parity', 'packages/vsdx/src/wasm/generated',
           'packages/fonts/dist', 'packages/fonts-*/dist', 'packages/fonts/src/decoder/fontpack.wasm',
           'target/vsdx-parity-png',
         ],

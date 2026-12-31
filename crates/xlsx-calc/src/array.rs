@@ -832,10 +832,17 @@ fn lift(f: Func, args: &[Expr], ctx: &EvalContext<'_>, positions: Option<&[usize
         let mut cells = Cells::reserve(ctx, rows, cols)?;
         for row in 0..rows {
             for col in 0..cols {
-                for (slot, value) in spliced.iter_mut().zip(&values) {
-                    if let Some(value) = value {
-                        *slot = Expr::Literal(value.broadcast(row, col));
-                    }
+                for ((slot, value), arg) in spliced.iter_mut().zip(&values).zip(args) {
+                    let Some(value) = value else { continue };
+                    *slot = match value.broadcast(row, col) {
+                        // a text the formula holds is not one it calculates
+                        CellValue::Text { value }
+                            if matches!(arg, Expr::Text(_) | Expr::ArrayLiteral { .. }) =>
+                        {
+                            Expr::Text(value)
+                        }
+                        value => Expr::Literal(value),
+                    };
                 }
                 step();
                 cells.push(f.call(&spliced, ctx))?;

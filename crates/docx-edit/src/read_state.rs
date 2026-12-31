@@ -123,9 +123,9 @@ fn whole_words<T: ReadTxn>(
     };
     let data = map_string(map, txn, "fieldData")?;
     let model: Value = docx_parse::json::reparse_scanned_model(&data, depth).ok()?;
-    let result = ["/structuredResult/inline", "/fieldResult"]
-        .iter()
-        .find_map(|path| model.pointer(path)?.as_array())?;
+    let result = model["structuredResult"]["inline"]
+        .as_array()
+        .or_else(|| model["fieldResult"].as_array())?;
     let mut text = String::new();
     for (index, node) in result.iter().enumerate() {
         if matches!(node["type"].as_str(), Some("hyperlink" | "simpleField")) {

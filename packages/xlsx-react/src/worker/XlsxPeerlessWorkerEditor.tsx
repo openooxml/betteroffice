@@ -1,4 +1,4 @@
-import { inputConventions } from '../formatLocale';
+import { useInputConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
@@ -34,6 +34,7 @@ import type { InputDraft, InputSeal } from '../commands/inputCoordinator';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { isTextField, leavesEditor, useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { useSaveRequest } from '../commands/useSaveRequest';
+import { useSlowSave } from '../commands/useSlowSave';
 import { deniedClipboard, usePeerlessWorkerXlsxCommands } from '../commands/usePeerlessWorkerXlsxCommands';
 import { WorkerInputRefusal } from '../commands/workerInputErrors';
 import { asError } from './asError';
@@ -102,6 +103,48 @@ import { LoadingLayer } from '../components/LoadingLayer';
 const reloadPage = () => globalThis.location?.reload();
 const BRAND = '#217346';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function downloadWorkbook(bytes: Uint8Array, name: string) {
+  const anchor = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: XLSX_MIME }));
+  try {
+    anchor.href = url;
+    anchor.download = name;
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+function StoppedWorkbook({ run, details, fileName }: {
+  run: PeerlessWorkbookSession | null; details: string; fileName?: string;
+}) {
+  const { t } = useTranslation();
+  const [recovery, setRecovery] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const [refusedInput, setRefusedInput] = useState(false);
+  const incomplete = refusedInput || run?.unsentInputIncomplete;
+  const action = run && recovery !== 'failed' ? {
+    description: t('editor.recoveryDescription') + (incomplete ? ` ${t('editor.recoveryIncomplete')}` : ''),
+    label: t('editor.downloadRecovery'),
+    disabled: recovery === 'busy',
+    async onClick() {
+      setRecovery('busy');
+      try {
+        const rescued = await run.rescue();
+        downloadWorkbook(rescued.bytes, fileName ?? 'workbook-recovery.xlsx');
+        setRefusedInput(rescued.incomplete);
+        setRecovery('idle');
+      } catch {
+        setRecovery('failed');
+      }
+    },
+  } : undefined;
+  return <WorkbookFailure kind="stopped" details={details} action={action} style={{
+    position: 'relative', flex: '0 0 auto', padding: '10px 16px', borderTop: '1px solid #e0e0e0', background: '#fafafa',
+  }} />;
+}
 
 const chartKeys: Record<string, [number, number] | undefined> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -264,8 +307,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const conventions = useMemo(() => inputConventions(props.formatLocale, props.formulaLocale),
-    [props.formatLocale, props.formulaLocale]);
+  const conventions = useInputConventions(props.formatLocale, props.formulaLocale, props.file);
   const conventionsRef = useRef(conventions);
   conventionsRef.current = conventions;
   const heldSeparators = useRef<{ value: typeof conventions } | null>(null);
@@ -345,7 +387,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
   const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
-    backend: 'peerless', initialViewport: () => {
+    backend: 'peerless', formulaLocale: () => conventionsRef.current?.formulaLocale, initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,
@@ -751,8 +793,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     gateCommit: (draft, target) => gateCommitRef.current(draft, target),
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
+    unreadInput: () => draftController.unreadInput || selectionNavigation.holdsInput,
     onEvent: (event, publish) => inputEvents.current(event, publish), onError: (error) => run?.fail(error),
-  }), [run, draftController]);
+  }), [run, draftController, selectionNavigation]);
   coordinatorRef.current = coordinator;
   exportInput.current = coordinator;
   draftController.attach(coordinator);
@@ -1909,6 +1952,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
 
   /** A message that something failed no longer holds once the workbook is saved. */
   const saved = useCallback(() => setRefusal((shown) => shown?.code === 'command-failed' ? null : shown), []);
+  const [slowSave, watchSave] = useSlowSave(run, error);
   const requestSave = useSaveRequest({
     document: () => ownerRef.current?.current ? ownerRef.current : null,
     onSaveRequest: props.onSaveRequest,
@@ -1921,7 +1965,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     },
   });
   usePeerlessWorkerXlsxCommands(commands, {
-    requestSave,
+    requestSave(save) {
+      const request = requestSave(save);
+      if (run && !run.failure) watchSave(request);
+      return request;
+    },
     session: () => run?.session ?? null, coordinator,
     status: () => run?.ready ? 'ready' : run && !run.failure || loading ? 'loading' : 'empty',
     readOnly: () => propsRef.current.readOnly ?? false,
@@ -1950,10 +1998,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (propsRef.current.onSave) propsRef.current.onSave(bytes);
       saved();
       if (propsRef.current.downloadOnSave ?? !propsRef.current.onSave) {
-        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: XLSX_MIME }));
-        const anchor = document.createElement('a');
-        anchor.href = url; anchor.download = propsRef.current.fileName ?? 'workbook.xlsx';
-        document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
+        downloadWorkbook(bytes, propsRef.current.fileName ?? 'workbook.xlsx');
       }
     },
     outputFailed: (error) => {
@@ -2372,10 +2417,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       }
       return;
     }
-    const afterNavigation = (task: () => void, cancel: () => void) => {
+    const afterNavigation = (task: () => void, cancel: () => void, reads = false) => {
       if (!selectionNavigation.beforeInput({ ...navigationOptions(), apply: (next) => {
         placeSelection(activeRef.current, next); return true;
-      } }, task, cancel)) task();
+      } }, task, cancel, reads)) task();
     };
     const pressed = commands.clipboardKey(event);
     if (pressed) {
@@ -2383,7 +2428,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (clipboardAllowed(kind)) {
         const apply = (access: ReturnType<typeof clipboardAccess>) => {
           const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
-          afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse);
+          afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse, kind === 'copy');
         };
         if (pressed === 'paste' && matchesChord('Mod+v', event, isMacPlatform())) {
           armedPaste.current = { key: event.nativeEvent, owner: ownerRef.current, apply };
@@ -2544,11 +2589,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         </div>
         <PeerlessWorkerAccessibility store={presentation} active={active} sheets={sheets} onFollowLink={followLinkFromMirror} />
         <PeerlessWorkerAnnouncer store={presentation} active={active} sheets={tabs} focusTarget={scrollRef} announceRef={announceRef} />
+        {slowSave && <div role="status" dir="auto">{t('editor.slowSave')}</div>}
         {refusal && <div data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.cause ? t(REFUSAL_CAUSE_KEYS[refusal.cause])
             : <>{commandReason(refusal.code, { translate: t }).message}{refusal.detail ? `: ${refusal.detail}` : ''}</>)}
         </div>}
-        {error && sheets.length > 0 && <WorkbookFailure kind="stopped" details={error.message} />}
+        {error && sheets.length > 0 && <StoppedWorkbook key={run?.generation} details={error.message} fileName={props.fileName}
+          run={props.collaboration === undefined && run?.rescuable ? run : null} />}
         {gridMenu.element}{tabMenu.element}{headerMenu.element}
         {tabs.length > 0 && <div ref={tabsRef} data-testid="xlsx-sheet-tabs" role="tablist" aria-label={t('editor.sheetTabsLabel')}
           style={{ display: 'flex', gap: 2, padding: '4px 6px', borderTop: '1px solid #e0e0e0', background: '#fafafa', overflowX: 'auto' }}>

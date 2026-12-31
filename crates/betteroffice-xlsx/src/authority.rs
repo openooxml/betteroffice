@@ -1562,6 +1562,12 @@ impl WorkbookAuthority {
         }
     }
 
+    pub(crate) fn share_text_languages(&mut self, styles: &Stylesheet) {
+        Arc::make_mut(&mut self.base)
+            .styles
+            .share_text_languages(styles);
+    }
+
     #[cfg(test)]
     pub(crate) fn clear_xf_xml_markers_for_test(&mut self) {
         let mut value = serde_json::to_value(&self.base.styles).unwrap();

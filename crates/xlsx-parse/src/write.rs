@@ -32,8 +32,8 @@ use crate::package::{
     remove_attribute, set_attribute,
 };
 use crate::patch::{
-    SheetPatch, SourceStyles, StyleMatch, keeps_source_conditional_formats, keeps_source_xf,
-    retains_source_styles, sheet_data_regeneration_loss,
+    SheetPatch, SourceStyles, StyleMatch, WrittenCells, keeps_source_conditional_formats,
+    keeps_source_xf, retains_source_styles, sheet_data_regeneration_loss,
 };
 use crate::read::{SharedStringCells, SourceCellFacts};
 use crate::xml::{
@@ -41,7 +41,7 @@ use crate::xml::{
 };
 
 mod annotations;
-mod app_titles;
+pub(crate) mod app_titles;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;
@@ -534,11 +534,14 @@ pub fn serialize_workbook_with_package_and_origins_after_edits_and_active_sheet_
         shared_string_cells,
         sheet_axes,
         edits,
+        None,
         active_sheet,
         false,
     )
 }
 
+/// `written` names the source cells, by sheet, row and column, whose content was written since
+/// the package was read; `None` where not every write is known.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_workbook_with_package_and_axes<'p>(
@@ -548,6 +551,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     shared_string_cells: &[SharedStringCells],
     sheet_axes: &[Option<SheetAxes>],
     edits: SaveEdits,
+    written: Option<&BTreeSet<(usize, u32, u32)>>,
     active_sheet: SheetId,
     _use_source_hidden_sizes: bool,
 ) -> Result<SerializedParts<'p>, ParseError> {
@@ -802,6 +806,10 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     axes,
                     &style_match,
                     &dynamic_arrays,
+                    WrittenCells {
+                        cells: written,
+                        source_sheet: plan.origin.unwrap_or_default(),
+                    },
                     index,
                     &cf_plan,
                 )?
@@ -3793,6 +3801,7 @@ fn patched_grid(
     shared_string_plan: Option<&SharedStringPlan>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     names: FormulaNames<'_>,
 ) -> Result<(Option<Vec<u8>>, Vec<u8>), ParseError> {
     let mut sst_index: HashMap<&str, usize> = HashMap::with_capacity(wb.shared_strings.len());
@@ -3812,6 +3821,7 @@ fn patched_grid(
         plan: shared_string_plan,
         styles,
         dynamic_arrays,
+        written,
         names,
     };
     let columns = patch
@@ -3885,6 +3895,7 @@ fn worksheet_xml_with_template(
     sheet_axes: Option<&SheetAxes>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
@@ -3916,6 +3927,7 @@ fn worksheet_xml_with_template(
             shared_string_plan,
             styles,
             dynamic_arrays,
+            written,
             names,
         )?),
         _ => None,
@@ -4550,6 +4562,7 @@ where
             stored,
             sheet.array_formula(addr),
             None,
+            None,
             names,
         )?;
     }
@@ -4590,7 +4603,8 @@ pub(crate) enum StoredText {
 /// serialize a single cell with `style` as its `s`, choosing the `t` type and
 /// body from its value and whether it carries a formula, writing the formula
 /// as Excel stores it with the defined `names` in its scope. `mark` is the
-/// cell metadata entry of a formula that spills by itself.
+/// cell metadata entry of a formula that spills by itself, `value_mark` the
+/// value metadata entry of a value the file holds more of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cell(
     w: &mut Writer<Vec<u8>>,
@@ -4601,6 +4615,7 @@ pub(crate) fn write_cell(
     stored: Option<StoredText>,
     array_ref: Option<xlsx_model::CellRange>,
     mark: Option<&str>,
+    value_mark: Option<&str>,
     names: FormulaNames<'_>,
 ) -> io::Result<()> {
     let a1 = addr.to_a1();
@@ -4617,6 +4632,9 @@ pub(crate) fn write_cell(
     }
     if let Some(mark) = mark {
         start.push_attribute(("cm", mark));
+    }
+    if let Some(mark) = value_mark {
+        start.push_attribute(("vm", mark));
     }
     w.write_event(Event::Start(start))?;
     if let Some(f) = &cell.formula {

@@ -61,6 +61,7 @@ Formula syntax, chart labels, search, find and replace (also the replacement tex
 
 Pass `formulaLocale="nl"` to type and show formulas in Dutch in the cell editor and formula bar: `=ALS(A1>0,5;"ja";"nee")`. It is separate from `formatLocale`, which sets how numbers and dates in cells are written: a Dutch user usually needs both.
 The workbook, API reads and collaboration keep `=IF(A1>0.5,"ja","nee")`. English formulas such as `=IF(A1>0,1)` are accepted too.
+Conditions in quotes work in Dutch as well: `=AANTAL.ALS(A1:A9;">0,5")`, `"WAAR"`, `">31-7-2023"`. English is read first, except in a workbook saved by a Dutch Excel.
 Structured reference keywords such as `[#Headers]` stay English. A language without translations shows English formulas. `localizeFormula(formula, locale)` and `delocalizeFormula(formula, locale)` from `@betteroffice/xlsx` translate a formula either way after `initWasm`.
 
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.

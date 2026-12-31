@@ -110,6 +110,9 @@ impl Lineage {
         {
             return Err(error("snapshot requires an initial workbook"));
         }
+        if model.styles.application_language().is_some() {
+            return Err(error("snapshots leave out the language of an application"));
+        }
         if *calculations_since_open != u64::from(*recalculated_since_open) {
             return Err(error("snapshot requires an initial calculation count"));
         }
@@ -2054,6 +2057,12 @@ impl WorkbookSnapshotBuilder {
             model.styles.inherit_xf_xml_markers(&styles);
             authority.inherit_xf_xml_markers(&styles);
         }
+        if let Some(source) = &source_container
+            && let Some(language) = super::source_language(source.as_bytes())
+        {
+            model.styles.set_file_language(language);
+        }
+        authority.share_text_languages(&model.styles);
         let source_package = if package_present {
             let facts = self
                 .facts
