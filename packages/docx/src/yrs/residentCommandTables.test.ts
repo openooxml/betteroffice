@@ -568,6 +568,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
     ['setTableHeaderRows', { count: 1 }],
+    ['setTableProperties', { op: 'cells', patch: { noWrap: true } }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();
@@ -749,6 +750,68 @@ test('an_own_no_wrap_setting_survives_other_changes_of_its_cell_and_new_rows', a
   expect((await noWraps(arm)).flags).toEqual([off, off, null, off, null]);
 }, TIMEOUT);
 
+test('cell_format_shading_and_diagonal_borders_keep_each_other_in_schema_order', async () => {
+  const line = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const settings = { margins: { top: 57, left: 113 }, noWrap: true, verticalAlign: 'center' };
+  const arm = await inCell();
+  expect(formatCells(arm, settings).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+  expect(setBorders(arm, { tl2br: line, tr2bl: line })).toBe('applied');
+  await inCellOn(arm, 'B');
+  expect(setBorders(arm, { tl2br: line, tr2bl: line })).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+  expect(formatCells(arm, settings).status).toBe('applied');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  for (const xml of cells.slice(0, 2)) {
+    expect(xml).toMatch(/<w:tcBorders>.*<w:tl2br .*<w:tr2bl .*<\/w:tcBorders><w:shd [^>]*FFFF00[^>]*\/><w:noWrap\/><w:tcMar>.*<\/w:tcMar><w:vAlign w:val="center"\/>/);
+  }
+  const again = await openCommandEngine([], { bytes: saved });
+  for (const text of ['A', 'B']) {
+    await inCellOn(again, text);
+    expect(tableContext(again)).toMatchObject({ cellDiagonals: { down: true, up: true }, cellBackgroundColor: 'FFFF00',
+      cellMargins: { top: 57, left: 113 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  }
+}, TIMEOUT);
+
+test('cell_format_of_a_merged_cell_reaches_the_cells_it_covers_and_survives_a_reopen', async () => {
+  const start = '<w:vMerge w:val="restart"/>';
+  const covered = (properties = '') => `<w:tc><w:tcPr><w:vMerge/>${properties}</w:tcPr><w:p/></w:tc>`;
+  const own = '<w:noWrap/><w:tcMar><w:left w:w="500" w:type="dxa"/></w:tcMar>';
+  const off = '<w:noWrap w:val="0"/>';
+  const styleOn = '<w:tcPr><w:noWrap/></w:tcPr>';
+  const layouts: [string, string, string | null][] = [
+    [styled(table([cell('A', start) + cell('B'), covered(own) + cell('C')])), styleOn, off],
+    [styled(table([cell('A', start) + cell('B', start), covered() + covered(), cell('C') + cell('D')])), styleOn, off],
+    [styled(table([cell('A') + cell('B'), cell('C') + cell('D')])), styleOn, off],
+    [table([cell('A', `${start}<w:noWrap/>`) + cell('B'), covered(own) + cell('C')]), '', null],
+  ];
+  for (const [index, [xml, style, expected]] of layouts.entries()) {
+    const arm = await openCommandEngine([], { bodyXml: xml + paragraph('After'), stylesXml: stylesXml(style) });
+    await inCellOn(arm, 'A');
+    if (index === 2) {
+      selectCells(arm, [0, 0], [1, 0]);
+      expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})).status).toBe('applied');
+    }
+    expect([index, payload(arm)!.rows[0]!.cells[0]!.tcPr?.rowspan, tableContext(arm)?.cellNoWrap]).toEqual([index, 2, true]);
+    const before = JSON.stringify(payload(arm));
+    expect(formatCells(arm, { noWrap: false, margins: { left: 300 } }).status).toBe('applied');
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    expect(redo(arm).status).toBe('applied');
+    const { saved, flags } = await noWraps(arm);
+    expect([index, ...flags.slice(0, 4)]).toEqual([index, expected, null, expected, null]);
+    const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+    for (const at of [0, 2]) expect(cells[at]!).toMatch(/<w:tcMar><w:(left|start) w:w="300" w:type="dxa"\/><\/w:tcMar>/);
+    const again = await openCommandEngine([], { bytes: saved });
+    await inCellOn(again, 'A');
+    expect([index, payload(again)!.rows[0]!.cells[0]!.tcPr?.rowspan]).toEqual([index, 2]);
+    expect(tableContext(again)).toMatchObject({ cellNoWrap: false, cellMargins: { left: 300 } });
+    expect(formatCells(again, { noWrap: true }).status).toBe('applied');
+    expect((await noWraps(again)).flags.slice(0, 4)).toEqual(['<w:noWrap/>', null, '<w:noWrap/>', null]);
+  }
+}, TIMEOUT * 2);
+
 test('no_wrap_from_a_part_of_the_table_style_is_read_from_the_place_of_the_cell', async () => {
   const bodyXml = styled(table([cell('A') + cell('B'), cell('C') + cell('D')])) + paragraph('After');
   const arm = await openCommandEngine([], { bodyXml,
@@ -915,7 +978,9 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   insertTableRow: [{ side: 'below' }], insertTableColumn: [{ side: 'right' }], deleteTableRow: [{}], deleteTableColumn: [{}], deleteTable: [{}],
   mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
-  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }], setTableHeaderRows: [{ count: 1 }],
+  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'cells', patch: { noWrap: true }, table: { justification: 'center' } },
+    { op: 'cells', patch: { margins: { top: 100 } } }, { op: 'cells', patch: { verticalAlign: 'center' } }],
+  setTableHeaderRows: [{ count: 1 }],
 };
 
 test('no table command changes a table whose content control locks its contents', async () => {
