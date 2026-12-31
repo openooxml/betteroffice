@@ -28,6 +28,7 @@ from .edits import (
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
     PptxSlideHiddenStep,
     PptxUngroupShapesStep,
     PptxShapeTarget,
@@ -125,6 +126,7 @@ __all__ = [
     "PptxShapeAdjustStep",
     "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideSizeStep",
     "PptxSlideHiddenStep",
     "PptxUngroupShapesStep",
     "CollaborativeStateError",
@@ -362,6 +364,10 @@ class Presentation:
     @property
     def height_emu(self) -> int:
         return self._inner.height_emu
+
+    def set_slide_size(self, width: int, height: int) -> bool:
+        """Change the size of every slide, in EMU; shapes stay as they are. Returns whether it changed."""
+        return self._inner.set_slide_size(width, height)
 
     @property
     def layouts(self) -> "list[str]":

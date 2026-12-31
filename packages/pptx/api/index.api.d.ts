@@ -266,7 +266,7 @@ export interface PptxPresence {
  * within one session; they are not promised to survive save and reopen.
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
-import type { ParagraphAlignment, ShapeFill, ShapeOutline, ShapeRect, ShapeStroke, SlideSnapshot, TableDraft, TextStylePatch } from './types';
+import type { ParagraphAlignment, ShapeFill, ShapeOutline, ShapeRect, ShapeStroke, SlideSize, SlideSnapshot, TableDraft, TextStylePatch } from './types';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it selects neither permissions nor history. */
 export type PptxEditSource = 'host' | 'agent';
@@ -348,6 +348,11 @@ export type PptxEditStep = {
         background: ShapeFill | null;
     };
 }
+/** Changes the size of every slide, in EMU; shapes keep their position and size. */
+ | {
+    op: 'setSlideSize';
+    size: SlideSize;
+}
 /** Leaves the slide out of the slide show, or puts it back in. */
  | {
     op: 'setSlideHidden';
@@ -422,7 +427,9 @@ export type PptxEditTarget = PptxTextTarget | ({
     kind: 'shape';
 } & PptxShapeTarget) | ({
     kind: 'slide';
-} & PptxSlideTarget);
+} & PptxSlideTarget) | {
+    kind: 'deck';
+};
 export type PptxEditFailure = OperationFailure<PptxEditFailureCode, PptxEditTarget>;
 export type PptxEditRefusal = OperationRefusal<PptxEditFailure>;
 /** What one step did. Text targets describe the final state; a deletion reports its collapsed boundary. */
@@ -530,7 +537,7 @@ export { PptxExportError } from './structuredExport';
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, PptxAnchor, PptxAnchorScope, PptxExportComment, PptxExportDiagnostic, PptxExportDiagnosticCode, PptxExportFailure, PptxExportFailureCode, PptxExportList, PptxExportMark, PptxExportNotes, PptxExportObject, PptxExportObjectKind, PptxExportOptions, PptxExportParagraph, PptxExportRefusal, PptxExportResult, PptxExportRun, PptxExportShape, PptxExportShapeKind, PptxExportSlide, PptxExportStory, PptxExportTable, PptxExportTableCell, PptxMarkdownContent, PptxMarkdownOptions, PptxSourceProvenance, PptxStructuredContent, PptxTextSpan, } from './structuredExport';
 export type { InspectPresentationOptions, OpenPresentationOptions, SavePresentationOptions, PresentationHandle, UndoCaptureMode, WasmInitInput, } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, PptxEditFailure, PptxEditFailureCode, PptxEditHistory, PptxEditPreview, PptxEditReceipt, PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxEditSource, PptxEditStep, PptxEditTarget, PptxFindMatch, PptxFindRequest, PptxFindResult, PptxFindScope, PptxParagraphText, PptxReadRequest, PptxReadResult, PptxShapeTarget, PptxSlideTarget, PptxStoryTarget, PptxStoryText, PptxTextField, PptxTextGuard, PptxTextRange, PptxTextTarget, PptxValidationResult, ValidationSuccess, } from './edits';
-export type { BlipEffect, CaretStop, ColorTransform, ColorValue, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorGeometry, ConnectorSide, DeckSnapshot, EditProfile, GeometryPathCommand, HistoryProfile, HistoryResult, HitTestResult, ImageEffect, ImageCrop, ImagePrimitive, InheritedGeometry, LayoutProfile, LineDraft, LineEndSize, LineEndType, Paint, ParagraphAlignment, ParagraphSnapshot, PatternFill, PictureDraft, PlaceholderPrimitive, PositionedGlyph, PositionedTextLine, PositionedTextRun, PresetLineDash, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, PrimitiveTransform, ShapeAdjustReceipt, UngroupReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeGradient, ShapeKind, ShapeLineEnd, ShapeOutline, ShapePoint, ShapePrimitive, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, ShapeAltText, StrokeLineEnd, TextLanguage, TextLink, TextLinkTarget, TableGrid, TableGridCell, ChartData, ChartDataSeries, SlideDisplayList, SlidePrimitive, SlideHiddenReceipt, SlideReceipt, SlideSnapshot, TableDraft, SlideLayoutSnapshot, HeaderFooterSettings, SlideHeaderFooterText, SlideDateText, SlideHeaderFooter, StorySnapshot, Stroke, StrokeEnd, TextAutofitMode, TextBoxPrimitive, TextInsets, TextReceipt, TextParagraphDraft, TextRunSnapshot, TextStyle, TextStylePatch, TextStyleSnapshot, TextVerticalAnchor, TransformReceipt, TableReceipt, UpdateEvent, } from './types';
+export type { BlipEffect, CaretStop, ColorTransform, ColorValue, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorGeometry, ConnectorSide, DeckSnapshot, EditProfile, GeometryPathCommand, HistoryProfile, HistoryResult, HitTestResult, ImageEffect, ImageCrop, ImagePrimitive, InheritedGeometry, LayoutProfile, LineDraft, LineEndSize, LineEndType, Paint, ParagraphAlignment, ParagraphSnapshot, PatternFill, PictureDraft, PlaceholderPrimitive, PositionedGlyph, PositionedTextLine, PositionedTextRun, PresetLineDash, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, PrimitiveTransform, ShapeAdjustReceipt, UngroupReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeGradient, ShapeKind, ShapeLineEnd, ShapeOutline, ShapePoint, ShapePrimitive, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, ShapeAltText, StrokeLineEnd, TextLanguage, TextLink, TextLinkTarget, TableGrid, TableGridCell, ChartData, ChartDataSeries, SlideDisplayList, SlidePrimitive, SlideHiddenReceipt, SlideReceipt, SlideSize, SlideSizeReceipt, SlideSnapshot, TableDraft, SlideLayoutSnapshot, HeaderFooterSettings, SlideHeaderFooterText, SlideDateText, SlideHeaderFooter, StorySnapshot, Stroke, StrokeEnd, TextAutofitMode, TextBoxPrimitive, TextInsets, TextReceipt, TextParagraphDraft, TextRunSnapshot, TextStyle, TextStylePatch, TextStyleSnapshot, TextVerticalAnchor, TransformReceipt, TableReceipt, UpdateEvent, } from './types';
 /** @internal */
 export { metafileImageBytes } from './render/image';
 /** @internal */
@@ -1086,9 +1093,14 @@ export type PresentationSessionState = Omit<SessionState, 'stage'> & {
  * @experimental
  */
 export interface PresentationSessionEvents {
+    /** `size` comes with a change of the slide size. */
     changed: {
         version: number;
         dirty: boolean;
+        size?: {
+            width: number;
+            height: number;
+        };
     };
 }
 /**
@@ -1222,6 +1234,7 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     deleteSlide: true;
     moveSlide: true;
     setSlideNotes: true;
+    setSlideSize: true;
     setSlideHidden: true;
     setSlideLayout: true;
     addTextBox: true;
@@ -2741,6 +2754,15 @@ export interface ShapeRect {
     width: number;
     height: number;
 }
+/** The width and height every slide of a deck has, in EMU. */
+export interface SlideSize {
+    width: number;
+    height: number;
+}
+export interface SlideSizeReceipt {
+    before: SlideSize;
+    after: SlideSize;
+}
 export interface TransformReceipt {
     slideId: string;
     shapeId: string;
@@ -3409,6 +3431,7 @@ export class PptxDocument {
     setSlideHiddenJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
+    setSlideSizeJson(args: string): string;
     setStoryParagraphsJson(args: string): string;
     setUndoCaptureMode(mode: string): void;
     snapshotJson(): string;
@@ -3615,6 +3638,7 @@ export interface InitOutput {
     readonly pptxdocument_setSlideHiddenJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setSlideSizeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setUndoCaptureMode: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_snapshotJson: (a: number) => [number, number, number, number];
@@ -3683,7 +3707,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, TableDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, UngroupReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideHiddenReceipt, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, TableDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, UngroupReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideHiddenReceipt, SlideReceipt, SlideSizeReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -3861,6 +3885,11 @@ export interface PresentationHandle extends CollaborationReplica {
     duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
     deleteSlide(slideId: string): SlideReceipt;
     moveSlide(slideId: string, toIndex: number): SlideReceipt;
+    /**
+     * Changes the size of every slide, in EMU; shapes keep their position and size.
+     * Each side must be 914400 to 51206400.
+     */
+    setSlideSize(width: number, height: number): SlideSizeReceipt;
     /** Sets a slide's speaker notes; empty text clears them. */
     setSlideNotes(slideId: string, text: string): void;
     /** Leaves a slide out of the slide show, or puts it back in. */
@@ -3942,7 +3971,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideHidden", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "addTable", "groupShapes", "ungroupShapes", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideSize", "setSlideHidden", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "addTable", "groupShapes", "ungroupShapes", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {

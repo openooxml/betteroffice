@@ -91,3 +91,15 @@ test('copying a slide with a table that no file holds is refused before it runs 
     expect(prepare()).not.toBeNull();
   } finally { pipe?.dispose(); handle.dispose(); }
 });
+
+test('a slide size is refused before it runs once the deck is collaborative', () => {
+  const handle = openPresentation(source);
+  const prepare = () => prepareCommandOperation(handle, { method: 'setSlideSize', args: [9_144_000, 6_858_000] });
+  let pipe: ReturnType<typeof createPresentationCollaboration> | undefined;
+  try {
+    expect(prepare()).not.toBeNull();
+    pipe = createPresentationCollaboration(handle);
+    expect(prepare()).toBeNull();
+    expect(() => handle.setSlideSize(9_144_000, 6_858_000)).toThrow('unavailable in collaborative mode');
+  } finally { pipe?.dispose(); handle.dispose(); }
+});

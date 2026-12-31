@@ -24,11 +24,12 @@ use betteroffice_pptx::{
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
-    TableDraft, TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft,
-    TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
-    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
-    outcome_json, oversized_request, pdf_warning_kind_name, snapshot_outcome_json,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSize, SlideSnapshot, StorySnapshot,
+    TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TextAutofitMode, TextInsets,
+    TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
+    TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    pdf_warning_kind_name, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -84,6 +85,7 @@ fn map_edit_error(error: EditError, message: String) -> PyErr {
         }
         EditError::InvalidClientId(_)
         | EditError::InvalidGeometry(_)
+        | EditError::InvalidSlideSize { .. }
         | EditError::InvalidFill(_)
         | EditError::InvalidAdjustment(_)
         | EditError::InvalidText(_)
@@ -1967,6 +1969,12 @@ impl PyPresentation {
     #[getter]
     fn height_emu(&self) -> PyResult<i64> {
         Ok(self.presentation.snapshot().map_err(map_error)?.height_emu)
+    }
+
+    fn set_slide_size(&self, width: i64, height: i64) -> PyResult<bool> {
+        let size = SlideSize { width, height };
+        let receipt = self.committed(self.presentation.set_slide_size(&self.edit_ctx(), size))?;
+        Ok(receipt.before != receipt.after)
     }
 
     /// Layout part paths, as `insert_slide` expects them.
