@@ -191,6 +191,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     cellMargins,
     cellNoWrap: properties?.noWrap === true || (ownNoWrap !== false && engine.styleNoWrap(focused)),
     ...(verticalAlign === 'top' || verticalAlign === 'center' || verticalAlign === 'bottom' ? { cellVerticalAlign: verticalAlign } : {}),
+    ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
     cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };
 }

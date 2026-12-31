@@ -1,6 +1,7 @@
 import { retainedFramePageById, type RetainedFrame } from '../layout/render/frameDelta';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import type { DisplayList, DisplayPage } from '../layout/render/displayList';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import { createDisplayListQueries, type DisplayListQueries, type DisplayListRect, type DisplayListVisualLine } from '../layout/render/displayListQueries';
 import { loadedRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { findWordBoundaries } from '../utils/textSelection';
@@ -8,7 +9,7 @@ import { DisplayPositionIndex } from './displayPositionIndex';
 import { residentCaretQueries, residentDisplayListQueries } from './residentDisplayListQueries';
 import { displayPositionToYrsLoc } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
-import { cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { cellSelectionHeadPosition, multiCellRange, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
 import { leadingBlockCount } from './sectionBreak';
 import type { YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import type { YrsPositionProjection } from './yrsPositionProjection';
@@ -291,16 +292,18 @@ function caretAt(queries: DisplayListQueries, position: number): DisplayListRect
   const caret = queries.caretRect(position);
   if (caret && caret.height > 0) return caret;
   const forward = queries.rangeRects(position, position + 1)[0];
-  if (forward && forward.height > 0) return { ...forward, width: 0 };
+  if (forward && forward.height > 0) return caretAtEdge(forward, 'start');
   const previous = position > 0 ? queries.rangeRects(position - 1, position).at(-1) : undefined;
-  return previous && previous.height > 0 ? { ...previous, x: previous.x + previous.width, width: 0 } : null;
+  return previous && previous.height > 0 ? caretAtEdge(previous, 'end') : null;
 }
 
 function lineAt(queries: DisplayListQueries, position: number): DisplayListVisualLine | null {
   const caret = queries.caretRect(position);
   if (!caret) return null;
-  const center = caret.y + caret.height / 2;
-  const distance = (line: DisplayListVisualLine) => Math.abs(line.y + line.height / 2 - center);
+  // A caret with a width lies across turned text, where the lines stand side by side.
+  const distance = (line: DisplayListVisualLine) => caret.width > 0
+    ? Math.abs(line.x + line.width / 2 - caret.x - caret.width / 2)
+    : Math.abs(line.y + line.height / 2 - caret.y - caret.height / 2);
   let best: DisplayListVisualLine | null = null;
   for (const line of queries.visualLinesOnPage(caret.pageIndex)) {
     if (position < line.from || position > line.to) continue;
@@ -540,6 +543,7 @@ export function resolveDocxSelectionIntent(
         } else {
           focus = base.focus;
           clamped = true;
+          cells = multiCellRange(engine, focus) ?? undefined;
         }
       }
     } else {

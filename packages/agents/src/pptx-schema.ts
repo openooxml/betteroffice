@@ -111,6 +111,10 @@ export const pptxProposalShapeEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('addTextBox'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, text, style: pptxRunStyleSchema }).strict() }).strict(),
   z.object({ type: z.literal('addShape'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, geometry: id, fill: color.nullable().optional() }).strict() }).strict(),
   z.object({ type: z.literal('addPicture'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, contentType: z.enum(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/bmp', 'image/tiff', 'image/webp', 'image/svg+xml']), mediaBase64: z.string().min(4).max(4 * Math.ceil(8 * 1024 * 1024 / 3)) }).strict() }).strict(),
+  z.object({ type: z.literal('addTable'), ref: proposalRef, slideId: id, draft: z.object({
+    name: id.optional(), rect: proposalRect, rows: z.number().int().min(1).max(75), columns: z.number().int().min(1).max(75),
+    cells: z.array(z.array(text)).optional().describe('Cell texts row by row, one line each; missing cells stay empty.'),
+  }).strict() }).strict(),
   z.object({ type: z.literal('removeShape'), slideId: id, shapeId: id }).strict(),
   z.object({ type: z.literal('groupShapes'), ref: proposalRef, slideId: id, shapeIds: z.array(id).min(2) }).strict(),
   z.object({ type: z.literal('ungroupShapes'), slideId: id, shapeId: id }).strict(),

@@ -18,9 +18,10 @@ use pptx_edit::{
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
-    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt,
-    TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt,
-    UndoCaptureMode, UngroupReceipt, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    SlideSize, SlideSizeReceipt, StorySnapshot, TableColumnWidth, TableDraft, TableEdit,
+    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UngroupReceipt, UpdateEvent,
+    UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -633,6 +634,16 @@ impl Presentation {
         Ok(self.session.set_slide_notes(context, slide_id, text)?)
     }
 
+    /// The width and height of every slide, in EMU.
+    pub fn slide_size(&self) -> Result<SlideSize> {
+        Ok(self.session.slide_size()?)
+    }
+
+    /// Changes the size of every slide; shapes keep their position and size.
+    pub fn set_slide_size(&self, context: &EditCtx, size: SlideSize) -> Result<SlideSizeReceipt> {
+        Ok(self.session.set_slide_size(context, size)?)
+    }
+
     /// Leaves a slide out of the slide show, or puts it back in.
     pub fn set_slide_hidden(
         &self,
@@ -692,6 +703,16 @@ impl Presentation {
         draft: &PictureDraft,
     ) -> Result<ShapeReceipt> {
         Ok(self.session.add_picture(context, slide_id, draft)?)
+    }
+
+    /// Adds a table with even columns and rows, a header row and the deck's default table style.
+    pub fn add_table(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &TableDraft,
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.add_table(context, slide_id, draft)?)
     }
 
     pub fn set_shape_fill(

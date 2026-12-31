@@ -45,13 +45,6 @@ export interface DocxCellMargins {
     bottom: number;
     left: number;
 }
-/** Settings of table cells; one left out keeps its value. */
-export interface DocxCellFormat {
-    /** A side left out keeps its margin. */
-    margins?: Partial<DocxCellMargins>;
-    noWrap?: boolean;
-    verticalAlign?: 'top' | 'center' | 'bottom';
-}
 /** A row height in twips, or `auto` for the height its content needs. */
 export type DocxRowHeight = 'auto' | {
     atLeast: number;
@@ -73,6 +66,15 @@ export interface DocxTableRowPatch {
 /** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
 export interface DocxTableColumnPatch {
     width: number | 'equal';
+}
+/** A cell property left out keeps its value. */
+export interface DocxTableCellPatch {
+    /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+    textDirection?: 'btLr' | 'tbRl' | null;
+    /** A side left out keeps its margin. */
+    margins?: Partial<DocxCellMargins>;
+    noWrap?: boolean;
+    verticalAlign?: 'top' | 'center' | 'bottom';
 }
 export interface DocxCommandTableContext {
     story: string;
@@ -109,6 +111,8 @@ export interface DocxCommandTableContext {
     cellNoWrap?: boolean;
     /** Set only when the cell holding the caret has its own vertical alignment. */
     cellVerticalAlign?: 'top' | 'center' | 'bottom';
+    /** The cell's `w:textDirection`, when it has one. */
+    cellTextDirection?: string;
     /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
     cellDiagonals?: {
         down: boolean;
@@ -524,7 +528,7 @@ export interface DocxCommandPayloads {
             table?: DocxTablePatch;
             rows?: DocxTableRowPatch;
             columns?: DocxTableColumnPatch;
-            cells?: DocxCellFormat;
+            cells?: DocxTableCellPatch;
         };
     });
     pasteFragment: DocxSelectionIntent & {
@@ -620,8 +624,13 @@ export interface DocxCommandPayloads {
         extend: boolean;
         createLastRow: boolean;
     };
+    /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
     selectTableCells: DocxSelectionIntent & {
         target: 'table' | 'row' | 'column';
+        cells?: {
+            anchor: string;
+            head: string;
+        };
     };
     /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
     select: {

@@ -104,3 +104,41 @@ test('worker drag shift-click and shift-arrow extend the cell range', async ({ p
   await page.mouse.click(grid[0]![0]!.x, grid[0]![0]!.y);
   await expectHighlights(page, 0);
 });
+
+test('worker press beside a row or on the top border selects rows and columns and a drag selects several', async ({ page }) => {
+  const input = await open(page);
+  await caretIntoTable(page, input);
+  const grid = await highlightGrid(page);
+  const beside = (await page.locator('.paged-editor__page').first().boundingBox())!.x + 40;
+  const top = grid[0]![0]!.y - (grid[1]![0]!.y - grid[0]![0]!.y) / 2 + 1;
+  await page.mouse.click(beside, grid[1]![0]!.y);
+  await expectHighlights(page, 4);
+  expect((await highlightGrid(page))[0]![0]!.y).toBeCloseTo(grid[1]![0]!.y, 0);
+  await page.mouse.down();
+  await page.mouse.move(beside, grid[2]![0]!.y, { steps: 8 });
+  await expectHighlights(page, 8);
+  await page.mouse.up();
+  await page.mouse.click(grid[0]![2]!.x, top);
+  await expectHighlights(page, 3);
+  expect((await highlightGrid(page))[0]![0]!.x).toBeCloseTo(grid[0]![2]!.x, 0);
+  await page.mouse.down();
+  await page.mouse.move(grid[0]![0]!.x, top, { steps: 8 });
+  await expectHighlights(page, 9);
+  await page.mouse.up();
+  await page.mouse.click(grid[0]![0]!.x, grid[0]![0]!.y);
+  await expectHighlights(page, 0);
+});
+
+test('worker drag that leaves the table keeps the cells it reached', async ({ page }) => {
+  const input = await open(page);
+  await caretIntoTable(page, input);
+  const grid = await highlightGrid(page);
+  await page.mouse.click(grid[1]![1]!.x, grid[1]![1]!.y);
+  await expectHighlights(page, 0);
+  await page.mouse.down();
+  await page.mouse.move(grid[2]![2]!.x, grid[2]![2]!.y, { steps: 8 });
+  await expectHighlights(page, 4);
+  await page.mouse.move(grid[2]![2]!.x, grid[2]![2]!.y + 200, { steps: 8 });
+  await page.mouse.up();
+  await expectHighlights(page, 4);
+});

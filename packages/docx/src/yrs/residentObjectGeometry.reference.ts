@@ -124,6 +124,11 @@ export function resolveResidentObject(engine: ResidentEngineSession, handle: str
   return { ...at, kind: target.kind };
 }
 
+const directionOf = (payload: unknown) => {
+  const { bidi, justification, floating } = (payload as { tblPr?: Record<string, unknown> } | null)?.tblPr ?? {};
+  return { ...(bidi === true ? { rightToLeft: true } : {}), ...(justification === 'right' && floating == null ? { growsLeft: true } : {}) };
+};
+
 export async function readResidentFrameGeometry(
   engine: ResidentEngineSession, frame: RetainedFrame, selection: DocxCommandSelection | null, layoutRevision: number
 ): Promise<ResidentFrameGeometry> {
@@ -150,7 +155,7 @@ export async function readResidentFrameGeometry(
       const tables = projection.allTables();
       const stories = new Set([root, ...tables.flatMap(table => table.cells.map(cell => cell.story))]);
       const cells = tables.flatMap(table => table.cells.map(cell => ({
-        tableKey: String(table.start), row: cell.row, col: cell.column,
+        tableKey: String(table.start), row: cell.row, col: cell.gridColumn,
         rowSpan: cell.rowspan, colSpan: cell.colspan,
       })));
       const tableKeyOf = (position: number | undefined) => position === undefined ? null
@@ -171,16 +176,19 @@ export async function readResidentFrameGeometry(
         if (!box.exact) estimated.add(key);
         const bounds = cellGeometry.get(key) ?? [];
         bounds.push({ pageId: frame.pages[box.pageIndex]!.pageId.toString(), pageIndex: box.pageIndex,
-          x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}) });
+          x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}),
+          ...('place' in box ? { place: box.place } : {}) });
         cellGeometry.set(key, bounds);
       }
       for (const table of tables) for (const cell of table.cells) {
         const at = engine.geometryReader.paragraphSpans(cell.story)[0];
         const tableAt = projection.blockBoundaryAt(table.start);
-        const boxes = cellGeometry.get(`${table.start}:${cell.row}:${cell.column}`) ?? [];
+        const boxes = cellGeometry.get(`${table.start}:${cell.row}:${cell.gridColumn}`) ?? [];
         if (at && tableAt && boxes.length) objects.push({ kind: 'cell', story: cell.story,
           handle: issue(engine, 'cell', { story: cell.story, paraId: at.paraId, offset: 0 }, tableAt), rects: boxes,
-          cell: residentCellPlacement(table, cell, !estimated.has(`${table.start}:${cell.row}:${cell.column}`)) });
+          cell: Object.assign(residentCellPlacement(table, cell, !estimated.has(`${table.start}:${cell.row}:${cell.gridColumn}`)),
+            table.cells.some(entry => entry.gridColumn !== entry.column) ? { grid: { column: cell.gridColumn, columns: Math.max(...table.cells.map(entry => entry.gridColumn + entry.colspan)) } } : {},
+            directionOf(engine.tablePayload(table.story, table.tableIndex))) });
       }
       for (const story of stories) {
         const spans = engine.geometryReader.paragraphSpans(story);

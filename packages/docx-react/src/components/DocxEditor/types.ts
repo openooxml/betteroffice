@@ -8,9 +8,9 @@ import type {
   CollaborationReplica,
   CollaborationUser,
 } from '@betteroffice/docx/collaboration';
-import type { DocxTableValue } from '../../commands/types';
 import type { PointPosition } from '@betteroffice/docx/plugin-api';
 import type { DocxTextRange } from '@betteroffice/docx/yrs';
+import type { DocxTableValue } from '../../commands/types';
 
 /**
  * The text under a client point in the rendered layout of `version`. `position`, `pageIndex`
@@ -68,5 +68,6 @@ export interface TableContextInfo {
   cellMargins?: DocxTableValue['cellMargins'];
   cellNoWrap?: boolean;
   cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
+  cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
 }

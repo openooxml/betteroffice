@@ -3,6 +3,7 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import { positionSegments } from './residentPositionSegments';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
+import { cellsInRange } from './storyPlainText';
 import { createYrsPositionProjection } from './yrsPositionProjection';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import { deriveDisplayListSelectedCellRects, type DisplayListSelectedCellSpec, type DisplayListTableRegion } from '../layout/render/displayListTables';
@@ -66,6 +67,24 @@ export function residentCellPlacement(
     colspan: cell.colspan, columns: Math.max(0, ...table.cells.map(entry => entry.column + entry.colspan)),
     exact };
 }
+
+/** The text column of the page a box stands in, counted from 0, of a table that goes on in the next one there. */
+const placeOf = (box: object): { place?: number } => {
+  const { place } = box as { place?: number };
+  return place === undefined ? {} : { place };
+};
+
+/** Which way the columns of a table run and which side of it moves with its width, where the engine says so. */
+const directionOf = (table: object) => {
+  const { rightToLeft, growsLeft } = table as { rightToLeft?: boolean; growsLeft?: boolean };
+  return { ...(rightToLeft ? { rightToLeft } : {}), ...(growsLeft ? { growsLeft } : {}) };
+};
+
+/** The engine names the grid column beside the published one in a table with a row that skips columns. */
+type GridCell = { column: number; gridColumn?: number };
+
+/** The column a cell is drawn in: `column` counts from the first cell of its row, also where the row skips columns. */
+const gridColumn = (cell: GridCell): number => cell.gridColumn ?? cell.column;
 
 export function isFloatingImagePayload(payload: Record<string, unknown>): boolean {
   const wrap = payload.wrapType ?? payload.wrap;
@@ -160,9 +179,21 @@ function issue(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: Yr
   return handle;
 }
 
+const projections = new WeakMap<ResidentEngineSession, { version: string; roots: Map<string, ReturnType<typeof createYrsPositionProjection>> }>();
+
+/** The projection of `root`, kept until the document changes: every step of a drag over cells reads it several times. */
+function projectionOf(engine: ResidentEngineSession, root: string): ReturnType<typeof createYrsPositionProjection> {
+  const version = engine.proposalEngine.version();
+  let kept = projections.get(engine);
+  if (kept?.version !== version) projections.set(engine, kept = { version, roots: new Map() });
+  let projection = kept.roots.get(root);
+  if (projection === undefined) kept.roots.set(root, projection = createYrsPositionProjection(engine.geometryReader, root));
+  return projection;
+}
+
 function resolveCell(engine: ResidentEngineSession, story: string): { at: YrsLoc; cell: YrsCellLoc } | null {
   const root = rootOf(story);
-  const projection = createYrsPositionProjection(engine.geometryReader, root);
+  const projection = projectionOf(engine, root);
   if (!projection) return null;
   for (const table of projection.allTables()) {
     const cell = table.cells.find(candidate => candidate.story === story);
@@ -262,10 +293,11 @@ export function readResidentCellSelectionRects(
     (range.anchor.row === range.head.row && range.anchor.column === range.head.column)) return null;
   const root = rootOf(range.anchor.story);
   if (!engine.geometryReader.hasStory(root)) return [];
-  const table = createYrsPositionProjection(engine.geometryReader, root)?.allTables()
+  const table = projectionOf(engine, root)?.allTables()
     .find((entry) => entry.story === range.anchor.story && entry.tableIndex === range.anchor.tableIndex);
   if (root !== 'body' && table?.cells.some((cell) => cell.gridColumn !== cell.column)) return [];
-  const covering = (at: YrsCellLoc) => table?.cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
+  const cells = (table?.cells ?? []).map((cell) => ({ ...cell, column: cell.gridColumn }));
+  const covering = (at: YrsCellLoc) => cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
     cell.column <= at.column && at.column < cell.column + cell.colspan);
   const anchorCell = covering(range.anchor);
   const headCell = covering(range.head);
@@ -291,15 +323,10 @@ export function readResidentCellSelectionRects(
     entry.cells.some((cell) => cell.story === anchorCell.story) &&
     entry.cells.some((cell) => cell.story === headCell.story));
   if (!display) return [];
-  const top = Math.min(range.anchor.row, range.head.row);
-  const bottom = Math.max(range.anchor.row, range.head.row);
-  const left = Math.min(range.anchor.column, range.head.column);
-  const right = Math.max(range.anchor.column, range.head.column);
-  const specs: DisplayListSelectedCellSpec[] = (table?.cells ?? [])
-    .filter((cell) => cell.row <= bottom && cell.row + cell.rowspan - 1 >= top &&
-      cell.column <= right && cell.column + cell.colspan - 1 >= left)
+  const drawn = new Map(display.cells.map((cell) => [cell.story, gridColumn(cell)]));
+  const specs: DisplayListSelectedCellSpec[] = cellsInRange(cells, range)
     .map((cell) => ({
-      tableKey: String(display.from), row: cell.row, col: cell.column, rowSpan: cell.rowspan, colSpan: cell.colspan,
+      tableKey: String(display.from), row: cell.row, col: drawn.get(cell.story) ?? cell.column, rowSpan: cell.rowspan, colSpan: cell.colspan,
     }));
   const tableKeyOf = (position: number | undefined) => position === undefined ? null
     : projected.tables.find((entry) => entry.from <= position && position < entry.to)?.from.toString() ?? null;
@@ -348,7 +375,7 @@ export async function readResidentFrameGeometry(
     if (range) selected = rects(spans.length - 1);
     const tables = projected.tables;
     const cells = tables.flatMap(table => table.cells.map(cell => ({
-      tableKey: String(table.from), row: cell.row, col: cell.column,
+      tableKey: String(table.from), row: cell.row, col: gridColumn(cell),
       rowSpan: cell.rowspan, colSpan: cell.colspan,
     })));
     const tableKeyOf = (position: number | undefined) => position === undefined ? null
@@ -361,14 +388,18 @@ export async function readResidentFrameGeometry(
       if (!box.exact) estimated.add(key);
       const bounds = cellGeometry.get(key) ?? [];
       bounds.push({ pageId: frame.pages[box.pageIndex]!.pageId.toString(), pageIndex: box.pageIndex,
-        x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}) });
+        x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}), ...placeOf(box) });
       cellGeometry.set(key, bounds);
     }
+    const gridColumns = new Map(tables.map((table) => [table, Math.max(0, ...table.cells.map(cell => gridColumn(cell) + cell.colspan))]));
     for (const table of tables) for (const cell of table.cells) {
-      const boxes = cellGeometry.get(`${table.from}:${cell.row}:${cell.column}`) ?? [];
+      const key = `${table.from}:${cell.row}:${gridColumn(cell)}`;
+      const boxes = cellGeometry.get(key) ?? [];
       if (boxes.length) objects.push({ kind: 'cell', story: cell.story,
         handle: issue(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
-        cell: residentCellPlacement(table, cell, !estimated.has(`${table.from}:${cell.row}:${cell.column}`)) });
+        cell: Object.assign(residentCellPlacement(table, cell, !estimated.has(key)),
+          (cell as GridCell).gridColumn === undefined ? {} : { grid: { column: gridColumn(cell), columns: gridColumns.get(table)! } },
+          directionOf(table)) });
     }
     const imageStarts: number[] = [];
     if (root === 'body' || prefix === 'hf') for (const page of frame.displayList.pages) {

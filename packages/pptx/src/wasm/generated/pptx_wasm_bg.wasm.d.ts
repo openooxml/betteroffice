@@ -23,6 +23,7 @@ export const pptxdocument_addCommentJson: (a: number, b: number, c: number) => [
 export const pptxdocument_addLineJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addPictureJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addShapeJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_addTableJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addTextBoxJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addTextBoxProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_addUndoBoundary: (a: number) => void;
@@ -107,6 +108,7 @@ export const pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) 
 export const pptxdocument_setSlideHiddenJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_setSlideSizeJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_setUndoCaptureMode: (a: number, b: number, c: number) => [number, number];
 export const pptxdocument_snapshotJson: (a: number) => [number, number, number, number];

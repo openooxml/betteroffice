@@ -219,12 +219,14 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'openTableProperties',
   'applyTableStyle',
   'toggleHeaderRow',
+  'cellTextDirection',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -423,6 +425,8 @@ function validTableAction(value: unknown): boolean {
     }
     case 'cellVerticalAlign':
       return ['top', 'center', 'bottom'].includes(String(value.align));
+    case 'cellTextDirection':
+      return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
     case 'rowHeight':
@@ -696,6 +700,7 @@ function evaluate<K extends DocxCommandId>(
                   ...(table.cellNoWrap === undefined ? {} : { cellNoWrap: table.cellNoWrap }),
                   ...(table.cellVerticalAlign ? { cellVerticalAlign: table.cellVerticalAlign } : {}),
                   ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
+                  ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
                 }
               : null
             : undefined,
