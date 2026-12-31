@@ -486,8 +486,7 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) return replaced;
     if (outcome.status === 'applied' || outcome.status === 'noop') return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
-      : outcome.reason === 'unknown-revision' ? 'revision-not-found'
-      : outcome.reason === 'changed-revision' || outcome.reason === 'target-changed' ? 'target-changed' : 'command-failed';
+      : outcome.reason === 'unknown-revision' ? 'revision-not-found' : outcome.reason === 'changed-revision' ? 'target-changed' : 'command-failed';
     return { result: { ok: false, failure: { code, message: outcome.reason ?? 'Worker command failed.' } }, seq: outcome.seq };
   };
   const settleCommand = async (current: PeerlessEditSessionBinding, held: PeerlessAdmissionResult): Promise<DocxCommandResult> =>
@@ -683,18 +682,8 @@ export function createPeerlessShellController(initial: Options) {
             if (!preset?.tableBorders) return { ok: true, status: 'noop' };
             return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
           }
-          case 'autoFitContents': {
-            const cell = snapshot.view?.workerSelection?.focus.story;
-            const result = await submit({ kind: 'autoFitTable', payload: {} });
-            if (result.ok || result.failure.message !== 'layout-pending' || !cell) return result;
-            try {
-              await whenLayoutComplete({ timeoutMs: TABLE_LAYOUT_WAIT_MS });
-            } catch {
-              return result;
-            }
-            // The worker refuses it when the caret has left the table of that cell.
-            return submit({ kind: 'autoFitTable', payload: { cell } });
-          }
+          case 'autoFitContents':
+            return tellRefused(await onShownTable(args as DocxCommandArgs['tableAction'], (at) => submit({ kind: 'autoFitTable', payload: at })));
           case 'splitCell': {
             if (!options.openSplitCell) break;
             const tableContext = snapshot.view?.editState?.tableContext;

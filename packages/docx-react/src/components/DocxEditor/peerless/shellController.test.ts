@@ -1027,61 +1027,6 @@ test('worker route refuses the hybrid-unsupported table actions', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('fitting a table to its contents submits once and again after a pending layout', async () => {
-  const { controller, viewStore, submit } = tableFixture();
-  const at = { story: 'body:t0:r0c0', paraId: 'cell', offset: 0 };
-  const state = viewStore.getSnapshot();
-  viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: { anchor: at, focus: at } });
-  const fit = () => controller.commands.store.execute('tableAction', { type: 'autoFitContents' });
-  const intent = [{ kind: 'autoFitTable', payload: {} }, { fence: true }];
-  expect(controller.commands.store.getState('tableAction', { type: 'autoFitContents' })).toMatchObject({ enabled: true });
-  expect(await fit()).toMatchObject({ ok: true, status: 'executed' });
-  expect(submit.mock.calls as unknown[]).toEqual([intent]);
-
-  viewStore.installFrameGeometry({ identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1,
-    pages: [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] }],
-    caret: null, selectionRects: [] });
-  submit.mockImplementationOnce(() => ({ status: 'submitted',
-    ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }) as never);
-  expect(await fit()).toMatchObject({ ok: true, status: 'executed' });
-  expect(submit.mock.calls as unknown[]).toEqual([intent, intent,
-    [{ kind: 'autoFitTable', payload: { cell: at.story } }, { fence: true }]]);
-
-  submit.mockImplementationOnce(() => ({ status: 'submitted',
-    ticket: { ack: Promise.resolve({ status: 'refused', reason: 'table-unavailable' }) } }) as never);
-  expect(await fit()).toMatchObject({ ok: false, failure: { message: 'table-unavailable' } });
-  expect(submit).toHaveBeenCalledTimes(4);
-});
-
-test('a fit waiting for the layout names the cell it was asked for', async () => {
-  const cell = 'body:t0:r0c0';
-  // The table is deleted meanwhile and the next one, which now has its number, takes the caret.
-  for (const [story, reason, expected] of [
-    [cell, undefined, { ok: true, status: 'executed' }],
-    ['body:t1:r0c0', 'target-changed', { ok: false, failure: { code: 'target-changed' } }],
-  ] as const) {
-    const { controller, viewStore, submit } = tableFixture();
-    const caret = (at: string) => {
-      const state = viewStore.getSnapshot();
-      const focus = { story: at, paraId: 'cell', offset: 0 };
-      viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: { anchor: focus, focus } });
-    };
-    caret(cell);
-    const moved = () => {
-      caret(story);
-      viewStore.installFrameGeometry({ identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1,
-        pages: [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] }],
-        caret: null, selectionRects: [] });
-      return { status: 'refused', reason: 'layout-pending' };
-    };
-    submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve().then(moved) } }) as never);
-    if (reason) submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } }) as never);
-    expect(await controller.commands.store.execute('tableAction', { type: 'autoFitContents' })).toMatchObject(expected);
-    expect((submit.mock.calls as unknown[][]).map(([intent]) => intent)).toEqual([
-      { kind: 'autoFitTable', payload: {} }, { kind: 'autoFitTable', payload: { cell } }]);
-  }
-});
-
 test('row and column size actions submit the table size commands', async () => {
   const { controller, submit } = tableFixture();
   for (const [action, payload] of [
@@ -1103,13 +1048,14 @@ test('row and column size actions submit the table size commands', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('making rows or columns equal waits until the current document is laid out', async () => {
+test('making rows or columns equal and fitting a table wait until the current document is laid out', async () => {
   const { controller, binding, submit, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2 });
   const sent = () => (submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent);
   const equalColumns = { kind: 'setTableProperties', payload: { op: 'format', patch: { columns: { width: 'equal' } } } };
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeRows' })).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeColumns' })).toMatchObject({ ok: true });
-  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns]);
+  expect(await controller.commands.store.execute('tableAction', { type: 'autoFitContents' })).toMatchObject({ ok: true });
+  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns, { kind: 'autoFitTable', payload: {} }]);
 
   submit.mockClear();
   const edited = viewStore.getSnapshot();
@@ -1179,7 +1125,7 @@ test('a size command waiting for the layout keeps its table and stops when anoth
     if (typed) seq += 1;
     viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection, version: view.version + (typed ? 1 : 0), throughSeq: seq });
   };
-  for (const [type, op] of [['distributeRows', 'equalRows'], ['distributeColumns', 'format']] as const) {
+  for (const [type, payload] of [['distributeRows', { op: 'equalRows' }], ['distributeColumns', { op: 'format' }], ['autoFitContents', {}]] as const) {
     for (const [next, ok] of [[at('body:t0:r0c0', 3), true], [at('body:t1:r0c0'), false]] as const) {
       submit.mockClear();
       edit(at('body:t0:r0c0'));
@@ -1189,7 +1135,7 @@ test('a size command waiting for the layout keeps its table and stops when anoth
       show(`layout ${type} ${ok}`, seq);
       if (ok) {
         expect(await waiting).toMatchObject({ ok: true });
-        expect((submit.mock.calls as unknown as unknown[][])[0]![0]).toMatchObject({ payload: { op, selection: next } });
+        expect((submit.mock.calls as unknown as unknown[][])[0]![0]).toMatchObject({ payload: { ...payload, selection: next } });
       } else {
         expect(await waiting).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
         expect(submit).not.toHaveBeenCalled();
@@ -1239,14 +1185,14 @@ test('table properties apply sizes together with the table settings', async () =
   expect(onTableChangeRefused).not.toHaveBeenCalled();
 
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }));
-  for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
+  for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }, { type: 'autoFitContents' }] as const) {
     expect(await controller.commands.store.execute('tableAction', action))
       .toMatchObject({ ok: false, failure: { message: 'The table is not laid out yet.' } });
   }
-  expect(onTableChangeRefused).toHaveBeenCalledTimes(3);
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
   await controller.commands.store.execute('tableAction', { type: 'openTableProperties' });
   expect(await openTableProperties.mock.calls[1]![1]({}, { columns: { width: 1500 } })).toMatchObject({ ok: false });
-  expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(5);
 
   show('changed while opening');
   readAt.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' } } }) as never);

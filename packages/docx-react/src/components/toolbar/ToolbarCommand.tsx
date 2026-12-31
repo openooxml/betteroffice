@@ -185,15 +185,6 @@ function run<K extends DocxCommandId>(
   });
 }
 
-/** Runs a table action. A fit may give up after waiting for the layout, so its failure is shown. */
-async function runTableAction(store: DocxCommandStore, t: TFunction, action: DocxTableAction): Promise<DocxCommandResult> {
-  const result = await store.execute('tableAction', action);
-  if (!result.ok && typeof action === 'object' && action.type === 'autoFitContents') {
-    toast(t(result.failure.code === 'target-changed' ? 'commands.reasons.targetChanged' : 'commands.reasons.commandFailed'));
-  }
-  return result;
-}
-
 /** A second press this soon after the first is the rest of a double click. */
 const SAME_PRESS_MS = 300;
 
@@ -568,7 +559,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
-      onSelect: () => void runTableAction(store, t, action),
+      onSelect: () => run(store, 'tableAction', action),
     };
   };
   const submenu = (id: string, label: string, entries: OverflowMenuEntry[]): OverflowMenuEntry => ({
@@ -1238,7 +1229,9 @@ function CommandTableControls() {
   const value = state.value;
   const disabled = !state.enabled;
   const onAction = (action: DocxTableAction) =>
-    void runTableAction(store, t, action).then((result) => restoreFocusAfterPointer(store, result));
+    void store
+      .execute('tableAction', action)
+      .then((result) => restoreFocusAfterPointer(store, result));
   return (
     <span
       ref={wrapperRef}
