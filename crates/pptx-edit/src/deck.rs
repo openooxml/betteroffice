@@ -989,14 +989,13 @@ impl DeckSession {
         let before = self.slide_size()?;
         if before != size {
             let meta = required_map(&self.doc.transact(), META)?;
-            let start = self.written();
             self.automatic_undo_barrier();
             let mut txn = self.transact_for(context);
             meta.insert(&mut txn, "widthEmu", size.width as f64);
             meta.insert(&mut txn, "heightEmu", size.height as f64);
             drop(txn);
             self.automatic_undo_barrier();
-            self.track_table_since(crate::undo::SLIDE_SIZE, start);
+            self.drop_history_when_shared();
         }
         Ok(SlideSizeReceipt {
             before,
