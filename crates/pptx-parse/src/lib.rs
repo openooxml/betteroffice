@@ -13,6 +13,7 @@ mod inventory;
 mod model;
 mod notes;
 mod package;
+mod regroup;
 mod relationships;
 mod slide_splice;
 mod table_style;
@@ -29,6 +30,8 @@ pub use comments::{
     Comment, CommentAuthor, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
     CommentsWrite,
 };
+#[doc(hidden)]
+pub use drawing::paragraph_without_runs;
 pub use drawing::text_paragraph_properties;
 pub use error::PptxError;
 pub use inventory::{
@@ -39,14 +42,17 @@ pub use package::{
     effective_color_map, master_for_layout, parse_pptx, parse_pptx_with_limits,
     parse_pptx_without_connectors, slide_theme, write_pptx,
 };
+pub use regroup::{GroupingLimits, GroupingReader};
 pub use relationships::{Relationship, TargetMode, relationship_types};
 pub use write::{
-    BackgroundWrite, DeckWrite, InheritedTransform, NotesWrite, ParagraphWrite, PictureAdd,
-    RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideWrite, TableRowSource, TableStructure,
-    TextTarget, TextWrite, is_supported_image_content_type, text_paragraph_xml,
+    BackgroundWrite, DeckWrite, GroupAdd, InheritedTransform, NotesWrite, ParagraphWrite,
+    PictureAdd, RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideWrite, TableRowSource,
+    TableStructure, TextTarget, TextWrite, is_supported_image_content_type, text_paragraph_xml,
     write_pptx_with_edits,
 };
 pub use xml::ParseLimits;
 
 #[doc(hidden)]
-pub use write::{LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing};
+pub use write::{
+    FileLines, Letters, LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing,
+};

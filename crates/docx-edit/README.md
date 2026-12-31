@@ -67,8 +67,11 @@ discovery reads its content and flags the value with `legacy-control-value`.
 packages in full, aligns their body paragraphs, diffs the text of paired
 paragraphs with the bounded LCS from
 [betteroffice-ooxml-diff](https://crates.io/crates/betteroffice-ooxml-diff),
-and tracks text edits and supported run formatting changes. The `changes`
-list covers text edits only and can be empty. Formatting changes on shared
+and tracks text edits, whole paragraphs and supported run formatting changes.
+The redline lists the fonts of both files.
+The `changes` list includes paragraph insertions and deletions, including both
+sides of a move or replacement. Each group of consecutive paragraphs keeps
+its final mark and its properties. Run formatting changes on shared
 text appear in `formatting-change` diagnostics. Any other change in the body produces a
 diagnostic and blocks comparison. Differences outside the body also block
 comparison, with a few exceptions for settings that do not appear in the

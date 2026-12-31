@@ -291,6 +291,40 @@ impl FontChains<'_> {
         }
         Ok(ids.iter().map(|&id| FontId(id)).collect())
     }
+
+    /// The faces for text in a script slot's `family`: the first loaded chain of that family in
+    /// `style`, then of the run's own family in `style`, `run_style` and upright. The chain of a
+    /// style that only stands in for one not loaded goes ahead of it, as it may lack letters.
+    pub(super) fn script_chain_for(
+        &self,
+        family: &str,
+        run_family: &str,
+        style: (bool, bool),
+        run_style: (bool, bool),
+    ) -> Result<Vec<FontId>, MeasureError> {
+        let mut chain = Vec::new();
+        let mut missing = None;
+        for (family, (bold, italic)) in [
+            (family, style),
+            (run_family, style),
+            (run_family, run_style),
+            (run_family, (false, false)),
+        ] {
+            match self.chain_for(family, bold, italic) {
+                Ok(ids) => chain.extend(ids),
+                Err(error) => {
+                    missing = Some(error);
+                    continue;
+                }
+            }
+            let style = format!("{}|{}", u8::from(bold), u8::from(italic));
+            let stand_in = format!("{}|{style}|stand-in", family.to_lowercase());
+            if self.get(&stand_in).is_none() {
+                return Ok(chain);
+            }
+        }
+        missing.filter(|_| chain.is_empty()).map_or(Ok(chain), Err)
+    }
 }
 
 /// Paragraph block subset; extra fields are ignored.

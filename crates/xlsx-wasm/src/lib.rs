@@ -377,8 +377,10 @@ impl XlsxDocument {
     }
 
     #[wasm_bindgen(js_name = encodeStateAsUpdate)]
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.inner.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .encode_state_as_update()
+            .map_err(map_engine_error)
     }
 
     #[wasm_bindgen(js_name = encodeDiff)]
@@ -607,6 +609,17 @@ impl XlsxDocument {
             .map_err(map_engine_error)
     }
 
+    #[wasm_bindgen(js_name = dataValidationsJson)]
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .data_validations_json(sheet, range.as_deref())
+            .map_err(map_engine_error)
+    }
+
     #[wasm_bindgen(js_name = applyOpsProfiledJson)]
     pub fn apply_ops_profiled_json(&mut self, transaction_json: &str) -> Result<String, JsValue> {
         self.inner
@@ -817,6 +830,18 @@ impl XlsxDocument {
 #[wasm_bindgen(js_name = displayListCellLimit)]
 pub fn display_list_cell_limit() -> f64 {
     xlsx_engine::display_list_cell_limit()
+}
+
+/// An English formula in the language of `locale`.
+#[wasm_bindgen(js_name = localizeFormula)]
+pub fn localize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::localize_formula(formula, locale)
+}
+
+/// A formula in the language of `locale` in English.
+#[wasm_bindgen(js_name = delocalizeFormula)]
+pub fn delocalize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::delocalize_formula(formula, locale)
 }
 
 /// Export `.xlsx` bytes as read: stored formula results, no clock.

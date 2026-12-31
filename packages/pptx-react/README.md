@@ -14,24 +14,41 @@ Peer dependencies: `react` and `react-dom`, version 18 or 19; the PPTX core is a
 ## Usage
 
 ```tsx
+import { useState } from 'react';
 import { PptxEditor } from '@betteroffice/pptx-react';
 
-export function Presentation({ file, fontBytes }: {
-  file: Uint8Array;
-  fontBytes: Uint8Array;
-}) {
+export function Editor({ onSave }: { onSave: (bytes: Uint8Array) => void }) {
+  const [file, setFile] = useState<File | null>(null);
   return (
-    <div style={{ height: 720 }}>
-      <PptxEditor file={file} fonts={[{ family: 'My Sans', bytes: fontBytes }]} />
-    </div>
+    <>
+      <input type="file" accept=".pptx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      <div style={{ height: 600 }}>
+        <PptxEditor
+          file={file}
+          fileName={file?.name ?? 'report.pptx'}
+          onSave={onSave}
+          onError={(error, info) => {
+            if (info?.recoverable) console.warn(error);
+            else console.error(error);
+          }}
+        />
+      </div>
+    </>
   );
 }
 ```
 
-`fonts` is required. Byte faces supply a family name and the bytes of a TTF or OTF file, for example
-fetched from your server or loaded with `loadBundledFontBytes` from
+Give the editor's container a height. No stylesheet is required.
+Pass `fonts={[{ family: 'Inter', data: fontBytes }]}` or `fonts={[{ family: 'Inter', src: '/Inter.ttf' }]}` for custom fonts.
+With `legacySyncApi` or `experimentalWorkerOpen={false}`, pass `fonts={[{ family: 'Inter', bytes: fontBytes }]}`.
+Without `fonts`, the default editor uses the faces in `@betteroffice/fonts`, which is
+installed with this package, also with `readOnly`. On screen, the deprecated `legacySyncApi` editors and viewer,
+`experimentalWorkerOpen={false}` and the fallback without a worker use only the fonts you pass.
+In the browser, font packs that are not installed load from jsDelivr;
+[turn that off](https://docs.betteroffice.dev/docs/fonts#font-network-access) with `configureFontCdn`. Byte faces supply a family name and the bytes of a TTF or
+OTF file, for example fetched from your server or loaded with `loadBundledFontBytes` from
 [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts).
-You can also pass a bundled face from `@betteroffice/fonts` as a descriptor; the editor decodes it in its
+The deprecated bundled face descriptor from `@betteroffice/fonts` still works. The editor decodes it in its
 worker without loading the main-thread decoder. The face serves the font it substitutes
 (`face.metricCompatWith`, here Arial), or its own family when it substitutes none. `baseUrl` is where you self-host the font assets; omit it
 when your bundler emits the package's assets:
@@ -45,16 +62,15 @@ const arial = resolveMetricCompatFace('Arial', false, false)!;
 
 ## Key options
 
-The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are
-optional except `fonts`.
+The exported `PptxAsyncEditorProps` type describes the default editor props. All props below are optional.
 
 | prop | type | description |
 | --- | --- | --- |
-| `file` | `Uint8Array \| ArrayBuffer` | Presentation bytes to open. |
-| `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Font bytes or bundled face descriptors for text layout. |
+| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | Presentation to open. Pass `null` or omit `file` to show the file prompt. |
+| `fileName` | `string` | Download name. Defaults to `presentation.pptx`. |
+| `fonts` | `ReadonlyArray<FontDefinition \| PptxFontFace \| PptxBundledFont>` | Supply font faces as `{ family, data }` or `{ family, src }`. `PptxFontFace` and `PptxBundledFont` entries are deprecated. |
 | `readOnly` | `boolean` | Block user edits while retaining navigation and selection; clicking a link follows it. |
 | `initialSlide` | `number` | Initial slide, numbered from 1 and clamped to the deck. |
-| `fileName` | `string` | Download name; defaults to `presentation.pptx`. |
 | `className` | `string` | Class for the editor container. |
 | `style` | `CSSProperties` | Inline styles for the editor container. |
 | `initialZoom` | `number` | Initial zoom scale from 0.1 to 5; omitted, the slide fits the stage. |
@@ -63,9 +79,9 @@ optional except `fonts`.
 | `onReady` | `(api: PptxAsyncEditorApi) => void \| (() => void)` | Receive the async API; optionally return cleanup. |
 | `onChange` | `(snapshot: DeckSnapshot) => void` | Receive deck snapshots after changes. |
 | `onDocumentChange` | `(change: PptxDocumentChange) => void` | Receive `{ version }` after a committed edit, alongside `onChange`. |
-| `onError` | `(error: Error) => void` | Receive loading and editing errors. |
+| `onError` | `(error: Error, info?: { recoverable: boolean }) => void` | `info.recoverable` is `true` when the editor can keep working. |
 | `onSave` | `(bytes: Uint8Array) => void` | Receive saved bytes; omitted, saving downloads the file. |
-| `downloadOnSave` | `boolean` | Whether saving also downloads a copy; defaults to `true` only without `onSave`. |
+| `downloadOnSave` | `boolean` | Download a copy on UI saves. Defaults to `true` only without `onSave`. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
 | `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
@@ -79,6 +95,7 @@ optional except `fonts`.
 | `pluginGrants` | `Readonly<Record<string, PptxPluginGrant>>` | Permissions keyed by plugin ID. |
 | `onPluginError` | `(error: PptxPluginError) => void` | Receive isolated plugin failures. |
 
+`FontDefinition` comes from `@betteroffice/fonts`.
 `PptxFontFace` and `DeckSnapshot` are exported by `@betteroffice/pptx`; editor and plugin types are
 exported by `@betteroffice/pptx-react`. `ReactNode` is a React type.
 
@@ -174,7 +191,7 @@ for requests, atomicity, and typed refusals.
 
 ## Review agent proposals
 
-Use the access returned by `handleAsync()` to call `propose`, then await `refreshProposals()`.
+Call `proposeChanges({ agentId, note, edits })` on the editor, and `readProposals()` to list what is open.
 Pending proposals appear on the canvas with text differences, shape bounds, and speaker-note diffs.
 The review controls preview, accept, or reject a group; acceptance creates one undo step.
 

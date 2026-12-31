@@ -18,7 +18,7 @@ fn branch_of(text: &TextRef) -> BranchPtr {
 
 /// Whether `offset` is the embed of a live table that names `story` as a cell.
 fn at_naming_table<T: ReadTxn>(txn: &T, story: &str, offset: &Offset) -> bool {
-    crate::empty_cells::naming_table(txn, story, |parent, index| {
+    crate::empty_cells::naming_table(txn, story, &mut |parent, index| {
         index == offset.index && branch_of(parent) == offset.branch
     })
     .is_some()
@@ -100,7 +100,7 @@ impl EditingDoc {
             .try_transact()
             .map_err(|error| error.to_string())?;
         let Some(text) = story_text(&txn, story) else {
-            return match crate::empty_cells::naming_table(&txn, story, |_, _| true) {
+            return match crate::empty_cells::naming_table(&txn, story, &mut |_, _| true) {
                 Some((parent, table)) => Ok(sticky_index(&parent, &txn, table, Assoc::After)),
                 None => Err(EditError::StoryNotFound(story.to_owned()).to_string()),
             };

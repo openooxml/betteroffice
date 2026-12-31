@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::display_list::{
-    ShownPart, TableBlockIn, TableExtentIn, TableFragmentIn, display_mirror, visible_table_content,
+    ShownPart, TableBlockIn, TableExtentIn, table_fragment_mirror, table_mirror,
+    visible_table_content,
 };
 use crate::footnotes::{NoteContent, NoteKind, note_reference_map_id};
 use crate::header_footer::{HeaderFooterKind, HeaderFooterPayload, HeaderFooterType};
@@ -687,7 +688,7 @@ impl<'a> TableGeometry<'a> {
         Self {
             block,
             measure,
-            mirror: display_mirror(block).zip(display_mirror(measure)),
+            mirror: table_mirror(block, measure),
         }
     }
 }
@@ -735,10 +736,9 @@ fn place_table_fragment<'a>(
         repeated_header: false,
         frame: Some([fragment.x, fragment.y, fragment.width, fragment.height]),
     }));
-    let (Some((block, measure)), Some(fragment)) = (
-        geometry.mirror.as_ref(),
-        display_mirror::<TableFragmentIn>(fragment),
-    ) else {
+    let (Some((block, measure)), Some(fragment)) =
+        (geometry.mirror.as_ref(), table_fragment_mirror(fragment))
+    else {
         return false;
     };
     for visible in visible_table_content(&fragment, block, measure) {

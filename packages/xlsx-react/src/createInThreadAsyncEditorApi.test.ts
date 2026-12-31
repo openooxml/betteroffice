@@ -2,7 +2,7 @@ import { expect, mock, test } from 'bun:test';
 import { XlsxSaveRefusedError, type XlsxEditorApi } from './XlsxEditor';
 import { createXlsxCommandController, XlsxCommandAdmissionError } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
-import { XlsxAsyncApiSyncAccessError } from './worker/asyncApiErrors';
+import { XlsxAsyncApiSyncAccessError } from './worker/workerEditorErrors';
 
 test('fallback host proposals capture requests and use the editor admission path', async () => {
   const proposal = { id: 'p1', agentId: 'host', note: null, cells: [] };

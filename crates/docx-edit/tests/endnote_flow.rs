@@ -557,12 +557,18 @@ fn flowed_endnotes_before_a_section_end_page_break_keep_the_next_columns_unbalan
             r#"<w:pPr><w:sectPr>{NARROW_PAGE}</w:sectPr></w:pPr><w:r><w:br w:type="page"/></w:r>"#
         ),
     );
-    let next: String = (0..6)
+    let columns = format!(
+        r#"<w:sectPr><w:type w:val="continuous"/>{NARROW_PAGE}<w:cols w:num="2" w:space="360"/></w:sectPr>"#
+    );
+    let next: String = (0..5)
         .map(|index| fixture::p(&format!("3000001{index}"), &fixture::r("Short")))
         .collect();
-    let body = format!(
-        r#"{first}{mark}{next}<w:sectPr><w:type w:val="continuous"/>{NARROW_PAGE}<w:cols w:num="2" w:space="360"/></w:sectPr>"#
+    let sixth = fixture::p(
+        "30000015",
+        &format!("<w:pPr>{columns}</w:pPr>{}", fixture::r("Short")),
     );
+    let last = fixture::p("30000020", &fixture::r("Last"));
+    let body = format!("{first}{mark}{next}{sixth}{last}{columns}");
     let bytes = endnotes_docx(
         &body,
         &["One".to_owned(), "Two".to_owned()],
@@ -575,8 +581,9 @@ fn flowed_endnotes_before_a_section_end_page_break_keep_the_next_columns_unbalan
     assert_eq!(note_ids(endnote_area(&pages[0]).unwrap()), [1, 2]);
     assert_eq!(pages[1]["columns"]["count"], 2.0);
     let fragments = pages[1]["fragments"].as_array().unwrap();
-    assert_eq!(fragments.len(), 6);
-    assert!(fragments.iter().all(|fragment| fragment["x"] == 48.0));
+    assert_eq!(fragments.len(), 7);
+    assert_eq!(fragments[6]["blockId"], "30000020");
+    assert!(fragments[..6].iter().all(|fragment| fragment["x"] == 48.0));
 }
 
 #[test]

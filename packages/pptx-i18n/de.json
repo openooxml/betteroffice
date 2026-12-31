@@ -6,6 +6,9 @@
     "failed": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Präsentation herunter.",
     "disabled": "Diese Funktion ist in diesem Bearbeitungsmodus nicht verfügbar.",
     "recovery": "Wiederhergestellte Präsentation herunterladen",
+    "recoveryFailed": "Die wiederhergestellte Präsentation konnte nicht heruntergeladen werden. Versuchen Sie es noch einmal.",
+    "recoveryIncomplete": "Möglicherweise fehlen Ihre letzten Änderungen.",
+    "recoveryOlder": "Die letzten Änderungen konnten nicht wiederhergestellt werden. Sie können die Präsentation im Stand von {time} herunterladen.",
     "image": "Bild wird vorbereitet"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} ausgewählt",
     "editingText": "{name} wird bearbeitet"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "appLabel": "Folieneditor für Präsentationen",
     "opening": "Präsentation wird geöffnet…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Präsentation herunter, um Ihre Änderungen zu behalten.",
     "loadError": "Der Editor konnte nicht geladen werden",
     "loadErrorDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "failedToSave": "Die Präsentation konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "reloadPage": "Seite neu laden",
     "showDetails": "Details anzeigen",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout geändert",
     "backgroundChanged": "Hintergrund geändert",
+    "slideHidden": "Folie ausgeblendet",
+    "slideShown": "Folie eingeblendet",
     "rowInserted": "Zeile eingefügt",
     "rowDeleted": "Zeile gelöscht",
     "columnInserted": "Spalte eingefügt",

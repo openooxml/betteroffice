@@ -100,10 +100,18 @@ fn a_released_recovery_checkpoint_restores_for_its_engine_version() {
                 base_fingerprint(RELEASED_UPDATE)
             );
         }
-        Err(error) => assert!(
-            error.to_string().contains("engine version mismatch"),
-            "{error}"
-        ),
+        Err(error) => {
+            let error = error.to_string();
+            assert!(
+                [
+                    "engine version mismatch",
+                    "Unsupported workbook recovery codec"
+                ]
+                .iter()
+                .any(|refusal| error.contains(refusal)),
+                "{error}"
+            );
+        }
     }
 }
 

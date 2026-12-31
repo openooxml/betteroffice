@@ -220,6 +220,12 @@
     "moveSheetLeft": "Pindahkan ke kiri",
     "moveSheetRight": "Pindahkan ke kanan"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "appLabel": "Editor spreadsheet",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Berkas mungkin rusak, atau menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "stoppedError": "Editor mengalami masalah",
     "stoppedErrorDescription": "Buka kembali buku kerja untuk melanjutkan pengeditan.",
+    "recoveryDescription": "Pengeditan tidak tersedia. Unduh buku kerja yang dipulihkan untuk menyimpan perubahan Anda.",
+    "downloadRecovery": "Unduh buku kerja yang dipulihkan",
+    "recoveryIncomplete": "Teks terakhir yang Anda ketik mungkin tidak ada.",
+    "recoveryFailed": "Buku kerja yang dipulihkan tidak dapat diunduh. Coba lagi.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "failedToSave": "Buku kerja tidak dapat disimpan. Perubahan Anda masih ada di sini.",
+    "slowSave": "Penyimpanan memerlukan waktu lebih lama dari biasanya.",
     "reloadPage": "Muat ulang halaman",
     "showDetails": "Tampilkan detail",
     "openPrompt": "Buka berkas XLSX",

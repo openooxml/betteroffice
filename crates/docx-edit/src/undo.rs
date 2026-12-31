@@ -15,8 +15,8 @@ use yrs::types::text::YChange;
 use yrs::types::{DeepObservable, Delta, EntryChange, Event};
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Doc, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StickyIndex, Subscription, Text,
-    Transact,
+    Any, Assoc, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StickyIndex,
+    Subscription, Text, Transact,
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
@@ -557,7 +557,8 @@ impl DocUndoManager {
         };
         // Yrs 0.27 drops intra-item offsets while following redone links. Snapshot
         // splitting preserves those offsets without authoring document changes.
-        for deleted in boundaries {
+        for remembered in boundaries {
+            let deleted = held(&remembered, &txn);
             if deleted.is_empty() {
                 continue;
             }
@@ -733,6 +734,24 @@ fn remember_history_boundaries(
     merge_boundaries(&mut boundaries, &state.current);
     state.pending = Default::default();
     state.latest = Arc::downgrade(&event.meta().0);
+}
+
+/// The ids among `ids`, one per range, that yrs can split at. A comment can arrive before its text.
+fn held(ids: &IdSet, txn: &impl ReadTxn) -> IdSet {
+    let state = txn.state_vector();
+    let mut held = IdSet::new();
+    for (client, ranges) in ids.iter() {
+        for range in ranges.iter() {
+            let id = ID::new(*client, range.start);
+            // The state ends at the first gap in an author's edits, but text behind it is held too.
+            if id.clock < state.get(client)
+                || sticky_offset(&StickyIndex::from_id(id, Assoc::After), txn).is_some()
+            {
+                held.insert(id, 1);
+            }
+        }
+    }
+    held
 }
 
 fn anchor_boundaries(txn: &impl ReadTxn) -> AnchorBoundaries {

@@ -10,7 +10,8 @@ import { serializeRun } from '../docx/serializer';
 import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
-import { markRevisionInfo } from '../docx/sessionRevisionIds';
+import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
+import { addedFootnoteIds } from './addedFootnotes';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -32,8 +33,10 @@ import {
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
 import { markCreatedListParagraph } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import {
   paragraphAttrsToFormatting,
+  sameValue,
   tableAttrsToFormatting,
   tableCellAttrsToFormatting,
   tableRowAttrsToFormatting,
@@ -78,7 +81,9 @@ import type {
   HeaderFooter,
   SectionProperties,
 } from '../types/document';
-import type { YrsRawMark, YrsRunInheritance, YrsSession, YrsStorySegment, YrsTableInheritance } from './index';
+import type {
+  YrsLoc, YrsRawMark, YrsRunInheritance, YrsSession, YrsStickyPosition, YrsStorySegment, YrsTableInheritance,
+} from './index';
 import { isUnavailableTablePayload, markGated, refuseUnavailableTables, tableUnavailableError } from './tableUnavailable';
 
 type Attrs = Record<string, unknown>;
@@ -136,6 +141,8 @@ interface EmbedItem {
   payload: Attrs;
   attributes: Attrs;
   projectedFieldLengths?: ProjectedFieldLengths;
+  /** The field `payload.fieldData` was written from, whose session changes have no number yet. */
+  restoredField?: ComplexField;
 }
 
 type InlineItem = TextItem | EmbedItem;
@@ -259,6 +266,27 @@ interface BookmarkBoundary extends CommentBoundary {
   colLast?: number;
 }
 
+interface BreakRevision {
+  type: TrackedWrapper['type'];
+  info: TrackedChangeInfo;
+}
+
+/** The breaks of a paragraph that holds one in a tracked change, as the file was opened. */
+interface OpenedBreaks {
+  /** One character per story unit of the paragraph. */
+  text: string;
+  /** `from` and `to` are the units of the tracked change a break stands in. */
+  breaks: Array<{ offset: number; type: BlockBreakKind; change?: BreakRevision; from: number; to: number }>;
+}
+
+/** Where a break stands now, and the units beside it that must still be in its change. */
+interface BreakPlace {
+  at: number;
+  type: BlockBreakKind;
+  change?: BreakRevision;
+  beside: number[];
+}
+
 interface OriginalRunBoundary {
   text: string;
   noteMarks?: string[];
@@ -276,6 +304,8 @@ interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
   leadingPage: boolean;
+  /** The places of all breaks of a paragraph of `units` with one in a tracked change, when they are known. */
+  places?: { units: number; breaks: BreakPlace[] };
 }
 
 interface TableCellPayload {
@@ -848,6 +878,7 @@ function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleFi
     try {
       const stored = JSON.parse(fieldData) as SimpleField | ComplexField;
       if (fieldData.includes('"media:')) resolveMediaSrcs(stored);
+      markCopiedRevisionInfos(item.restoredField, stored);
       const children = stored.type === 'simpleField' ? stored.content : stored.fieldResult;
       if (
         (stored.type === 'simpleField' || stored.type === 'complexField') &&
@@ -856,7 +887,10 @@ function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleFi
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
-        if (stored.type === 'complexField' && (item.projectedFieldLengths || payload.spanningFieldProjection !== undefined)) {
+        if (stored.type === 'complexField' && (
+          item.projectedFieldLengths || payload.spanningFieldProjection !== undefined ||
+          (payload.resultProjection === undefined && paragraphContentLength(stored) > 1)
+        )) {
           projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
         }
         return stored;
@@ -1313,16 +1347,52 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
   );
 }
 
-function fieldInlineContent(content: ParagraphContent[]): FieldInlineContent[] {
-  return content.filter(
+/**
+ * What a field's code or its `result` may hold of `content`. Only a result holds tracked changes;
+ * a comment's reference stands beside them.
+ */
+function fieldInlineContent(content: ParagraphContent[], result: boolean): FieldInlineContent[] {
+  const parts = result ? content.flatMap(withReferencesBeside) : content;
+  return parts.filter(
     (child): child is FieldInlineContent =>
       child.type === 'run' ||
       child.type === 'hyperlink' ||
       child.type === 'simpleField' ||
       child.type === 'complexField' ||
       child.type === 'inlineSdt' ||
-      child.type === 'mathEquation'
+      child.type === 'mathEquation' ||
+      (result && isTrackedWrapper(child))
   );
+}
+
+/** Whether `entry` is the run of a comment reference, or a link that holds nothing else. */
+function isCommentReference(entry: ParagraphContent | HyperlinkContent): boolean {
+  if (entry.type === 'run') return entry.content.some(item => item.type === 'commentReference');
+  const children = entry.type === 'hyperlink' ? entry.structuredChildren ?? entry.children : [];
+  return children.length === 1 && isCommentReference(children[0]!);
+}
+
+/** `content` in groups, each comment reference alone in its own. */
+function aroundReferences<T extends ParagraphContent | HyperlinkContent>(content: readonly T[]): T[][] {
+  const groups: T[][] = [];
+  for (const [index, entry] of content.entries()) {
+    if (index > 0 && !isCommentReference(entry) && !isCommentReference(content[index - 1]!)) groups.at(-1)!.push(entry);
+    else groups.push([entry]);
+  }
+  return groups;
+}
+
+/** A tracked change split around the comment references it holds, those in its links too; anything else as it is. */
+function withReferencesBeside(child: ParagraphContent): ParagraphContent[] {
+  if (!isTrackedWrapper(child)) return [child];
+  const content = (child.content as ParagraphContent[]).flatMap((entry): ParagraphContent[] => {
+    const parts = entry.type === 'hyperlink' ? aroundReferences(entry.structuredChildren ?? entry.children) : [];
+    return parts.length > 1 ? parts.map(part => linkPart(entry as Hyperlink, part)!) : [entry];
+  });
+  const groups = aroundReferences(content);
+  if (groups.length < 2 && !content.some(isCommentReference)) return [child];
+  return groups.map(group =>
+    isCommentReference(group[0]!) ? group[0]! : { ...child, content: group } as ParagraphContent);
 }
 
 function contentControlValue(value: unknown): ContentControlValue | null {
@@ -1396,6 +1466,8 @@ function inlineContentForItem(
       const endnote = item.payload.endnoteRefId;
       return {
         type: 'run',
+        // A reference from the file is written bare; one to an added note keeps its style.
+        ...(footnote !== undefined && recovery.addedNotes.has(Number(footnote)) ? { formatting: format(item.attributes) } : {}),
         content: [
           footnote !== undefined
             ? { type: 'footnoteRef', id: revisionId(footnote) }
@@ -1579,7 +1651,8 @@ function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: r
 function restoreProjectedFieldResults(
   items: InlineItem[],
   recovery: ChartRecovery,
-  format: RunFormatter
+  format: RunFormatter,
+  revisionIds?: RevisionIds
 ): InlineItem[] {
   const owners: { id: number; owner: EmbedItem; position: number }[] = [];
   for (const [position, item] of items.entries()) {
@@ -1599,9 +1672,9 @@ function restoreProjectedFieldResults(
     const group = children.get(index) ?? [];
     const attributes = { ...item.attributes };
     delete attributes.fieldResult;
-    if (item.kind === 'embed' && item.embedKind === 'noteRef') {
-      delete attributes.ins;
-      delete attributes.del;
+    const noteRef = item.kind === 'embed' && item.embedKind === 'noteRef';
+    for (const mark of ['ins', 'del'] as const) {
+      if (noteRef || (attributes[mark] && sameJson(attributes[mark], owner.attributes[mark]))) delete attributes[mark];
     }
     group.push({ ...item, attributes });
     children.set(index, group);
@@ -1646,12 +1719,9 @@ function restoreProjectedFieldResults(
         continue;
       }
       edited = true;
-      const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
-      if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
-        const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
-        rebuilt[0] = marked ? restorePageReference(link, original) : link;
-      }
-      replacements.set(index, rebuilt);
+      const rebuilt = fieldInlineContent(
+        withPageReferenceRuns(buildParagraphContent(current, recovery, format, revisionIds)), index >= 0);
+      replacements.set(index, original?.type === 'hyperlink' ? restoredLinkParts(rebuilt, original, marked) : rebuilt);
     }
     if (replacements.size === 0) continue;
     delete stored.sourceRunXml;
@@ -1669,6 +1739,7 @@ function restoreProjectedFieldResults(
       : child.type === 'simpleField' && (!edited || child.fieldType === 'PAGEREF')
         ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
+    owner.restoredField = stored;
   }
   return remaining;
 }
@@ -1685,6 +1756,10 @@ function isTrackedWrapper(content: ParagraphContent | undefined): content is Tra
     content?.type === 'moveFrom' ||
     content?.type === 'moveTo'
   );
+}
+
+function sameRevision(a: TrackedChangeInfo, b: TrackedChangeInfo): boolean {
+  return a.id === b.id && a.author === b.author && a.date === b.date;
 }
 
 /** Whether `child` stands in `children` of its hyperlink too, and not only in `structuredChildren`. */
@@ -1720,7 +1795,7 @@ function buildParagraphContent(
   revisionIds?: RevisionIds,
   inControl = false
 ): ParagraphContent[] {
-  items = restoreProjectedFieldResults(items, recovery, format);
+  items = restoreProjectedFieldResults(items, recovery, format, revisionIds);
   const content: ParagraphContent[] = [];
   let currentRun: Run | null = null;
   let currentFormattingKey: string | null = null;
@@ -1972,9 +2047,155 @@ function boundaryContent(boundary: OriginalRunBoundary, formatting: TextFormatti
   return content;
 }
 
-function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBoundary[] {
-  const recorded = paragraph && projectedBlocks.get(paragraph)?.sourceRuns;
+function trackedBreakContent(
+  breakType: BlockBreakKind,
+  revisions: readonly BreakRevision[] | undefined
+): ParagraphContent {
+  let node: ParagraphContent = { type: 'run', content: [{ type: 'break', breakType }] };
+  if (!revisions?.length) return node;
+  for (let index = revisions.length - 1; index >= 0; index -= 1) {
+    const revision = revisions[index]!;
+    node = {
+      type: revision.type,
+      info: revision.info,
+      content: [node as TrackedWrapper['content'][number]],
+    } as TrackedWrapper;
+  }
+  return node;
+}
+
+function coalesceTrackedContent(content: ParagraphContent[]): ParagraphContent[] {
+  const result: ParagraphContent[] = [];
+  for (const item of content) {
+    const previous = result[result.length - 1];
+    if (
+      isTrackedWrapper(previous) &&
+      isTrackedWrapper(item) &&
+      previous.type === item.type &&
+      sameRevision(previous.info, item.info)
+    ) {
+      const merged = [...previous.content];
+      const last = merged.at(-1);
+      const first = item.content[0];
+      if (last?.type === 'deletion' && first?.type === 'deletion' && sameRevision(last.info, first.info)) {
+        merged[merged.length - 1] = { ...last, content: [...last.content, ...first.content] };
+        merged.push(...item.content.slice(1));
+      } else {
+        merged.push(...item.content);
+      }
+      result[result.length - 1] = { ...previous, content: merged } as TrackedWrapper;
+    } else {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+function isFlowBreak(entry: RunContent): entry is Extract<RunContent, { type: 'break' }> & { breakType: BlockBreakKind } {
+  return entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column');
+}
+
+/** The live text a node projects to, one character per story unit; null when its width is not known. */
+function storyText(node: ParagraphContent): string | null {
+  const joined = (parts: (string | null)[]): string | null => parts.includes(null) ? null : parts.join('');
+  switch (node.type) {
+    case 'run':
+      return joined(node.content.map(runEntryText));
+    case 'hyperlink':
+      return joined((node.structuredChildren ?? node.children).map((child) =>
+        child.type !== 'run' || child.content.some(isFlowBreak) ? null : storyText(child)));
+    case 'insertion':
+    case 'deletion':
+    case 'moveFrom':
+    case 'moveTo':
+      return joined((node.content as ParagraphContent[]).map(storyText));
+    case 'complexField':
+      return paragraphContentLength(node) === 1 ? '\uFFFC' : null;
+    case 'rawXml':
+      return '\uFFFC'.repeat(baseRawInlineUnits(node));
+    default:
+      return '\uFFFC'.repeat(paragraphContentLength(node));
+  }
+}
+
+function runEntryText(entry: RunContent): string | null {
+  if (entry.type === 'text') return entry.text;
+  if (entry.type === 'softHyphen') return '\u00ad';
+  if (entry.type === 'noBreakHyphen') return '\u2011';
+  if (entry.type === 'instrText' || entry.type === 'symbol') return null;
+  return '\uFFFC'.repeat(runContentLength(entry));
+}
+
+/** The breaks `paragraph` was opened with when one is in a tracked change; undefined when its units are not known. */
+function openedBreaks(paragraph: Paragraph | undefined): OpenedBreaks | undefined {
+  const recorded = paragraph && projectedBlocks.get(paragraph)?.opened;
   if (recorded) return recorded;
+  const holdsBreak = (child: ParagraphContent) => child.type === 'run' && child.content.some(isFlowBreak);
+  if (!paragraph?.content.some((child) =>
+    isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(holdsBreak))) return undefined;
+  let text = '';
+  let known = true;
+  const breaks: OpenedBreaks['breaks'] = [];
+  const read = (child: ParagraphContent, change?: BreakRevision): void => {
+    for (const entry of child.type === 'run' ? child.content : []) {
+      if (isFlowBreak(entry)) breaks.push({ offset: text.length, type: entry.breakType, change, from: 0, to: 0 });
+      const units = runEntryText(entry);
+      known &&= units !== null;
+      text += units ?? '';
+    }
+    if (child.type === 'run') return;
+    const units = change && isField(child) ? (fieldsInChanges ? '\uFFFC' : '') : storyText(child);
+    known &&= units !== null;
+    text += units ?? '';
+  };
+  for (const child of paragraph.content) {
+    if (!isTrackedWrapper(child)) {
+      read(child);
+      continue;
+    }
+    const from = text.length;
+    const first = breaks.length;
+    for (const entry of child.content as ParagraphContent[]) read(entry, { type: child.type, info: child.info });
+    // A moved break belongs inside the range marks of its move.
+    known &&= breaks.length === first || child.type === 'insertion' || child.type === 'deletion';
+    for (const entry of breaks.slice(first)) Object.assign(entry, { from, to: text.length });
+  }
+  return known ? { text, breaks } : undefined;
+}
+
+/**
+ * `content` with its breaks at `places`: in their change while the units beside them are, as
+ * ordinary breaks once those units are in none, and as it is when that is not clear.
+ */
+function withTrackedBreaks(
+  content: ParagraphContent[], { units, breaks: places }: NonNullable<LiveParagraphBreaks['places']>
+): ParagraphContent[] {
+  if (content.reduce((sum, child) => sum + paragraphContentLength(child), 0) !== units) return content;
+  const holder = (unit: number): ParagraphContent | undefined => {
+    let end = 0;
+    return content.find((child) => (end += paragraphContentLength(child)) > unit);
+  };
+  const changes: Array<BreakRevision | undefined> = [];
+  for (const { change, beside } of places) {
+    const around = change ? beside.map(holder) : [];
+    const resolved = around.every((child) => !isTrackedWrapper(child));
+    if (!resolved && !around.every((child) => isTrackedWrapper(child) &&
+      child.type === change!.type && sameRevision(child.info, change!.info))) return content;
+    changes.push(resolved ? undefined : change);
+  }
+  const inner = content.flatMap((child) => isTrackedWrapper(child) ? child.content as ParagraphContent[] : [child]);
+  if (!atChildBoundaries(inner, places.map(({ at }) => at))) return content;
+  return coalesceTrackedContent(insertBoundaries(
+    content,
+    places.map(({ at }, id) => ({ id, kind: 'start', offset: at })),
+    ({ id }) => trackedBreakContent(places[id]!.type, changes[id] && [changes[id]])
+  ));
+}
+
+function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBoundary[] {
+  const memo = paragraph && projectedBlocks.get(paragraph);
+  // `openedBreaks` places the breaks of a line opened with one in a change, not what an earlier save left of them.
+  if (memo?.sourceRuns || memo?.opened) return memo.sourceRuns ?? [];
   const boundaries: OriginalRunBoundary[] = [];
   for (const child of paragraph?.content ?? []) {
     if (child.type !== 'run') {
@@ -2007,6 +2228,10 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   return boundaries;
 }
 
+function isField(content: { type: string }): content is SimpleField | ComplexField {
+  return content.type === 'simpleField' || content.type === 'complexField';
+}
+
 function inlineSpanText(child: ParagraphContent): string | null {
   switch (child.type) {
     case 'simpleField':
@@ -2026,8 +2251,10 @@ function inlineSpanText(child: ParagraphContent): string | null {
     case 'insertion':
     case 'deletion':
     case 'moveFrom':
-    case 'moveTo':
-      return plainRunsText(child.content);
+    case 'moveTo': {
+      const spans = child.content.map(nested => isField(nested) ? '￼' : plainRunsText([nested]));
+      return spans.includes(null) ? null : spans.join('');
+    }
     default:
       return null;
   }
@@ -2104,6 +2331,31 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
     : content;
 }
 
+function holdsFieldInChange(content: readonly ParagraphContent[]): boolean {
+  return content.some(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).some(isField)
+    : child.type === 'inlineSdt' && holdsFieldInChange(child.content as ParagraphContent[]));
+}
+
+/**
+ * Whether a line with a field in a change keeps the break it began with. One outside every change
+ * stays whatever becomes of them. One in a change stays in a line that lost all it showed while
+ * that change still stands or where it held nothing but breaks. Word cuts one change into several
+ * at a bookmark, so those of one author and time count as one, and without a time those of one
+ * number. One of them can stand elsewhere when the others are resolved.
+ */
+function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[], stands: (revisionId: string) => boolean): boolean {
+  const opening = source?.content.find(child => flowTokens([child]).length > 0);
+  if (!source || !opening || !holdsFieldInChange(source.content)) return false;
+  const tokens = flowTokens(content);
+  if (opening.type === 'run') return !tokens.includes('page');
+  if (tokens.length > 0) return false;
+  if (!isTrackedWrapper(opening)) return opening.type === 'hyperlink' && seededLength(opening) === 0;
+  const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
+    child.info.author === opening.info.author && child.info.date === opening.info.date &&
+    (!!opening.info.date || child.info.id === opening.info.id);
+  return content.some(ofOne) || stands(String(opening.info.id)) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
+}
+
 function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
   return content.some(child =>
     child.type === 'rawXml' ? KEPT_WORD_INLINE.test(child.xml)
@@ -2142,16 +2394,19 @@ function restoreRecordedBreaks(
     .join('');
   const alignment = textAlignment(recorded, live, true);
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+  // A break that closed its line stands behind what is typed at the end of it.
+  const closes = kept.map(({ offset }, index) =>
+    visible && offset === recorded.length && index >= kept.length - trailing.length);
   if (
     boundaries.some((boundary) => boundary.inline) &&
-    !breakPlacesAreCertain(kept.map(({ offset }) => offset), recorded, live, content, alignment, length)
+    !breakPlacesAreCertain(kept.filter((_, index) => !closes[index]).map(({ offset }) => offset), recorded, live, content, alignment, length)
   ) {
     return content;
   }
   const placed = insertBoundaries(
     content,
     kept.map(({ offset }, id) => {
-      const mapped = mapRecordedOffset(offset, recorded, live, alignment);
+      const mapped = closes[id] ? length : mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
     (boundary) => ({ type: 'run', content: [{ type: 'break', breakType: kept[boundary.id]!.type }] })
@@ -2250,6 +2505,11 @@ function restoreOriginalRuns(
   baseParagraph: Paragraph | undefined,
   liveBreaks: LiveParagraphBreaks
 ): ParagraphContent[] {
+  if (liveBreaks.places) {
+    const placed = withTrackedBreaks(content, liveBreaks.places);
+    if (placed !== content && paragraphBreaksAreLive(placed, liveBreaks) &&
+      trailingBlockBreaks({ type: 'paragraph', content: placed }).length === liveBreaks.trailing.length) return placed;
+  }
   if (!boundaries?.length) {
     return restoreRecordedBreaks(content, items,
       liveRunBoundaries(sourceBreakBoundaries(baseParagraph), liveBreaks), liveBreaks);
@@ -2317,7 +2577,7 @@ function restoreOriginalRuns(
 
 /** The story units a run entry projects from: one per UTF-16 unit of text, one per inline embed. */
 function runContentLength(content: RunContent): number {
-  if (content.type === 'text' || content.type === 'instrText') return content.text.length;
+  if (content.type === 'text') return content.text.length;
   if (content.type === 'symbol') return content.char.length;
   if (
     content.type === 'tab' ||
@@ -2403,18 +2663,26 @@ function paragraphContentLength(content: ParagraphContent): number {
   }
 }
 
-type Split<T> = [T | null, T | null];
+/** The story units content of the source was seeded as: a field inside a change is one embed. */
+function seededLength(content: ParagraphContent): number {
+  return isTrackedWrapper(content)
+    ? content.content.reduce((sum, child) => sum + (isField(child) ? 1 : paragraphContentLength(child)), 0)
+    : paragraphContentLength(content);
+}
 
-/** Splits `items` `at` story units in, or null when an item there cannot be split. */
+type Split<T> = [left: T | null, right: T | null, at: number];
+
+/** Splits `items` `at` story units in and tells where it cut, or null when an item there cannot be split. */
 function splitItems<T>(
   items: readonly T[],
   at: number,
   length: (item: T) => number,
   split: (item: T, at: number) => Split<T> | null
-): [T[], T[]] | null {
+): [T[], T[], number] | null {
   const left: T[] = [];
   const right: T[] = [];
   let offset = 0;
+  let cut = at;
   for (const item of items) {
     const width = length(item);
     if (offset >= at) right.push(item);
@@ -2424,17 +2692,25 @@ function splitItems<T>(
       if (!parts) return null;
       if (parts[0]) left.push(parts[0]);
       if (parts[1]) right.push(parts[1]);
+      cut = offset + parts[2];
     }
     offset += width;
   }
-  return [left, right];
+  return [left, right, cut];
+}
+
+/** `at`, or the place in front of the emoji that it would cut: it has two units, and half of one cannot be saved. */
+function besideEmoji(text: string, at: number): number {
+  return text.codePointAt(at - 1)! > 0xffff ? at - 1 : at;
 }
 
 function splitRunContent(content: RunContent, at: number): Split<RunContent> | null {
-  if (content.type !== 'text' && content.type !== 'instrText') return null;
+  if (content.type !== 'text') return null;
+  const place = besideEmoji(content.text, at);
   return [
-    { ...content, text: content.text.slice(0, at) },
-    { ...content, text: content.text.slice(at) },
+    place > 0 ? { ...content, text: content.text.slice(0, place) } : null,
+    { ...content, text: content.text.slice(place) },
+    place,
   ];
 }
 
@@ -2461,6 +2737,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     return parts && [
       parts[0].length > 0 ? { ...content, content: parts[0] } : null,
       parts[1].length > 0 ? { ...content, content: parts[1] } : null,
+      parts[2],
     ];
   }
   if (content.type === 'hyperlink') {
@@ -2468,7 +2745,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     const parts = splitItems(children, at, linkChildLength, (child, offset) =>
       child.type === 'run' ? (splitContent(child, offset) as Split<Run> | null) : null
     );
-    return parts && [linkPart(content, parts[0]), linkPart(content, parts[1])];
+    return parts && [linkPart(content, parts[0]), linkPart(content, parts[1]), parts[2]];
   }
   if (isTrackedWrapper(content)) {
     const parts = splitItems(
@@ -2480,6 +2757,7 @@ function splitContent(content: ParagraphContent, at: number): Split<ParagraphCon
     return parts && [
       parts[0].length > 0 ? { ...content, content: parts[0] } : null,
       parts[1].length > 0 ? { ...content, content: parts[1] } : null,
+      parts[2],
     ];
   }
   return null;
@@ -2540,8 +2818,8 @@ function insertBoundaries(
       const parts = splitContent(item, offset - cursor);
       if (!parts) break;
       if (parts[0]) result.push(parts[0]);
-      cursor = offset;
-      emit(cursor);
+      cursor += parts[2];
+      emit(offset);
       item = parts[1];
     }
     const inside: CommentBoundary[] = [];
@@ -2581,14 +2859,18 @@ function bookmarkBoundaries(properties: Attrs): BookmarkBoundary[] {
   return result;
 }
 
-/** Paragraphs nested in inline content, such as text-box paragraphs, in document order. */
+/** Whether `key` holds the box an opaque drawing shows: a save writes the drawing's XML, never the box. */
+const isShownBox = (record: Record<string, unknown>, key: string): boolean =>
+  key === 'textBox' && record.type === 'opaqueDrawing';
+
+/** The saved paragraphs nested in inline content, such as text-box paragraphs, in document order. */
 function nestedParagraphs(value: unknown, found: Record<string, unknown>[] = []): Record<string, unknown>[] {
   if (Array.isArray(value)) {
     for (const item of value) nestedParagraphs(item, found);
   } else if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (record.type === 'paragraph') found.push(record);
-    for (const child of Object.values(record)) nestedParagraphs(child, found);
+    for (const [key, child] of Object.entries(record)) if (!isShownBox(record, key)) nestedParagraphs(child, found);
   }
   return found;
 }
@@ -2632,7 +2914,7 @@ function restoreForeignInlines(content: ParagraphContent[], base: Paragraph | un
       const field = match < 0 ? undefined : fields.splice(match, 1)[0];
       offset += (field && projectedFieldLengths.get(field)?.seeded) ?? paragraphContentLength(child);
     } else if (child.type !== 'rawXml') {
-      offset += paragraphContentLength(child);
+      offset += seededLength(child);
     } else if (KEPT_WORD_INLINE.test(child.xml)) {
       offset += baseRawInlineUnits(child);
     } else {
@@ -2676,7 +2958,7 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false, li
     if (child.type === 'run') {
       return [{
         text: child.content.map((entry) => {
-          if (entry.type === 'text' || entry.type === 'instrText') return entry.text;
+          if (entry.type === 'text') return entry.text;
           if (entry.type === 'symbol') return entry.char;
           if (entry.type === 'tab') return '\t';
           if (entry.type === 'softHyphen') return '\u00ad';
@@ -2799,7 +3081,7 @@ function preserveSourceRunFormatting(
   const current = items.map((item) => item.kind === 'text' ? item.text
     : item.embedKind === 'tab' ? '\t' : '\ufffc').join('');
   const matches = sourceTextMatches(original, current);
-  const mapped = (offset: number): number => {
+  const matched = (offset: number): number => {
     if (offset === 0) return 0;
     let sourceEnd = 0;
     let liveEnd = 0;
@@ -2811,6 +3093,7 @@ function preserveSourceRunFormatting(
     }
     return offset === sourceEnd ? liveEnd : current.length;
   };
+  const mapped = (offset: number): number => besideEmoji(current, matched(offset));
   let sourceOffset = 0;
   const mappedSources = sources.map((source, index) => {
     const start = mapped(sourceOffset);
@@ -2893,7 +3176,8 @@ function paragraphFromStory(
   recovery: ChartRecovery,
   format: RunFormatter,
   revisionIds?: RevisionIds,
-  inherited?: ParagraphFormatting
+  inherited?: ParagraphFormatting,
+  stands: (revisionId: string) => boolean = () => false
 ): Paragraph {
   const attrs = paragraphAttrs(properties);
   if (baseParagraph && attrs._originalFormatting) {
@@ -2929,6 +3213,7 @@ function paragraphFromStory(
     !item.attributes.hyperlink && !item.attributes.ins && !item.attributes.del && !item.attributes.rPrChange
   ) && sources.map(source => source.text).join('') !== items.map(item => item.kind === 'text' ? item.text : '').join('');
   let content = buildParagraphContent(preserveSourceRunFormatting(items, sources, coalesce), recovery, format, revisionIds);
+  markResolvedFields(content, baseParagraph);
   content = restoreOriginalRuns(
     content,
     items,
@@ -2941,7 +3226,7 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  if (holdsKeptElement) content = withLiveLeadingPage(content, liveBreaks);
+  if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
@@ -3126,6 +3411,8 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     story?: string;
   }> = [];
   let totalColumns = 0;
+  const untouched = new Set<string>();
+  const crossed = new Set<string>();
 
   rowPayloads.forEach((row, rowIndex) => {
     let column = tableRowGrid(row.trPr).before;
@@ -3142,6 +3429,8 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
         cell: tableCellFromPayload(context, cellPayload),
         story: asString(cellPayload.story),
       });
+      if (rowspan > 1 && cellPayload.story && context.keepsBorders(cellPayload)) untouched.add(cellPayload.story);
+      else if (rowspan > 1 && cellPayload.story && context.keepsSides(cellPayload)) crossed.add(cellPayload.story);
       for (let r = rowIndex; r < rowIndex + rowspan; r += 1) {
         occupied[r] ??= [];
         for (let c = column; c < column + colspan; c += 1) occupied[r][c] = true;
@@ -3217,6 +3506,16 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     return row;
   });
 
+  const prefixHint = rowPayloads.flatMap((row) => Array.isArray(row.cells) ? row.cells : [])
+    .map((cell) => (asString(cell.tcPr?._sourceCellStory) ?? asString(cell.story))?.match(/^(.*:t\d+):r\d+c\d+(?:~\d+)?$/)?.[1])
+    .find((prefix) => prefix !== undefined);
+  const origin = matchSourceCells(context, cellStories, prefixHint);
+  if (origin && cellStories.some((row) => row.some((entry) => typeof entry === 'object'))) {
+    const opened = projectedBlocks.get(origin.source)?.openedTable ?? origin.source;
+    context.openedTables.set(payload, opened);
+    const covered = opened === origin.source ? origin : matchSourceCells(context, cellStories, prefixHint, opened);
+    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed);
+  }
   normalizeVMergeRuns(rows);
   const grid = Array.isArray(payload.grid)
     ? payload.grid.filter((width): width is number => typeof width === 'number')
@@ -3241,12 +3540,21 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   if (Array.isArray(attrs.tblPrChange) && attrs.tblPrChange.length > 0) {
     table.propertyChanges = attrs.tblPrChange;
   }
-  const prefixHint = rowPayloads.flatMap((row) => Array.isArray(row.cells) ? row.cells : [])
-    .map((cell) => (asString(cell.tcPr?._sourceCellStory) ?? asString(cell.story))?.match(/^(.*:t\d+):r\d+c\d+(?:~\d+)?$/)?.[1])
-    .find((prefix) => prefix !== undefined);
-  restoreTableBookmarks(context, table, cellStories, prefixHint);
+  if (origin) restoreTableBookmarks(table, origin);
   projectedTableCells.set(table, cellStories);
   return table;
+}
+
+/** The source cell's borders without the diagonals that a cell added beside it does not have. */
+function withoutLostDiagonals(
+  source: TableCellSaveAttrs['borders'],
+  current: TableCellSaveAttrs['borders']
+): TableCellSaveAttrs['borders'] {
+  if (!source) return source;
+  const kept = { ...source };
+  if (!current?.tl2br) delete kept.tl2br;
+  if (!current?.tr2bl) delete kept.tr2bl;
+  return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
 /** A projected cell's source: its own story, or the anchor story and row offset of the vertical merge it continues. */
@@ -3333,13 +3641,25 @@ function distributeBookmarks<T>(
   }
 }
 
-/** Puts the source table's row and cell bookmark boundaries back on the projected table, collapsing those of removed rows and cells. */
-function restoreTableBookmarks(
+interface SourceCells {
+  prefix: string;
+  source: Table;
+  /** Where each cell story sits in the source table. */
+  located: Map<string, { row: number; cell: number }>;
+  /** The source row of each projected row, and all of them. */
+  rowKeys: Array<number | undefined>;
+  seen: Set<number>;
+  /** The source cell of each projected cell, merge continuations included. */
+  cells: Array<Array<{ row: number; cell: number } | undefined>>;
+}
+
+/** Matches a projected table to the table it was opened from, where a merge continuation or a bookmark boundary needs it. */
+function matchSourceCells(
   context: SaveContext,
-  table: Table,
   cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
-  prefixHint: string | undefined
-): void {
+  prefixHint: string | undefined,
+  opened?: Table
+): SourceCells | undefined {
   const parse = (story: string) => {
     const match = SOURCE_CELL_STORY.exec(story);
     return match ? { prefix: match[1]!, row: Number(match[2]), ordinal: Number(match[3]) } : undefined;
@@ -3347,8 +3667,8 @@ function restoreTableBookmarks(
   const prefix = prefixHint ?? cellStories.flat().map((entry) =>
     typeof entry === 'string' ? parse(entry)?.prefix : entry ? parse(entry.covering)?.prefix : undefined)
     .find((candidate) => candidate !== undefined);
-  const source = prefix === undefined ? undefined : context.sourceTable(prefix);
-  if (!source || !tableHasBookmarks(source)) return;
+  const source = prefix === undefined ? undefined : opened ?? context.sourceTable(prefix);
+  if (!source || (!tableHasBookmarks(source) && !cellStories.some((row) => row.some((entry) => typeof entry === 'object')))) return undefined;
   const located = baseTableCells(source, prefix!);
   const starts = source.rows.map(gridStarts);
   const continues = (row: number, cell: number) => source.rows[row]?.cells[cell]?.formatting?.vMerge === 'continue';
@@ -3380,13 +3700,126 @@ function restoreTableBookmarks(
     seen.add(sourceRow);
     rowKeys[index] = sourceRow;
   });
-  const sources = resolved.map((row, index) => row.map((cell) => {
+  const cells = resolved.map((row, index) => row.map((cell) => {
     if (!cell) return undefined;
     if (cell.direct) return { row: cell.row, cell: cell.cell };
     const sourceRow = rowKeys[index];
     const covered = sourceRow === undefined ? -1 : starts[sourceRow]?.indexOf(cell.column) ?? -1;
     return covered >= 0 && continues(sourceRow!, covered) ? { row: sourceRow!, cell: covered } : undefined;
   }));
+  return { prefix: prefix!, source, located, rowKeys, seen, cells };
+}
+
+/** The keys of `after` that differ from `before`, with `undefined` for those it no longer has. */
+function changedKeys<T extends object>(before: T | undefined, after: T | undefined): Partial<T> {
+  const keys = Object.keys({ ...before, ...after }) as Array<keyof T>;
+  return Object.fromEntries(keys.filter((key) => !sameJson(before?.[key], after?.[key])).map((key) => [key, after?.[key]])) as Partial<T>;
+}
+
+const trackedChanges = ({ propertyChanges, structuralChange }: TableCell) => ({ propertyChanges, structuralChange });
+
+type CellBorders = NonNullable<TableCell['formatting']>['borders'];
+
+/** The sides of `own` with the diagonals of `current`. */
+function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
+  const { tl2br: _tl2br, tr2bl: _tr2bl, ...sides } = own ?? {};
+  const { tl2br, tr2bl } = current ?? {};
+  const borders = { ...sides, ...(tl2br && { tl2br }), ...(tr2bl && { tr2bl }) };
+  return Object.keys(borders).length > 0 ? borders : undefined;
+}
+
+/** Whether a cell holds nothing but empty paragraphs without a tracked change. */
+const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
+  block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
+
+/**
+ * Whether a row without a cell of its own from the source is row `sourceRow` there, and was covered whole there too: by
+ * its `w14:paraId`, else, since such a row cannot go alone, where the merge has as many rows as there. A row that is only
+ * now covered whole would not stay merged with a look of its own. One with a new cell is not covered whole.
+ */
+function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table, sourceRow: number, sameCount: boolean): boolean {
+  const id = (row: TableRow | undefined) => row?.extraAttributes?.find(({ name }) => name === 'w14:paraId')?.value;
+  const known = id(source.rows[sourceRow]);
+  const isWhole = (row: TableRow) => row.cells.every(({ formatting }) => formatting?.vMerge === 'continue');
+  return known !== undefined ? known === id(rows[rowIndex]) && (isWhole(source.rows[sourceRow]!) || !isWhole(rows[rowIndex]!))
+    : sameCount && isWhole(source.rows[sourceRow]!);
+}
+
+/**
+ * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
+ * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
+ * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
+ * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
+ */
+function restoreCoveredCells(
+  rows: readonly TableRow[],
+  cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
+  origin: SourceCells,
+  untouched: ReadonlySet<string>,
+  crossed: ReadonlySet<string>
+): void {
+  const { source, located, cells } = origin;
+  const columns = rows.map(gridStarts);
+  const spans = new Map<string, number>();
+  for (const entry of cellStories.flat()) {
+    if (typeof entry === 'object') spans.set(entry.covering, (spans.get(entry.covering) ?? 1) + 1);
+  }
+  const isAsOpened = rows.length === source.rows.length && cells.every((row, rowIndex) =>
+    row.length === source.rows[rowIndex]!.cells.length && row.every((at, cellIndex) => at?.row === rowIndex && at.cell === cellIndex));
+  if (isAsOpened) cellStories.forEach((row, rowIndex) => row.forEach((entry, cellIndex) => {
+    if (typeof entry !== 'string' || !crossed.has(entry)) return;
+    const cell = rows[rowIndex]!.cells[cellIndex]!;
+    const borders = withDiagonalsOf(cell.formatting?.borders, source.rows[rowIndex]!.cells[cellIndex]!.formatting?.borders);
+    rows[rowIndex]!.cells[cellIndex] = { ...cell, formatting: { ...cell.formatting, borders } };
+  }));
+  const isNew = (rowIndex: number, cellIndex: number) =>
+    typeof cellStories[rowIndex]![cellIndex] === 'string' && !cells[rowIndex]![cellIndex];
+  const hasSourceCell = cellStories.map((row, rowIndex) =>
+    row.some((entry, cellIndex) => typeof entry === 'string' && !isNew(rowIndex, cellIndex)));
+  const isNewColumn = (column: number) => cellStories.some((row, rowIndex) => hasSourceCell[rowIndex] &&
+    row.some((_, cellIndex) => columns[rowIndex]![cellIndex] === column && isNew(rowIndex, cellIndex)));
+  cellStories.forEach((row, rowIndex) => {
+    const known = hasSourceCell[rowIndex]!;
+    if (!known && row.some((_, cellIndex) => isNew(rowIndex, cellIndex) && !isNewColumn(columns[rowIndex]![cellIndex]!))) return;
+    row.forEach((entry, cellIndex) => {
+      if (typeof entry !== 'object') return;
+      const at = cells[rowIndex]![cellIndex];
+      const owner = located.get(entry.covering);
+      if (!at || !owner || located.get(`${entry.covering}#${at.row - owner.row}`)?.cell !== at.cell) return;
+      const span = spans.get(entry.covering)!;
+      const sameSpan = located.has(`${entry.covering}#${span - 1}`) && !located.has(`${entry.covering}#${span}`);
+      const own = source.rows[at.row]!.cells[at.cell]!;
+      const before = source.rows[owner.row]!.cells[owner.cell]!;
+      const merged = rows[rowIndex]!.cells[cellIndex]!;
+      if (!known && !isSourceRow(rows, rowIndex, source, at.row, sameSpan)) {
+        // Only a cell without a tracked change of its own lets a row that is covered whole stay merged.
+        const changed = changedKeys(trackedChanges(before), trackedChanges(merged));
+        rows[rowIndex]!.cells[cellIndex] = { ...merged, propertyChanges: undefined, structuralChange: undefined, ...changed };
+        return;
+      }
+      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders
+        : isAsOpened && crossed.has(entry.covering) ? withDiagonalsOf(merged.formatting?.borders, own.formatting?.borders)
+        : merged.formatting?.borders;
+      rows[rowIndex]!.cells[cellIndex] = {
+        ...own,
+        leadingBookmarks: merged.leadingBookmarks,
+        content: isBlank(own) ? own.content : [],
+        ...changedKeys(trackedChanges(before), trackedChanges(merged)),
+        formatting: {
+          ...own.formatting,
+          ...changedKeys(before.formatting, merged.formatting),
+          borders,
+          gridSpan: merged.formatting?.gridSpan,
+          vMerge: 'continue',
+        },
+      };
+    });
+  });
+}
+
+/** Puts the source table's row and cell bookmark boundaries back on the projected table, collapsing those of removed rows and cells. */
+function restoreTableBookmarks(table: Table, { prefix, source, rowKeys, seen, cells: sources }: SourceCells): void {
+  if (!tableHasBookmarks(source)) return;
   const contentOf = (rows: readonly TableRow[]) => projectedBookmarkPositions(rows.flatMap((row) => row.cells.flatMap((cell) => cell.content)));
   const sourceContent = contentOf(source.rows);
   const projectedContent = contentOf(table.rows);
@@ -3480,8 +3913,28 @@ function isNoteMark(content: ParagraphContent): boolean {
   );
 }
 
+/** The number marks a tracked change opens with, the text of the note behind them. */
+function openingNoteMarks(change: TrackedWrapper): ParagraphContent[] {
+  const content = change.content as ParagraphContent[];
+  const end = content.findIndex((child) => !isNoteMark(child));
+  return content.slice(0, end < 0 ? content.length : end);
+}
+
+/** `content` with the number marks back in its first tracked change when that is still `source`, which opened with them. */
+function withTrackedNoteMarks(content: ParagraphContent[], source: ParagraphContent | undefined): ParagraphContent[] {
+  const first = content[0];
+  if (!isTrackedWrapper(source) || !isTrackedWrapper(first) || first.type !== source.type) return content;
+  if ((['id', 'author', 'date'] as const).some((key) => (first.info[key] ?? null) !== (source.info[key] ?? null))) return content;
+  const marks = openingNoteMarks(source);
+  return marks.length === 0
+    ? content
+    : [{ ...first, content: [...marks, ...first.content] } as ParagraphContent, ...content.slice(1)];
+}
+
 function hasNoteMark(blocks: readonly BlockContent[]): boolean {
-  return blocks.some((block) => block.type === 'paragraph' && block.content.some(isNoteMark));
+  return blocks.some((block) => block.type === 'paragraph' && block.content.some((child) =>
+    isNoteMark(child) || (isTrackedWrapper(child) && openingNoteMarks(child).length > 0)
+  ));
 }
 
 /**
@@ -3491,26 +3944,45 @@ function hasNoteMark(blocks: readonly BlockContent[]): boolean {
  */
 function restoreNoteMarks(
   projected: BlockContent[],
-  base: readonly BlockContent[]
+  base: readonly BlockContent[],
+  storyId: string
 ): BlockContent[] {
   if (hasNoteMark(projected)) return projected;
-  const opening = base.find((block) => block.type === 'paragraph')?.content ?? [];
+  const source = base.find((block) => block.type === 'paragraph');
+  const opening = source?.content ?? [];
   const end = opening.findIndex((child) => !isNoteMark(child));
   const marks = opening.slice(0, end < 0 ? opening.length : end);
-  if (marks.length === 0) return projected;
   const index = projected.findIndex((block) => block.type === 'paragraph');
   if (index < 0) return projected;
   const target = projected[index] as Paragraph;
+  const sameParagraph = source !== undefined && projectedSessionKey(target) === baseSessionKey(source, storyId, 0);
+  const content = marks.length > 0 ? [...marks, ...target.content]
+    : sameParagraph ? withTrackedNoteMarks(target.content, opening[0]) : target.content;
+  if (content === target.content) return projected;
   const restored = [...projected];
-  restored[index] = cloneProjectedParagraph(target, { content: [...marks, ...target.content] });
+  restored[index] = cloneProjectedParagraph(target, { content });
   return restored;
 }
 
+/** The number mark of a note added in this session. */
+function addedNoteMark(document: Document, type: 'footnote' | 'endnote'): Paragraph {
+  const footnote = type === 'footnote';
+  const named = document.package.styles?.styles.find(style => style.name?.toLowerCase() === `${type} reference`)?.styleId;
+  return { type: 'paragraph', content: [{ type: 'run', formatting: { styleId: named ?? (footnote ? 'FootnoteReference' : 'EndnoteReference') },
+    content: [{ type: footnote ? 'footnoteRefMark' : 'endnoteRefMark' }] }] };
+}
+
 /**
- * Base paragraphs by session key: the key a projection recorded, else the key
- * seeding gives a source paragraph (its `paraId` unless an earlier paragraph
- * holds it, else its story position).
+ * The session key of a base paragraph, the `index`th of its story: the key a projection recorded,
+ * else the key seeding gives a source paragraph (its `paraId` unless an earlier paragraph holds
+ * it, else its story position).
  */
+function baseSessionKey(paragraph: Paragraph, storyId: string, index: number): string {
+  return projectedSessionKey(paragraph) ??
+    ((!paragraph.repeatedParaId && paragraph.paraId) || `${storyId}:p${index}`);
+}
+
+/** Base paragraphs by session key. */
 function collectBaseParagraphs(
   stories: ReadonlyMap<string, readonly BlockContent[]>
 ): Map<string, Paragraph> {
@@ -3519,9 +3991,7 @@ function collectBaseParagraphs(
     let index = 0;
     for (const block of blocks) {
       if (block.type !== 'paragraph') continue;
-      const key =
-        projectedBlocks.get(block)?.sessionKey ??
-        ((!block.repeatedParaId && block.paraId) || `${storyId}:p${index}`);
+      const key = baseSessionKey(block, storyId, index);
       index += 1;
       if (!paragraphs.has(key)) paragraphs.set(key, block);
     }
@@ -3624,8 +4094,9 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story. */
+/** Chart placements recoverable from the base document, keyed per story, and the footnotes its file does not have. */
 interface ChartRecovery {
+  addedNotes: ReadonlySet<number>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -3655,18 +4126,24 @@ function collectChartDrawings(blocks: readonly BlockContent[], into: Map<string,
   }
 }
 
-function paragraphChartRuns(content: readonly ParagraphContent[]): Run[] {
+/** The runs of `content`; with `copies`, also those a link or a field keeps a second time. */
+function paragraphChartRuns(content: readonly ParagraphContent[], copies = false): Run[] {
   const runs: Run[] = [];
   const visitInline = (child: ParagraphContent | HyperlinkContent): void => {
     if (child.type === 'run') runs.push(child);
     else if (child.type === 'hyperlink') {
       for (const inline of child.structuredChildren ?? child.children) visitInline(inline);
+      if (copies && child.structuredChildren) for (const inline of child.children) visitInline(inline);
     } else if (child.type === 'inlineSdt') {
       for (const inline of child.content) visitInline(inline);
     } else if (child.type === 'simpleField') {
       for (const run of child.content) if (run.type === 'run') runs.push(run);
     } else if (child.type === 'complexField') {
       for (const run of [...child.fieldCode, ...child.fieldResult]) runs.push(run);
+      if (!copies) return;
+      for (const part of [child.structuredCode, child.structuredResult, child.fieldTree?.code, child.fieldTree?.result]) {
+        for (const inline of part?.inline ?? []) visitInline(inline);
+      }
     } else if (
       child.type === 'insertion' || child.type === 'deletion' ||
       child.type === 'moveFrom' || child.type === 'moveTo'
@@ -3895,7 +4372,9 @@ function restoreTextBoxBookmarks(content: ParagraphContent[], base: readonly Par
           copies.push(body as { content: BlockContent[] });
           found.set(id, copies);
         }
-        for (const [key, child] of Object.entries(record)) if (key !== 'drawingModel') visit(child);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'drawingModel' && !isShownBox(record, key)) visit(child);
+        }
       }
     };
     visit(value);
@@ -4139,7 +4618,44 @@ function pageReferenceTabs(children: readonly HyperlinkContent[]): number[] | un
   return tabs;
 }
 
-function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
+/** The text of `content` without suggested insertions; anything but text and tabs reads as U+FFFC. */
+function textAsOpened(content: readonly ParagraphContent[]): string {
+  return content.map(child => {
+    if (child.type === 'hyperlink') return textAsOpened(child.structuredChildren ?? child.children);
+    if (child.type === 'deletion' || child.type === 'moveFrom') return textAsOpened(child.content as ParagraphContent[]);
+    if (child.type === 'insertion' || child.type === 'moveTo') return '';
+    if (child.type !== 'run') return '\uFFFC';
+    return child.content.map(item => item.type === 'tab' ? '\t' : item.type === 'text' ? item.text : '\uFFFC').join('');
+  }).join('');
+}
+
+/**
+ * `parts` of the projected link read as `source`, which tracked changes may have split, with what
+ * only `source` holds. Its page reference goes back while the last link still has the whole number.
+ */
+function restoredLinkParts(parts: FieldInlineContent[], source: Hyperlink, spanning: boolean): FieldInlineContent[] {
+  const target = ({ href, anchor }: Hyperlink) => href || `#${anchor}`;
+  const whole = parts.length === 1 && parts[0]!.type === 'hyperlink';
+  const isPart = (part: ParagraphContent): part is Hyperlink =>
+    part.type === 'hyperlink' && (whole || target(part) === target(source));
+  const restored = (part: ParagraphContent): ParagraphContent => {
+    if (isTrackedWrapper(part)) {
+      return { ...part, content: (part.content as ParagraphContent[]).map(restored) } as ParagraphContent;
+    }
+    return isPart(part) ? { ...source, ...part, structuredChildren: part.structuredChildren } : part;
+  };
+  const links = parts.map(restored) as FieldInlineContent[];
+  const at = links.map(isPart).lastIndexOf(true);
+  const linked = links.every(part => isPart(part) || isTrackedWrapper(part) || !textAsOpened([part]).includes('\t'));
+  const paged = paragraphChartRuns(links).some(run => run.content.some(item => item.type === 'fieldChar'));
+  if (spanning && linked && at >= 0 && !paged && textAsOpened(links.slice(at + 1)) === '') {
+    links[at] = restorePageReference(links[at] as Hyperlink, source, textAsOpened(links.slice(0, at)));
+  }
+  return links;
+}
+
+/** `link` with the page reference of `source` around its number; `earlier` is the text of the parts before it. */
+function restorePageReference(link: Hyperlink, source: Hyperlink, earlier = ''): Hyperlink {
   if (link.children.some(child => child.type === 'run' && child.content.some(item => item.type === 'fieldChar'))) return link;
   const live = (link.structuredChildren ?? link.children).map((child): HyperlinkContent => {
     if (child.type !== 'run' || !child.content.some(item => item.type === 'text' && item.text.includes('\t'))) return child;
@@ -4169,10 +4685,12 @@ function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
   const label = children.slice(0, start);
   const labelTabs = pageReferenceTabs(label);
   const tabs = pageReferenceTabs(live);
-  const separator = tabs?.at(-1);
+  const separator = tabs?.at(-1) ?? (tabs && earlier.endsWith('\t') ? 0 : undefined);
   const length = live.reduce((sum, child) => sum + linkChildLength(child), 0);
+  const numbered = textAsOpened(children.slice(start)).replaceAll('\uFFFC', '') !== '';
   if (
-    separator === undefined || tabs?.length !== labelTabs?.length ||
+    separator === undefined || (numbered && separator >= length) ||
+    (tabs?.length ?? 0) + earlier.split('\t').length - 1 !== labelTabs?.length ||
     labelTabs?.at(-1) !== label.reduce((sum, child) => sum + linkChildLength(child), 0) ||
     types.join(',') !== 'begin,separate,end' || !/^\s*PAGEREF\b/i.test(instruction) ||
     children[start] !== markers[0] || children.at(-1) !== markers.at(-1) ||
@@ -4259,6 +4777,8 @@ function withKeptBlockCounts(
 interface ProjectedBlockMemo {
   tableBaseline?: YrsTableInheritance;
   tableSourcePrefix?: string;
+  /** The table in the opened file, also after saves whose projection became the base. */
+  openedTable?: Table;
   /** Bucket key for locating same-container candidates (first cell story / child story). */
   key?: string;
   /** Snapshot of the raw story inputs the block was built from. */
@@ -4270,6 +4790,7 @@ interface ProjectedBlockMemo {
   /** The breaks of a projected paragraph that seeding moves behind it as block embeds. */
   trailing?: readonly BlockBreakKind[];
   sourceRuns?: OriginalRunBoundary[];
+  opened?: OpenedBreaks;
 }
 
 interface ProjectedStory {
@@ -4298,7 +4819,7 @@ function cloneProjectedParagraph(
   const clone: Paragraph = { ...paragraph, ...changes };
   const memo = projectedBlocks.get(identity);
   if (memo?.sessionKey) {
-    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, sourceRuns: memo.sourceRuns });
+    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, sourceRuns: memo.sourceRuns, opened: memo.opened });
   }
   return clone;
 }
@@ -4349,6 +4870,7 @@ export function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockCo
       projectedBlocks.set(own, {
         tableBaseline: prior.tableBaseline,
         tableSourcePrefix: prior.tableSourcePrefix,
+        openedTable: prior.openedTable,
       });
     }
     return own;
@@ -4475,6 +4997,27 @@ function blockBreakKind(embedKind: string): BlockBreakKind | null {
 
 type FlowToken = BlockBreakKind | 'visible';
 
+/** Whether the session being written holds the fields inside tracked changes. */
+let fieldsInChanges = false;
+
+/** Fields out of a resolved change, whose breaks were not laid out when the change was read. */
+const resolvedFields = new WeakSet<ParagraphContent>();
+
+function markResolvedFields(content: readonly ParagraphContent[], source: Paragraph | undefined): void {
+  const plain = (source?.content ?? []).filter(isField);
+  const held = (source?.content ?? []).flatMap(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).filter(isField) : [])
+    .concat(plain.filter(field => resolvedFields.has(field)));
+  if (held.length === 0) return;
+  const outside = plain.filter(field => !resolvedFields.has(field));
+  const shown = (field: SimpleField | ComplexField) => field.type === 'simpleField' ? field.content : field.fieldResult;
+  for (const child of content) {
+    if (!isField(child)) continue;
+    const same = (field: SimpleField | ComplexField) => field.type === child.type &&
+      field.instruction === child.instruction && sameJson(shown(field), shown(child));
+    if (held.some(same) && !outside.some(same)) resolvedFields.add(child);
+  }
+}
+
 function runFlowTokens(run: Run, tokens: FlowToken[]): void {
   for (const content of run.content) {
     if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
@@ -4486,6 +5029,7 @@ function runFlowTokens(run: Run, tokens: FlowToken[]): void {
 function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
   for (const item of content) {
     if (item.type === 'run') runFlowTokens(item, tokens);
+    else if (resolvedFields.has(item)) tokens.push('visible');
     else if (item.type === 'hyperlink') {
       for (const child of item.children) if (child.type === 'run') runFlowTokens(child, tokens);
     } else if (item.type === 'simpleField') {
@@ -4494,7 +5038,10 @@ function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = 
       for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens);
     } else if (item.type === 'inlineSdt') flowTokens(item.content as ParagraphContent[], tokens);
     else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
-      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runFlowTokens(child, tokens);
+        else if (fieldsInChanges && isField(child)) tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
   return tokens;
@@ -4552,6 +5099,37 @@ export function noteYrsStoriesDirty(
 
 const EMPTY_BLOCKS: BlockContent[] = [];
 
+/** A Yrs item, with the bytes that follow it in an encoded sticky position. */
+interface StickyItem {
+  client: number;
+  clock: number;
+  rest: Uint8Array;
+}
+
+/** The item a sticky position is held by: a zero, client and clock, each of variable length. */
+function stickyItem({ encoded }: YrsStickyPosition): StickyItem | undefined {
+  let at = 0;
+  const next = (): number => {
+    let value = 0;
+    for (let scale = 1; at < encoded.length; scale *= 128) {
+      const byte = encoded[at++]!;
+      value += (byte & 127) * scale;
+      if (byte < 128) return value;
+    }
+    return NaN;
+  };
+  return next() === 0 ? { client: next(), clock: next(), rest: encoded.slice(at) } : undefined;
+}
+
+function encodedItem({ client, clock, rest }: StickyItem): Uint8Array {
+  const bytes = [0];
+  for (let value of [client, clock]) {
+    for (; value > 127; value = Math.floor(value / 128)) bytes.push((value % 128) + 128);
+    bytes.push(value);
+  }
+  return Uint8Array.from([...bytes, ...rest]);
+}
+
 class SaveContext {
   readonly storyIds: Set<string>;
   readonly warnings: string[] = [];
@@ -4563,6 +5141,7 @@ class SaveContext {
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
+  private readonly addedNotes: ReadonlySet<number>;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
   /** Per comment, whether this save writes its source range across stories whole. */
   private readonly whole = new Map<number, boolean>();
@@ -4588,6 +5167,8 @@ class SaveContext {
   }
   private readonly tableBaselines = new Map<Table, YrsTableInheritance>();
   private readonly payloadBaselines = new WeakMap<TablePayload, YrsTableInheritance>();
+  /** The opened table of each payload with merged rows. */
+  readonly openedTables = new WeakMap<TablePayload, Table>();
   private readonly sourceCells = new Map<string, YrsTableInheritance['rows'][number][number]>();
   private readonly cellParagraphs = new Map<string, ParagraphFormatting | undefined>();
   private readonly cellRuns = new Map<string, TextFormatting | undefined>();
@@ -4630,6 +5211,7 @@ class SaveContext {
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
+    this.addedNotes = addedFootnoteIds(base);
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
     const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
     this.repliedWithoutRange = new Set(
@@ -4660,6 +5242,68 @@ class SaveContext {
   }
 
   /** The kept empty inline elements of `storyId`, by offset and source order. */
+  /**
+   * Where the breaks of `opened` stand now, by the ids of the units beside them: opening numbers
+   * the units of a paragraph, its mark and the breaks behind it in one row. Undefined unless
+   * every break is the one from opening and still between the same units.
+   */
+  private breakPlaces(
+    { text, breaks }: OpenedBreaks,
+    mark: YrsLoc,
+    behind: string | undefined,
+    items: readonly InlineItem[],
+    live: LiveParagraphBreaks,
+    lengths: ReadonlyMap<string, number>
+  ): LiveParagraphBreaks['places'] {
+    const { story, paraId } = mark;
+    const now = items.map((item) => item.kind === 'text' ? item.text : isBlockBreak(item) ? '' : '\uFFFC').join('');
+    const hoisted = mark.offset - now.length;
+    const item = (at: YrsLoc) => stickyItem(this.session.encodeStickyPosition(at));
+    const same = (found: StickyItem | undefined, client: number, clock: number) =>
+      found?.client === client && found.clock === clock;
+    const end = item(mark);
+    const leading = live.leadingPage ? 1 : 0;
+    if (!end || end.clock <= text.length || breaks.length !== leading + live.trailing.length) return undefined;
+    /** Where the item of the row numbered `clock` stands now. */
+    const placed = (clock: number): YrsLoc | undefined => {
+      const at = this.session.resolveStickyPosition({ story, encoded: encodedItem({ ...end, clock }) });
+      return at && same(item(at), end.client, clock) ? at : undefined;
+    };
+    // In front of the row and of its hoisted breaks stands the mark of the paragraph before. Otherwise the
+    // row is not as long as `text`, or `mark` is that of a paragraph this one was joined to.
+    for (let before = 1; ; before += 1) {
+      const front = placed(end.clock - text.length - before);
+      if (!front || front.offset !== (front.paraId === paraId ? hoisted - before : lengths.get(front.paraId))) return undefined;
+      if (front.paraId !== paraId) break;
+    }
+    if (leading === 1 && (breaks[0]!.type !== 'page' || breaks[0]!.offset > 0)) return undefined;
+    for (const [offset, kind] of live.trailing.entries()) {
+      if (breaks[leading + offset]!.type !== kind || behind === undefined ||
+        !same(item({ story, paraId: behind, offset }), end.client, end.clock + 1 + offset)) return undefined;
+    }
+    /** The offset of an opened unit in the paragraph now. */
+    const unit = (index: number): number | undefined => {
+      const at = placed(end.clock - text.length + index);
+      return at?.paraId === paraId && now[at.offset - hoisted] === text[index] ? at.offset - hoisted : undefined;
+    };
+    const places: BreakPlace[] = [];
+    for (const [index, { offset, type, change, from, to }] of breaks.entries()) {
+      const first = index === 0 && leading === 1;
+      const closing = offset === text.length;
+      // A break alone in its change has no unit that tells whether the change was resolved.
+      if (text === '' || (change && from === to)) return undefined;
+      const before = offset > 0 ? unit(offset - 1) : undefined;
+      const after = closing ? undefined : unit(offset);
+      if ((offset > 0 && before === undefined) || (!closing && after === undefined)) return undefined;
+      if (!closing && !first && after !== (before ?? -1) + 1) return undefined;
+      // The story holds a break that closed its paragraph behind it: words typed at the end stand in front.
+      const at = first ? 0 : closing ? now.length : after!;
+      const beside = [offset > from ? before : undefined, offset < to ? after : undefined];
+      places.push({ at, type, change, beside: beside.filter((found) => found !== undefined) });
+    }
+    return { units: now.length, breaks: places };
+  }
+
   private storyRawMarks(storyId: string): readonly YrsRawMark[] {
     if (!this.rawMarks) {
       this.rawMarks = new Map();
@@ -4827,11 +5471,20 @@ class SaveContext {
         });
       }
     }
-    for (const cell of cells) {
+    // A new grid has a style but no look and no source cells: its paragraphs inherit from the style.
+    const { _originalFormatting: opened, look, styleId } = payload.tblPr ?? {};
+    const grid = opened || look || !asString(styleId) ? [] : this.inheritance().tableAttributes({
+      type: 'table', formatting: { styleId: asString(styleId) },
+      columnWidths: payload.grid?.filter((width): width is number => typeof width === 'number'),
+      rows: (payload.rows ?? []).map((row) => ({
+        type: 'tableRow', cells: (row.cells ?? []).map(() => ({ type: 'tableCell', content: [] })),
+      })),
+    }).rows.flat();
+    for (const [index, cell] of cells.entries()) {
       if (typeof cell.story !== 'string') continue;
       this.memo.parents.set(cell.story, parent);
       const source = asString(cell.tcPr?._sourceCellStory) ?? cell.story;
-      this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? undefined);
+      this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? grid[index]?.paragraphFormatting ?? undefined);
       this.cellRuns.set(cell.story, this.sourceCells.get(source)?.runFormatting ?? undefined);
     }
   }
@@ -4841,6 +5494,20 @@ class SaveContext {
     if (baseline) {
       attrs._originalResolvedMargins = baseline.attributes.cellMargins as TableSaveAttrs['cellMargins'];
     }
+  }
+
+  /** Whether a cell still has the borders it was opened with. */
+  keepsBorders(payload: TableCellPayload): boolean {
+    const { borders, _originalResolvedBorders } = this.cellAttrs(payload);
+    return sameValue(borders ?? null, _originalResolvedBorders ?? null);
+  }
+
+  /** Whether a cell still has the borders it was opened with, diagonals aside. */
+  keepsSides(payload: TableCellPayload): boolean {
+    const attrs = this.cellAttrs(payload);
+    const sides = (of: TableCellSaveAttrs['borders'] | null) => ({ ...of, tl2br: undefined, tr2bl: undefined });
+    return '_originalResolvedBorders' in attrs &&
+      Object.keys(changedKeys(sides(attrs._originalResolvedBorders), sides(attrs.borders))).length === 0;
   }
 
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
@@ -4860,6 +5527,13 @@ class SaveContext {
         delete formatting.gridSpan;
         delete formatting.vMerge;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
+      }
+      if (origin) {
+        attrs._originalResolvedBorders = withoutLostDiagonals(attrs._originalResolvedBorders, attrs.borders);
+        const authored = attrs._originalFormatting;
+        if (authored?.borders) {
+          attrs._originalFormatting = { ...authored, borders: withoutLostDiagonals(authored.borders, attrs.borders) };
+        }
       }
     }
     return attrs;
@@ -4882,7 +5556,7 @@ class SaveContext {
 
   private restoreCommentReferences(paragraph: Paragraph): void {
     const held = new Set<number>();
-    for (const run of paragraphChartRuns(paragraph.content)) {
+    for (const run of paragraphChartRuns(paragraph.content, true)) {
       for (const entry of run.content) {
         if (entry.type !== 'commentReference' || entry.id === undefined) continue;
         held.add(entry.id);
@@ -5145,6 +5819,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
+      addedNotes: this.addedNotes,
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),
@@ -5191,24 +5866,35 @@ class SaveContext {
     const paragraphIds = this.session.storyParagraphIds(storyId);
     const segments = this.session.storySegments(storyId);
     const trailingByParagraph = new Map<string, BlockBreakKind[]>();
+    const behindBreaks = new Map<string, string>();
+    const lengths = new Map<string, number>();
+    let length = 0;
+    let broken: string | undefined;
     const spanningEmbeds = new Map<string, Attrs[]>();
     let hasSpanningFieldProjection = false;
     let paragraphSpanning: Attrs[] = [];
     let closing: string | undefined;
     for (const segment of segments) {
       if (segment.kind === 'pilcrow') {
+        if (broken !== undefined) behindBreaks.set(broken, segment.paraId);
+        broken = undefined;
+        lengths.set(segment.paraId, length);
+        length = 0;
         closing = segment.paraId;
         trailingByParagraph.set(closing, []);
         if (paragraphSpanning.length > 0) spanningEmbeds.set(segment.paraId, paragraphSpanning);
         paragraphSpanning = [];
       } else {
+        length += segment.kind === 'text' ? segment.text.length : 1;
         if (segment.kind === 'embed' && segment.embedKind === 'field' && payloadSpansParagraphs(segment.payload)) {
           paragraphSpanning.push(segment.payload);
           if (segment.payload.spanningFieldProjection !== undefined) hasSpanningFieldProjection = true;
         }
         const kind = segment.kind === 'embed' ? blockBreakKind(segment.embedKind) : null;
-        if (kind && closing !== undefined) trailingByParagraph.get(closing)!.push(kind);
-        else closing = undefined;
+        if (kind && closing !== undefined) {
+          trailingByParagraph.get(closing)!.push(kind);
+          broken = closing;
+        } else closing = undefined;
       }
     }
     let items: InlineItem[] = [];
@@ -5326,6 +6012,16 @@ class SaveContext {
         const rawMarks = paragraphRawMarks(storyOffset);
         const source = sourceBreakBoundaries(baseParagraph);
         const sourceRuns = source.some(boundary => boundary.breaks?.length) ? source : undefined;
+        const liveBreaks: LiveParagraphBreaks = {
+          leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true,
+        };
+        const opened = openedBreaks(baseParagraph);
+        if (opened) {
+          liveBreaks.places = this.breakPlaces(
+            opened, { story: storyId, paraId: segment.paraId, offset: storyOffset - paragraphStart },
+            behindBreaks.get(segment.paraId), items, liveBreaks, lengths
+          );
+        }
         const inputs = [
           segment.paraId,
           savedParaId,
@@ -5337,6 +6033,7 @@ class SaveContext {
           liveTrailing,
           sourceRuns,
           rawMarks,
+          liveBreaks.places,
         ] as const;
         const priorMemo =
           baseParagraph !== undefined ? projectedBlocks.get(baseParagraph) : undefined;
@@ -5360,11 +6057,12 @@ class SaveContext {
             boundaries,
             rawMarks,
             baseParagraph,
-            { leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true },
+            liveBreaks,
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
-            this.inheritedFormatting(storyId, segment.properties, baseParagraph)
+            this.inheritedFormatting(storyId, segment.properties, baseParagraph),
+            revisionId => this.session.listRevisions().some(revision => revision.revisionId === revisionId)
           ), segment.properties);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
@@ -5381,7 +6079,7 @@ class SaveContext {
               ],
             });
           }
-          projectedBlocks.set(paragraph, { inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns });
+          projectedBlocks.set(paragraph, { inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns, opened });
           witnesses = [...trailing];
         }
         blocks.push(paragraph);
@@ -5416,6 +6114,7 @@ class SaveContext {
             key,
             inputs,
             tableBaseline: this.payloadBaselines.get(payload),
+            openedTable: this.openedTables.get(payload),
             tableSourcePrefix: asString(firstCell?.story)?.match(/^(.*:t\d+):r\d+c\d+(?:~\d+)?$/)?.[1],
             children: contents ?? this.cellContents(payload, storyId),
           });
@@ -5574,7 +6273,9 @@ function projectDocument(
 ): Document {
   const scanned = refuseUnavailableTables(session, base);
   const previous = projectedMedia;
+  const outer = fieldsInChanges;
   projectedMedia = (token) => session.mediaDataUrl?.(token) ?? null;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   let context: SaveContext | undefined;
   try {
     context = new SaveContext(session, base, options.commentIds, revisionIds, crossingFallback(session));
@@ -5585,6 +6286,7 @@ function projectDocument(
   } finally {
     context?.dispose();
     projectedMedia = previous;
+    fieldsInChanges = outer;
   }
 }
 
@@ -5675,7 +6377,8 @@ function projectStories(
       return context.storyIds.has(storyId) && shouldProject(storyId)
         ? {
             ...note,
-            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content),
+            content: restoreNoteMarks(context.storyToBlocks(storyId),
+              note.content.length ? note.content : [addedNoteMark(base, note.type)], storyId),
             verbatimXml: undefined,
           }
         : note;

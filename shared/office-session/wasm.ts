@@ -1,9 +1,10 @@
 import { isClientMessage, type HostMessage } from './protocol';
+import { markEngineLoadError } from './engineLoad';
+import { fetchWasm } from './fetchWasm';
 import type { SessionTransport } from './transport';
 import { readWasmSync } from './readWasmAsset';
 
-export async function compileWasm(url: URL): Promise<WebAssembly.Module> {
-  const response = await fetch(url);
+async function compileResponse(response: Response): Promise<WebAssembly.Module> {
   if (typeof WebAssembly.compileStreaming === 'function') {
     try {
       return await WebAssembly.compileStreaming(response.clone());
@@ -13,6 +14,10 @@ export async function compileWasm(url: URL): Promise<WebAssembly.Module> {
     }
   }
   return WebAssembly.compile(await response.arrayBuffer());
+}
+
+export function compileWasm(url: URL): Promise<WebAssembly.Module> {
+  return fetchWasm(url, compileResponse);
 }
 
 export async function compileWasmAsset(url: URL): Promise<WebAssembly.Module> {
@@ -49,6 +54,14 @@ export function createWorkerWasmInitializer(
     return pending;
   }
 
+  /** Compiles the client's body, or downloads the engine here when that body breaks off. */
+  function streamed(stream: ReadableStream<Uint8Array>): Promise<WebAssembly.Module> {
+    return compileStream(stream).catch((error: unknown) => {
+      if (error instanceof WebAssembly.CompileError) throw error;
+      return compile(url);
+    });
+  }
+
   transport.listen((message) => {
     if (!isClientMessage(message) || message.kind !== 'wasm-compile') return;
     if (message.pending) {
@@ -62,20 +75,24 @@ export function createWorkerWasmInitializer(
     const waiting = supply;
     supply = undefined;
     if (waiting) {
-      const next = message.stream ? compileStream(message.stream)
+      const next = message.stream ? streamed(message.stream)
         : message.bytes ? WebAssembly.compile(message.bytes) : compile(url);
       void next.catch(() => {});
       waiting(next);
     } else if (message.stream || message.bytes) {
       if (!pending) {
-        pending = message.stream ? compileStream(message.stream) : WebAssembly.compile(message.bytes!);
+        pending = message.stream ? streamed(message.stream) : WebAssembly.compile(message.bytes!);
         void pending.catch(() => {});
       } else void message.stream?.cancel().catch(() => {});
     } else module();
   });
-  return async (input) => {
+  async function load(input?: ArrayBuffer | WebAssembly.Module): Promise<void> {
     if (input !== undefined) return initialize(input);
     const compiling = module();
+    if (!advertised) {
+      // Also without an announced body: the client then gives the download more time than a silent worker gets.
+      try { transport.post({ protocol: 1, kind: 'wasm-accept' } satisfies HostMessage); } catch {}
+    }
     let compiled: WebAssembly.Module;
     try {
       compiled = await compiling;
@@ -87,7 +104,10 @@ export function createWorkerWasmInitializer(
     if (!advertised) {
       advertised = true;
       const message: HostMessage = { protocol: 1, kind: 'wasm-module', url: url.href, module: compiled };
-      try { transport.post(message); } catch {}
+      try { transport.post(message); } catch {
+        try { transport.post({ protocol: 1, kind: 'progress', id: 1 } satisfies HostMessage); } catch {}
+      }
     }
-  };
+  }
+  return (input) => load(input).catch((error: unknown) => { throw markEngineLoadError(error); });
 }

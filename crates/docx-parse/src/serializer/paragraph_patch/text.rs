@@ -1,8 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 
+use crate::content_control::{
+    FONT_SLOTS, checkbox_font, checkbox_glyph, checkbox_showing, is_checkbox,
+    set_checkbox_checked_xml,
+};
 use crate::paragraph_patch::{
     Attrs, DonorV1, ParagraphPatchV1, PatchErrorCode, TextEditV1, UnitV1,
 };
@@ -149,12 +154,125 @@ fn fill_control(
     ))
 }
 
+/// Whether `patch` sets checkboxes, which only the native save plans.
+pub(super) fn sets_boxes(patch: &ParagraphPatchV1) -> bool {
+    !cfg!(target_family = "wasm")
+        && patch.control_text.is_some()
+        && (patch.seed.units.iter())
+            .any(|unit| matches!(unit, UnitV1::Atom { payload, .. } if is_checkbox(payload)))
+}
+
+/// Sets the paragraph's checkboxes to show the characters of `shown`, one for each.
+fn set_boxes(
+    source: &str,
+    lowered: &Lowered,
+    patch: &ParagraphPatchV1,
+    shown: &str,
+) -> Result<(String, Vec<UnitV1>), Failure> {
+    let invalid = || Failure::structure("sdt: expected checkboxes that show one character");
+    if !patch.text_edits.is_empty() || !patch.run_edits.is_empty() {
+        return Err(invalid());
+    }
+    let xml = &lowered.xml;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let mut units = patch.seed.units.clone();
+    let mut shown = shown.chars();
+    let mut controls = (xml.nodes[0].children.iter()).filter(|&&at| xml.nodes[at].word("sdt"));
+    let mut edits = Vec::new();
+    for unit in &mut units {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" {
+            continue;
+        }
+        let control = *controls.next().ok_or_else(invalid)?;
+        if !is_checkbox(payload) {
+            continue;
+        }
+        let glyph = shown.next().ok_or_else(invalid)?;
+        let next = checkbox_showing(payload, glyph).ok_or_else(invalid)?;
+        if next == *payload {
+            continue;
+        }
+        let props = child(control, "sdtPr")?.ok_or_else(invalid)?;
+        let content = child(control, "sdtContent")?.ok_or_else(invalid)?;
+        // LibreOffice writes an empty run in front of the one with the character.
+        let mut texts = Vec::new();
+        for &run in &xml.nodes[content].children {
+            texts.extend(child(run, "t")?.map(|text| (run, text)));
+        }
+        let [(run, text)] = texts.as_slice() else {
+            return Err(invalid());
+        };
+        let text = &xml.nodes[*text];
+        let old = &source[text.open.end..text.close.start];
+        if text.empty
+            || old.contains('<')
+            || !(super::lower::decode(old)?.chars()).eq(checkbox_glyph(payload))
+        {
+            return Err(invalid());
+        }
+        let checked = next["checked"].as_bool().ok_or_else(invalid)?;
+        let span = xml.nodes[props].span.clone();
+        let state = set_checkbox_checked_xml(&source[span.clone()], checked);
+        edits.push((span, state.map_err(|_| invalid())?));
+        let glyph = glyph.to_string();
+        edits.push((
+            text.span.clone(),
+            text_element(source, text, &escape_text(&glyph), &glyph)?,
+        ));
+        let look = |payload: &Attrs| -> Attrs {
+            let attrs = payload["content"][0]["attrs"].as_object();
+            attrs
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        let (mut was, now) = (look(payload), look(&next));
+        // The font of the state goes in whole: a style or a theme may have given its name.
+        if checkbox_font(&next).is_some()
+            && let Some(family) = was.get_mut("fontFamily").and_then(Value::as_object_mut)
+        {
+            for (slot, _) in FONT_SLOTS {
+                family.remove(slot);
+            }
+        }
+        let place = match child(*run, "rPr")? {
+            Some(at) => xml.nodes[at].span.clone(),
+            None => xml.nodes[*run].open.end..xml.nodes[*run].open.end,
+        };
+        let written = properties::run_properties(
+            &source[place.clone()],
+            &attr_deltas(&was, &now),
+            &Attrs::new(),
+            &now,
+            true,
+        )?;
+        if written != source[place.clone()] {
+            edits.push((place, written));
+        }
+        *payload = next;
+    }
+    if shown.next().is_some() || controls.next().is_some() {
+        return Err(invalid());
+    }
+    Ok((apply_bytes(source, edits)?, units))
+}
+
 pub(super) fn write(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     if let Some(text) = &patch.control_text {
+        if sets_boxes(patch) {
+            return set_boxes(source, lowered, patch, text);
+        }
         return fill_control(source, lowered, patch, text);
     }
     if lowered.cells.iter().any(|cell| {
@@ -278,6 +396,7 @@ pub(super) fn write(
     let mut ranges = Vec::new();
     let mut replay: BTreeMap<u32, Vec<UnitV1>> = BTreeMap::new();
     let mut empty_insert = None;
+    let mut field_inserts = Vec::new();
     for edit in &patch.text_edits {
         if edit
             .insert
@@ -341,6 +460,11 @@ pub(super) fn write(
         if scopes.len() > 1 {
             return Err(Failure::structure("hyperlink: text edit crosses a wrapper"));
         }
+        if let Some((at, run)) = beside_field(lowered, edit, current)? {
+            replay.insert(edit.from, inserted_units(edit));
+            field_inserts.push((at..at, run));
+            continue;
+        }
         let donor = choose_donor(lowered, edit, &covered)?;
         if donor.is_some_and(|cell| cell.retained) {
             return Err(Failure::structure("field: insertion uses retained content"));
@@ -349,17 +473,7 @@ pub(super) fn write(
         if let Some(donor) = donor {
             text_runs.insert(donor.run);
         }
-        let units = edit
-            .insert
-            .iter()
-            .flat_map(|insert| {
-                flatten(&[UnitV1::Text {
-                    text: insert.text.clone(),
-                    attrs: insert.attrs.clone(),
-                }])
-            })
-            .collect();
-        replay.insert(edit.from, units);
+        replay.insert(edit.from, inserted_units(edit));
         match (donor, &edit.donor) {
             (Some(donor), DonorV1::At { at }) => {
                 let named = lowered
@@ -480,11 +594,112 @@ pub(super) fn write(
         let replacement = write_run(source, lowered, run, &cells, &inserts)?;
         writes.push((run, replacement));
     }
-    let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
+    let mut edits = coalesce_edits(source, lowered, &writes, &text_runs);
+    edits.extend(field_inserts);
+    let mut output = apply_bytes(source, edits)?;
     if let Some(edit) = empty_insert {
         output = write_empty(source, lowered, edit, patch)?;
     }
     Ok((output, result_units))
+}
+
+fn inserted_units(edit: &TextEditV1) -> Vec<UnitV1> {
+    edit.insert
+        .iter()
+        .flat_map(|insert| {
+            flatten(&[UnitV1::Text {
+                text: insert.text.clone(),
+                attrs: insert.attrs.clone(),
+            }])
+        })
+        .collect()
+}
+
+/// The runs that hold text inserted beside the field `edit` names as its donor, and their place.
+fn beside_field(
+    lowered: &Lowered,
+    edit: &TextEditV1,
+    current: bool,
+) -> Result<Option<(usize, String)>, Failure> {
+    let DonorV1::At { at: donor } = edit.donor else {
+        return Ok(None);
+    };
+    let field = lowered.cells.partition_point(|cell| cell.to <= donor);
+    let Some(cell) = lowered.cells.get(field).filter(|cell| {
+        edit.from == edit.to
+            && cell.from == donor
+            && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "field")
+    }) else {
+        return Ok(None);
+    };
+    let span = lowered
+        .field_spans
+        .get(&field)
+        .ok_or_else(|| Failure::structure("field: field shares a run"))?;
+    let after = edit.from == cell.to;
+    if !after && (edit.from != 0 || cell.from != 0) {
+        return Err(donor_error("plan names a different donor"));
+    }
+    let span = outside_directions(
+        &lowered.xml,
+        lowered.runs[cell.run].node,
+        span.clone(),
+        after,
+    )?;
+    let at = if after { span.end } else { span.start };
+    let style = unit_attrs(&cell.unit)
+        .get("runStyle")
+        .and_then(|style| style.get("styleId"))
+        .and_then(Value::as_str)
+        .map(|id| format!("<w:rPr><w:rStyle w:val=\"{}\"/></w:rPr>", escape_xml(id)))
+        .unwrap_or_default();
+    let mut runs = String::new();
+    for insert in &edit.insert {
+        let mut deltas = attr_deltas(&insert.inherit, &insert.attrs);
+        deltas.retain(|delta| match delta.path[0].as_str() {
+            key @ ("boldCs" | "italicCs") => insert.attrs.contains_key(key),
+            key @ ("hyperlink" | "runStyle") => {
+                insert.attrs.get(key) != unit_attrs(&cell.unit).get(key)
+            }
+            _ => true,
+        });
+        let properties =
+            properties::run_properties(&style, &deltas, &insert.inherit, &insert.attrs, current)?;
+        let text = text_xml(&insert.text, |raw, text| Ok(generated_text(raw, text)))?;
+        runs.push_str(&format!("<w:r>{properties}{text}</w:r>"));
+    }
+    Ok(Some((at, runs)))
+}
+
+/// `span` widened to the direction wrappers around it: a field does not take their direction, and
+/// text typed beside one does not either.
+fn outside_directions(
+    xml: &Xml,
+    node: usize,
+    span: Range<usize>,
+    after: bool,
+) -> Result<Range<usize>, Failure> {
+    let (mut inner, mut outside) = (span.clone(), span);
+    let mut at_edge = true;
+    let mut parent = xml.nodes[node].parent;
+    while let Some(at) = parent {
+        let wrapper = &xml.nodes[at];
+        at_edge &= !wrapper.word("hyperlink")
+            && if after {
+                wrapper.children.last().map(|&at| xml.nodes[at].span.end) == Some(inner.end)
+            } else {
+                wrapper.children.first().map(|&at| xml.nodes[at].span.start) == Some(inner.start)
+            };
+        inner = wrapper.span.clone();
+        if wrapper.word("bdo") || wrapper.word("dir") {
+            if !at_edge {
+                return Err(donor_error("insertion inside a direction"));
+            }
+            outside = inner.clone();
+        }
+        parent = wrapper.parent;
+    }
+    Ok(outside)
 }
 
 struct Fragment {
@@ -592,7 +807,7 @@ fn coalesce_edits(
     lowered: &Lowered,
     writes: &[(usize, String)],
     text_runs: &BTreeSet<usize>,
-) -> Vec<(std::ops::Range<usize>, String)> {
+) -> Vec<(Range<usize>, String)> {
     let mut edits = Vec::new();
     let mut start = 0;
     while start < writes.len() {

@@ -1,6 +1,6 @@
 import { tableRowEdges, type TableCellBox, type TableRowEdge } from '../internals/tableRowEdges';
 import type { PeerlessPropertyIntent } from './inputEvents';
-import type { PeerlessFrameGeometry } from './viewStore';
+import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewSnapshot } from './viewStore';
 
 /** Twips per layout pixel. */
 const TWIPS_PER_PX = 15;
@@ -119,6 +119,36 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
     }
   }
   return handles;
+}
+
+/**
+ * @internal Height in twips the selected row is shown at, over every page it is on. Missing when a page
+ * that is not built may hold a part of the row, when only vertically merged cells reach it, and while
+ * the geometry is not of the current document.
+ */
+export function paintedRowHeight(view: PeerlessViewSnapshot | null | undefined): number | undefined {
+  const context = view?.editState?.tableContext;
+  const objects = view && geometryMatchesDocument(view) && !view.geometry?.layoutProvisional ? presentedObjects(view.geometry) : null;
+  if (!context || !objects) return undefined;
+  let rowHeight = 0;
+  const pages = new Map<number, { firstRow: number; lastRow: number }>();
+  for (const { kind, cell, rects } of objects.objects) {
+    if (kind !== 'cell' || cell?.table !== `${context.story}#${context.tableIndex}` || !cell.exact) continue;
+    let height = 0;
+    for (const rect of rects) {
+      const page = pages.get(rect.pageIndex) ?? { firstRow: Infinity, lastRow: -1 };
+      pages.set(rect.pageIndex, page);
+      if (rect.repeatedHeader || cell.rowspan !== 1) continue;
+      height += rect.height;
+      page.firstRow = Math.min(page.firstRow, cell.row);
+      page.lastRow = Math.max(page.lastRow, cell.row);
+    }
+    if (cell.row === context.rowIndex) rowHeight = Math.max(rowHeight, height);
+  }
+  // A row can only go on where no other row follows it on its last page, or precedes it on its first.
+  const cut = objects.unbuiltPages.some((page) =>
+    (pages.get(page - 1)?.lastRow ?? Infinity) <= context.rowIndex || (pages.get(page + 1)?.firstRow ?? -1) >= context.rowIndex);
+  return rowHeight > 0 && !cut ? Math.round(rowHeight * TWIPS_PER_PX) : undefined;
 }
 
 /** @internal The handle whose border is nearest page-local `x`, `y` on `pageIndex`, within `tolerance` px. */

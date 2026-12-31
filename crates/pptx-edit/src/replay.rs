@@ -80,11 +80,14 @@ enum Op {
     DeleteSlide(String),
     MoveSlide(String, u32),
     SetSlideNotes(String, String),
+    SetSlideHidden(String, bool),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
+    GroupShapes(String, Vec<String>),
+    UngroupShapes(String, String),
     RemoveShape(String, String),
     MoveShape(String, String, i64, i64),
     ResizeShape(String, String, i64, i64),
@@ -506,6 +509,10 @@ impl WireOp {
                 let (id, text) = tuple(a, 2, 2)?;
                 Op::SetSlideNotes(id, text)
             }
+            "setSlideHidden" => {
+                let (id, hidden) = tuple(a, 2, 2)?;
+                Op::SetSlideHidden(id, hidden)
+            }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddTextBox(id, draft)
@@ -535,6 +542,14 @@ impl WireOp {
                         media_bytes,
                     },
                 )
+            }
+            "groupShapes" => {
+                let (slide, shapes) = tuple(a, 2, 2)?;
+                Op::GroupShapes(slide, shapes)
+            }
+            "ungroupShapes" => {
+                let (slide, shape) = tuple(a, 2, 2)?;
+                Op::UngroupShapes(slide, shape)
             }
             "removeShape" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
@@ -700,10 +715,13 @@ impl Op {
                 session.set_slide_notes(&ctx, id, text)?;
                 Ok(Value::Null)
             }
+            Self::SetSlideHidden(id, hidden) => value(session.set_slide_hidden(&ctx, id, *hidden)?),
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
+            Self::GroupShapes(slide, shapes) => value(session.group_shapes(&ctx, slide, shapes)?),
+            Self::UngroupShapes(slide, shape) => value(session.ungroup_shapes(&ctx, slide, shape)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),
             Self::MoveShape(slide, shape, x, y) => {
                 value(session.move_shape(&ctx, slide, shape, *x, *y)?)
@@ -1112,6 +1130,7 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
+            json!({"method":"setSlideHidden","args":[slide,true]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),

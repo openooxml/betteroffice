@@ -80,7 +80,7 @@ record_codec!(RecoveryCheckpoint = 0 {
 record_codec!(RecoveryHeader = 0 {
     edited_since_open, recalculated_since_open, moved_references_since_open, active_sheet,
     rand_seed, version_nonce, committed_changes, last_calculation, calculation_context,
-    client_id, next_sheet_id
+    client_id, next_sheet_id, formula_locale
 });
 record_codec!(RecoveryDiagnostics = 0 { cycle_cells, limited_cells, budget_exhausted });
 record_codec!(CalculationOptions = 0 { now_serial } => validate_calculation_options);
@@ -100,6 +100,8 @@ impl Codec for RecoveryPreservedHistory {
         if let Some(pair) = recorded {
             pair.write(w);
         }
+        self.closed.write(w);
+        self.refused_before.write(w);
     }
 
     fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
@@ -124,6 +126,8 @@ impl Codec for RecoveryPreservedHistory {
             } else {
                 None
             },
+            closed: Codec::read(r)?,
+            refused_before: Codec::read(r)?,
         })
     }
 }
@@ -802,6 +806,27 @@ impl Codec for Op {
                 totals_row.write(w);
                 style.write(w);
             }
+            Self::AddDataValidation { sheet, range, rule } => {
+                w.u8(48);
+                sheet.write(w);
+                range.write(w);
+                w.str(&serde_json::to_string(rule).expect("a data validation always encodes"));
+            }
+            Self::RemoveDataValidation { sheet, range } => {
+                w.u8(49);
+                sheet.write(w);
+                range.write(w);
+            }
+            Self::SetDataValidations { sheet, from, edits } => {
+                w.u8(50);
+                sheet.write(w);
+                from.write(w);
+                edits
+                    .iter()
+                    .map(crate::data_validation::encode_edit)
+                    .collect::<Vec<_>>()
+                    .write(w);
+            }
             Self::SetTables { tables } if tables.iter().any(|table| table.created.is_some()) => {
                 w.u8(46);
                 write_tables(tables, w);
@@ -1064,6 +1089,25 @@ impl Codec for Op {
                 }
                 Self::RestoreTable { name, index, table }
             }
+            48 => Self::AddDataValidation {
+                sheet: Codec::read(r)?,
+                range: Codec::read(r)?,
+                rule: serde_json::from_str(r.str()?)
+                    .map_err(|_| SnapshotError::new("invalid recovery data validation"))?,
+            },
+            49 => Self::RemoveDataValidation {
+                sheet: Codec::read(r)?,
+                range: Codec::read(r)?,
+            },
+            50 => Self::SetDataValidations {
+                sheet: Codec::read(r)?,
+                from: Codec::read(r)?,
+                edits: Vec::<String>::read(r)?
+                    .iter()
+                    .map(|edit| crate::data_validation::decode_edit(edit))
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(SnapshotError::new)?,
+            },
             _ => return Err(SnapshotError::new("invalid recovery Op")),
         })
     }

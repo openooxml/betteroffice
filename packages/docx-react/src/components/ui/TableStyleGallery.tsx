@@ -13,6 +13,7 @@ import type { TableAction } from './TableToolbar';
 import { MaterialSymbol } from './MaterialSymbol';
 import { useTranslation } from '../../i18n';
 import type { TranslationKey } from '@betteroffice/docx-i18n';
+import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
 
 // ============================================================================
 // PREDEFINED TABLE STYLES
@@ -419,7 +420,7 @@ export function TableStyleGallery({
   useEffect(() => {
     if (!isOpen) return;
     function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (containerRef.current && !happenedIn(containerRef.current, e)) {
         setIsOpen(false);
       }
     }

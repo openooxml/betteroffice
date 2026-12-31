@@ -220,6 +220,12 @@
     "moveSheetLeft": "向左移",
     "moveSheetRight": "向右移"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "appLabel": "試算表編輯器",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "檔案可能已損毀，或使用了此編輯器尚無法讀取的功能。",
     "stoppedError": "編輯器發生問題",
     "stoppedErrorDescription": "請重新開啟活頁簿以繼續編輯。",
+    "recoveryDescription": "無法編輯。請下載復原的活頁簿以保留變更。",
+    "downloadRecovery": "下載復原的活頁簿",
+    "recoveryIncomplete": "您最後輸入的文字可能遺漏。",
+    "recoveryFailed": "無法下載復原的活頁簿。請再試一次。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
+    "failedToSave": "無法儲存活頁簿。您的變更還在。",
+    "slowSave": "儲存所需的時間比平常更長。",
     "reloadPage": "重新載入頁面",
     "showDetails": "顯示詳細資料",
     "openPrompt": "開啟 XLSX 檔案",

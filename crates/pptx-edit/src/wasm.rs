@@ -143,8 +143,10 @@ impl PptxDocument {
 
     #[doc(hidden)]
     #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
-    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, JsValue> {
-        self.inner.change_snapshot_json(publish).map_err(to_js)
+    pub fn change_snapshot_json(&self, slide_id: Option<String>) -> Result<String, JsValue> {
+        self.inner
+            .change_snapshot_json(slide_id.as_deref())
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = sessionMetadataJson)]
@@ -283,6 +285,12 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = applyUpdateJson)]
     pub fn apply_update_json(&self, update: &[u8]) -> Result<String, JsValue> {
         self.inner.apply_update_json(update).map_err(to_js)
+    }
+
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = applyUpdates, skip_typescript)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), JsValue> {
+        self.inner.apply_updates(updates, lengths).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = startUpdateObservation)]
@@ -430,6 +438,11 @@ impl PptxDocument {
         self.inner.set_slide_notes_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setSlideHiddenJson)]
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_hidden_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = moveSlideJson)]
     pub fn move_slide_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.move_slide_json(args).map_err(to_js)
@@ -458,6 +471,16 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = addPictureJson)]
     pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.add_picture_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = groupShapesJson)]
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.group_shapes_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = ungroupShapesJson)]
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.ungroup_shapes_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = removeShapeJson)]

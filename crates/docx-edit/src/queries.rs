@@ -4,17 +4,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
-use yrs::{Any, Map, Out, ReadTxn, Transact};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::empty_cells::EmptyCell;
-use crate::op::{Loc, LocRange, OpError, OpResult, global_of_loc, loc_of_global};
+use crate::op::{Loc, LocRange, OpError, OpResult, global_of_loc, loc_in_bounds, para_bounds};
 use crate::ops::table::{
-    TableRowChangeKind, push_table_row_changes, table_revision_stamps, table_row_changes,
+    TableRowChangeKind, push_table_row_changes, row_stories, table_revision_stamps,
+    table_row_changes,
 };
 use crate::ops::{Chunk, ChunkKind};
 use crate::{
     BREAK_KIND, COMMENTS, DEL, EditError, EditingDoc, INS, KIND_KEY, PARA_ID, ParagraphId,
-    RevisionId, map_string, story_ref,
+    RevisionId, map_string, out_len, story_ref,
 };
 
 /// A tracked change with its story-global `[start, end)`, before its paragraph
@@ -26,6 +28,67 @@ pub(crate) struct RawChange {
     date: String,
     pub(crate) start: u32,
     pub(crate) end: u32,
+    /// The first row the change is on, for a change of table rows.
+    row: Option<usize>,
+}
+
+/// A tracked change and its story-global `[start, end)`.
+pub(crate) type SpannedChange = (ChangeInfo, (u32, u32));
+
+/// The tables and content controls of `story` by index, each with the stories it holds: a list for
+/// every table row.
+fn block_stories<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<(u32, Vec<Vec<String>>)> {
+    let mut blocks = Vec::new();
+    let mut offset = 0u32;
+    for diff in story.diff(txn, YChange::identity) {
+        if let Out::YMap(embed) = &diff.insert {
+            match map_string(embed, txn, KIND_KEY).as_deref() {
+                Some("table") => blocks.push((offset, row_stories(embed, txn))),
+                Some("blockSdt") => {
+                    let held = map_string(embed, txn, "story");
+                    blocks.push((offset, vec![held.into_iter().collect()]));
+                }
+                _ => {}
+            }
+        }
+        offset += out_len(&diff.insert);
+    }
+    blocks
+}
+
+/// The first paragraph in `stories`, through every table and content control in them. The stories
+/// without a paragraph on the way go to `passed`.
+fn first_paragraph<T: ReadTxn>(
+    stories: &[String],
+    txn: &T,
+    passed: &mut BTreeSet<String>,
+) -> Option<Loc> {
+    let mut seen = HashSet::new();
+    let mut pending: Vec<String> = stories.iter().rev().cloned().collect();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        match story_ref(txn, &id) {
+            Ok(content) => match crate::op::para_bounds(&content, txn).first() {
+                Some(first) => return Some(Loc::new(id, first.para_id.clone(), 0)),
+                None => {
+                    let held = block_stories(&content, txn).into_iter();
+                    let held: Vec<String> = held.flat_map(|(_, rows)| rows).flatten().collect();
+                    pending.extend(held.into_iter().rev());
+                    passed.insert(id);
+                }
+            },
+            Err(EditError::CellHasNoStory(_)) => {
+                let para_id = crate::empty_cells::empty_cell_para_key(&id);
+                return Some(Loc::new(id, para_id, 0));
+            }
+            Err(_) => {
+                passed.insert(id);
+            }
+        }
+    }
+    None
 }
 
 /// Which projection of the story text a read query uses.
@@ -465,6 +528,7 @@ fn raw_changes<'a, T: ReadTxn>(
                     } else {
                         chunk.end()
                     },
+                    row: None,
                 });
             }
         });
@@ -481,6 +545,7 @@ fn raw_changes<'a, T: ReadTxn>(
         date: change.date,
         start: change.start,
         end: change.start + 1,
+        row: change.row,
     }));
     crate::sort::sort_by_key(&mut raw, &|change| change.start);
     raw
@@ -732,23 +797,19 @@ impl EditingDoc {
 
     /// Every comment in the side map, with best-effort resolved anchor ranges.
     pub fn list_comments(&self) -> OpResult<Vec<CommentInfo>> {
-        let ids: Vec<String> = {
-            let txn = self.yrs_doc().transact();
-            let Some(comments) = txn.get_map(COMMENTS) else {
-                return Ok(Vec::new());
-            };
-            use yrs::Map;
-            let mut ids: Vec<String> = comments.keys(&txn).map(|key| key.to_string()).collect();
-            crate::sort::sort(&mut ids);
-            ids
+        let txn = self.yrs_doc().transact();
+        let Some(comments) = txn.get_map(COMMENTS) else {
+            return Ok(Vec::new());
         };
+        let mut ids: Vec<String> = comments.keys(&txn).map(|key| key.to_string()).collect();
+        crate::sort::sort(&mut ids);
         let mut result = Vec::new();
+        let mut paragraphs = BTreeMap::new();
         for id in ids {
             let ranges = self
-                .resolve_comment(&id)
+                .resolve_comment_in(&txn, &id)
                 .ok()
                 .map(|anchors| {
-                    let txn = self.yrs_doc().transact();
                     anchors
                         .into_iter()
                         .filter_map(|anchor| {
@@ -760,20 +821,17 @@ impl EditingDoc {
                                     end: Loc::new(anchor.story, para, 0),
                                 });
                             };
+                            let all = paragraphs
+                                .entry(anchor.story.clone())
+                                .or_insert_with(|| para_bounds(&story, &txn));
                             Some(LocRange {
-                                start: loc_of_global(&anchor.story, &story, &txn, anchor.start)
-                                    .ok()?,
-                                end: loc_of_global(&anchor.story, &story, &txn, anchor.end).ok()?,
+                                start: loc_in_bounds(&anchor.story, all, anchor.start).ok()?,
+                                end: loc_in_bounds(&anchor.story, all, anchor.end).ok()?,
                             })
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            let txn = self.yrs_doc().transact();
-            let Some(comments) = txn.get_map(COMMENTS) else {
-                continue;
-            };
-            use yrs::Map;
             let Some(comment) = comments
                 .get(&txn, &id)
                 .and_then(|value| value.cast::<yrs::MapRef>().ok())
@@ -847,36 +905,68 @@ impl EditingDoc {
     }
 
     /// [`Self::list_changes`] with each change's story-global `[start, end)`.
-    pub(crate) fn story_changes(&self, story_id: &str) -> OpResult<Vec<(ChangeInfo, (u32, u32))>> {
+    pub(crate) fn story_changes(&self, story_id: &str) -> OpResult<Vec<SpannedChange>> {
+        Ok(self.placed_changes(story_id)?.0)
+    }
+
+    /// [`Self::story_changes`], and for a story without a paragraph the stories without one that
+    /// were passed in search of a place for them.
+    pub(crate) fn placed_changes(
+        &self,
+        story_id: &str,
+    ) -> OpResult<(Vec<SpannedChange>, Option<BTreeSet<String>>)> {
         let txn = self.yrs_doc().transact();
         let story = match story_ref(&txn, story_id) {
             Ok(story) => story,
-            Err(EditError::CellHasNoStory(_)) => return Ok(Vec::new()),
+            Err(EditError::CellHasNoStory(_)) => return Ok((Vec::new(), None)),
             Err(error) => return Err(error.into()),
         };
         let raw = self.story_raw_changes(story_id, &story, &txn);
         if raw.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let bounds = crate::op::para_bounds(&story, &txn);
-        raw.into_iter()
-            .map(|change| {
-                let range = LocRange {
+        // A story without a paragraph, such as a content control around nothing but a table, has
+        // each change placed at the first paragraph in its table row.
+        let blocks: HashMap<u32, Vec<Vec<String>>> = if bounds.is_empty() {
+            block_stories(&story, &txn).into_iter().collect()
+        } else {
+            HashMap::new()
+        };
+        let mut passed = BTreeSet::new();
+        let mut changes = Vec::with_capacity(raw.len());
+        for change in raw {
+            let range = if bounds.is_empty() {
+                let rows = blocks.get(&change.start).map_or(&[][..], Vec::as_slice);
+                let mut first = |stories: &Vec<String>| first_paragraph(stories, &txn, &mut passed);
+                let place = match change.row {
+                    // A row whose cells are merged into the row above has its place there.
+                    Some(row) => {
+                        let mut upwards = rows.iter().take(row + 1).rev();
+                        upwards.find_map(&mut first)
+                    }
+                    None => rows.iter().find_map(&mut first),
+                };
+                let Some(place) = place else { continue };
+                LocRange::new(place.clone(), place)
+            } else {
+                LocRange {
                     start: crate::op::loc_in_bounds(story_id, &bounds, change.start)?,
                     end: crate::op::loc_in_bounds(story_id, &bounds, change.end)?,
-                };
-                Ok((
-                    ChangeInfo {
-                        revision_id: change.id,
-                        kind: change.kind,
-                        author: change.author,
-                        date: change.date,
-                        range,
-                    },
-                    (change.start, change.end),
-                ))
-            })
-            .collect()
+                }
+            };
+            changes.push((
+                ChangeInfo {
+                    revision_id: change.id,
+                    kind: change.kind,
+                    author: change.author,
+                    date: change.date,
+                    range,
+                },
+                (change.start, change.end),
+            ));
+        }
+        Ok((changes, bounds.is_empty().then_some(passed)))
     }
 
     /// A story's tracked changes as [`Self::story_changes`] finds them, ordered by

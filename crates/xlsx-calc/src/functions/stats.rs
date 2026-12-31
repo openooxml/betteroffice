@@ -2,14 +2,17 @@
 //! references, coerce literal arguments, propagate errors.
 
 use hashbrown::HashMap;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 
-use xlsx_model::{CellRef, CellValue, ErrorValue, SheetId};
+use xlsx_model::{AutoFilter, CellRef, CellValue, ErrorValue, SheetId};
 
 use crate::eval::{Area, EvalContext, as_area, bound_area, err, evaluate, num, union_areas};
 use crate::fmath;
 use crate::parser::Expr;
 
 use super::criteria::{self, Criterion};
+use super::statistics_extra;
 use super::{
     collect_numbers, collect_numbers_anytype, collect_numbers_deep, finite, nth_int, nth_number,
 };
@@ -299,12 +302,91 @@ fn contains_nested_aggregate(expr: &Expr) -> bool {
 /// is therefore O(cells) provider lookups plus O(unique formula texts) of
 /// parsing, and charges no budget of its own: the value reads below go
 /// through the same bounded `cells_ref` the unfiltered aggregates used.
-#[derive(Default)]
-struct NestedScan {
+struct LeftOut {
+    nested: bool,
+    hidden: HiddenRows,
     cache: HashMap<SheetId, HashMap<String, bool>>,
 }
 
-impl NestedScan {
+/// the rows a total leaves out because nobody sees them.
+#[derive(Clone, Copy)]
+enum HiddenRows {
+    /// hidden rows count.
+    Counted,
+    /// left out where the sheet's own filter, with a value chosen, hides them.
+    /// the model does not hold a table's filter, so rows it hides count.
+    Filtered,
+    /// left out however they were hidden.
+    LeftOut,
+}
+
+impl HiddenRows {
+    /// the rows of `area` to leave out, or `None` when there is none.
+    fn of(self, area: &Area, ctx: &EvalContext<'_>) -> Option<HiddenSpans> {
+        let mut rows = area.start.row..=u32::MAX;
+        match self {
+            Self::Counted => return None,
+            Self::Filtered => {
+                let sheet = ctx.provider.workbook()?.sheet(area.sheet)?;
+                let filter = sheet.auto_filter.as_ref().filter(|it| chooses(it))?;
+                let body = filter.range.start.row + 1..=filter.range.end.row;
+                rows = area.start.row.max(*body.start())..=*body.end();
+            }
+            Self::LeftOut => {}
+        }
+        let end = area.start.row + (area.rows as u32).checked_sub(1)?;
+        let spans = ctx.hidden_rows(area.sheet, area.start.row..=end);
+        let next = spans.partition_point(|&(_, last)| last < *rows.start());
+        let met = spans.get(next).is_some_and(|&(first, _)| first <= end);
+        met.then_some(HiddenSpans { spans, next, rows })
+    }
+}
+
+/// hidden rows met in order: a total reads an area row by row.
+struct HiddenSpans {
+    spans: Rc<Vec<(u32, u32)>>,
+    next: usize,
+    rows: RangeInclusive<u32>,
+}
+
+impl HiddenSpans {
+    fn holds(&mut self, area: &Area, index: usize) -> bool {
+        let row = cell_at(area, index).row;
+        while matches!(self.spans.get(self.next), Some(&(_, last)) if last < row) {
+            self.next += 1;
+        }
+        let span = self.spans.get(self.next);
+        self.rows.contains(&row) && span.is_some_and(|&(first, _)| first <= row)
+    }
+}
+
+/// whether a value is chosen; a column can also be listed to hide its button.
+fn chooses(filter: &AutoFilter) -> bool {
+    const CRITERIA: [&str; 6] = [
+        "filters",
+        "customFilters",
+        "dynamicFilter",
+        "top10",
+        "colorFilter",
+        "iconFilter",
+    ];
+    let xml = filter.raw_xml.as_deref().unwrap_or_default();
+    xml.split('<').any(|tag| {
+        let end = tag.find(|c: char| !c.is_ascii_alphanumeric() && c != ':');
+        let name = &tag[..end.unwrap_or(tag.len())];
+        CRITERIA.contains(&name.rsplit(':').next().unwrap_or(name))
+    })
+}
+
+impl LeftOut {
+    fn new(nested: bool, hidden: HiddenRows) -> Self {
+        Self {
+            nested,
+            hidden,
+            cache: HashMap::new(),
+        }
+    }
+
     fn is_nested(&mut self, sheet: SheetId, at: CellRef, ctx: &EvalContext<'_>) -> bool {
         let Some(src) = ctx.provider.formula(sheet, at) else {
             return false;
@@ -363,8 +445,7 @@ fn cell_at(area: &Area, index: usize) -> CellRef {
 fn collect_numbers_skipping(
     args: &[Expr],
     ctx: &EvalContext<'_>,
-    skip: bool,
-    scan: &mut NestedScan,
+    left_out: &mut LeftOut,
 ) -> Result<Vec<f64>, ErrorValue> {
     let mut nums = Vec::new();
     for arg in args {
@@ -372,8 +453,15 @@ fn collect_numbers_skipping(
             Some(Ok(areas)) => {
                 for area in &areas {
                     let (bounded, values) = bounded_values(area, ctx)?;
+                    let mut hidden = left_out.hidden.of(&bounded, ctx);
                     for (index, value) in values.iter().enumerate() {
-                        if skip && scan.is_nested(bounded.sheet, cell_at(&bounded, index), ctx) {
+                        let unseen = hidden
+                            .as_mut()
+                            .is_some_and(|rows| rows.holds(&bounded, index));
+                        if unseen
+                            || left_out.nested
+                                && left_out.is_nested(bounded.sheet, cell_at(&bounded, index), ctx)
+                        {
                             continue;
                         }
                         super::push_reference_number(&mut nums, value)?;
@@ -412,9 +500,8 @@ fn collect_numbers_skipping(
 fn count_skipping(
     args: &[Expr],
     ctx: &EvalContext<'_>,
-    skip: bool,
     counta: bool,
-    scan: &mut NestedScan,
+    left_out: &mut LeftOut,
 ) -> Result<i64, ErrorValue> {
     let mut count = 0i64;
     for arg in args {
@@ -422,8 +509,15 @@ fn count_skipping(
             Some(Ok(areas)) => {
                 for area in &areas {
                     let (bounded, values) = bounded_values(area, ctx)?;
+                    let mut hidden = left_out.hidden.of(&bounded, ctx);
                     for (index, value) in values.iter().enumerate() {
-                        if skip && scan.is_nested(bounded.sheet, cell_at(&bounded, index), ctx) {
+                        let unseen = hidden
+                            .as_mut()
+                            .is_some_and(|rows| rows.holds(&bounded, index));
+                        if unseen
+                            || left_out.nested
+                                && left_out.is_nested(bounded.sheet, cell_at(&bounded, index), ctx)
+                        {
                             continue;
                         }
                         let counted = if counta {
@@ -581,48 +675,39 @@ fn mode_of_numbers(nums: &[f64]) -> CellValue {
     }
 }
 
-/// codes 14-17 over a collected list; `k` is the rank/quantile argument as
-/// the standalone LARGE/SMALL/PERCENTILE/QUARTILE would read it.
-fn ranked_value(code: i64, nums: &[f64], args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    let mut sorted = nums.to_vec();
-    sorted.sort_by(f64::total_cmp);
+/// codes 16-19 over a sorted list: `PERCENTILE.INC`, `QUARTILE.INC` and their
+/// `.EXC` forms.
+fn quantile_value(code: i64, sorted: &[f64], k: f64) -> CellValue {
+    let value = match code {
+        16 => percentile_inc(sorted, k),
+        17 => percentile_inc(sorted, k.trunc() / 4.0),
+        18 => statistics_extra::percentile_exc(sorted, k),
+        _ => statistics_extra::quartile_exc_of(sorted, k),
+    };
+    match value {
+        Ok(v) => finite(v),
+        Err(e) => err(e),
+    }
+}
+
+/// codes 14-19 over a collected list; `k` is the rank or the quantile.
+fn ranked_value(code: i64, mut nums: Vec<f64>, k: f64) -> CellValue {
+    nums.sort_by(f64::total_cmp);
     match code {
-        14 | 15 => {
-            let k = match nth_int(args, ctx, args.len() - 1) {
-                Ok(k) => k,
-                Err(e) => return err(e),
-            };
-            if k < 1 || k as usize > sorted.len() {
-                return err(ErrorValue::Num);
-            }
-            num(if code == 14 {
-                sorted[sorted.len() - k as usize]
-            } else {
-                sorted[k as usize - 1]
-            })
-        }
-        16 | 17 => {
-            let k = match nth_number(args, ctx, args.len() - 1) {
-                Ok(k) => k,
-                Err(e) => return err(e),
-            };
-            let k = if code == 17 { k.trunc() / 4.0 } else { k };
-            match percentile_inc(&sorted, k) {
-                Ok(v) => finite(v),
-                Err(e) => err(e),
-            }
-        }
-        _ => err(ErrorValue::Value),
+        14 => nth_from_end(&nums, k, true),
+        15 => nth_from_end(&nums, k, false),
+        _ => quantile_value(code, &nums, k),
     }
 }
 
 /// SUBTOTAL(code, ...): one of eleven aggregates, chosen by code. 1-11 and
-/// 101-111 select the same function; the 100 series also skips manually
-/// hidden rows, which we do not model, so both behave alike here. cells in
+/// 101-111 select the same function; the 100 series also leaves out rows
+/// hidden by hand, both leave out rows the sheet's filter hides. cells in
 /// the references whose own formula contains a SUBTOTAL or AGGREGATE call
 /// (see [`contains_nested_aggregate`]) are skipped as if empty, for every
 /// code including COUNT and COUNTA, so a grand total over group subtotals
-/// does not double count. hidden/filtered rows are not modelled.
+/// does not double count. rows a table's filter hides are not told apart from
+/// rows hidden by hand, so 1-11 count them.
 pub(crate) fn subtotal(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 {
         return err(ErrorValue::Value);
@@ -631,37 +716,38 @@ pub(crate) fn subtotal(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(code) => code,
         Err(e) => return err(e),
     };
-    let code = if (101..=111).contains(&code) {
-        code - 100
+    let (code, hidden) = if (101..=111).contains(&code) {
+        (code - 100, HiddenRows::LeftOut)
     } else {
-        code
+        (code, HiddenRows::Filtered)
     };
     if !(1..=11).contains(&code) {
         return err(ErrorValue::Value);
     }
     let rest = &args[1..];
-    let mut scan = NestedScan::default();
+    let mut left_out = LeftOut::new(true, hidden);
     match code {
-        2 | 3 => match count_skipping(rest, ctx, true, code == 3, &mut scan) {
+        2 | 3 => match count_skipping(rest, ctx, code == 3, &mut left_out) {
             Ok(count) => num(count as f64),
             Err(e) => err(e),
         },
-        _ => match collect_numbers_skipping(rest, ctx, true, &mut scan) {
+        _ => match collect_numbers_skipping(rest, ctx, &mut left_out) {
             Ok(nums) => numbers_value(code, &nums),
             Err(e) => err(e),
         },
     }
 }
 
-/// AGGREGATE(code, options, ...): the SUBTOTAL aggregates plus LARGE, SMALL,
-/// PERCENTILE and QUARTILE, with an options flag that says what to ignore.
+/// AGGREGATE(code, options, ...): the SUBTOTAL aggregates plus LARGE, SMALL
+/// and both kinds of PERCENTILE and QUARTILE, with an options flag that says
+/// what to ignore.
 /// Options 2,3,6,7 ignore errors, which is the whole point of the function in
 /// most sheets. options 0-3 (and an omitted options argument, which reads as
 /// 0) also ignore cells in a reference whose own formula contains a SUBTOTAL
 /// or AGGREGATE call, as SUBTOTAL itself does; options 4-7 include those
 /// cells. only the reference form has cells to skip: a computed array
 /// argument (the array form used with codes 14-19) is taken as computed.
-/// hidden rows are not modelled.
+/// options 1,3,5,7 leave out hidden rows, the others count filtered rows too.
 pub(crate) fn aggregate(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 3 {
         return err(ErrorValue::Value);
@@ -679,57 +765,93 @@ pub(crate) fn aggregate(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
     let rest = &args[2..];
     let skip_errors = matches!(options, 2 | 3 | 6 | 7);
-    let skip_nested = matches!(options, 0..=3);
-    let mut scan = NestedScan::default();
+    let hidden = if options % 2 == 1 {
+        HiddenRows::LeftOut
+    } else {
+        HiddenRows::Counted
+    };
+    let mut left_out = LeftOut::new(matches!(options, 0..=3), hidden);
     let value = match code {
-        1..=13 if code == 2 || code == 3 => {
-            match count_skipping(rest, ctx, skip_nested, code == 3, &mut scan) {
-                Ok(count) => num(count as f64),
-                Err(e) => err(e),
-            }
-        }
-        1..=13 => match collect_numbers_skipping(rest, ctx, skip_nested, &mut scan) {
+        14..=19 => return ranked_aggregate(code, rest, skip_errors, ctx, &mut left_out),
+        2 | 3 => match count_skipping(rest, ctx, code == 3, &mut left_out) {
+            Ok(count) => num(count as f64),
+            Err(e) => err(e),
+        },
+        _ => match collect_numbers_skipping(rest, ctx, &mut left_out) {
             Ok(nums) => numbers_value(code, &nums),
             Err(e) => err(e),
         },
-        14..=17 => {
-            if rest.len() != 2 {
-                err(ErrorValue::Value)
-            } else {
-                match collect_numbers_skipping(&rest[..rest.len() - 1], ctx, skip_nested, &mut scan)
-                {
-                    Ok(nums) => ranked_value(code, &nums, rest, ctx),
-                    Err(e) => err(e),
-                }
-            }
-        }
-        _ => return err(ErrorValue::Value),
     };
-    match (&value, skip_errors) {
-        (CellValue::Error { .. }, true) => {
-            aggregate_ignoring_errors(code, rest, ctx, skip_nested, &mut scan)
+    match value {
+        CellValue::Error { .. } if skip_errors => {
+            aggregate_ignoring_errors(code, rest, ctx, &mut left_out)
         }
-        _ => value,
+        value => value,
+    }
+}
+
+/// codes 14-19 of `AGGREGATE`: one array, read once, and a number behind it,
+/// which is not read when an error among the values is the answer or no value
+/// is left.
+fn ranked_aggregate(
+    code: i64,
+    args: &[Expr],
+    skip_errors: bool,
+    ctx: &EvalContext<'_>,
+    left_out: &mut LeftOut,
+) -> CellValue {
+    if args.len() != 2 {
+        return err(ErrorValue::Value);
+    }
+    let nums = if skip_errors {
+        match numeric_literals(&args[..1], ctx, left_out, true) {
+            (nums, true) if nums.is_empty() => return err(ErrorValue::Num),
+            (nums, false) if nums.is_empty() => return err(ErrorValue::Div0),
+            (nums, _) => nums,
+        }
+    } else {
+        match collect_numbers_skipping(&args[..1], ctx, left_out) {
+            Ok(nums) => nums,
+            Err(error) => return err(error),
+        }
+    };
+    match nth_number(args, ctx, 1) {
+        Ok(k) => ranked_value(code, nums, k),
+        // excel answers #VALUE! whatever error the quantile of 16-19 is
+        Err(_) if code > 15 => err(ErrorValue::Value),
+        Err(error) => err(error),
     }
 }
 
 /// the numeric cells of an argument list, skipping errors (and, when
 /// `skip` is set, nested SUBTOTAL/AGGREGATE cells), as a literal list the
-/// scalar aggregates can be re-run over.
+/// scalar aggregates can be re-run over, and whether every argument was read.
+/// `coerce` counts a lone computed logical or text of a number as that number.
 fn numeric_literals(
     args: &[Expr],
     ctx: &EvalContext<'_>,
-    skip: bool,
-    scan: &mut NestedScan,
-) -> Vec<f64> {
+    left_out: &mut LeftOut,
+    coerce: bool,
+) -> (Vec<f64>, bool) {
     let mut nums = Vec::new();
+    let mut read = true;
     for arg in args {
         match reference_areas(arg, ctx) {
             Some(Ok(areas)) => {
                 for area in &areas {
                     if let Ok((bounded, values)) = bounded_values(area, ctx) {
+                        let mut hidden = left_out.hidden.of(&bounded, ctx);
                         for (index, value) in values.iter().enumerate() {
-                            if skip && scan.is_nested(bounded.sheet, cell_at(&bounded, index), ctx)
+                            let unseen = hidden
+                                .as_mut()
+                                .is_some_and(|rows| rows.holds(&bounded, index));
+                            if unseen
+                                || left_out.nested
+                                    && left_out.is_nested(
+                                        bounded.sheet,
+                                        cell_at(&bounded, index),
+                                        ctx,
+                                    )
                             {
                                 continue;
                             }
@@ -737,10 +859,12 @@ fn numeric_literals(
                                 nums.push(*value);
                             }
                         }
+                    } else {
+                        read = false;
                     }
                 }
             }
-            Some(Err(_)) => {}
+            Some(Err(_)) => read = false,
             // `ROW(range)/(range=key)` is the nth-match idiom: a computed
             // block whose misses are #DIV/0!, which the skip-errors options
             // exist to drop
@@ -754,34 +878,36 @@ fn numeric_literals(
                         }
                     }
                 }
-                value => {
-                    if let CellValue::Number { value } = value.into_scalar() {
-                        nums.push(value);
-                    }
-                }
+                value => match value.into_scalar() {
+                    CellValue::Number { value } => nums.push(value),
+                    CellValue::Bool { value } if coerce => nums.push(f64::from(value)),
+                    CellValue::Text { value } if coerce => nums.extend(ctx.parse_number(&value)),
+                    CellValue::Error {
+                        value: ErrorValue::Ref | ErrorValue::Name,
+                    } => read = false,
+                    _ => {}
+                },
             },
         }
     }
-    nums
+    (nums, read)
 }
 
-/// re-run an aggregate over only the cells that are not errors. every code
-/// `AGGREGATE` accepts is handled here, so an error in the input cannot turn a
-/// supported code into `#VALUE!`.
+/// re-run one of the codes 1-13 over only the cells that are not errors, so an
+/// error in the input cannot turn a supported code into `#VALUE!`.
 fn aggregate_ignoring_errors(
     code: i64,
     args: &[Expr],
     ctx: &EvalContext<'_>,
-    skip_nested: bool,
-    scan: &mut NestedScan,
+    left_out: &mut LeftOut,
 ) -> CellValue {
-    let take = match code {
-        14..=17 => args.len().saturating_sub(1),
-        _ => args.len(),
-    };
-    let mut nums = numeric_literals(&args[..take], ctx, skip_nested, scan);
+    let (mut nums, read) = numeric_literals(args, ctx, left_out, false);
     if nums.is_empty() {
-        return err(ErrorValue::Div0);
+        let cells = || args.iter().all(|arg| reference_areas(arg, ctx).is_some());
+        return match code {
+            4..=6 | 9 | 12 | 13 if read && cells() => numbers_value(code, &nums),
+            _ => err(ErrorValue::Div0),
+        };
     }
     let n = nums.len() as f64;
     let mean = nums.iter().sum::<f64>() / n;
@@ -797,14 +923,6 @@ fn aggregate_ignoring_errors(
             return err(ErrorValue::Div0);
         }
         finite((squares / (n - lost)).sqrt())
-    };
-    // 14-17 take a rank or quantile as their final argument
-    let k = match code {
-        14..=17 => match nth_number(args, ctx, args.len() - 1) {
-            Ok(k) => k,
-            Err(e) => return err(e),
-        },
-        _ => 0.0,
     };
     nums.sort_by(f64::total_cmp);
     match code {
@@ -824,12 +942,6 @@ fn aggregate_ignoring_errors(
             (nums[nums.len() / 2 - 1] + nums[nums.len() / 2]) / 2.0
         }),
         13 => mode_of(&nums),
-        14 => nth_from_end(&nums, k, true),
-        15 => nth_from_end(&nums, k, false),
-        16 | 17 => match percentile_inc(&nums, if code == 16 { k } else { k.trunc() / 4.0 }) {
-            Ok(v) => finite(v),
-            Err(e) => err(e),
-        },
         _ => err(ErrorValue::Value),
     }
 }
@@ -970,6 +1082,10 @@ fn rank_by(args: &[Expr], ctx: &EvalContext<'_>, average: bool) -> CellValue {
 pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| matches!(v, CellValue::Number { .. })) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),
@@ -1000,6 +1116,10 @@ pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 pub(crate) fn counta(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| !matches!(v, CellValue::Empty)) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),
@@ -1167,8 +1287,10 @@ fn matching_numbers(
     let mut nums = Vec::new();
     for i in criteria::matching_indices(pairs, ctx)? {
         let (r, c) = (i / cols, i % cols);
-        if let CellValue::Number { value } = *value_area.get_ref(ctx, r, c)? {
-            nums.push(value);
+        match *value_area.get_ref(ctx, r, c)? {
+            CellValue::Number { value } => nums.push(value),
+            CellValue::Error { value } => return Err(value),
+            _ => {}
         }
     }
     Ok(nums)

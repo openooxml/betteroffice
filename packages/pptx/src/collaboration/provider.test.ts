@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { roomFullError } from '../../../../shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -927,24 +928,89 @@ describe('CollaborationProvider lifecycle', () => {
     expect(transport.disconnectCount).toBe(1);
   });
 
+  for (const [code, ended, event] of [
+    ['transport', 'retry', { type: 'error', error: new Error('offline') }],
+    ['transport', 'reload', { type: 'error', error: roomFullError() }],
+    ['protocol', 'reload', { type: 'message', data: Uint8Array.of(0xff) }],
+    ['replica', 'reload', { type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) }],
+    ['backpressure', 'retry', undefined],
+  ] as const) {
+    it(`reports ${ended} before the ${code} error`, () => {
+      const replica = new FakeReplica();
+      const transport = new FakeTransport();
+      const provider = new CollaborationProvider(replica, transport, { maxPendingBytes: 0 });
+      const events: Array<CollaborationStatusChange | string> = [];
+      provider.onStatus((change) => events.push(change));
+      provider.onError((error) => events.push(error.code));
+      transport.accept = code !== 'backpressure';
+      if (code === 'replica') replica.applyError = new Error('merge refused');
+      provider.connect();
+      transport.emit({ type: 'open' });
+      if (event) transport.emit(event);
+      expect(events).toEqual([
+        { status: 'connecting', synced: false },
+        { status: 'connected', synced: false },
+        { status: 'disconnected', synced: false, ended },
+        code,
+      ]);
+      expect(provider.ended).toBe(ended);
+      provider.disconnect();
+      expect(provider.ended).toBeUndefined();
+      expect(events[events.length - 1]).toEqual({ status: 'disconnected', synced: false });
+      provider.destroy();
+    });
+  }
+
+  it('hides an end from later listeners when an earlier one connects again', () => {
+    const transport = new FakeTransport();
+    const provider = new CollaborationProvider(new FakeReplica(), transport);
+    provider.onStatus((change) => { if (change.ended) provider.connect(); });
+    const later: CollaborationStatusChange[] = [];
+    provider.onStatus((change) => later.push(change));
+    provider.connect();
+    transport.emit({ type: 'open' });
+    transport.emit({ type: 'error', error: new Error('offline') });
+    expect(later).toEqual([
+      { status: 'connecting', synced: false },
+      { status: 'connected', synced: false },
+      { status: 'connecting', synced: false },
+    ]);
+    expect(provider.ended).toBeUndefined();
+    provider.destroy();
+  });
+
   it('emits connection and initial-sync status changes', () => {
     const replica = new FakeReplica();
     const transport = new FakeTransport();
     const provider = new CollaborationProvider(replica, transport);
     const changes: CollaborationStatusChange[] = [];
-    provider.onStatus((change) => changes.push({ ...change }));
+    const snapshots: Array<CollaborationStatusChange['ended']> = [];
+    provider.onStatus((change) => {
+      changes.push({ ...change });
+      snapshots.push(provider.ended);
+    });
 
     provider.connect();
     transport.emit({ type: 'open' });
     transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of()) });
     transport.emit({ type: 'close', reason: 'network' });
+    transport.emit({ type: 'close' });
+    transport.emit({ type: 'error', error: new Error('offline') });
+    provider.connect();
+    provider.disconnect();
+    provider.destroy();
 
-    expect(changes).toEqual([
+    expect(changes).toStrictEqual([
       { status: 'connecting', synced: false },
       { status: 'connected', synced: false },
       { status: 'connected', synced: true },
       { status: 'disconnected', synced: false },
+      { status: 'disconnected', synced: false, ended: 'retry' },
+      { status: 'connecting', synced: false },
+      { status: 'disconnected', synced: false },
+      { status: 'destroyed', synced: false },
     ]);
+    expect(snapshots).toEqual(changes.map((change) => change.ended));
   });
 
   it('unsubscribes status and error listeners independently', () => {

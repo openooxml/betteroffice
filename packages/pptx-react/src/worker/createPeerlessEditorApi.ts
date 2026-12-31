@@ -1,15 +1,16 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { hitEditable } from '../../../../shared/pptxEditableHit';
-import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle, type SavePresentationOptions } from '@betteroffice/pptx';
+import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle,
+  type Proposal, type ProposalEdit, type SavePresentationOptions } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
   PresentationCommandAccessMethod,
 } from '@betteroffice/pptx/worker';
-import { copyExportFaceBytes, invokePeerless } from './peerlessObjectCommands';
+import { copyExportFaceBytes, invokePeerless, proposalSnapshot, proposeChanges } from './peerlessObjectCommands';
 import { peerlessGestureActive } from './peerlessViewStore';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
-import type { PptxCommandStore } from '../commands/types';
+import type { PptxCommandResult, PptxCommandStore } from '../commands/types';
 import type { PptxPointPosition } from '../PptxEditor';
 import type { PptxWorkerEditorApi } from './createWorkerEditorApi';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
@@ -17,6 +18,16 @@ import { LEGACY_SYNC_API } from '../runtimeOptions';
 
 type AsyncOperations = Pick<PptxWorkerEditorApi,
   'getPositionAtPoint' | 'clearSelection' | 'selectText' | 'goToSlide' | 'refresh' | 'refreshProposals'>;
+
+export interface PptxProposalRequest {
+  agentId: string;
+  note?: string | null;
+  edits: ProposalEdit[];
+}
+
+export type PptxProposalResult =
+  | { ok: true; proposal: Proposal }
+  | Extract<PptxCommandResult, { ok: false }>;
 
 export type PptxAsyncEditorAccess = {
   [K in PresentationCommandAccessMethod]: (...args: Parameters<PresentationCommandAccessMethods[K]>) => Promise<ReturnType<PresentationCommandAccessMethods[K]>>;
@@ -32,6 +43,16 @@ export type PptxAsyncEditorApi = Omit<PptxWorkerEditorApi,
   [K in keyof AsyncOperations]: (...args: Parameters<AsyncOperations[K]>) => Promise<ReturnType<AsyncOperations[K]>>;
 } & Pick<PptxAsyncEditorAccess, 'exportStructured' | 'exportMarkdown'> & {
   handleAsync(): Promise<PptxAsyncEditorAccess>;
+  /** Renders a slide by ID or zero-based index as PNG bytes. */
+  renderPng: PptxAsyncEditorAccess['renderPng'];
+  /** Reads the original media part bytes and rejects a missing path. */
+  mediaBytes: PptxAsyncEditorAccess['mediaBytes'];
+  /** Reads the slide position at client coordinates, or null outside slide content. */
+  readPositionAtPoint(clientX: number, clientY: number): Promise<PptxPointPosition | null>;
+  /** Stages edits for review after pending input commits. */
+  proposeChanges(request: PptxProposalRequest): Promise<PptxProposalResult>;
+  /** Reads pending proposals and their staleness at one presentation version. */
+  readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
   /** Flushes pending input, serializes the presentation to .pptx bytes and hands them to onSave. Does not download. */
   save(options?: SavePresentationOptions): Promise<Uint8Array>;
   /** @deprecated Use {@link save}, which is async on the default editor. */
@@ -120,6 +141,9 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     return !ack.outcomes.some((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled') &&
       run.store.getSnapshot().confirmed?.frame.slideId === slideId;
   };
+  const positionAtPoint = (clientX: number, clientY: number) => fenced(async () => {
+    await installed(); return peerlessPositionAtPoint(run, canvas, clientX, clientY);
+  });
   const api: PptxAsyncEditorApi = {
     get commands() { run.require(); return commands ?? unsupported('commands'); },
     get hydrated() { run.require(); return run.hydrated; },
@@ -138,6 +162,14 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     findText: (request) => read('findText', request),
     exportStructured: (options) => read('exportStructured', options),
     exportMarkdown: (...args) => read('exportMarkdown', ...args),
+    mediaBytes: (path) => read('mediaBytes', path),
+    renderPng: (target, options) => fenced(() => run.client.renderPng?.(target, options) ??
+      Promise.reject(new PptxWorkerUnsupportedError('renderPng'))),
+    proposeChanges: (request) => proposeChanges(access, request),
+    readProposals: () => fenced(async () => {
+      const { version, editState } = await run.client.flush();
+      return proposalSnapshot(version, editState.proposals);
+    }),
     validateEdits: (request) => read('validateEdits', request),
     applyEdits: async (request) => {
       admit();
@@ -174,9 +206,8 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
       await installed();
     },
     focus() { run.require(); focus(); },
-    getPositionAtPoint: (clientX, clientY) => fenced(async () => {
-      await installed(); return peerlessPositionAtPoint(run, canvas, clientX, clientY);
-    }),
+    getPositionAtPoint: positionAtPoint,
+    readPositionAtPoint: positionAtPoint,
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
     admitMutation();
@@ -221,13 +252,12 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     isProposalsAvailable: () => read('isProposalsAvailable'),
     anchorCaret: (id, index) => read('anchorCaret', id, index),
     resolveCaretAnchor: (anchor) => read('resolveCaretAnchor', anchor),
-    mediaBytes: (path) => read('mediaBytes', path),
+    mediaBytes: api.mediaBytes,
     readCommandContent: (request) => read('readCommandContent', request),
     layouts: () => read('layouts'),
     metafileSvg: (path) => read('metafileSvg', path),
     replaceExportFace: async (family, bytes) => read('replaceExportFace', family, copyExportFaceBytes(bytes)),
-    renderPng: (target, options) => fenced(() => run.client.renderPng?.(target, options) ??
-      Promise.reject(new PptxWorkerUnsupportedError('renderPng'))),
+    renderPng: api.renderPng,
     ...mutations,
     version: api.version, readContent: api.readContent, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
