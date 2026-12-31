@@ -21274,7 +21274,7 @@ mod tests {
     }
 
     #[test]
-    fn an_inline_pie_keeps_the_outlines_of_its_slices() {
+    fn a_pie_keeps_the_outlines_of_its_slices_however_it_is_read() {
         let mut value = json!({
             "id": "chart:inline", "width": 192, "height": 96,
             "chart": {"chartType": "pie", "series": [{
@@ -21287,8 +21287,17 @@ mod tests {
             }]}
         });
         normalize_integral_json_numbers(&mut value);
-        let chart = inline_chart_block(&value).unwrap();
-        for chart in [&*chart, &through_json::<ChartBlockIn>(&value).unwrap()] {
+        let inline = inline_chart_block(&value).unwrap();
+        let mut block = value.clone();
+        block["kind"] = json!("chart");
+        let Ok(BlockIn::Chart(block)) = serde_json::from_value(block) else {
+            panic!("a chart block");
+        };
+        for chart in [
+            &*inline,
+            &*block,
+            &through_json::<ChartBlockIn>(&value).unwrap(),
+        ] {
             let mut prims = Vec::new();
             let fragment = ChartFragmentIn {
                 block_id: chart.id.clone(),
