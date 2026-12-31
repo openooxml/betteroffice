@@ -16,15 +16,23 @@ function zoomed(
   zoom: number,
   top: number,
   boxHeight: number,
-  clientHeight = Math.round(boxHeight)
+  clientHeight = Math.round(boxHeight),
+  scale = 1
 ) {
   const element = document.createElement('div');
   Object.defineProperties(element, {
     currentCSSZoom: { value: zoom },
     clientHeight: { value: clientHeight },
+    offsetHeight: { value: Math.round(boxHeight) },
+    offsetWidth: { value: 800 },
   });
   element.getBoundingClientRect = () =>
-    ({ top, height: boxHeight * zoom, bottom: top + boxHeight * zoom } as DOMRect);
+    ({
+      top,
+      width: 800 * zoom * scale,
+      height: boxHeight * zoom * scale,
+      bottom: top + boxHeight * zoom * scale,
+    } as DOMRect);
   return element;
 }
 
@@ -93,6 +101,25 @@ describe('viewportColumnBand', () => {
       expect(band.top - band.columnTop).toBeCloseTo(scrollTop - 8, 9);
       expect(band.height).toBeCloseTo(1_000, 9);
     }
+  });
+
+  test('reads the band in column layout pixels under a CSS transform', () => {
+    for (const scale of [0.8, 1.25]) for (const zoom of [1, 1.5]) {
+      const scrollTop = 20_440;
+      const top = 40.25 + (8 - scrollTop) * zoom * scale;
+      const column = zoomed(zoom, top, 109_424.4, undefined, scale);
+      const band = viewportColumnBand(zoomed(zoom, 40.25, 900, 900, scale), column);
+      expect(band.top - band.columnTop).toBeCloseTo(scrollTop - 8, 0);
+      expect(band.height).toBeCloseTo(900, 1);
+      expect(viewportColumnBand(null, column).height).toBeCloseTo(window.innerHeight / (zoom * scale), 1);
+    }
+  });
+
+  test('does not take the taller box of a skewed column for a scale', () => {
+    const column = zoomed(1, -5_100, 5_984);
+    column.getBoundingClientRect = () => ({ top: -5_100, width: 800, height: 7_480 } as DOMRect);
+    const band = viewportColumnBand(zoomed(1, 0, 300), column);
+    expect(band).toEqual({ columnTop: -5_100, top: 0, height: 300 });
   });
 
   test('passes unzoomed client rects and clientHeight through unchanged', () => {

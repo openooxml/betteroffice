@@ -659,6 +659,7 @@ describe('peer-less plugins', () => {
   test('cross-sheet scrolling publishes an empty selection and paints only the destination', async () => {
     const host = pluginWorker();
     const plugin = recorder('navigator');
+    const clock = selectionClock();
     try {
       const view = await host.mount({ plugins: [plugin.plugin] });
       const presented = host.session.markPresented as ReturnType<typeof mock>;
@@ -690,8 +691,23 @@ describe('peer-less plugins', () => {
       } } });
       await act(async () => host.ack(selecting));
       expect(last(plugin.contexts).snapshot.selection?.cells).toEqual(selectionAt({ row: 1, col: 1 }));
-    } finally { host.restore(); }
+    } finally { try { host.restore(); } finally { clock.restore(); } }
   });
+
+  async function selectVisibleCell(host: ReturnType<typeof pluginWorker>, context: XlsxPluginContext<State>) {
+    const navigation = context.navigation.selectCells({ sheetId: 'sheet:0',
+      selection: selectionAt({ row: 1, col: 0 }) }, { expectVersion: 'v1' });
+    const command = await host.dispatched(1);
+    expect(command.frame).toBeUndefined();
+    await act(async () => { host.ack(command); expect(await navigation).toEqual({ ok: true }); });
+    await host.paint();
+  }
+
+  function expectCachedSelection({ calls }: ReturnType<typeof pluginWorker>, sheet: number) {
+    expect(calls.cellGeometry).not.toHaveBeenCalled();
+    expect(calls.sheetView).not.toHaveBeenCalledWith(sheet);
+    expect(calls.frame.mock.calls.map(([, options]) => options?.sheet ?? sheet)).not.toContain(sheet);
+  }
 
   test('visible selection lets print finish and later input proceed', async () => {
     const host = pluginWorker();
@@ -704,15 +720,8 @@ describe('peer-less plugins', () => {
         pluginGrants: { navigator: { commands: ['print'] } } });
       const presented = host.session.markPresented as ReturnType<typeof mock>;
       presented.mockClear();
-      const navigation = plugin.contexts[0].navigation.selectCells({ sheetId: 'sheet:0',
-        selection: selectionAt({ row: 1, col: 0 }) }, { expectVersion: 'v1' });
-      const command = await host.dispatched(1);
-      expect(command.frame).toBeUndefined();
-      await act(async () => { host.ack(command); expect(await navigation).toEqual({ ok: true }); });
-      await host.paint();
-      expect(host.calls.cellGeometry).not.toHaveBeenCalled();
-      expect(host.calls.sheetView).not.toHaveBeenCalled();
-      expect(host.calls.frame).not.toHaveBeenCalled();
+      await selectVisibleCell(host, plugin.contexts[0]);
+      expectCachedSelection(host, 0);
       let printing!: ReturnType<XlsxPluginContext<State>['commands']['execute']>;
       await act(async () => { printing = plugin.contexts[0].commands.execute('print', null); await printing; });
       expect(host.session.whenPresented).toHaveBeenCalledWith(1);
@@ -732,12 +741,29 @@ describe('peer-less plugins', () => {
     }
   });
 
+  test('visible selection uses the cache even when the neighboring sheet is prefetched', async () => {
+    const host = pluginWorker();
+    const plugin = recorder('navigator');
+    const clock = selectionClock();
+    try {
+      await host.mount({ plugins: [plugin.plugin] });
+      await selectVisibleCell(host, plugin.contexts[0]);
+      expect(host.calls.sheetView).not.toHaveBeenCalledWith(1);
+      expect(host.calls.frame.mock.calls.map(([, options]) => options?.sheet)).not.toContain(1);
+      await act(async () => { await clock.tick(400); });
+      expect(host.calls.sheetView.mock.calls.filter(([sheet]) => sheet === 1)).toHaveLength(1);
+      expect(host.calls.frame).toHaveBeenCalledWith(expect.anything(), { sheet: 1 });
+      expectCachedSelection(host, 0);
+    } finally { try { host.restore(); } finally { clock.restore(); } }
+  });
+
   test('concurrent sheet navigation finishes each reveal before starting the next', async () => {
     const host = pluginWorker(3);
     const plugin = recorder('navigator');
     const geometry = promisePair<Awaited<ReturnType<typeof host.calls.cellGeometry>>>();
     const revealing = promisePair<void>();
     host.calls.cellGeometry.mockImplementationOnce(() => { revealing.resolve(); return geometry.promise; });
+    const clock = selectionClock();
     try {
       const view = await host.mount({ plugins: [plugin.plugin] });
       const context = plugin.contexts[0];
@@ -763,12 +789,12 @@ describe('peer-less plugins', () => {
       expect(host.calls.cellGeometry).toHaveBeenCalledTimes(2);
       expect(host.calls.sheetView).toHaveBeenCalledTimes(2);
       expect(host.calls.frame).toHaveBeenCalledTimes(1);
-    } finally { host.restore(); }
+    } finally { try { host.restore(); } finally { clock.restore(); } }
   });
 
   for (const expectVersion of ['v1', 'v2']) {
     test(`same-sheet navigation checks ${expectVersion} after a held edit acknowledgement`, async () => {
-      const host = pluginWorker();
+      const host = pluginWorker(1);
       const plugin = recorder('writer');
       try {
         await host.mount({ plugins: [plugin.plugin],
@@ -821,9 +847,7 @@ describe('peer-less plugins', () => {
         expect(view.getByTestId('xlsx-selection')).toBeDefined();
         expect(plugin.events).toContainEqual(expect.objectContaining({ type: 'selection-change',
           selection: { sheetId: 'sheet:0', sheetIndex: 0, cells: selectionAt({ row: 1, col: 0 }), chartId: null } }));
-        expect(host.calls.cellGeometry).not.toHaveBeenCalled();
-        expect(host.calls.sheetView).not.toHaveBeenCalled();
-        expect(host.calls.frame).not.toHaveBeenCalled();
+        expectCachedSelection(host, 0);
       } finally { host.restore(); }
     });
   }
@@ -1387,7 +1411,7 @@ describe('XlsxEditor plugins', () => {
       release();
     }
     const more = view.getByTestId('xlsx-toolbar-more');
-    act(() => more.focus());
+    await act(() => more.focus());
     fireEvent.keyDown(more, { key: 'ArrowDown' });
     const overflow = view.getByRole('menu', { name: 'More toolbar items' });
     const toolbarButton = within(overflow).queryByRole('menuitem', { name: /^Gesture bold/ })
@@ -1531,7 +1555,7 @@ describe('XlsxEditor plugins', () => {
     ]);
 
     const more = view.getByTestId('xlsx-toolbar-more');
-    act(() => more.focus());
+    await act(() => more.focus());
     fireEvent.keyDown(more, { key: 'ArrowDown' });
     const menu = view.getByRole('menu', { name: 'More toolbar items' });
     const entry = within(menu).getByRole('menuitemcheckbox', { name: /^Mark/ });
@@ -1774,7 +1798,7 @@ describe('XlsxEditor plugins', () => {
     const version = api().handle.version();
     const scroll = view.getByTestId('xlsx-scroll');
     const field = view.getByTestId('panel-input');
-    act(() => field.focus());
+    await act(() => field.focus());
     const reversed = { anchor: { row: 3, col: 2 }, focus: { row: 1, col: 0 } };
     expect(
       await act(() =>
@@ -2823,23 +2847,24 @@ describe('XlsxEditor plugin adapters', () => {
 
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
     const cell = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
-    act(() => cell.focus());
+    await act(() => cell.focus());
     fireEvent.compositionStart(cell);
     fireEvent.change(cell, { target: { value: '日本' } });
-    let settled = false;
-    const composing = context()
-      .read.readCells({ ranges: [b3] })
-      .then((result) => {
-        settled = true;
+    const order: string[] = [];
+    let composing!: Promise<typeof read>;
+    await act(async () => {
+      composing = context().read.readCells({ ranges: [b3] }).then((result) => {
+        order.push('read');
         return result;
       });
-    await settle(50);
-    expect(settled).toBe(false);
+    });
     fireEvent.change(cell, { target: { value: '日本語' } });
     const composed = await act(async () => {
       fireEvent.compositionEnd(cell);
+      order.push('compositionEnd');
       return composing;
     });
+    expect(order).toEqual(['compositionEnd', 'read']);
     expect(composed).toMatchObject({ ok: true, version: api().handle.version() });
     if (composed.ok) expect(composed.ranges[0].cells[0][0].displayText).toBe('日本語');
   });

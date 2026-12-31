@@ -1,10 +1,6 @@
 mod common;
 
-use std::sync::mpsc::channel;
-use std::thread;
-use std::time::Duration;
-
-use betteroffice_docx::{Document, LayoutInput};
+use betteroffice_docx::{Document, LayoutInput, LayoutResult};
 use docx_layout::types::{ColumnLayout, MAX_COLUMNS};
 use serde_json::{Value, json};
 
@@ -43,20 +39,31 @@ fn input(columns: Option<ColumnLayout>) -> LayoutInput {
     input
 }
 
-fn pages(columns: Option<ColumnLayout>) -> usize {
-    let (sender, receiver) = channel();
-    thread::spawn(move || {
-        let document = Document::open(&common::sample_docx()).unwrap();
-        let pages = document
-            .layout(input(columns))
-            .map(|result| result.layout.pages.len())
-            .map_err(|error| error.to_string());
-        let _ = sender.send(pages);
-    });
-    receiver
-        .recv_timeout(Duration::from_secs(10))
-        .expect("layout returns")
-        .unwrap()
+fn assert_bounded_count(columns: &ColumnLayout) {
+    let count = columns.count;
+    assert!(count.is_finite(), "{count}");
+    assert!((1.0..=MAX_COLUMNS as f64).contains(&count), "{count}");
+}
+
+fn checked_layout(columns: ColumnLayout) -> LayoutResult {
+    let document = Document::open(&common::sample_docx()).unwrap();
+    let result = document.layout(input(Some(columns))).unwrap();
+    assert!(!result.layout.pages.is_empty());
+    assert_bounded_count(result.layout.columns.as_ref().unwrap());
+    for page in &result.layout.pages {
+        if let Some(columns) = &page.columns {
+            assert_bounded_count(columns);
+        }
+    }
+    assert_eq!(result.display_list.pages.len(), result.layout.pages.len());
+    for page in &result.display_list.pages {
+        assert!(page.column_bounds.len() <= MAX_COLUMNS);
+    }
+    result
+}
+
+fn pages(columns: ColumnLayout) -> usize {
+    checked_layout(columns).layout.pages.len()
 }
 
 #[test]
@@ -76,40 +83,39 @@ fn column_count_is_clamped_to_the_laid_out_range() {
 
 #[test]
 fn layout_returns_for_a_huge_unequal_column_count() {
-    assert_eq!(pages(Some(columns(1e9))), pages(Some(columns(45.0))));
+    assert_eq!(pages(columns(1e9)), pages(columns(45.0)));
 }
 
 #[test]
 fn layout_keeps_two_unequal_columns() {
-    assert_eq!(pages(Some(columns(2.0))), 1);
+    let result = checked_layout(columns(2.0));
+    assert_eq!(result.layout.pages.len(), 1);
+    assert_eq!(result.layout.columns.unwrap().count, 2.0);
 }
 
 #[test]
 fn layout_returns_for_a_zero_column_count() {
-    assert!(pages(Some(columns(0.0))) >= 1);
+    checked_layout(columns(0.0));
 }
 
 #[test]
 fn layout_returns_for_a_negative_column_count() {
-    assert!(pages(Some(columns(-3.0))) >= 1);
+    checked_layout(columns(-3.0));
 }
 
 #[test]
 fn layout_returns_for_a_nan_column_count() {
-    assert!(pages(Some(columns(f64::NAN))) >= 1);
+    checked_layout(columns(f64::NAN));
 }
 
 #[test]
 fn layout_returns_for_an_infinite_column_count() {
-    assert_eq!(
-        pages(Some(columns(f64::INFINITY))),
-        pages(Some(columns(45.0)))
-    );
+    assert_eq!(pages(columns(f64::INFINITY)), pages(columns(45.0)));
 }
 
 #[test]
 fn layout_returns_for_a_huge_separated_column_count() {
-    assert_eq!(pages(Some(separated(1e9))), pages(Some(separated(45.0))));
+    assert_eq!(pages(separated(1e9)), pages(separated(45.0)));
 }
 
 #[test]

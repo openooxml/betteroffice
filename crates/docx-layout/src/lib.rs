@@ -82,7 +82,6 @@ pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
 mod revision_colors;
-mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
@@ -115,6 +114,7 @@ mod typed_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod work_counters;
 
+pub(crate) use ooxml_drawingml::transcode;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 #[cfg(target_arch = "wasm32")]
@@ -237,13 +237,6 @@ pub fn layout_document_json_str(input: &str) -> Result<String, String> {
 #[cfg(target_arch = "wasm32")]
 fn js_error(error: String) -> JsValue {
     JsValue::from_str(&error)
-}
-
-/// wasm wrapper over [`layout_to_json`].
-#[cfg(target_arch = "wasm32")]
-#[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
-pub fn layout_document_json(input: &str) -> Result<String, JsValue> {
-    layout_document_json_str(input).map_err(js_error)
 }
 
 /// Builds a display list from a `{ measured, options, layout }` JSON envelope,
@@ -1159,6 +1152,7 @@ pub(crate) fn docx_space_shrink_limit(
                     || ('\u{1ab0}'..='\u{1aff}').contains(&ch)
                     || ('\u{1dc0}'..='\u{1dff}').contains(&ch)
                     || ('\u{2000}'..='\u{206f}').contains(&ch)
+                    || ('\u{20a0}'..='\u{20cf}').contains(&ch)
                     || ('\u{20d0}'..='\u{20ff}').contains(&ch)
                     || ('\u{fe20}'..='\u{fe2f}').contains(&ch)
             })

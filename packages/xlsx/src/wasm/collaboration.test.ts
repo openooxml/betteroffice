@@ -1,4 +1,7 @@
 import { beforeAll, describe, expect, it } from 'bun:test';
+import JSZip from 'jszip';
+import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../../shared/office-session/xlsxVisibleRowRuns';
+import { numbersWorkbook } from '../session/testHelpers';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -72,6 +75,38 @@ describe('wasm collaboration', () => {
     }
   });
 
+  it('asks for the saved file where rows have moved a table a formula names', () => {
+    const made = openWorkbook(sampleBytes());
+    made.applyOps([{
+      type: 'addTable', sheet: 0, name: 'Made', header_row: true, totals_row: false,
+      range: { start: { row: 0, col: 23 }, end: { row: 2, col: 23 } },
+    }]);
+    made.editCell(0, 0, 25, '=SUM(Made[Column1])');
+    const bytes = made.save();
+    made.dispose();
+    const standalone = openWorkbook(bytes);
+    const join = () => {
+      const peer = openWorkbook(bytes, { collaborative: true, clientId: 6100 });
+      try {
+        expect(peer.applyUpdate(standalone.encodeStateAsUpdate()).applied).toBe(true);
+      } finally {
+        peer.dispose();
+      }
+    };
+    try {
+      join();
+      standalone.applyOps([{ type: 'insertRows', sheet: 0, at: 0, count: 1 }]);
+      const refused = 'save the file and share the saved file instead';
+      expect(() => standalone.encodeStateAsUpdate()).toThrow(refused);
+      expect(() => standalone.encodeStateAsUpdate(Uint8Array.of(0))).toThrow(refused);
+      expect(standalone.cell(0, 1, 25).input).toBe('=SUM(Made[Column1])');
+      standalone.undo();
+      join();
+    } finally {
+      standalone.dispose();
+    }
+  });
+
   it('validates client IDs at the generated wasm boundary before casting', () => {
     for (const clientId of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
       expect(() => XlsxDocument.openCollaborative(sampleBytes(), clientId)).toThrow(
@@ -130,6 +165,40 @@ describe('wasm collaboration', () => {
       right.applyUpdate(concurrentLeft);
       expect(left.cell(0, 19, 2).input).toBe(right.cell(0, 19, 2).input);
       expect([...left.encodeStateVector()]).toEqual([...right.encodeStateVector()]);
+    } finally {
+      left.dispose();
+      right.dispose();
+    }
+  });
+
+  it('applies exactly the cleared cells on a peer without the autofilter and preserves its hidden row 3', async () => {
+    const zip = await JSZip.loadAsync(await numbersWorkbook(5));
+    const data = [['Item', 'Team', 'Units'], ['pen', 'X', '5'], ['ink', 'Y', '2'], ['pad', 'X', '8'], ['box', 'X', '9']]
+      .map((row, i) => {
+        const cells = row.map((input, col) => {
+          const ref = 'ABC'[col] + String(i + 1);
+          return col === 2 && i > 0 ? `<c r="${ref}"><v>${input}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${input}</t></is></c>`;
+        });
+        return `<row r="${i + 1}"${i === 2 ? ' hidden="1"' : ''}>${cells.join('')}</row>`;
+      }).join('');
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetPr filterMode="1"/><sheetData>${data}</sheetData>
+      <autoFilter ref="A1:C5"><filterColumn colId="1"><filters><filter val="X"/></filters></filterColumn></autoFilter></worksheet>`);
+    const file = await zip.generateAsync({ type: 'uint8array' });
+    const left = openWorkbook(file, { collaborative: true, clientId: 1003 });
+    const right = openWorkbook(file, { collaborative: true, clientId: 1004 });
+    try {
+      right.applyOps([{ type: 'setAutoFilter', sheet: 0, range: null }]);
+      const range = { top: 1, bottom: 3, left: 0, right: 2 };
+      const spans = left.displayList({ x: 0, y: 0, width: 500, height: 200 }).grid!.hiddenRowSpans!;
+      const runs = xlsxVisibleRowRuns(range, (row) => spans.some(([a, b]) => a <= row && row <= b),
+        [{ a1: left.sheetInfoFor(0).autoFilter!, headerRows: 1 }], spans);
+      const before = left.encodeStateVector();
+      left.editCells(0, xlsxClearEdits(range, runs)!);
+      expect(right.applyUpdate(left.encodeStateAsUpdate(before)).applied).toBe(true);
+      expect(right.sheetInfoFor(0).autoFilter).toBeFalsy();
+      expect(right.rangeCells(0, 'A2:C4').map((row) => row.map((cell) => cell.input)))
+        .toEqual([['', '', ''], ['ink', 'Y', '2'], ['', '', '']]);
     } finally {
       left.dispose();
       right.dispose();

@@ -6,6 +6,9 @@
     "failed": "التحرير غير متاح. قم بتنزيل العرض التقديمي المسترد.",
     "disabled": "هذه الميزة غير متاحة في وضع التحرير هذا.",
     "recovery": "تنزيل العرض التقديمي المسترد",
+    "recoveryFailed": "تعذر تنزيل العرض التقديمي المسترد. حاول مرة أخرى.",
+    "recoveryIncomplete": "قد تكون آخر تغييراتك مفقودة.",
+    "recoveryOlder": "تعذّر استرداد آخر التغييرات. يمكنك تنزيل العرض التقديمي كما كان في الساعة {time}.",
     "image": "جارٍ تحضير الصورة"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "تم تحديد {name}",
     "editingText": "جارٍ تحرير {name}"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "appLabel": "محرر شرائح العرض التقديمي",
     "opening": "جارٍ فتح العرض التقديمي…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "التحرير غير متاح. قم بتنزيل العرض التقديمي المسترد للاحتفاظ بتغييراتك.",
     "loadError": "تعذر تحميل المحرر",
     "loadErrorDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "failedToSave": "تعذر حفظ العرض التقديمي. لا تزال تغييراتك هنا.",
     "reloadPage": "إعادة تحميل الصفحة",
     "showDetails": "إظهار التفاصيل",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "تم تغيير التخطيط",
     "backgroundChanged": "تم تغيير الخلفية",
+    "slideHidden": "تم إخفاء الشريحة",
+    "slideShown": "تم إظهار الشريحة",
     "rowInserted": "تم إدراج صف",
     "rowDeleted": "تم حذف صف",
     "columnInserted": "تم إدراج عمود",

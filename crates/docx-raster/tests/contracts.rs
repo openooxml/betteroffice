@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use docx_layout::display_list::DisplayList;
+use docx_layout::display_list::{DisplayList, Primitive, build_display_list_json};
 use docx_raster::{
     FontChains, GlyphCache, ImageCache, ImageMap, ImageScope, MAX_IMAGE_PIXELS,
     MAX_PAGE_IMAGE_PIXELS, RenderResources, render_page, render_page_cached, render_png,
@@ -16,6 +16,20 @@ const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/Liberatio
 
 #[path = "../../docx-layout/tests/fixtures/base_latin.rs"]
 mod base_latin;
+
+#[test]
+fn justified_wrap_space_leaves_the_png_unchanged() {
+    let (mut fonts, chains, images) = empty_resources();
+    let mut scene = base_latin::justified_wrap(&mut fonts);
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let png = render_png(&scene, 0, &resources).unwrap();
+    let primitives = &mut scene.pages[0].primitives;
+    let index = primitives.iter().position(
+        |p| matches!(p, Primitive::GlyphRun(r) if r.text == " " && r.glyphs[0].advance == 0.003),
+    );
+    primitives.remove(index.unwrap());
+    assert_eq!(png, render_png(&scene, 0, &resources).unwrap());
+}
 
 #[test]
 fn fontless_paragraph_rasterizes_with_ink() {
@@ -710,6 +724,136 @@ fn text_run_bold_without_a_bold_face_paints_synthetic_weight() {
     assert!(
         ink_pixels(&bold) > ink_pixels(&plain),
         "the browser text path emboldens the regular face"
+    );
+}
+
+#[test]
+fn synthetic_italic_shears_glyph_run_top_right_without_moving_the_baseline() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let shaped = shape(&fonts, font, "H", 96.0, &[]).expect("shape");
+    let glyphs: Vec<Value> = shaped
+        .iter()
+        .map(|glyph| {
+            json!({
+                "id": glyph.glyph_id,
+                "x": 24.0 + f64::from(glyph.x_offset),
+                "y": 136.0 - f64::from(glyph.y_offset),
+                "cluster": glyph.cluster,
+                "advance": glyph.x_advance
+            })
+        })
+        .collect();
+    let primitive = |synthetic: bool| {
+        json!({
+            "kind": "glyphRun",
+            "fontId": font.to_u32(),
+            "size": 96,
+            "color": "#000000",
+            "text": "H",
+            "syntheticItalic": synthetic,
+            "glyphs": glyphs
+        })
+    };
+    let chains = FontChains::new();
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let plain = render_png(&list(240.0, 160.0, vec![primitive(false)]), 0, &resources)
+        .expect("plain render");
+    let italic = render_png(&list(240.0, 160.0, vec![primitive(true)]), 0, &resources)
+        .expect("italic render");
+    let (plain_left, plain_right, plain_top, plain_bottom) = ink_bounds(&plain).expect("plain ink");
+    let (italic_left, italic_right, italic_top, italic_bottom) =
+        ink_bounds(&italic).expect("italic ink");
+    assert_eq!((italic_top, italic_bottom), (plain_top, plain_bottom));
+    assert!(
+        italic_left.abs_diff(plain_left) <= 1,
+        "baseline left stays anchored ({italic_left} against {plain_left})"
+    );
+    assert!(
+        italic_right > plain_right + 8,
+        "shearing leans the top right ({italic_right} against {plain_right})"
+    );
+}
+
+#[test]
+fn synthetic_italic_shadow_pads_scratch_surface_for_right_overhang() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let shaped = shape(&fonts, font, "H", 96.0, &[]).expect("shape");
+    let glyphs: Vec<Value> = shaped
+        .iter()
+        .map(|glyph| {
+            json!({
+                "id": glyph.glyph_id,
+                "x": 24.0 + f64::from(glyph.x_offset),
+                "y": 136.0 - f64::from(glyph.y_offset),
+                "cluster": glyph.cluster,
+                "advance": glyph.x_advance
+            })
+        })
+        .collect();
+    let primitive = |synthetic: bool| {
+        json!({
+            "kind": "glyphRun",
+            "fontId": font.to_u32(),
+            "size": 96,
+            "color": "#ffffff",
+            "text": "H",
+            "syntheticItalic": synthetic,
+            "textShadow": "shadow",
+            "glyphs": glyphs
+        })
+    };
+    let chains = FontChains::new();
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let plain = render_png(&list(240.0, 160.0, vec![primitive(false)]), 0, &resources)
+        .expect("plain shadow render");
+    let italic = render_png(&list(240.0, 160.0, vec![primitive(true)]), 0, &resources)
+        .expect("italic shadow render");
+    let (_, plain_right, _, _) = ink_bounds(&plain).expect("plain shadow ink");
+    let (_, italic_right, _, _) = ink_bounds(&italic).expect("italic shadow ink");
+    assert!(
+        italic_right > plain_right + 8,
+        "synthetic-italic shadow extends right with sheared top ({italic_right} against {plain_right})"
+    );
+}
+
+#[test]
+fn text_run_italic_without_an_italic_face_paints_synthetic_slant() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let chains = FontChains::from([
+        ("carlito|0|0".to_string(), vec![font]),
+        ("carlito|0|1".to_string(), vec![font]),
+    ]);
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let primitive = |style: &str| {
+        json!({
+            "kind": "text",
+            "text": "H",
+            "x": 24,
+            "baselineY": 136,
+            "width": 120,
+            "font": format!("{style}400 96px Carlito, sans-serif"),
+            "color": "#000000"
+        })
+    };
+    let plain =
+        render_png(&list(240.0, 160.0, vec![primitive("")]), 0, &resources).expect("plain render");
+    let italic = render_png(
+        &list(240.0, 160.0, vec![primitive("italic ")]),
+        0,
+        &resources,
+    )
+    .expect("italic render");
+    let (_, plain_right, _, _) = ink_bounds(&plain).expect("plain ink");
+    let (_, italic_right, _, _) = ink_bounds(&italic).expect("italic ink");
+    assert!(
+        italic_right > plain_right + 8,
+        "the text path shears the upright fallback face ({italic_right} against {plain_right})"
     );
 }
 
@@ -1908,6 +2052,67 @@ fn scale_transforms_geometry_and_clip_masks() {
         u32::from_be_bytes(second.bytes[20..24].try_into().unwrap()),
         64
     );
+}
+
+#[test]
+fn a_thick_diagonal_border_stays_in_its_cell_on_every_page() {
+    let (fonts, chains, images) = empty_resources();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let ink = |style: &str, side: &str, pages: &[(u32, u32)]| -> Vec<(u32, u32, u32, u32)> {
+        let border = json!({ "style": style, "width": 12, "color": "#FF0000" });
+        let empty = json!({ "blocks": [] });
+        let pages: Vec<Value> = pages
+            .iter()
+            .map(|(start, end)| {
+                json!({ "size": { "w": 300, "h": 160 }, "margins": {}, "fragments": [{
+                    "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200,
+                    "height": (end - start) * 24, "rowStart": start, "rowEnd": end,
+                    "carriedToNext": *end == 1, "carriedFromPrev": *start == 1
+                }] })
+            })
+            .collect();
+        let input = json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 7, "rows": [
+                    { "cells": [
+                        { "rowSpan": 2, "blocks": [], "borders": { side: border } },
+                        empty
+                    ] },
+                    { "cells": [empty] }
+                ] },
+                "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 48,
+                    "rows": [
+                        { "height": 24, "cells": [empty, empty] },
+                        { "height": 24, "cells": [empty] }
+                    ] }
+            }],
+            "options": {},
+            "layout": { "pages": pages }
+        });
+        let json = build_display_list_json(&input.to_string()).unwrap();
+        let scene: DisplayList = serde_json::from_str(&json).unwrap();
+        (0..scene.pages.len())
+            .map(|page| {
+                let page = render_page(&scene, page, &resources).unwrap();
+                ink_bounds(&page.bytes).unwrap()
+            })
+            .collect()
+    };
+    let mut outside = Vec::new();
+    for style in ["single", "double", "wave"] {
+        for side in ["tl2br", "tr2bl"] {
+            for (pages, bottom) in [(&[(0, 2)][..], 97), (&[(0, 1), (1, 2)][..], 73)] {
+                for (page, found) in ink(style, side, pages).into_iter().enumerate() {
+                    let (left, right, top, low) = found;
+                    if left < 50 || right > 149 || top < 50 || low > bottom {
+                        outside.push((style, side, pages.len(), page, found));
+                    }
+                }
+            }
+        }
+    }
+    assert!(outside.is_empty(), "{outside:?}");
+    assert_eq!(ink("single", "tl2br", &[(0, 2)]), [(50, 149, 50, 97)]);
 }
 
 #[test]

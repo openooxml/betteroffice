@@ -80,11 +80,14 @@ enum Op {
     DeleteSlide(String),
     MoveSlide(String, u32),
     SetSlideNotes(String, String),
+    SetSlideHidden(String, bool),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
+    GroupShapes(String, Vec<String>),
+    UngroupShapes(String, String),
     RemoveShape(String, String),
     MoveShape(String, String, i64, i64),
     ResizeShape(String, String, i64, i64),
@@ -92,6 +95,7 @@ enum Op {
     SetShapeFill(String, String, Option<String>),
     SetShapeStroke(String, String, ShapeStroke),
     SetShapeAdjust(String, String, BTreeMap<String, f64>),
+    SetShapeRotation(String, String, f64),
     BringShapeToFront(String, String),
     SendShapeToBack(String, String),
     BringShapeForward(String, String),
@@ -338,13 +342,43 @@ impl WireOp {
             )?,
             "addTextBox" if self.args.len() >= 2 => fields(
                 &self.args[1],
-                &["name", "rect", "text", "style", "autofit", "textInsets"],
+                &[
+                    "name",
+                    "rect",
+                    "text",
+                    "style",
+                    "textAnchor",
+                    "autofit",
+                    "textInsets",
+                ],
             )?,
-            "addShape" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
-            }
+            "addShape" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &[
+                    "name",
+                    "geometry",
+                    "rect",
+                    "fill",
+                    "text",
+                    "style",
+                    "textAnchor",
+                ],
+            )?,
             "addLine" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
+                fields(
+                    &self.args[1],
+                    &[
+                        "name",
+                        "from",
+                        "to",
+                        "geometry",
+                        "stroke",
+                        "fromSide",
+                        "toSide",
+                        "detour",
+                        "adjustValues",
+                    ],
+                )?;
                 if let Some(from) = self.args[1].get("from") {
                     fields(from, &["x", "y"])?;
                 }
@@ -475,6 +509,10 @@ impl WireOp {
                 let (id, text) = tuple(a, 2, 2)?;
                 Op::SetSlideNotes(id, text)
             }
+            "setSlideHidden" => {
+                let (id, hidden) = tuple(a, 2, 2)?;
+                Op::SetSlideHidden(id, hidden)
+            }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddTextBox(id, draft)
@@ -505,6 +543,14 @@ impl WireOp {
                     },
                 )
             }
+            "groupShapes" => {
+                let (slide, shapes) = tuple(a, 2, 2)?;
+                Op::GroupShapes(slide, shapes)
+            }
+            "ungroupShapes" => {
+                let (slide, shape) = tuple(a, 2, 2)?;
+                Op::UngroupShapes(slide, shape)
+            }
             "removeShape" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
                 Op::RemoveShape(slide, shape)
@@ -532,6 +578,10 @@ impl WireOp {
             "setShapeAdjust" => {
                 let (slide, shape, adj) = tuple(a, 3, 3)?;
                 Op::SetShapeAdjust(slide, shape, adj)
+            }
+            "setShapeRotation" => {
+                let (slide, shape, degrees) = tuple(a, 3, 3)?;
+                Op::SetShapeRotation(slide, shape, degrees)
             }
             "bringShapeToFront" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
@@ -665,10 +715,13 @@ impl Op {
                 session.set_slide_notes(&ctx, id, text)?;
                 Ok(Value::Null)
             }
+            Self::SetSlideHidden(id, hidden) => value(session.set_slide_hidden(&ctx, id, *hidden)?),
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
+            Self::GroupShapes(slide, shapes) => value(session.group_shapes(&ctx, slide, shapes)?),
+            Self::UngroupShapes(slide, shape) => value(session.ungroup_shapes(&ctx, slide, shape)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),
             Self::MoveShape(slide, shape, x, y) => {
                 value(session.move_shape(&ctx, slide, shape, *x, *y)?)
@@ -687,6 +740,9 @@ impl Op {
             }
             Self::SetShapeAdjust(slide, shape, adj) => {
                 value(session.set_shape_adjust(&ctx, slide, shape, adj)?)
+            }
+            Self::SetShapeRotation(slide, shape, degrees) => {
+                value(session.set_shape_rotation(&ctx, slide, shape, *degrees)?)
             }
             Self::BringShapeToFront(slide, shape) => {
                 value(session.bring_to_front(&ctx, slide, shape)?)
@@ -835,9 +891,10 @@ impl DeckSession {
         self.replay_state.borrow_mut().applying = false;
         let result = match dispatched {
             Ok(result) => result,
-            Err(error) => {
+            Err(mut error) => {
                 if self.replay_diagnostics() != before {
                     self.replay_state.borrow_mut().failed = true;
+                    error.code = "stage".into();
                 }
                 return Err(error);
             }
@@ -1073,6 +1130,7 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
+            json!({"method":"setSlideHidden","args":[slide,true]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),
@@ -1087,6 +1145,7 @@ mod tests {
             json!({"method":"setShapeFill","args":[slide,shape,"#112233"]}),
             json!({"method":"setShapeStroke","args":[slide,shape,{"color":"#332211","widthPt":2}]}),
             json!({"method":"setShapeAdjust","args":[slide,shape,{"adj":12000,"adj1":100}]}),
+            json!({"method":"setShapeRotation","args":[slide,shape,-45]}),
             json!({"method":"bringShapeToFront","args":[slide,shape]}),
             json!({"method":"sendShapeToBack","args":[slide,shape]}),
             json!({"method":"bringShapeForward","args":[slide,shape]}),
@@ -1568,5 +1627,123 @@ mod tests {
                 bottom: Some(0),
             })
         );
+    }
+
+    #[test]
+    fn add_shape_replay_accepts_embedded_text_and_anchor_and_rejects_unknown_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let rect = json!({"x": 100, "y": 200, "width": 1_200_000, "height": 600_000});
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Bad",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "text": "Card",
+                    "unknownField": true
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Card",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "fill": "#EEF2FF",
+                    "text": "Service Node",
+                    "style": {"bold": true, "fontSizePt": 14},
+                    "textAnchor": "ctr"
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert!(!shape.text_box);
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories.len(), 1);
+        assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
+    }
+
+    #[test]
+    fn add_line_replay_accepts_connector_routing_fields_and_rejects_unknown_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Bad",
+                    "from": {"x": 100_000, "y": 100_000},
+                    "to": {"x": 500_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "fromSide": "bottom",
+                    "extraField": true
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let fractional_detour = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Bad Detour",
+                    "from": {"x": 100_000, "y": 100_000},
+                    "to": {"x": 500_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "detour": 381_000.5
+                }]
+            }
+        });
+        assert!(worker.replay_json(&fractional_detour.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Routed",
+                    "from": {"x": 500_000, "y": 300_000},
+                    "to": {"x": 200_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "fromSide": "bottom",
+                    "toSide": "bottom",
+                    "detour": 381_000,
+                    "adjustValues": {"adj1": 2.5}
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(shape.geometry, "bentConnector3");
+        assert_eq!(shape.rotation_deg, 90.0);
+        assert_eq!(shape.adjust_values.get("adj1").copied(), Some(2.5));
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
     }
 }

@@ -9,6 +9,7 @@ import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
+export const ACCEPTED_PACKAGE_PROCESSING_WAIT_MS = 30 * 60_000;
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
@@ -241,9 +242,11 @@ export function commitBlocker(sha, api = githubApi, mainBlocker = mainHeadBlocke
   if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
   const blocker = mainBlocker(sha, api);
   if (blocker) return blocker;
-  const ci = api(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
-  const conclusion = ci.workflow_runs[0]?.conclusion;
-  if (conclusion !== 'success') return `CI on ${sha} is ${conclusion ?? 'not finished'}`;
+  const { workflow_runs: [ci] } = api(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
+  if (ci?.conclusion !== 'success') return `CI on ${sha} is ${ci?.conclusion ?? 'not finished'}`;
+  // A run whose jobs were skipped for a later commit succeeds as well.
+  const jobs = api(`actions/runs/${ci.id}/jobs?filter=all&per_page=100`, true).flatMap((page) => page.jobs);
+  if (!jobs.some(({ name, conclusion }) => name === 'Rust gate' && conclusion === 'success')) return `CI on ${sha} was skipped`;
 }
 
 export function busyReleaseRuns(api = githubApi) {
@@ -679,7 +682,7 @@ export function publishTarballs(destination, set, { view, upload, sleep, now, be
   }
   let problems = [];
   const moved = new Map();
-  const deadline = now() + 5 * 60_000;
+  const deadline = now() + ACCEPTED_PACKAGE_PROCESSING_WAIT_MS;
   for (let attempt = 0; attempt === 0 || now() < deadline; attempt += 1) {
     problems = [];
     for (const entry of set) {

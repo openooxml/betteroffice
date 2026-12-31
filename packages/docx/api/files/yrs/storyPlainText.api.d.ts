@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/storyPlainText.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
 /** @internal */
@@ -20,6 +20,8 @@ export interface TablePayload {
     grid?: unknown[];
     rows: TablePayloadRow[];
 }
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export declare function leadingHeaderRows(payload: TablePayload): number;
 /** @internal */
 export interface TableCellAnchor {
     row: number;
@@ -28,15 +30,22 @@ export interface TableCellAnchor {
     colspan: number;
     story: string;
 }
+/** @internal The rows a cell selection covers, grown until no merged cell of the table, whose `anchors` come row by row, reaches out of them. */
+export declare function selectedTableRows(anchors: readonly Pick<TableCellAnchor, 'row' | 'rowspan'>[], { anchor, head }: {
+    anchor: {
+        row: number;
+    };
+    head: {
+        row: number;
+    };
+}): {
+    first: number;
+    last: number;
+};
 /** Plain text of one non-table embed; tables use {@link tablePlainText}. @internal */
 export declare function embedPlainText(reader: PlainTextReader, kind: string, payload: Record<string, unknown>): string;
-/** Tab-separated rows, without grid padding for oversized blocks. @internal */
-export declare function tablePlainText(reader: PlainTextReader, payload: TablePayload, range?: {
-    top: number;
-    bottom: number;
-    left: number;
-    right: number;
-}): string[];
+/** Tab-separated rows of the table, or of the cells `range` takes in; no grid padding for oversized blocks. @internal */
+export declare function tablePlainText(reader: PlainTextReader, payload: TablePayload, range?: YrsTableRange): string[];
 /** Plain text of story units `[from, to)`: paragraphs end in newlines, tables become tab-separated rows. @internal */
 export declare function storyPlainText(reader: PlainTextReader, story: string, from?: number, to?: number): string;
 export declare function tableRowGrid(trPr?: Record<string, unknown>): {
@@ -48,6 +57,8 @@ export declare function tableAnchors(payload: TablePayload): {
     anchors: TableCellAnchor[];
     columns: number;
 };
+/** @internal The cells a table command changes for `range`: its rectangle grown until it cuts no merged cell, as the engine does. */
+export declare function cellsInRange<T extends Omit<TableCellAnchor, 'story'>>(cells: readonly T[], { anchor, head }: YrsTableRange): T[];
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */
 export declare function storyOffsetForLoc(reader: Pick<YrsSession, 'locateParagraph'>, loc: YrsLoc): number;
 export {};

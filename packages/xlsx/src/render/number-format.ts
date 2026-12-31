@@ -14,7 +14,8 @@ export function paintNumberFormat(
   ctx: CanvasRenderingContext2D,
   cmd: TextCmd,
   layout: NumberFormatLayout,
-  paintRun: PaintRun
+  paintRun: PaintRun,
+  decimal = '.'
 ): void {
   const text = cmd.text;
   const align = cmd.align ?? 'left';
@@ -42,7 +43,7 @@ export function paintNumberFormat(
   }
   fixed += measureRange(ctx, text, cursor, text.length);
   if (layout.overflow && fixed > layout.width) {
-    const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, layout.width, ctx);
+    const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, layout.width, ctx, decimal);
     const result = fitted ?? hashes(layout.width, ctx);
     paintRun(ctx, cmd, result, layout.left + offset(align, layout.width, ctx.measureText(result).width), 'left');
     return;
@@ -98,19 +99,21 @@ function hashes(width: number, ctx: CanvasRenderingContext2D): string {
   return advance > 0 && width > 0 ? '#'.repeat(Math.max(1, Math.floor(width / advance))) : '';
 }
 
-function fitGeneral(value: number, width: number, ctx: CanvasRenderingContext2D): string | undefined {
+function fitGeneral(value: number, width: number, ctx: CanvasRenderingContext2D, decimal: string): string | undefined {
+  const local = (s: string) => decimal === '.' ? s : s.replace('.', decimal);
   if (!Number.isFinite(value) || value === 0) return undefined;
   const exponent = Math.floor(Math.log10(Math.abs(value)));
   if (exponent >= -4 && exponent < 11) {
     for (let decimals = Math.min(15, Math.max(0, 10 - exponent)); decimals >= 0; decimals--) {
       const factor = 10 ** decimals;
       const rounded = Math.sign(value) * Math.round(Math.abs(value) * factor) / factor;
-      const candidate = trimZeros(rounded.toFixed(decimals));
-      if (Number(candidate) !== 0 && ctx.measureText(candidate).width <= width) return candidate;
+      if (rounded === 0) continue;
+      const candidate = local(trimZeros(rounded.toFixed(decimals)));
+      if (ctx.measureText(candidate).width <= width) return candidate;
     }
   }
   for (let decimals = 5; decimals >= 0; decimals--) {
-    const candidate = scientific(value, decimals);
+    const candidate = local(scientific(value, decimals));
     if (ctx.measureText(candidate).width <= width) return candidate;
   }
   return undefined;

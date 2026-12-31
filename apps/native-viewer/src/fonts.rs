@@ -12,7 +12,7 @@ mod docx {
     use vello::Glyph;
     use vello::peniko::{Blob, FontData};
 
-    type ShapedRuns = Vec<(u32, Vec<Glyph>)>;
+    type ShapedRuns = Vec<(u32, Vec<Glyph>, bool)>;
 
     const FACES: &[(&str, &str, bool, bool)] = &[
         ("Caladea-Regular.ttf", "Caladea", false, false),
@@ -340,7 +340,9 @@ mod docx {
                         placed
                     })
                     .collect();
-                runs.push((font_id.to_u32(), glyphs));
+                let synthetic_italic =
+                    spec.italic && !self.store.face_is_italic(font_id).unwrap_or(false);
+                runs.push((font_id.to_u32(), glyphs, synthetic_italic));
             }
             Ok((spec.size, runs))
         }

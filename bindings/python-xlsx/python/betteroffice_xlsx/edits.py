@@ -67,7 +67,10 @@ class TaggedValue(_TaggedValue, total=False):
 
 
 class CellGuard(TypedDict, total=False):
-    """Conditions on a cell's pre-batch state; an absent field imposes none."""
+    """Conditions on a cell's pre-batch state. Omitted fields impose no conditions.
+
+    ``displayText`` accepts the formatted text or the structured export's display text.
+    """
 
     value: TaggedValue
     formula: Optional[str]
@@ -129,7 +132,80 @@ class ReplaceText(_Step, total=False):
     within: Literal["sheet", "workbook"]
 
 
-EditStep = Union[SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText]
+class _AddTable(_Step):
+    op: Literal["addTable"]
+    name: str
+
+
+class AddTable(_AddTable, total=False):
+    """Makes a table of ``target``, header and totals rows included.
+
+    Header cells name the columns and become unique text. ``headerRow`` defaults to true,
+    ``totalsRow`` to false and ``style`` to ``TableStyleMedium2``; ``None`` draws no style.
+    """
+
+    headerRow: bool
+    totalsRow: bool
+    style: Optional[str]
+
+
+class _DataValidationRule(TypedDict):
+    type: Literal[
+        "any", "whole", "decimal", "list", "date", "time", "textLength", "custom"
+    ]
+
+
+class DataValidationRule(_DataValidationRule, total=False):
+    """What a cell accepts. A list takes ``values`` or a range in ``formula1``; the other types
+    but ``any`` and ``custom`` take an ``operator`` and one or two formulas. The booleans default
+    to true and ``errorStyle`` to ``"stop"``.
+    """
+
+    operator: Literal[
+        "between",
+        "notBetween",
+        "equal",
+        "notEqual",
+        "greaterThan",
+        "lessThan",
+        "greaterThanOrEqual",
+        "lessThanOrEqual",
+    ]
+    values: List[str]
+    formula1: str
+    formula2: str
+    allowBlank: bool
+    inCellDropdown: bool
+    showInputMessage: bool
+    showErrorMessage: bool
+    errorStyle: Literal["stop", "warning", "information"]
+    errorTitle: str
+    error: str
+    promptTitle: str
+    prompt: str
+
+
+class AddDataValidation(_Step):
+    """Puts ``rule`` on ``target``; a rule already there keeps its other cells."""
+
+    op: Literal["addDataValidation"]
+    rule: DataValidationRule
+
+
+class RemoveDataValidation(_Step):
+    op: Literal["removeDataValidation"]
+
+
+EditStep = Union[
+    SetCellInputs,
+    SetFormulas,
+    SetNumberFormat,
+    PatchStyle,
+    ReplaceText,
+    AddTable,
+    AddDataValidation,
+    RemoveDataValidation,
+]
 
 
 class CalculationRequest(TypedDict, total=False):
@@ -294,7 +370,7 @@ class _FindRequest(TypedDict):
 class FindRequest(_FindRequest, total=False):
     """Literal search, case-insensitive unless ``matchCase``; ``limit`` defaults to 100.
 
-    Omit ``lookIn`` or pass ``values`` to search display text of every stored cell;
+    Omit ``lookIn`` or pass ``values`` to search formatted text of every stored cell;
     ``formulas`` searches the entered text the formula bar shows.
     """
 

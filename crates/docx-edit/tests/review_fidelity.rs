@@ -75,6 +75,60 @@ fn universal_section_measures_match_canonical_twip_layout() {
 }
 
 #[test]
+fn aligned_text_and_decorations_end_before_the_space_at_a_manual_break() {
+    use docx_layout::display_list::{DecoKind, Primitive};
+
+    for alignment in ["both", "distribute", "center", "right"] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:jc w:val="{alignment}"/></w:pPr>
+            <w:r><w:rPr><w:strike/><w:u w:val="single"/><w:shd w:val="clear" w:fill="FFFF00"/></w:rPr>
+            <w:t xml:space="preserve">a b </w:t><w:br/><w:t>c</w:t></w:r></w:p>"#
+        );
+        let output = layout(&body, 1);
+        let paragraph = &output["measured"][0];
+        let line = &paragraph["measure"]["lines"][0];
+        let space_width = line["clusterAdvances"][3]["advance"].as_f64().unwrap();
+        let visible = line["width"].as_f64().unwrap() - space_width;
+        let edge = if alignment == "center" {
+            96.0 + (624.0 + visible) / 2.0
+        } else {
+            720.0
+        };
+        let list = docx_layout::build_display_list_value(&output.to_string()).unwrap();
+        let space = paragraph["block"]["runs"][0]["pmStart"].as_f64().unwrap() as i64 + 3;
+        let caret = docx_layout::hit::caret_rect(&list, space).unwrap();
+        assert!((caret.x - edge).abs() < 0.01, "{alignment}");
+        let after = docx_layout::hit::caret_rect(&list, space + 1).unwrap();
+        let advance = if alignment == "center" {
+            space_width
+        } else {
+            0.003
+        };
+        assert!((after.x - caret.x - advance).abs() < 0.0005, "{alignment}");
+        let y = caret.y + caret.height / 2.0;
+        assert_eq!(
+            docx_layout::hit::hit_test(&list, 0, edge + 20.0, y),
+            Some(space + 1),
+            "{alignment}"
+        );
+        for kind in [DecoKind::Underline, DecoKind::Strike, DecoKind::Highlight] {
+            let end = list.pages[0]
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    Primitive::Decoration(d) if d.attrs.line_index == Some(0) && d.deco == kind => {
+                        Some(d.x.as_f64().unwrap() + d.w.as_f64().unwrap())
+                    }
+                    _ => None,
+                })
+                .reduce(f64::max)
+                .unwrap();
+            assert!((end - edge).abs() < 0.01, "{alignment} {kind:?}: {end}");
+        }
+    }
+}
+
+#[test]
 fn literal_text_line_feeds_keep_authoritative_wrapping_and_pagination() {
     let text = format!(
         "Question\n\u{a0}\n{}",

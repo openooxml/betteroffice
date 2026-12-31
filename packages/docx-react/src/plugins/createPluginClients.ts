@@ -17,6 +17,7 @@ import {
 } from '../components/DocxEditor/editorBatches';
 import type { EditorMode } from '../components/DocxEditor/internals/editing-modes';
 import { isLayoutQueued, sourceVersionOf } from '../components/DocxEditor/internals/layoutProvenance';
+import { paragraphScroll } from '../components/DocxEditor/internals/paragraphScroll';
 import {
   awaitWorkerOpenReplica,
   workerOpenDocumentHeld,
@@ -460,6 +461,7 @@ export function createPluginClients(
 
   const navigation: DocxPluginNavigation = {
     async scrollToParagraph(target, options) {
+      const alignment = paragraphScroll(options);
       const previous = navigationRequests.get(invocation.activation);
       const request = new AbortController();
       navigationRequests.set(invocation.activation, request);
@@ -526,7 +528,7 @@ export function createPluginClients(
           }
         }
         const editor = access.pagedEditorRef.current!;
-        const outcome = editor.revealDisplayPosition(located.position);
+        const outcome = editor.revealDisplayPosition(located.position, undefined, alignment);
         if (outcome !== 'scrolled') {
           return navigationFailure(
             outcome,
@@ -540,7 +542,7 @@ export function createPluginClients(
             editor.setSelection(located.position);
           } else {
             session.setSelection(located.loc);
-            editor.syncYrsInputState(false);
+            editor.syncYrsInputState(false, undefined, { keepInPlace: alignment !== undefined });
           }
           editor.focus();
         }

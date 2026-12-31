@@ -19,7 +19,7 @@ const selectionDerivedEditStateFields = new Set([
   'toolbar', 'effectiveFormatting', 'hyperlink', 'tableContext', 'currentRevisionId',
 ]);
 
-const selectionStepKinds = new Set(['selectPoint', 'extendSelection', 'navigate']);
+const selectionStepKinds = new Set(['selectPoint', 'extendSelection', 'navigate', 'selectTableCells']);
 
 /** A pointer or keyboard step that moves the selection and leaves the document as it is. */
 export function isSelectionStepCommand(kind: string): boolean {

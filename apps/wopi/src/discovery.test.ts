@@ -41,6 +41,7 @@ function parseDiscovery(xml: string): { apps: ParsedApp[]; proofKey: Record<stri
 }
 
 const publicUrl = "https://office.example.com";
+const src = "https://cloud.example.com/wopi/files/file1?user=alice&version=2";
 const formats = [
   { app: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   { app: "Excel", ext: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
@@ -51,7 +52,7 @@ describe("buildDiscovery", () => {
   test("has view, edit and editnew for every format in both spellings", () => {
     const xml = buildDiscovery({ publicUrl, currentKey: generateKeyPair().publicKey });
     const { apps } = parseDiscovery(xml);
-    expect(apps).toHaveLength(6);
+    expect(apps).toHaveLength(7);
 
     for (const format of formats) {
       const msApp = apps.find((app) => app.name === format.app);
@@ -81,16 +82,59 @@ describe("buildDiscovery", () => {
     }
   });
 
-  test("builds urlsrc placeholders and requires attributes", () => {
+  test("Nextcloud can append WOPISrc directly to the first action for each MIME type", () => {
+    const xml = buildDiscovery({ publicUrl, currentKey: generateKeyPair().publicKey });
+    const { apps } = parseDiscovery(xml);
+    for (const format of formats) {
+      const app = apps.find((app) => app.name === format.mime)!;
+      const url = new URL(`${app.actions[0]!.urlsrc}WOPISrc=${encodeURIComponent(src)}&lang=en&closebutton=1`);
+      expect(url.searchParams.get("WOPISrc")).toBe(src);
+      for (const key of url.searchParams.keys()) expect(key).not.toMatch(/[<>]/);
+    }
+  });
+
+  test("Nextcloud finds the capabilities endpoint in the first Capabilities action", () => {
+    const xml = buildDiscovery({ publicUrl, currentKey: generateKeyPair().publicKey });
+    const { apps } = parseDiscovery(xml);
+    const app = apps.find((app) => app.name === "Capabilities");
+    expect(app?.actions[0]).toEqual({
+      ext: "",
+      name: "getinfo",
+      urlsrc: `${publicUrl}/hosting/capabilities`,
+    });
+  });
+
+  test("hosts can remove placeholders by query key or by pattern with either app spelling", () => {
+    const xml = buildDiscovery({ publicUrl, currentKey: generateKeyPair().publicKey });
+    const { apps } = parseDiscovery(xml);
+    expect(apps.find((app) => app.name === "Word")!.actions[0]!.urlsrc).toContain("UI_LLCC");
+    for (const format of formats) {
+      for (const name of [format.app, format.mime]) {
+        const app = apps.find((app) => app.name === name)!;
+        for (const { urlsrc } of app.actions) {
+          const byKey = new URL(urlsrc);
+          for (const key of [...byKey.searchParams.keys()]) {
+            if (/[<>]/.test(key)) byKey.searchParams.delete(key);
+          }
+          byKey.searchParams.set("WOPISrc", src);
+          const byPattern = new URL(`${urlsrc.replace(/<.*>/, "")}WOPISrc=${encodeURIComponent(src)}`);
+          expect([...byKey.searchParams]).toEqual([["WOPISrc", src]]);
+          expect([...byPattern.searchParams]).toEqual([["WOPISrc", src]]);
+        }
+      }
+    }
+  });
+
+  test("builds format action URLs and requires attributes", () => {
     const xml = buildDiscovery({ publicUrl, currentKey: generateKeyPair().publicKey });
     const { apps } = parseDiscovery(xml);
 
     for (const app of apps) {
+      if (app.name === "Capabilities") continue;
+      const placeholders = app.name.startsWith("application/") ? "" : "<ui=UI_LLCC&><rs=DC_LLCC&><dchat=DISABLE_CHAT&>";
       for (const action of app.actions) {
         const endpoint = action.name === "view" ? "view" : "edit";
-        expect(action.urlsrc).toBe(
-          `${publicUrl}/wopi/${endpoint}?<ui=UI_LLCC&><rs=DC_LLCC&><dchat=DISABLE_CHAT&>`,
-        );
+        expect(action.urlsrc).toBe(`${publicUrl}/wopi/${endpoint}?${placeholders}`);
         if (action.name === "view") {
           expect(action.requires).toBeUndefined();
         } else {

@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef } from 'react';
+import type { clearedCells } from '../selectionData';
 import { normalizeRange, StaleProposalError } from '@betteroffice/xlsx';
 import type {
   CapturedFormat,
+  CellRange,
   EditResult,
   MergedRange,
   Proposal,
@@ -10,7 +12,7 @@ import type {
   WorkbookHandle,
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
-import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
+import type { TFunction, TranslationKey, Translations } from '@betteroffice/xlsx-i18n';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
@@ -108,7 +110,6 @@ const STRUCTURE_STEP_REFUSALS = [
   /^sheet \d+ is not an editable worksheet$/,
   /^(?:invalid|duplicate) sheet name: /,
   /^(?:row|column) operation (?:count must be positive|exceeds sheet bounds)$/,
-  /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
   /^the anchor of .+ would leave the sheet grid$/,
   /^defined name .+ has a formula above the length limit$/s,
   /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry)$/,
@@ -198,7 +199,8 @@ function mergeOps(
  */
 export function useXlsxCommandBinding(
   controller: XlsxCommandController,
-  bridge: XlsxEditorBridge
+  bridge: XlsxEditorBridge,
+  rowsForSelection: (handle: WorkbookHandle, sheet: number, range: CellRange) => Parameters<typeof clearedCells>[2],
 ): void {
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
@@ -333,19 +335,22 @@ export function useXlsxCommandBinding(
           current.apply(result);
           return done(result.applied);
         });
-      const structure = (op: unknown, apply = current.apply) => attempt(() => {
+      /** An engine refusal that left the workbook as it was declines the edit; it is no failure. */
+      const declinable = (work: () => XlsxCommandResult, step = false) => attempt(() => {
         const version = handle.version();
-        let result: EditResult;
         try {
-          result = handle.applyOps([op]);
+          return work();
         } catch (error) {
           if (!(error instanceof Error) || isEngineTrap(error) || handle.version() !== version) throw error;
           const refusal = engineStructuralRefusal(error, 'applyOps');
-          if (!refusal && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
+          if (!refusal && !step && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
           const message = env.translate(REFUSAL_CAUSE_KEYS[refusal?.cause ?? 'other']);
           current.refuse('edit-unsupported', message);
           return { ok: false, failure: { code: 'edit-unsupported', message } };
         }
+      });
+      const structure = (ops: unknown[], apply = current.apply) => declinable(() => {
+        const result = handle.applyOps(ops);
         if (result.applied) apply(result);
         return done(result.applied);
       });
@@ -357,7 +362,7 @@ export function useXlsxCommandBinding(
         handle.setActiveSheet(sheet);
         return { ...result, sheetInfo: handle.sheetInfo() };
       };
-      const editSheetOrder = (op: unknown, next: number, resetView: boolean) => structure(op, (result) => {
+      const editSheetOrder = (op: unknown, next: number, resetView: boolean) => structure([op], (result) => {
         const depth = handle.historyState().undoDepth;
         for (const step of sheetHistory.keys()) {
           if (step > depth) sheetHistory.delete(step);
@@ -472,7 +477,15 @@ export function useXlsxCommandBinding(
           const end = rows ? selection.bottom : selection.right;
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows'
             : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
-          return structure({ type, sheet: selection.sheet, at: after ? end + 1 : start, count: end - start + 1 });
+          const op = { type, sheet: selection.sheet, at: after ? end + 1 : start, count: end - start + 1 };
+          if (id !== 'deleteRows') return structure([op]);
+          return attempt(() => {
+            const runs = rowsForSelection(handle, selection.sheet, selection);
+            if (!runs) return structure([op]);
+            if (!runs.length) return done(false);
+            return structure(runs.reverse().map(({ start, end }) =>
+              ({ ...op, at: start, count: end - start + 1 })));
+          });
         }
         case 'insertSheet': {
           const { active, sheets } = workbook!;
@@ -496,7 +509,7 @@ export function useXlsxCommandBinding(
           }
           const { active, sheets } = workbook!;
           if (bound.name === sheets[active]) return done(false);
-          return structure({ type: 'renameSheet', sheet: active, name: bound.name });
+          return structure([{ type: 'renameSheet', sheet: active, name: bound.name }]);
         }
         case 'moveSheet': {
           const { active, visibleNeighbors } = workbook!;
@@ -505,7 +518,7 @@ export function useXlsxCommandBinding(
           return editSheetOrder({ type: 'moveSheet', from: active, to: next }, next, false);
         }
         case 'undo':
-          return attempt(() => {
+          return declinable(() => {
             const step = sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             const result = handle.undo();
             if (result.applied && step && workbook && sameSheetOrder(workbook.sheets, step.after) &&
@@ -516,9 +529,9 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'redo':
-          return attempt(() => {
+          return declinable(() => {
             const result = handle.redo();
             const step = result.applied && sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             if (step && workbook && sameSheetOrder(workbook.sheets, step.before) &&
@@ -529,12 +542,20 @@ export function useXlsxCommandBinding(
               current.apply(result);
             }
             return done(result.applied);
-          });
+          }, true);
         case 'save':
-          return attempt(() => {
+          try {
             current.deliver(handle.save());
             return done();
-          });
+          } catch (error) {
+            if (isEngineTrap(error)) {
+              current.fail(error);
+              return fail('command-failed');
+            }
+            const message = current.translate('editor.failedToSave' as string as TranslationKey);
+            current.refuse('command-failed', message);
+            return { ok: false, failure: { code: 'command-failed', message } };
+          }
         case 'exportPng': {
           const generation = current.generation();
           let exported: Promise<void>;
@@ -641,7 +662,7 @@ export function useXlsxCommandBinding(
     };
     controller.attach(binding);
     return () => controller.detach(binding);
-  }, [controller]);
+  }, [controller, rowsForSelection]);
 
   useLayoutEffect(() => {
     controller.refresh();

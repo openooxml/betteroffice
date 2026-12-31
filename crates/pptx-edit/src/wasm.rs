@@ -141,6 +141,14 @@ impl PptxDocument {
         self.inner.snapshot_json().map_err(to_js)
     }
 
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
+    pub fn change_snapshot_json(&self, slide_id: Option<String>) -> Result<String, JsValue> {
+        self.inner
+            .change_snapshot_json(slide_id.as_deref())
+            .map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = sessionMetadataJson)]
     pub fn session_metadata_json(&self) -> Result<String, JsValue> {
         self.inner.session_metadata_json().map_err(to_js)
@@ -195,11 +203,18 @@ impl PptxDocument {
         self.inner.export_structured_json(options).map_err(to_js)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     #[wasm_bindgen(js_name = exportMarkdownJson)]
-    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
-        self.inner.export_markdown_json(options).map_err(to_js)
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: Option<String>,
+    ) -> Result<String, JsValue> {
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+        self.inner
+            .export_markdown_json_with_options(options, markdown_options)
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = searchTextJson)]
@@ -270,6 +285,12 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = applyUpdateJson)]
     pub fn apply_update_json(&self, update: &[u8]) -> Result<String, JsValue> {
         self.inner.apply_update_json(update).map_err(to_js)
+    }
+
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = applyUpdates, skip_typescript)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), JsValue> {
+        self.inner.apply_updates(updates, lengths).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = startUpdateObservation)]
@@ -417,6 +438,11 @@ impl PptxDocument {
         self.inner.set_slide_notes_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setSlideHiddenJson)]
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_hidden_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = moveSlideJson)]
     pub fn move_slide_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.move_slide_json(args).map_err(to_js)
@@ -445,6 +471,16 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = addPictureJson)]
     pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.add_picture_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = groupShapesJson)]
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.group_shapes_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = ungroupShapesJson)]
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.ungroup_shapes_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = removeShapeJson)]
@@ -507,6 +543,11 @@ impl PptxDocument {
         self.inner.set_shape_adjust_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setShapeRotationJson)]
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_shape_rotation_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = undoCaptureMode)]
     pub fn undo_capture_mode(&self) -> String {
         self.inner.undo_capture_mode()
@@ -565,6 +606,10 @@ impl PptxDocument {
 }
 
 impl PptxDocument {
+    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
+        self.inner.export_markdown_json(options).map_err(to_js)
+    }
+
     pub fn session(&self) -> &DeckSession {
         self.inner.session()
     }

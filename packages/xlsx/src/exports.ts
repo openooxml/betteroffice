@@ -40,7 +40,10 @@ export interface XlsxExportOptions {
   includeHiddenNames?: boolean;
   /** Stored cells, 1 to 1,000,000; defaults to 100,000. */
   maxCells?: number;
-  /** Compact UTF-8 JSON bytes of the content, at most 16 MiB; defaults to 8 MiB. */
+  /**
+   * UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+   * Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
+   */
   maxBytes?: number;
 }
 
@@ -52,8 +55,13 @@ export interface XlsxMarkdownOptions {
   maxColumns?: number;
   /** Grid positions across all sheets; defaults to 10,000. */
   maxCells?: number;
-  /** UTF-8 bytes of Markdown; defaults to 8 MiB. */
+  /**
+   * UTF-8 bytes of Markdown shared across sheets. The smaller supplied `maxBytes` applies,
+   * defaulting to 8 MiB if neither is set.
+   */
   maxBytes?: number;
+  /** Defaults to `true`. Set to `false` to omit marker comments and leave `anchors` empty. */
+  blockMarkers?: boolean;
 }
 
 /** A sheet by the id edit batches take and, descriptively, its current position and name. */
@@ -125,7 +133,10 @@ export interface XlsxExportCell {
   value: XlsxExportValue;
   /** Without the leading `=`. */
   formula: string | null;
-  /** The engine's formatting of the value, without column-width clipping or overflow. */
+  /**
+   * The engine's formatting of the value, without column-width clipping or overflow.
+   * Text in a symbol font appears as the characters a reader sees.
+   */
   displayText: string;
   numberFormat: string;
   /** `null` for cells without a formula. */
@@ -245,7 +256,7 @@ export interface XlsxMarkdownContent extends ExportCompletion {
   markdown: string;
   /** One per `<!-- xlsx-export:N -->` marker, in order. */
   anchors: MarkdownAnchor<XlsxAnchor>[];
-  /** The structured export's diagnostics, then what Markdown lost. */
+  /** Diagnostics from the content used to make the Markdown, then what Markdown lost. */
   diagnostics: XlsxExportDiagnostic[];
 }
 

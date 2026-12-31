@@ -1068,6 +1068,7 @@ impl EditSession {
                 }
             }
         }
+        let navigation = document.pdf_navigation(&list, &selected);
         let chains: docx_layout::text_placement::FontChains = chains
             .into_iter()
             .map(|(key, ids)| {
@@ -1135,9 +1136,11 @@ impl EditSession {
         }
         let mut raster = docx_raster::PdfPictureRaster::new();
         let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
+        let language = document.pdf_language();
         let painted = document.with_measure_fonts_ref(|fonts| {
             let mut painter =
-                docx_layout::pdf::PdfPainter::new(None, Some(&images), Some(raster_ref));
+                docx_layout::pdf::PdfPainter::new(language, Some(&images), Some(raster_ref));
+            painter.set_navigation(navigation);
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }
@@ -2465,11 +2468,32 @@ impl EditSession {
         Ok(())
     }
 
-    #[napi(catch_unwind, js_name = "export_markdown_json")]
-    pub fn export_markdown_json(&self, env: Env, options: String) -> Result<String> {
+    #[napi(catch_unwind, js_name = "equal_row_heights")]
+    pub fn equal_row_heights(
+        &self,
+        env: Env,
+        table_json: String,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Either<String, Undefined>> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .export_markdown_json(&options)
+            .equal_row_heights(&table_json, first_row, last_row)
+            .map(optional_result)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "export_markdown_json")]
+    pub fn export_markdown_json(
+        &self,
+        env: Env,
+        options: String,
+        markdown_options: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+        self.document(env)?
+            .export_markdown_json_with_options(&options, markdown_options)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3163,6 +3187,20 @@ impl EditSession {
         Ok(self.document(env)?.part_metadata_json())
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "refreshPageNumbers")]
+    pub fn refresh_page_numbers(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.refresh_page_numbers())
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "isInContents")]
+    pub fn is_in_contents(&self, env: Env, story: String, paragraph_id: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.is_in_contents(&story, &paragraph_id))
+    }
+
     #[napi(catch_unwind, js_name = "persist_paragraph_ids")]
     pub fn persist_paragraph_ids(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -3519,6 +3557,32 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "set_column_widths")]
+    pub fn set_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+        widths_json: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_column_widths(&table_json, &widths_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_row_formats")]
+    pub fn set_row_formats(
+        &self,
+        env: Env,
+        table_json: String,
+        formats_json: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_row_formats(&table_json, &formats_json)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_row_height")]
     pub fn set_row_height(
         &self,
@@ -3843,6 +3907,19 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "set_table_header_rows")]
+    pub fn set_table_header_rows(
+        &self,
+        env: Env,
+        table_json: String,
+        count: f64,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_table_header_rows(&table_json, count)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_table_width")]
     pub fn set_table_width(
         &self,
@@ -3876,6 +3953,19 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .settle_revisions_json(&request)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "shown_column_widths")]
+    pub fn shown_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+    ) -> Result<Either<String, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shown_column_widths(&table_json)
+            .map(optional_result)
             .map_err(|error| map_error(env, error))
     }
 
@@ -4050,6 +4140,20 @@ impl EditSession {
     pub fn work_counts(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document_unclocked(env)?.work_counts())
+    }
+
+    #[napi(catch_unwind, js_name = "style_cant_split")]
+    pub fn style_cant_split(
+        &self,
+        env: Env,
+        table_json: String,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .style_cant_split(&table_json, first_row, last_row)
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "table_payload")]
@@ -4320,9 +4424,16 @@ pub fn export_docx_structured_json(env: Env, bytes: Uint8Array, options: String)
 }
 
 #[napi(catch_unwind, js_name = "export_docx_markdown_json")]
-pub fn export_docx_markdown_json(env: Env, bytes: Uint8Array, options: String) -> Result<String> {
+pub fn export_docx_markdown_json(
+    env: Env,
+    bytes: Uint8Array,
+    options: String,
+    markdown_options: Option<String>,
+) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::export_docx_markdown_json(&bytes, &options).map_err(|error| map_error(env, error))
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    docx_engine::export_docx_markdown_json_with_options(&bytes, &options, markdown_options)
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "list_docx_content_controls_json")]

@@ -1,18 +1,36 @@
 // @betteroffice/docx declaration yrs/residentCommandTables.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import type { DocxCommandIntent, DocxCommandSelection, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
-export type TableCommandKind = 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+import { type TableCellAnchor } from './storyPlainText';
+import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
+export type TableCommandKind = 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;
+export declare const MIN_COLUMN_TWIPS = 300;
+export declare const MAX_TABLE_TWIPS = 31680;
 export interface DocxTableCommandTarget {
+    /** Width of every laid-out column once the command is applied. */
+    columnWidths?: number[];
+    /** What fixes the table at the sum of `columnWidths`; missing when it has these properties. */
+    fixedWidth?: {
+        tableLayout: 'fixed';
+        widthType: 'dxa';
+        width: number;
+    };
+    rowFormats?: DocxRowFormat[];
     focused: YrsCellLoc;
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
+/** @internal The table the selection is in, and the cells selected there. */
+export declare function resolveTableTarget(engine: DocxWorkerCommandEngine, selection: DocxCommandSelection): {
+    focused: YrsCellLoc;
+    range: YrsTableRange;
+    table: YrsTableLoc;
+} | null;
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;
 /** Live tables holding a story, innermost first; empty outside tables. */
 export declare function liveTableAncestors(engine: DocxWorkerCommandEngine, story: string): YrsTableLoc[];
@@ -21,6 +39,8 @@ export declare function preflightTableCommand(engine: DocxWorkerCommandEngine, c
 } | {
     reason: string;
 };
+/** @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
+export declare function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange;
 export declare function syncCellSelectionWithCaret(engine: DocxWorkerCommandEngine, story: string): void;
 export interface TableCommandSink {
     caret(at: YrsLoc): void;

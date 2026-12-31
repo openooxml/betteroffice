@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::serializer::{XmlWriter, escape_xml, js_number};
@@ -23,15 +24,16 @@ use crate::list_marker::{LEVELS, numbering_level};
 use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
-    CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
-    Relocated, Represented, RowLayout, SourceMerge, SourceParts, Step, TableLayout, Witness,
-    story_root,
+    CellLayout, CommentWrites, DOCUMENT_PART, InlineRecord, InlineSource, Pin, Provenance,
+    RawSource, ReadSource, RelationshipTarget, Relocated, Represented, RowLayout, SourceMerge,
+    SourceParts, Step, TableLayout, Witness, story_root,
 };
 use crate::structured::{BreakType, Revision, RevisionKind, StoryKind};
 use crate::{EditCtx, EditingDoc, RawOp};
 
 type JsonObject = BTreeMap<String, Value>;
 pub(crate) type PatchTableStyles = BTreeMap<String, (Option<Value>, Option<Value>)>;
+pub(crate) const CELL_EDGE_CONTEXTUAL_SPACING: &str = "cellEdgeContextualSpacing";
 
 /// Marks state seeded with sequence metadata. State written before sequence numbering
 /// lacks this key and keeps cached SEQ results.
@@ -44,6 +46,15 @@ pub(crate) const RAW_INLINE_KIND: &str = "rawInline";
 /// Writes the first marker, so a seed keeps the operation ids an earlier seed of the same
 /// document gave its stories and session: replicas that seeded it before still converge.
 const SEQUENCE_METADATA_CLIENT: u64 = 0x1_0000_05e9;
+
+fn cell_spacing_client(style_id: &str, inherited: bool) -> u64 {
+    let hash = style_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    (1 << 51) | ((hash & ((1 << 50) - 1)) << 1) | u64::from(inherited)
+}
 
 pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], seeded: Option<bool>) {
     let mut txn = document.transact_for(&EditCtx::system(""));
@@ -82,15 +93,72 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let marker = yrs::Doc::with_client_id(SEQUENCE_METADATA_CLIENT);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
-    let mut marker_txn = marker.transact_mut();
-    root.insert(&mut marker_txn, OPAQUE_SEQUENCES, names);
-    let update = marker_txn.encode_update_v1();
-    drop(marker_txn);
+    let update = seed_marker(
+        SEQUENCE_METADATA_CLIENT,
+        crate::identity::SESSION,
+        OPAQUE_SEQUENCES,
+        names,
+    );
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
+}
+
+pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    let entry = spacing.map(|(style_id, inherited)| {
+        let value = HashMap::from([
+            ("styleId".to_owned(), Any::String(style_id.into())),
+            ("inherited".to_owned(), Any::Bool(inherited)),
+        ]);
+        let client = cell_spacing_client(style_id, inherited);
+        (client, Any::Map(value.into()))
+    });
+    seed_entry(
+        document,
+        crate::identity::SESSION,
+        CELL_EDGE_CONTEXTUAL_SPACING,
+        entry,
+    );
+}
+
+/// Writes `entry`, a value and the client id made from it, so that equal seeds of two peers
+/// merge into one. It replaces what an earlier seed wrote, and `None` removes that.
+pub(crate) fn seed_entry(
+    document: &EditingDoc,
+    root: &'static str,
+    key: &'static str,
+    entry: Option<(u64, Any)>,
+) {
+    use yrs::updates::decoder::Decode;
+
+    let mut txn = document.transact_for(&EditCtx::system(""));
+    let map = txn
+        .get_map(root)
+        .expect("seeded roots are declared by EditingDoc::new");
+    let previous = map.get(&txn, key);
+    let Some((client, value)) = entry else {
+        if previous.is_some() {
+            map.remove(&mut txn, key);
+        }
+        return;
+    };
+    if previous.is_none() {
+        let update = seed_marker(client, root, key, value.clone());
+        txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+            .expect("a one-entry update applies");
+    }
+    // A removed entry can still win over the one just applied.
+    if map.get(&txn, key) != Some(Out::Any(value.clone())) {
+        map.insert(&mut txn, key, value);
+    }
+}
+
+fn seed_marker(client: u64, root: &'static str, key: &'static str, value: Any) -> Vec<u8> {
+    let marker = yrs::Doc::with_client_id(client);
+    let root = marker.get_or_insert_map(root);
+    let mut marker_txn = marker.transact_mut();
+    root.insert(&mut marker_txn, key, value);
+    marker_txn.encode_update_v1()
 }
 
 /// Whether a story embeds anything that names a SEQ field (a field instruction, nested
@@ -247,6 +315,7 @@ impl StoryPlan {
 }
 
 struct ProjectedCell<'a> {
+    last_line: Option<MergedLine>,
     paragraph_formatting: Option<Value>,
     run_formatting: Option<Value>,
     attrs: JsonObject,
@@ -335,8 +404,54 @@ struct SourceStructure {
     body_paragraph_properties: HashMap<String, BTreeMap<String, Any>>,
     #[serde(skip)]
     raw_marks: HashMap<String, Any>,
+    /// Merged cells whose last row gives them another bottom line than the row they start in, by
+    /// story. Never shared: the borders in the document stay those of the first row.
+    #[serde(skip)]
+    merged_lines: HashMap<String, MergedLine>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
+}
+
+/// The bottom side that the last row of a merged cell gives it, null for none.
+struct MergedLine {
+    last: Any,
+    /// What the cell and its table were opened with: its borders and [`table_shape`].
+    borders: Any,
+    shape: u32,
+}
+
+/// Which cells each row of a table has, by story, and how many columns and rows they span, as one
+/// number.
+pub(crate) fn table_shape<Story: AsRef<str>>(
+    rows: impl Iterator<Item = impl Iterator<Item = (Story, [Option<f64>; 2])>>,
+) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    for row in rows {
+        for (story, spans) in row {
+            let spans = spans.map(|span| span.unwrap_or(1.0) as u32);
+            (story.as_ref(), spans).hash(&mut hasher);
+        }
+        0u8.hash(&mut hasher);
+    }
+    hasher.finish() as u32
+}
+
+pub(crate) fn any_maps(value: Option<&Any>) -> impl Iterator<Item = &HashMap<String, Any>> {
+    let values = match value {
+        Some(Any::Array(values)) => values.as_ref(),
+        _ => &[],
+    };
+    values.iter().filter_map(|value| match value {
+        Any::Map(map) => Some(map.as_ref()),
+        _ => None,
+    })
+}
+
+pub(crate) fn any_text<'a>(map: &'a HashMap<String, Any>, key: &str) -> Option<&'a str> {
+    match map.get(key) {
+        Some(Any::String(value)) => Some(value),
+        _ => None,
+    }
 }
 
 struct BodyInlineSlot {
@@ -635,6 +750,7 @@ impl UnseededTableStyle<'_> {
                 table_borders: borders,
                 style_cell: style_cell.as_ref(),
                 default_margins: None,
+                row_margins: false,
                 theme: self.theme.as_ref(),
                 table_bidi: truthy(field(formatting, "bidi")),
             },
@@ -644,6 +760,47 @@ impl UnseededTableStyle<'_> {
             .remove("backgroundColor")
             .and_then(|value| value.as_str().map(str::to_owned));
         (attrs.remove("borders"), background)
+    }
+
+    /// Whether the table's style turns on `key` of its `trPr` or `tcPr` for the cell in grid columns
+    /// `start_column..end_column` of row `row_index`. `trPr` takes only the parts for whole rows.
+    pub(crate) fn turns_on(
+        &self,
+        properties: &str,
+        key: &str,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> bool {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let parts = array(field(style, "tblStylePr"));
+        table_style_regions(
+            &self.table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+        )
+        .into_iter()
+        .filter(|(region, _)| {
+            properties != "trPr"
+                || matches!(
+                    *region,
+                    "wholeTable" | "band1Horz" | "band2Horz" | "firstRow" | "lastRow"
+                )
+        })
+        .filter_map(|(region, _)| {
+            let part = parts
+                .iter()
+                .find(|part| string(field(Some(part), "type")) == Some(region));
+            boolean(field(field(part, properties), key))
+        })
+        .next_back()
+        .or_else(|| boolean(field(field(style, properties), key)))
+            == Some(true)
     }
 
     /// Whether the table has a style: its own, else the default table style.
@@ -747,7 +904,95 @@ impl CellTextStyle {
     }
 }
 
+/// The paragraph properties that only space paragraphs and lines.
+const SPACING_KEYS: [&str; 10] = [
+    "spaceBefore",
+    "spaceAfter",
+    "spaceBeforeLines",
+    "spaceAfterLines",
+    "lineSpacing",
+    "lineSpacingRule",
+    "beforeAutospacing",
+    "afterAutospacing",
+    "spacingExplicit",
+    "contextualSpacing",
+];
+
+/// The table properties a plain grid may set. The band sizes do nothing without formatting for
+/// bands.
+const GRID_KEYS: [&str; 5] = [
+    "borders",
+    "cellMargins",
+    "indent",
+    "styleRowBandSize",
+    "styleColBandSize",
+];
+
 impl SourceMetadata {
+    #[cfg(feature = "pdf")]
+    pub(crate) fn default_language(&self) -> Option<String> {
+        let language = field(field(self.styles.doc_defaults.as_ref(), "rPr"), "language");
+        ["latin", "eastAsia", "bidi"]
+            .into_iter()
+            .find_map(|slot| string(field(language, slot)))
+            .map(str::to_owned)
+    }
+
+    /// The id of the table style called `name`: Word keeps the names of its own styles in English
+    /// whatever their ids. Case does not count, nor do the aliases after a comma.
+    /// Only a style that, with its parents, sets spacing for paragraphs, margins for cells and a
+    /// border on all six sides, the top one drawn. Its color is not from the theme, nor both
+    /// automatic and set: that is what a color over an automatic one of the parent leaves.
+    pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
+        let mut styles = self.styles.styles.iter();
+        let (id, _) = styles.find(|(_, style)| {
+            string(field(Some(style), "type")) == Some("table")
+                && string(field(Some(style), "name"))
+                    .and_then(|names| names.split(',').next())
+                    .is_some_and(|own| own.trim().eq_ignore_ascii_case(name))
+                && ["rPr", "trPr", "tcPr", "tblStylePr"]
+                    .iter()
+                    .all(|key| field(Some(style), key).is_none())
+                && object(field(Some(style), "pPr"))
+                    .is_none_or(|set| set.keys().all(|key| SPACING_KEYS.contains(&key.as_str())))
+                && object(field(Some(style), "tblPr"))
+                    .is_some_and(|set| set.keys().all(|key| GRID_KEYS.contains(&key.as_str())))
+                && object(field(field(Some(style), "tblPr"), "borders")).is_some_and(|sides| {
+                    let line = sides.get("top");
+                    let color = field(line, "color");
+                    let indent = field(field(Some(style), "tblPr"), "indent");
+                    sides.len() == 6
+                        && number(field(indent, "value")).is_none_or(|width| width == 0.0)
+                        && !matches!(string(field(line, "style")), None | Some("nil" | "none"))
+                        && field(color, "themeColor").is_none()
+                        && (field(color, "auto").is_none() || field(color, "rgb").is_none())
+                })
+        })?;
+        Some(id.clone())
+    }
+
+    /// The edge the table style `id` draws around every cell, wherever the cell is, if it is the
+    /// same on all sides. An automatic color is black, so that the toolbar can show it.
+    pub(crate) fn uniform_table_edge(&self, id: &str) -> Option<Value> {
+        let formatting = json!({ "styleId": id });
+        let (style, borders) = table_style_borders(Some(&formatting), &self.styles);
+        let by_position = array(field(style, "tblStylePr"))
+            .iter()
+            .any(|part| field(field(Some(part), "tcPr"), "borders").is_some());
+        let top = field(borders, "top").filter(|top| !by_position && !top.is_null())?;
+        let sides = ["bottom", "left", "right", "insideH", "insideV"];
+        sides
+            .iter()
+            .all(|side| field(borders, side) == Some(top))
+            .then(|| {
+                let mut edge = top.clone();
+                if string(field(field(Some(top), "color"), "rgb")).is_none() {
+                    edge["color"] = json!({ "rgb": "000000" });
+                }
+                edge
+            })
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(
@@ -766,12 +1011,55 @@ impl SourceMetadata {
         }
     }
 
+    /// Whether the table style `style_id`, else the default one, turns on `key` of its `trPr` or
+    /// `tcPr` in any of its parts.
+    pub(crate) fn table_style_turns_on(
+        &self,
+        style_id: Option<&str>,
+        properties: &str,
+        key: &str,
+    ) -> bool {
+        let style = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let on = |part: Option<&Value>| boolean(field(field(part, properties), key)) == Some(true);
+        on(style)
+            || array(field(style, "tblStylePr"))
+                .iter()
+                .any(|part| on(Some(part)))
+    }
+
     pub(crate) fn table_cell_margins(
         &self,
         style_id: Option<&str>,
         bidi: bool,
     ) -> [Option<f64>; 4] {
         self.styles.table_cell_margins(style_id, bidi)
+    }
+
+    /// The bottom side the merged cell `story` was opened with, if its last row gives it another.
+    pub(crate) fn opened_merge_bottom(&self, story: &str) -> Option<Any> {
+        let line = self.structure.merged_lines.get(story)?;
+        Some(match &line.borders {
+            Any::Map(sides) => sides.get("bottom").cloned().unwrap_or(Any::Null),
+            _ => Any::Null,
+        })
+    }
+
+    /// The bottom side that its last row gives a merged cell, null for none: while the cell has the
+    /// borders and its table the cells they were opened with. After that its own borders count. Its
+    /// diagonals are no part of that.
+    pub(crate) fn merged_line(
+        &self,
+        story: &str,
+        borders: Option<&Any>,
+        shape: impl FnOnce() -> u32,
+    ) -> Option<&Any> {
+        let line = self.structure.merged_lines.get(story)?;
+        let borders = borders.unwrap_or(&Any::Null);
+        let unchanged =
+            has_sides_of(borders, &line.borders) && has_sides_of(&line.borders, borders);
+        (unchanged && line.shape == shape()).then_some(&line.last)
     }
 
     pub(crate) fn plain_patch_style_supported(
@@ -1358,8 +1646,41 @@ impl SourceMetadata {
         self.read.comment_writes = CommentWrites::watch(doc);
     }
 
+    pub(crate) fn styles(&self) -> StyleResolver {
+        self.styles.clone()
+    }
+
     pub(crate) fn has_style(&self, style_id: &str) -> bool {
         self.styles.style(style_id).is_some()
+    }
+
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
+    }
+
+    pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
+        let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
+        let mut current = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let mut seen = HashSet::new();
+        while let Some(style) = current {
+            if hides(style) || array(style.get("tblStylePr")).iter().any(hides) {
+                return true;
+            }
+            current = string(style.get("basedOn"))
+                .filter(|id| seen.insert(*id))
+                .and_then(|id| self.styles.style(id));
+        }
+        false
     }
 
     /// The paragraph style that applies when a paragraph names none or an undefined one.
@@ -1384,6 +1705,37 @@ impl SourceMetadata {
             field(self.styles.style(style_id), "pPr"),
             "outlineLevel",
         ))
+    }
+
+    pub(crate) fn result_run_attrs(
+        &self,
+        style: Option<&str>,
+        run: &Value,
+        text: &str,
+    ) -> Option<Attrs> {
+        if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
+            return None;
+        }
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
+        let mut attrs = Attrs::new();
+        for (key, attr) in [
+            ("fontFamily", "fontFamily"),
+            ("cs", "complexScript"),
+            ("rtl", "rtl"),
+            ("hidden", "hidden"),
+        ] {
+            if let Some(value) = field(formatting.as_ref(), key) {
+                let mut value = value.clone();
+                // Seeding a run drops the hint as well.
+                if let Some(fonts) = value.as_object_mut() {
+                    fonts.remove("hint");
+                }
+                attrs.insert(attr.into(), any_from_value(value).ok()?);
+            }
+        }
+        Some(attrs)
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
@@ -1417,6 +1769,9 @@ impl SourceMetadata {
     }
 
     pub(crate) fn run_revision(&self, story: &str, para_id: &str) -> bool {
+        if self.structure.run_revisions.is_empty() {
+            return false;
+        }
         self.structure
             .run_revisions
             .contains(&(story.to_owned(), para_id.to_owned()))
@@ -1545,7 +1900,7 @@ impl<'de> Deserialize<'de> for OrderedValue {
 #[serde(deny_unknown_fields)]
 pub struct StyleResolver {
     enabled: bool,
-    styles: BTreeMap<String, Value>,
+    styles: Arc<BTreeMap<String, Value>>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     doc_defaults: Option<Value>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
@@ -1769,7 +2124,7 @@ fn js_json(value: &Value) -> String {
     out
 }
 
-/// Appends JSON with JavaScript number formatting.
+/// Appends JSON with JavaScript number formatting, without source ordinals.
 fn js_json_into(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
@@ -1795,7 +2150,8 @@ fn js_json_into(value: &Value, out: &mut String) {
         }
         Value::Object(values) => {
             out.push('{');
-            for (index, (key, value)) in values.iter().enumerate() {
+            let values = values.iter().filter(|(key, _)| *key != SOURCE_ORDINAL);
+            for (index, (key, value)) in values.enumerate() {
                 if index > 0 {
                     out.push(',');
                 }
@@ -2304,10 +2660,13 @@ pub(crate) fn package_styles(
         .filter(|xml| !xml.is_empty())
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
-        .transpose()?;
+        .transpose()
+        .map_err(failed)?
+        .or_else(|| docx_parse::s9::absent_styles_defaults(parts, None, &limits))
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 
@@ -2431,17 +2790,19 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
-        let mut resolver = Self {
-            enabled: true,
-            doc_defaults: definitions.get("docDefaults").cloned(),
-            ..Self::default()
-        };
+        let mut styles = BTreeMap::new();
         for style in array(definitions.get("styles")) {
             let Some(style_id) = string(field(Some(style), "styleId")) else {
                 continue;
             };
-            resolver.styles.insert(style_id.to_owned(), style.clone());
+            styles.insert(style_id.to_owned(), style.clone());
         }
+        let mut resolver = Self {
+            enabled: true,
+            styles: Arc::new(styles),
+            doc_defaults: definitions.get("docDefaults").cloned(),
+            ..Self::default()
+        };
         resolver.default_paragraph = resolver.find_default("paragraph").or_else(|| {
             resolver
                 .styles
@@ -2455,7 +2816,7 @@ impl StyleResolver {
 
     pub(crate) fn for_shape_styles(&self) -> Self {
         let mut styles = self.clone();
-        styles.styles.retain(|_, style| {
+        Arc::make_mut(&mut styles.styles).retain(|_, style| {
             matches!(
                 style.get("type").and_then(Value::as_str),
                 Some("paragraph" | "character")
@@ -4228,6 +4589,159 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
+/// The source runs of a page reference in a hyperlink, on its field embed.
+pub(crate) const LINK_RUNS: &str = "linkRuns";
+
+/// The page number that the page reference in a link `map` shows.
+pub(crate) fn linked_number<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> Option<String> {
+    map.contains_key(txn, LINK_RUNS)
+        .then(|| crate::map_string(map, txn, "displayText"))
+        .flatten()
+        .filter(|number| !number.is_empty())
+}
+
+/// A page reference in a hyperlink.
+struct PageReferenceRuns {
+    code: String,
+    locked: bool,
+    dirty: bool,
+    /// The indexes of the runs that hold its result.
+    result: Vec<usize>,
+    /// How many runs it takes.
+    count: usize,
+}
+
+/// The page reference whose runs start `children` of a hyperlink. One whose result is more than
+/// text of one look stays text.
+fn page_reference_runs(children: &[Value]) -> Option<PageReferenceRuns> {
+    let mut code = String::new();
+    let mut flags = (false, false);
+    let mut result: Vec<usize> = Vec::new();
+    let mut stage = "";
+    for (index, run) in children.iter().enumerate() {
+        if string(field(Some(run), "type")) != Some("run")
+            || ["propertyChanges", crate::format::DIRECTION_SCOPES]
+                .iter()
+                .any(|key| !array(field(Some(run), key)).is_empty())
+        {
+            return None;
+        }
+        for content in array(field(Some(run), "content")) {
+            let text = string(field(Some(content), "text")).unwrap_or_default();
+            let kind = string(field(Some(content), "type")).unwrap_or_default();
+            match (stage, kind, string(field(Some(content), "charType"))) {
+                ("", "fieldChar", Some("begin")) if field(Some(content), "formData").is_none() => {
+                    stage = "begin";
+                    flags = (
+                        truthy(field(Some(content), "fldLock")),
+                        truthy(field(Some(content), "dirty")),
+                    );
+                }
+                ("begin", "instrText", _) => code.push_str(text),
+                ("begin", "fieldChar", Some("separate")) => stage = "separate",
+                ("separate", "text", _) if !text.is_empty() => {
+                    if result.last() != Some(&index) {
+                        result.push(index);
+                    }
+                }
+                ("separate", "fieldChar", Some("end")) => stage = "end",
+                _ => return None,
+            }
+        }
+        match stage {
+            "" => return None,
+            "end" => {
+                let formatting = field(Some(&children[*result.first()?]), "formatting");
+                if docx_parse::parse_field_type(&code) != "PAGEREF"
+                    || result
+                        .iter()
+                        .any(|&run| field(Some(&children[run]), "formatting") != formatting)
+                {
+                    return None;
+                }
+                return Some(PageReferenceRuns {
+                    code,
+                    locked: flags.0,
+                    dirty: flags.1,
+                    result,
+                    count: index + 1,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The [`page_reference_runs`] of `children`: as a field, the index of the run its result shows,
+/// and how many runs it takes.
+pub(crate) fn linked_page_reference(children: &[Value]) -> Option<(Value, usize, usize)> {
+    let runs = page_reference_runs(children)?;
+    let shown = *runs.result.first()?;
+    let text: String = runs
+        .result
+        .iter()
+        .flat_map(|&run| cached_run_texts(&children[run]))
+        .collect();
+    let mut run = json!({
+        "type": "run",
+        "content": [{"type": "text", "text": text}],
+    });
+    if let Some(formatting) = field(Some(&children[shown]), "formatting") {
+        run["formatting"] = formatting.clone();
+    }
+    let mut reference = json!({
+        "type": "complexField",
+        "instruction": runs.code.trim(),
+        "fieldType": "PAGEREF",
+        "fieldCode": [],
+        "fieldResult": [run],
+        "fieldTree": {"version": 1, "displayMode": "result"},
+    });
+    for (key, set) in [("fldLock", runs.locked), ("dirty", runs.dirty)] {
+        if set {
+            reference[key] = Value::Bool(true);
+        }
+    }
+    Some((reference, shown, runs.count))
+}
+
+/// The `displayText` and `fieldData` of the page reference with these [`LINK_RUNS`].
+pub(crate) fn linked_page_reference_text(runs: &str) -> Option<[String; 2]> {
+    let children: Vec<Value> = serde_json::from_str(runs).ok()?;
+    let (reference, ..) = linked_page_reference(&children)?;
+    Some([linked_page_reference_shows(&reference), js_json(&reference)])
+}
+
+/// The [`field_payload`] of a page `reference` in a hyperlink, with the `runs` it stands for.
+fn linked_page_reference_payload(reference: &Value, runs: &[Value]) -> JsonObject {
+    let runs: Vec<String> = runs.iter().map(js_json).collect();
+    let set = |key: &str| Value::Bool(truthy(field(Some(reference), key)));
+    [
+        ("fieldType", reference["fieldType"].clone()),
+        ("instruction", reference["instruction"].clone()),
+        ("displayText", linked_page_reference_shows(reference).into()),
+        ("fieldKind", "complex".into()),
+        ("fldLock", set("fldLock")),
+        ("dirty", set("dirty")),
+        ("displayMode", "result".into()),
+        ("hasCachedResult", true.into()),
+        ("fieldData", js_json(reference).into()),
+        ("modelKind", "field".into()),
+        (LINK_RUNS, format!("[{}]", runs.join(",")).into()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
+fn linked_page_reference_shows(reference: &Value) -> String {
+    array(field(Some(reference), "fieldResult"))
+        .iter()
+        .flat_map(cached_run_texts)
+        .collect()
+}
+
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4238,9 +4752,23 @@ fn hyperlink_to_units(
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
     let link = hyperlink_mark(hyperlink);
-    let children =
-        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
-    for child in array(children) {
+    let children = array(
+        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children")),
+    );
+    let mut index = 0;
+    while let Some(child) = children.get(index) {
+        if let Some((reference, shown, runs)) = linked_page_reference(&children[index..]) {
+            let payload = linked_page_reference_payload(&reference, &children[index..index + runs]);
+            let marks: Vec<Mark> = run_marks(&children[index + shown], style_formatting, styles)
+                .into_iter()
+                .chain(extra_marks.iter().cloned())
+                .chain(std::iter::once(link.clone()))
+                .collect();
+            units.push(embed_unit("field", payload, &marks, 1));
+            index += runs;
+            continue;
+        }
+        index += 1;
         match string(field(Some(child), "type")).unwrap_or_default() {
             "run" => {
                 let marks: Vec<Mark> = extra_marks
@@ -4467,7 +4995,9 @@ fn tracked_to_units_in_control(
                 source,
             ));
         } else if string(field(Some(child), "type")) == Some("hyperlink") {
-            opaque_sequences.extend(hyperlink_sequence_names(child));
+            if content_type != "deletion" {
+                opaque_sequences.extend(hyperlink_sequence_names(child));
+            }
             let linked = hyperlink_to_units(
                 child,
                 style_formatting,
@@ -4478,6 +5008,10 @@ fn tracked_to_units_in_control(
             );
             units.extend(linked);
         } else if in_control
+            || matches!(
+                string(field(Some(child), "type")),
+                Some("simpleField" | "complexField")
+            )
             || string(field(Some(child), "type")) == Some("inlineSdt")
             || has_tracked_control(child, false, true)
         {
@@ -5211,6 +5745,8 @@ struct FlowBreak {
     /// For a break inside a content control: its UTF-16 offset into the control's content,
     /// then into each nested control's.
     control_offset: Option<Vec<u32>>,
+    /// The change of the unit beside it, where nobody can tell the two apart.
+    neighbour: Option<Revision>,
 }
 
 fn break_kind(content: &Value) -> Option<BreakType> {
@@ -5220,15 +5756,137 @@ fn break_kind(content: &Value) -> Option<BreakType> {
     }
 }
 
-fn tracked_revision(content: &Value) -> Revision {
-    let info = field(Some(content), "info");
-    let text = |key: &str| {
-        field(info, key).and_then(|value| match value {
-            Value::String(value) if !value.is_empty() => Some(value.clone()),
-            Value::Number(number) => Some(crate::structured::source::number_text(number)),
-            _ => None,
+fn revision_text(info: Option<&Value>, key: &str) -> Option<String> {
+    field(info, key).and_then(|value| match value {
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        Value::Number(number) => Some(crate::structured::source::number_text(number)),
+        _ => None,
+    })
+}
+
+/// The change a stamp of the stream or of a paragraph mark stands for.
+fn stamped_revision(stamp: Option<&Value>, deletion: bool) -> Option<Revision> {
+    let stamp = Some(stamp.filter(|stamp| stamp.is_object())?);
+    let kind = match (deletion, truthy(field(stamp, "isMovePair"))) {
+        (false, false) => RevisionKind::Insertion,
+        (false, true) => RevisionKind::MoveTo,
+        (true, false) => RevisionKind::Deletion,
+        (true, true) => RevisionKind::MoveFrom,
+    };
+    Some(Revision {
+        kind,
+        id: revision_text(stamp, "id").or_else(|| revision_text(stamp, "revisionId")),
+        author: revision_text(stamp, "author"),
+        date: revision_text(stamp, "date"),
+    })
+}
+
+/// The change of the unit in front of `found` or behind it, which can be the paragraph mark, when
+/// it has the kind, author and time of the break's: Word cuts one change into several.
+fn neighbour_change(
+    found: &FlowBreak,
+    units: &[InlineUnit],
+    mark: &JsonObject,
+) -> Option<Revision> {
+    let revision = found.revision.as_ref()?;
+    if found.place != BreakPlace::Paragraph || revision.date.is_none() {
+        return None;
+    }
+    let deletion = matches!(
+        revision.kind,
+        RevisionKind::Deletion | RevisionKind::MoveFrom
+    );
+    let (unit_key, mark_key) = if deletion {
+        ("del", "pPrDel")
+    } else {
+        ("ins", "pPrIns")
+    };
+    let of_one = |stamp: Option<&Value>| {
+        stamped_revision(stamp, deletion).filter(|other| {
+            other.kind == revision.kind
+                && other.author == revision.author
+                && other.date == revision.date
         })
     };
+    let before = found.unit.checked_sub(1).and_then(|unit| units.get(unit));
+    of_one(before.and_then(|unit| unit.attrs.get(unit_key))).or_else(|| {
+        of_one(match units.get(found.unit) {
+            Some(unit) => unit.attrs.get(unit_key),
+            None => mark.get(mark_key),
+        })
+    })
+}
+
+/// The stamps `key` in the content of an inline control and of the controls in it.
+fn control_stamps<'a>(content: Option<&'a Value>, key: &str, output: &mut Vec<&'a Value>) {
+    for child in array(content) {
+        output.extend(field(field(Some(child), "attrs"), key));
+        control_stamps(field(field(Some(child), "payload"), "content"), key, output);
+    }
+}
+
+/// Settles which change each tracked break stays or goes with: its own where the story shows more
+/// of it, and its neighbour's where no story does, so that nobody could decide it.
+fn settle_break_changes(context: &mut LoweringContext) {
+    let own = |record: &InlineRecord| match &record.content {
+        InlineSource::Break {
+            revision: Some(revision),
+            ..
+        } if !record.in_control => Some(revision.clone()),
+        _ => None,
+    };
+    let key = |revision: Revision| {
+        let moved = matches!(revision.kind, RevisionKind::MoveTo | RevisionKind::MoveFrom);
+        let deletion = matches!(
+            revision.kind,
+            RevisionKind::Deletion | RevisionKind::MoveFrom
+        );
+        (deletion, moved, revision.id, revision.author, revision.date)
+    };
+    let records = &mut context.provenance.inline;
+    if !records.iter().any(|record| own(record).is_some()) {
+        return;
+    }
+    let mut shown: HashMap<_, HashSet<&str>> = HashMap::new();
+    for plan in &context.plans {
+        for unit in &plan.units {
+            let payload = |name: &str| match &unit.content {
+                UnitContent::Embed { kind, payload } if kind == name => Some(payload),
+                _ => None,
+            };
+            let mark = payload("pilcrow");
+            let content = payload("sdt").and_then(|payload| payload.get("content"));
+            for (unit_key, mark_key, deletion) in
+                [("ins", "pPrIns", false), ("del", "pPrDel", true)]
+            {
+                let mut stamps = Vec::new();
+                stamps.extend(unit.attrs.get(unit_key));
+                stamps.extend(mark.and_then(|mark| mark.get(mark_key)));
+                control_stamps(content, unit_key, &mut stamps);
+                for revision in stamps
+                    .into_iter()
+                    .filter_map(|stamp| stamped_revision(Some(stamp), deletion))
+                {
+                    let stories = shown.entry(key(revision)).or_default();
+                    stories.insert(plan.story_id.as_str());
+                }
+            }
+        }
+    }
+    for record in records {
+        let Some(revision) = own(record) else {
+            continue;
+        };
+        if let Some(stories) = shown.get(&key(revision.clone())) {
+            let here = stories.contains(record.pin.story.as_str());
+            record.follows = here.then_some(revision);
+        }
+    }
+}
+
+fn tracked_revision(content: &Value) -> Revision {
+    let info = field(Some(content), "info");
+    let text = |key: &str| revision_text(info, key);
     Revision {
         kind: match string(field(Some(content), "type")).unwrap_or_default() {
             "insertion" => RevisionKind::Insertion,
@@ -5259,6 +5917,7 @@ fn run_breaks(
                 place,
                 revision: revision.cloned(),
                 control_offset: None,
+                neighbour: None,
             }),
             None => offset += run_content_unit_count(content),
         }
@@ -5291,6 +5950,10 @@ fn control_break_offsets(
         }
         at
     };
+    let in_change = matches!(
+        string(field(Some(sdt), "type")),
+        Some("insertion" | "deletion" | "moveFrom" | "moveTo")
+    );
     let breaks_below = |node: &Value| {
         let mut tokens = Vec::new();
         inline_tokens(std::slice::from_ref(node), &mut tokens);
@@ -5301,7 +5964,7 @@ fn control_break_offsets(
     };
     for child in array(field(Some(sdt), "content")) {
         let kind = string(field(Some(child), "type")).unwrap_or_default();
-        let below = if kind == "inlineSdt" {
+        let below = if kind == "inlineSdt" || (in_change && is_field(child)) {
             0
         } else {
             breaks_below(child)
@@ -5311,10 +5974,17 @@ fn control_break_offsets(
             "run" => offset = run(child, offset, &mut offsets),
             "hyperlink" => {
                 let mut at = offset;
-                for inner in array(field(Some(child), "children")) {
-                    if string(field(Some(inner), "type")) == Some("run") {
-                        at = run(inner, at, &mut offsets);
+                let mut inner = array(field(Some(child), "children"));
+                while let Some((first, rest)) = inner.split_first() {
+                    if let Some(reference) = page_reference_runs(inner) {
+                        at += 1;
+                        inner = &inner[reference.count..];
+                        continue;
                     }
+                    if string(field(Some(first), "type")) == Some("run") {
+                        at = run(first, at, &mut offsets);
+                    }
+                    inner = rest;
                 }
                 offset += units_width(&hyperlink_to_units(
                     child,
@@ -5396,11 +6066,18 @@ fn content_breaks(
         }
         "hyperlink" => {
             let mut offset = 0;
-            for child in array(field(Some(content), "children")) {
+            let mut children = array(field(Some(content), "children"));
+            while let Some((child, rest)) = children.split_first() {
+                if let Some(reference) = page_reference_runs(children) {
+                    offset += 1;
+                    children = &children[reference.count..];
+                    continue;
+                }
                 if string(field(Some(child), "type")) == Some("run") {
                     offset +=
                         run_breaks(child, start + offset, BreakPlace::Paragraph, None, output);
                 }
+                children = rest;
             }
         }
         "simpleField" => runs("content", output),
@@ -5444,6 +6121,8 @@ fn content_breaks(
                         Some(&revision),
                         output,
                     );
+                } else if is_field(child) {
+                    offset += 1;
                 } else if in_control
                     || string(field(Some(child), "type")) == Some("inlineSdt")
                     || has_tracked_control(child, false, true)
@@ -5551,10 +6230,10 @@ struct RawMark {
     xml: String,
 }
 
-/// Whether `xml` is a kept `w:` inline element. Foreign markup takes no story unit: the save
-/// restores it from the base paragraph.
-fn kept_word_inline(xml: &str) -> bool {
-    xml.trim_start().starts_with("<w:")
+pub(crate) fn kept_word_inline(xml: &str) -> bool {
+    let xml = xml.trim_start();
+    xml.starts_with("<w:")
+        || xml.split([' ', '\n', '\r', '\t', '/', '>']).next() == Some("<mc:AlternateContent")
 }
 
 /// The side a kept inline element's anchor sticks to when it is written without content: the
@@ -5830,6 +6509,15 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
     }
 }
 
+fn is_field(content: &Value) -> bool {
+    matches!(
+        string(field(Some(content), "type")),
+        Some("simpleField" | "complexField")
+    )
+}
+
+/// What of `content` flows in a line, in order. A field inside a change is one visible unit where
+/// those are read, and the breaks in its text stay inside it.
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
@@ -5858,7 +6546,9 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if string(field(Some(child), "type")) == Some("run") {
+                    if docx_parse::xml::reads_fields_in_changes() && is_field(child) {
+                        tokens.push("visible");
+                    } else if string(field(Some(child), "type")) == Some("run") {
                         run_tokens(child, tokens);
                     }
                 }
@@ -6006,41 +6696,92 @@ fn cell_grid_span(cell: &Value) -> usize {
     number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize
 }
 
+/// Whether a source cell holds nothing but empty paragraphs, and no tracked change.
+fn is_blank_cell(cell: &Value) -> bool {
+    field(Some(cell), "structuralChange").is_none()
+        && array(field(Some(cell), "propertyChanges")).is_empty()
+        && array(field(Some(cell), "content")).iter().all(|block| {
+            string(field(Some(block), "type")) == Some("paragraph")
+                && array(field(Some(block), "content")).is_empty()
+                && array(field(Some(block), "propertyChanges")).is_empty()
+                && field(Some(block), "pPrIns").is_none()
+                && field(Some(block), "pPrDel").is_none()
+        })
+}
+
+/// Whether two source cells have the same borders and shading.
+fn same_look(a: &Value, b: &Value) -> bool {
+    ["borders", "shading"].iter().all(|key| {
+        let look = |cell| field(field(Some(cell), "formatting"), key);
+        look(a) == look(b)
+    })
+}
+
+/// The tracked insertion and deletion of a source row.
+fn row_changes(row: &Value) -> [Option<&Value>; 2] {
+    ["structuralChange", "structuralDeletion"].map(|key| field(Some(row), key))
+}
+
 fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)> {
     let mut result = BTreeMap::new();
-    let mut active = BTreeMap::<usize, usize>::new();
-    for (row_index, row) in array(field(Some(table), "rows")).iter().enumerate() {
+    let mut active = BTreeMap::<usize, (usize, usize)>::new();
+    let columns = table_column_count(table);
+    let rows = array(field(Some(table), "rows"));
+    let mut joined = false;
+    for (row_index, row) in rows.iter().enumerate() {
         let mut column = row_grid_before(row);
         let cells: Vec<_> = array(field(Some(row), "cells"))
             .iter()
             .map(|cell| {
                 let current = column;
-                column = column.saturating_add(cell_grid_span(cell));
+                let span = cell_grid_span(cell);
+                column = column.saturating_add(span);
                 (
                     current,
+                    span,
                     string(field(field(Some(cell), "formatting"), "vMerge")),
                 )
             })
             .collect();
-        let empty = !cells.is_empty()
-            && cells
-                .iter()
-                .all(|(column, merge)| *merge == Some("continue") && active.contains_key(column));
-        if empty {
-            for (column, _) in cells {
+        let continues = cells
+            .iter()
+            .all(|(column, _, merge)| *merge == Some("continue") && active.contains_key(column));
+        // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
+        // They start and end together and share one row change, so no row goes without the rest.
+        let owner = active.get(&0).map(|(start, _)| *start);
+        let joins = continues
+            && row_grid_before(row) == 0
+            && column == columns
+            && cells.iter().all(|(column, span, _)| {
+                active
+                    .get(column)
+                    .is_some_and(|(start, width)| Some(*start) == owner && width == span)
+            })
+            && owner.is_some_and(|start| {
+                let owners = array(field(Some(&rows[start]), "cells"));
+                row_changes(&rows[start]) == row_changes(row)
+                    && (array(field(Some(row), "cells")).iter().zip(owners))
+                        .all(|(cell, owner)| is_blank_cell(cell) && same_look(cell, owner))
+            });
+        if joined && !joins {
+            active.clear();
+        }
+        joined = joins;
+        if continues && !joins {
+            for (column, ..) in cells {
                 active.remove(&column);
                 result.insert((row_index, column), (1, false));
             }
             continue;
         }
-        for (column, merge) in cells {
+        for (column, span, merge) in cells {
             match merge {
                 Some("restart") => {
-                    active.insert(column, row_index);
+                    active.insert(column, (row_index, span));
                     result.insert((row_index, column), (1, false));
                 }
                 Some("continue") => {
-                    if let Some(start) = active.get(&column).copied() {
+                    if let Some((start, _)) = active.get(&column).copied() {
                         if let Some(owner) = result.get_mut(&(start, column)) {
                             owner.0 += 1;
                         }
@@ -6083,16 +6824,140 @@ pub(crate) fn border_side_sources(
     ]
 }
 
+/// The bottom line a cell merged over `rowspan` rows from `row_index` has in its last row: that of
+/// the cell there, else the table's or its style's for that row. `None` where seeding gave the
+/// merged cell the same line, and where only its first cell draws a line of its own.
+fn last_row_line(
+    table: &Value,
+    style_context: &TableStyleContext<'_>,
+    first: &Value,
+    attrs: &JsonObject,
+    (row_index, rowspan): (usize, usize),
+    (start_column, end_column, grid_before): (usize, usize, usize),
+) -> Option<MergedLine> {
+    let rows = array(field(Some(table), "rows"));
+    let last_index = row_index + rowspan - 1;
+    let last_row = rows.get(last_index)?;
+    let last = cell_at_column(last_row, start_column + grid_before)?;
+    let own = |cell| {
+        let borders = field(field(Some(cell), "formatting"), "borders");
+        field(borders, "bottom").filter(|line| !line.is_null())
+    };
+    let drawn = |line: &Value| {
+        !line.is_null() && !matches!(string(field(Some(line), "style")), Some("none" | "nil"))
+    };
+    let inherited = own(last).is_none();
+    if own(first).is_some_and(drawn) && inherited {
+        return None;
+    }
+    let start = (start_column + grid_before).checked_sub(row_grid_before(last_row))?;
+    let end = start + (end_column - start_column);
+    let outer = cell_outer_edges(rows.len(), last_index, start, end, row_total_columns(table));
+    let style_cell = table_cell_style_properties(
+        table,
+        style_context.style,
+        last_index,
+        start,
+        end,
+        style_context.column_count,
+        1,
+        outer,
+    );
+    let borders = cell_borders(
+        field(Some(last), "formatting"),
+        style_context.borders,
+        field(style_cell.as_ref(), "borders"),
+        truthy(field(field(Some(table), "formatting"), "bidi")),
+        outer[0],
+        outer[1],
+        outer[2],
+        outer[3],
+    );
+    let last = nullish(field(borders.as_ref(), "bottom"));
+    let seeded = nullish(field(attrs.get("borders"), "bottom"));
+    let plain = |value| any_from_value(drop_nulls(value)).unwrap_or(Any::Null);
+    let differs = last != seeded && (drawn(&last) || drawn(&seeded));
+    (differs || !inherited && !drawn(&last)).then(|| MergedLine {
+        last: plain(last),
+        borders: plain(nullish(attrs.get("borders"))),
+        shape: 0,
+    })
+}
+
+/// The cell of `row` that starts at grid column `start`.
+fn cell_at_column(row: &Value, start: usize) -> Option<&Value> {
+    let mut column = row_grid_before(row);
+    array(field(Some(row), "cells")).iter().find(|cell| {
+        let at = column;
+        column = column.saturating_add(cell_grid_span(cell));
+        at == start
+    })
+}
+
+/// Whether the borders `a` have every side of the borders `b`, diagonals aside.
+fn has_sides_of(a: &Any, b: &Any) -> bool {
+    let Any::Map(sides) = b else {
+        return true;
+    };
+    sides
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "tl2br" | "tr2bl"))
+        .all(|(key, side)| match a {
+            Any::Map(a) => a.get(key).is_some_and(|a| same_any(a, side)),
+            _ => false,
+        })
+}
+
+pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
+    let number = |value: &Any| match value {
+        Any::Number(value) => Some(*value),
+        Any::BigInt(value) => Some(*value as f64),
+        _ => None,
+    };
+    match (a, b) {
+        (Any::Map(a), Any::Map(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_any(a, b)))
+        }
+        _ => a == b || number(a).is_some_and(|a| number(b) == Some(a)),
+    }
+}
+
+/// The sides with `start` and `end` read as `left` and `right` where the file names only those.
+/// A `bidi` table keeps them as they are.
+fn left_right_borders(borders: Option<&Value>, bidi: bool) -> Option<Cow<'_, Value>> {
+    let borders = borders?;
+    let given = |side: &str| field(Some(borders), side).is_some_and(|line| !line.is_null());
+    let names: Vec<_> = [("start", "left"), ("end", "right")]
+        .into_iter()
+        .filter(|(name, side)| !bidi && given(name) && !given(side))
+        .collect();
+    if names.is_empty() {
+        return Some(Cow::Borrowed(borders));
+    }
+    let mut sides = object(Some(borders))?.clone();
+    for (name, side) in names {
+        if let Some(line) = sides.remove(name) {
+            sides.insert(side.to_owned(), line);
+        }
+    }
+    Some(Cow::Owned(Value::Object(sides)))
+}
+
 fn cell_borders(
     formatting: Option<&Value>,
     table_borders: Option<&Value>,
     style_borders: Option<&Value>,
+    bidi: bool,
     first_row: bool,
     last_row: bool,
     first_column: bool,
     last_column: bool,
 ) -> Option<Value> {
-    let inherited = object(table_borders).map(|borders| {
+    let table_borders = left_right_borders(table_borders, bidi);
+    let own = left_right_borders(field(formatting, "borders"), bidi);
+    let inherited = object(table_borders.as_deref()).map(|borders| {
         Value::Object(
             border_side_sources(first_row, last_row, first_column, last_column)
                 .into_iter()
@@ -6101,7 +6966,7 @@ fn cell_borders(
         )
     });
     let inherited = merge_plain(inherited.as_ref(), style_borders);
-    merge_plain(inherited.as_ref(), field(formatting, "borders"))
+    merge_plain(inherited.as_ref(), own.as_deref())
 }
 
 pub(crate) fn synthesized_cell_width(
@@ -6132,6 +6997,7 @@ struct CellOptions<'a> {
     table_borders: Option<&'a Value>,
     style_cell: Option<&'a Value>,
     default_margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
     table_bidi: bool,
 }
@@ -6182,6 +7048,8 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
                 })
             )
         }))
+    } else if options.row_margins {
+        None
     } else {
         options.default_margins.cloned()
     };
@@ -6196,6 +7064,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
             formatting,
             options.table_borders,
             field(options.style_cell, "borders"),
+            options.table_bidi,
             options.first_row,
             options.last_row,
             options.first_column,
@@ -6253,6 +7122,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
     }
     let content = array(field(Some(cell), "content"));
     ProjectedCell {
+        last_line: None,
         paragraph_formatting: None,
         run_formatting: None,
         attrs,
@@ -6269,6 +7139,7 @@ struct TableStyleContext<'a> {
     style: Option<&'a Value>,
     borders: Option<&'a Value>,
     margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
 }
 
@@ -6277,16 +7148,12 @@ fn table_column_count(table: &Value) -> usize {
         .iter()
         .map(|row| {
             let row_formatting = field(Some(row), "formatting");
-            let omitted = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize
-                + number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
-            omitted
-                + array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum::<usize>()
+            let before = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize;
+            let after = number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(cell_grid_span)
+                .fold(before.saturating_add(after), usize::saturating_add)
         })
         .max()
         .unwrap_or(0)
@@ -6401,7 +7268,8 @@ fn table_cell_style_properties(
         if let Some(value) = field(properties, "shading") {
             shading = Some(value);
         }
-        if let Some(sides) = object(field(properties, "borders")) {
+        let sides = left_right_borders(field(properties, "borders"), !ltr);
+        if let Some(sides) = object(sides.as_deref()) {
             for ((edge, side), on_outer) in border_side_sources(top, bottom, left, right)
                 .into_iter()
                 .zip(outer)
@@ -6574,6 +7442,7 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    let row_margins = style_context.row_margins;
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6591,6 +7460,12 @@ fn project_row<'a>(
             }
             _ => {}
         }
+    }
+    if let Some(info) = field(Some(row), "structuralDeletion")
+        && !info.is_null()
+        && !attrs.contains_key("trDel")
+    {
+        attrs.insert("trDel".to_owned(), revision_attrs(info));
     }
     if !array(field(Some(row), "propertyChanges")).is_empty() {
         attrs.insert(
@@ -6642,6 +7517,7 @@ fn project_row<'a>(
                         "firstRow",
                     )),
                 rowspan: span.map(|(rowspan, _)| *rowspan).unwrap_or(1),
+                row_margins,
                 grid_width,
                 first_row: outer[0],
                 last_row: outer[1],
@@ -6654,6 +7530,16 @@ fn project_row<'a>(
                 table_bidi: truthy(field(field(Some(table), "formatting"), "bidi")),
             },
         );
+        if let Some((rowspan, _)) = span.filter(|(rowspan, _)| *rowspan > 1) {
+            projected.last_line = last_row_line(
+                table,
+                style_context,
+                cell,
+                &projected.attrs,
+                (row_index, *rowspan),
+                (start_column, column, grid_before),
+            );
+        }
         projected.paragraph_formatting = table_cell_style_formatting(
             table,
             style_context.style,
@@ -6674,7 +7560,7 @@ fn project_row<'a>(
         );
         cells.push(projected);
     }
-    if cells.is_empty() {
+    if cells_source.is_empty() {
         let synthetic = if total_columns > 1 {
             json!({
                 "type": "tableCell",
@@ -6708,6 +7594,7 @@ fn project_row<'a>(
                     )),
                 rowspan: 1,
                 grid_width: (total_width > 0.0).then_some(100.0),
+                row_margins,
                 first_row: outer[0],
                 last_row: outer[1],
                 first_column: outer[2],
@@ -6720,6 +7607,7 @@ fn project_row<'a>(
             },
         );
         cells.push(ProjectedCell {
+            last_line: None,
             paragraph_formatting: table_cell_style_formatting(
                 table,
                 style_context.style,
@@ -6854,6 +7742,10 @@ fn project_table<'a>(
     }
     let row_spans = calculate_row_spans(table);
     let column_count = table_column_count(table);
+    let row_margins = array(field(Some(table), "rows")).iter().any(|row| {
+        field(field(Some(row), "formatting"), "cellMargins")
+            .is_some_and(|margins| !margins.is_null())
+    });
     let rows = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
@@ -6868,6 +7760,7 @@ fn project_table<'a>(
                     style,
                     borders,
                     margins: default_margins.as_ref(),
+                    row_margins,
                     theme,
                 },
             )
@@ -7420,6 +8313,7 @@ fn record_breaks(
                 revision: found.revision,
             },
             witness,
+            follows: found.neighbour,
         });
     }
 }
@@ -7544,7 +8438,7 @@ fn visit_story(
                     raw_marks,
                     mut ppr,
                     omitted,
-                    breaks,
+                    mut breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
                 if ppr.contains_key("numPr") && !ppr.contains_key("_originalRunBoundaries") {
@@ -7573,6 +8467,11 @@ fn visit_story(
                     }))
                     .collect();
                 let end = offsets.last().copied().unwrap_or_default();
+                if docx_parse::xml::reads_fields_in_changes() {
+                    for found in &mut breaks {
+                        found.neighbour = neighbour_change(found, &units, &ppr);
+                    }
+                }
                 for omission in omitted {
                     let at = offsets.get(omission.unit).copied().unwrap_or(end);
                     context.provenance.inline.push(InlineRecord {
@@ -7584,6 +8483,7 @@ fn visit_story(
                             element: omission.element,
                         },
                         witness: Witness::Invisible,
+                        follows: None,
                     });
                 }
                 let source_para_id = string(field(Some(block), "paraId"))
@@ -7721,6 +8621,17 @@ fn visit_story(
                     context.theme.as_ref(),
                     context.compatibility_mode,
                 );
+                let cell_story =
+                    &|row, cell| table_cell_story_id(&story_id, current_table, row, cell);
+                let mut cells = rows.iter().flat_map(|row| &row.cells);
+                let shape = cells.any(|cell| cell.last_line.is_some()).then(|| {
+                    table_shape(rows.iter().enumerate().map(|(row, cells)| {
+                        cells.cells.iter().enumerate().map(move |(cell, seeded)| {
+                            let span = |key| seeded.attrs.get(key).and_then(Value::as_f64);
+                            (cell_story(row, cell), ["colspan", "rowspan"].map(span))
+                        })
+                    }))
+                });
                 let payload_rows = rows
                     .iter_mut()
                     .enumerate()
@@ -7784,6 +8695,11 @@ fn visit_story(
                 let sources = source_cells(block);
                 for (row_index, row) in rows.into_iter().enumerate() {
                     for (cell_index, cell) in row.cells.into_iter().enumerate() {
+                        if let (Some(line), Some(shape)) = (cell.last_line, shape) {
+                            let line = MergedLine { shape, ..line };
+                            let story = cell_story(row_index, cell_index);
+                            context.source.merged_lines.insert(story, line);
+                        }
                         context
                             .styles
                             .set_table_paragraph_formatting(cell.paragraph_formatting);
@@ -8175,8 +9091,7 @@ pub(crate) fn parse_docx_for_edit(bytes: &[u8]) -> Result<docx_parse::S9WireEnve
 /// The SHA-256 of a whole package, hex encoded: the seed of its generated
 /// IDs and the identity of its source index.
 pub(crate) fn package_digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    format!("{:x}", crate::sha256::digest(bytes))
 }
 
 /// `digest` as a package digest: the lowercase hex form [`package_digest`] gives.
@@ -8274,14 +9189,52 @@ pub(crate) fn parse_docx_with_parts(
 pub(crate) fn parse_docx_with_parts_scanned(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
-    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+    parse_docx_leading_blocks(bytes, |_| None)
+        .map(|(envelope, parts, depth, _)| (envelope, parts, depth))
+}
+
+/// Where a body parsed in part ends.
+pub(crate) struct BodyEnd {
+    /// The id seeding gives the empty paragraph that stands for what follows.
+    pub(crate) para_id: String,
+    /// At most how many stream units the whole body takes.
+    pub(crate) units: usize,
+}
+
+/// Parses the body in part when `leading` names how many of its blocks to parse and up to which
+/// size.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_docx_leading_blocks(
+    bytes: &[u8],
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        SourceParts,
+        usize,
+        Option<BodyEnd>,
+    ),
+    docx_parse::ParseError,
+> {
+    let (envelope, parts, depth, leading) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
+        leading,
     )?;
+    let end = leading.map(|(blocks, units)| {
+        let paragraphs = envelope.document.package.document.content[..blocks]
+            .iter()
+            .filter(|block| matches!(block, docx_parse::BlockContent::Paragraph(_)))
+            .count();
+        BodyEnd {
+            para_id: format!("body:p{paragraphs}"),
+            units,
+        }
+    });
     let mut parts = SourceParts::new(parts);
     parts.scanned_depth = Some(depth);
-    Ok((envelope, parts, depth))
+    Ok((envelope, parts, depth, end))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -8290,6 +9243,7 @@ type SourceRoot = (String, SourceStoryKind, Option<String>);
 /// need.
 struct LoweredDocx {
     context: LoweringContext,
+    has_document_path: bool,
     shape_styles: Option<StyleResolver>,
     referenced_fonts: BTreeSet<String>,
     /// `None` for a seed whose caller does not report unused script fonts.
@@ -8307,7 +9261,7 @@ fn lower_docx(
     parts: Option<&SourceParts>,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
-    lower_docx_with(envelope, parts, true, depth)
+    lower_docx_with(envelope, parts, None, true, depth)
 }
 
 /// [`lower_docx`], without the retained source JSON that only seeded payloads carry when
@@ -8437,6 +9391,7 @@ fn resolve_seed_ordered_fonts(value: &mut OrderedValue, theme: &docx_parse::Them
 fn lower_docx_with(
     mut envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
+    preview_path: Option<&str>,
     payloads: bool,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
@@ -8468,11 +9423,20 @@ fn lower_docx_with(
     drop(envelope);
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
-    let mut read = read_source(package, &parsed, parts);
+    let document_path = parts.map(|parts| parts.document.as_str()).or(preview_path);
+    let mut read = ReadSource::from_package(
+        package,
+        document_path.unwrap_or(DOCUMENT_PART),
+        warnings(&parsed),
+    );
     let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
+    if docx_parse::xml::reads_fields_in_changes() {
+        settle_break_changes(&mut context);
+    }
     read.provenance = std::mem::take(&mut context.provenance);
+    read.provenance.breaks_follow_changes = docx_parse::xml::reads_fields_in_changes();
     read.seeded_comments = seeded_comments(&context.plans);
     if let Some(parts) = parts {
         let comment_raw = comment_raw_sources(&context.styles, &read, depth);
@@ -8481,6 +9445,7 @@ fn lower_docx_with(
     }
     Ok(LoweredDocx {
         context,
+        has_document_path: document_path.is_some(),
         shape_styles,
         referenced_fonts,
         script_fonts: Some(script_fonts),
@@ -8600,14 +9565,19 @@ fn seed_lowered(
     document
         .apply_raw_story_batches(deletes, &ctx)
         .map_err(|error| error.to_string())?;
-    if let Some(styles) = shape_styles.as_ref().filter(|_| seed_shape_styles) {
-        crate::shape_styles::seed(document, styles);
+    if seed_shape_styles {
+        crate::shape_styles::seed(document, shape_styles.as_ref());
     }
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
         .map_err(|error| error.to_string())?;
     document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
+    let spacing = lowered
+        .has_document_path
+        .then(|| cell_edge_contextual_spacing(&read, &context.styles))
+        .flatten();
+    seed_cell_edge_spacing(document, spacing);
     document.set_media_sources(sources);
     read.pin(document, &ranges);
     let mut structure = context.source;
@@ -8751,13 +9721,6 @@ fn represented_controls(plans: &[StoryPlan], read: &ReadSource) -> Represented {
     represented
 }
 
-fn read_source(package: &Value, parsed: &Value, parts: Option<&SourceParts>) -> ReadSource {
-    let document = parts.map_or(crate::structured::source::DOCUMENT_PART, |parts| {
-        parts.document.as_str()
-    });
-    ReadSource::from_package(package, document, warnings(parsed))
-}
-
 fn seeded_comments(plans: &[StoryPlan]) -> HashSet<String> {
     plans
         .iter()
@@ -8780,15 +9743,22 @@ pub(crate) fn seed_blocks(
     source: Option<&SourceMetadata>,
     stories: &[(String, &[Value])],
 ) -> Result<Provenance, String> {
-    let mut context = scratch_context(
-        source
-            .map(|source| source.styles.clone())
-            .unwrap_or_default(),
-        doc.package_depth.get(),
-    );
+    let mut styles = source.map(SourceMetadata::styles).unwrap_or_default();
+    seed_styled_blocks(doc, &mut styles, stories)
+}
+
+/// [`seed_blocks`] with a style resolver the caller keeps, so many small stories share one copy
+/// of the styles and what it already resolved.
+pub(crate) fn seed_styled_blocks(
+    doc: &EditingDoc,
+    styles: &mut StyleResolver,
+    stories: &[(String, &[Value])],
+) -> Result<Provenance, String> {
+    let mut context = scratch_context(std::mem::take(styles), doc.package_depth.get());
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
+    *styles = context.styles;
     doc.create_empty_stories(
         &context
             .plans
@@ -8829,7 +9799,7 @@ pub(crate) fn replica_source(
         relationships,
         read,
         ..
-    } = lower_docx_with(envelope, Some(&parts), false, depth)?;
+    } = lower_docx_with(envelope, Some(&parts), None, false, depth)?;
     let index = build_source_index(
         bytes,
         digest,
@@ -8838,6 +9808,7 @@ pub(crate) fn replica_source(
         roots,
         &relationships,
         std::mem::take(&mut context.paragraphs),
+        true,
     );
     Ok((
         SourceMetadata {
@@ -8851,6 +9822,46 @@ pub(crate) fn replica_source(
         index,
         referenced_fonts.into_iter().collect(),
     ))
+}
+
+fn cell_edge_contextual_spacing<'a>(
+    read: &ReadSource,
+    styles: &'a StyleResolver,
+) -> Option<(&'a str, bool)> {
+    let flags = read.settings.as_ref()?.get("compatibilityFlags")?;
+    if flags.get("compatibilityMode")?.as_f64()? == 12.0
+        || !read.document_part.eq_ignore_ascii_case(DOCUMENT_PART)
+        || flags.get("allowSpaceOfSameStyleInTable")?.as_bool()?
+    {
+        return None;
+    }
+    let relationships = read.relationships.get(&read.document_part)?;
+    let names = |part: &str| {
+        relationships.values().any(|target| {
+            matches!(target, RelationshipTarget::Part(path) if path.eq_ignore_ascii_case(part))
+        })
+    };
+    if !names("word/settings.xml") || !names("word/styles.xml") {
+        return None;
+    }
+    let mut defaults = styles.styles.iter().filter(|(_, style)| {
+        style.get("type").and_then(Value::as_str) == Some("paragraph")
+            && style.get("default").and_then(Value::as_bool) == Some(true)
+    });
+    let (id, style) = defaults.next()?;
+    if id.is_empty() || defaults.next().is_some() || style.get("name")?.as_str()? != "Normal" {
+        return None;
+    }
+    let normal = styles.resolve_paragraph_style(Some(id));
+    let supplies_spacing =
+        |style: &Value| boolean(field(style.get("pPr"), "contextualSpacing")) == Some(true);
+    let inherited = boolean(field(normal.paragraph.as_ref(), "contextualSpacing")) == Some(true)
+        || styles.styles.values().any(|style| {
+            string(style.get("type")) == Some("table")
+                && (supplies_spacing(style)
+                    || array(style.get("tblStylePr")).iter().any(supplies_spacing))
+        });
+    Some((id, inherited))
 }
 
 fn lower_package(
@@ -8969,6 +9980,7 @@ impl PackageIds {
 
 /// Indexes the package's paragraph identities: every story part with the
 /// root stories seeded from it, and the IDs `ids` read from the whole package.
+#[allow(clippy::too_many_arguments)]
 fn build_source_index(
     bytes: PackageBytes,
     digest: String,
@@ -8977,6 +9989,7 @@ fn build_source_index(
     roots: Vec<SourceRoot>,
     relationships: &[(String, docx_parse::Relationship)],
     paragraphs: Vec<SeededParagraph>,
+    local_defaults: bool,
 ) -> SourceIndex {
     use crate::structured::source::{COMMENTS_PART, ENDNOTES_PART, FOOTNOTES_PART};
     let document_path = &parts.document;
@@ -9022,6 +10035,7 @@ fn build_source_index(
         inputs,
         ids.comment_references,
         paragraphs,
+        local_defaults,
     )
 }
 
@@ -9085,6 +10099,7 @@ pub(crate) fn source_index(
             lowered.roots,
             &lowered.relationships,
             lowered.context.paragraphs,
+            false,
         ))
     })
 }
@@ -9102,6 +10117,7 @@ pub(crate) fn seed_parsed_docx(
     media: SeedMedia<'_>,
     depth: usize,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
@@ -9114,6 +10130,7 @@ pub(crate) fn seed_parsed_docx(
         std::mem::take(&mut lowered.roots),
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
+        local_open && *limits == docx_parse::ParseLimits::default(),
     );
     index.parse_limits = limits.clone();
     seed_lowered(document, lowered, Some(index), media, true)
@@ -9148,14 +10165,15 @@ pub fn seed_from_docx_with_generation_and_limits(
     bytes: &[u8],
     generation: &str,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
     if fresh_seed && document.client_id() != 1 {
         let base = EditingDoc::new(1);
-        seed_stories_with_limits(&base, bytes, limits)?;
+        seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
-        let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
+        let metadata = base.take_source_metadata().expect("DOCX metadata");
         let mut metadata = Arc::try_unwrap(metadata)
             .map_err(|_| "seeded DOCX metadata is still shared".to_owned())?;
         document
@@ -9171,7 +10189,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         document.mark_seeded();
         return Ok(());
     }
-    seed_stories_with_limits(document, bytes, limits)?;
+    seed_package(document, bytes, limits, local_open)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -9204,6 +10222,7 @@ pub fn seed_from_parsed_docx(
         SeedMedia::AsParsed,
         depth,
         &docx_parse::ParseLimits::default(),
+        false,
     )?;
     document.begin_opening(None);
     Ok(())
@@ -9294,7 +10313,7 @@ pub(crate) fn seed_preview_envelope(
     connectors: docx_parse::s9::PreviewConnectorSources,
     depth: usize,
 ) -> Result<SeededFonts, String> {
-    let mut lowered = lower_docx(envelope, None, depth)?;
+    let mut lowered = lower_docx_with(envelope, None, Some(document_path), true, depth)?;
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -9382,6 +10401,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
         },
         depth,
         &docx_parse::ParseLimits::default(),
+        true,
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -9389,13 +10409,22 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
 }
 
 pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), String> {
-    seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
+    seed_package(document, bytes, &docx_parse::ParseLimits::default(), true)
 }
 
 pub(crate) fn seed_stories_with_limits(
     document: &EditingDoc,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
+    seed_package(document, bytes, limits, false)
+}
+
+fn seed_package(
+    document: &EditingDoc,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
@@ -9415,6 +10444,7 @@ pub(crate) fn seed_stories_with_limits(
             },
             depth,
             limits,
+            local_open,
         )?;
         document.install_media(media);
         Ok(())
@@ -9534,6 +10564,55 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_checks_the_main_part_before_seeding_cell_spacing() {
+        let styles = format!(
+            r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+            fixture::NS
+        );
+        let settings = format!(
+            r#"<w:settings {}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+            fixture::NS
+        );
+        let mut parts = fixture::Package::new(&"<w:p/>".repeat(5))
+            .part("styles.xml", "", "", "styles", &styles)
+            .part("settings.xml", "", "", "settings", &settings)
+            .rel("rIdStyles", "styles", "/word/styles.xml")
+            .rel("rIdSettings", "settings", "/word/settings.xml")
+            .parts();
+        let preview_style = |parts: &[(String, Vec<u8>)]| {
+            let bytes = ooxml_opc::rezip_parts(parts).unwrap();
+            let doc = EditingDoc::new(7);
+            assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
+            let txn = doc.yrs_doc().transact();
+            txn.get_map(crate::identity::SESSION)
+                .unwrap()
+                .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+        };
+        assert_eq!(
+            preview_style(&parts),
+            Some(Out::Any(
+                Any::from_json(r#"{"styleId":"N","inherited":false}"#).unwrap()
+            ))
+        );
+        for (name, bytes) in &mut parts {
+            match name.as_str() {
+                "word/document.xml" => *name = "word2/document.xml".to_owned(),
+                "word/_rels/document.xml.rels" => {
+                    *name = "word2/_rels/document.xml.rels".to_owned()
+                }
+                "[Content_Types].xml" | "_rels/.rels" => {
+                    *bytes = std::str::from_utf8(bytes)
+                        .unwrap()
+                        .replace("word/document.xml", "word2/document.xml")
+                        .into_bytes();
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(preview_style(&parts), None);
+    }
+
     fn assert_pins_match_story(doc: &EditingDoc, provenance: &Provenance) {
         let txn = doc.yrs_doc().transact();
         let pins = provenance
@@ -9564,6 +10643,72 @@ mod tests {
         let shared: SourceMetadata =
             serde_json::from_value(serde_json::to_value(source.as_ref()).unwrap()).unwrap();
         assert!(!shared.paragraph_content_unchanged(&txn, &story, "body", 0, 2));
+    }
+
+    #[test]
+    fn a_merged_cell_keeps_note_of_the_line_its_last_row_draws() {
+        let line = |side: &str, style: &str| {
+            format!("<w:{side} w:val=\"{style}\" w:sz=\"8\" w:color=\"FF0000\"/>")
+        };
+        let outer = format!(
+            "<w:tblBorders>{}{}</w:tblBorders>",
+            line("bottom", "single"),
+            line("insideH", "nil")
+        );
+        let own = |style: &str| format!("<w:tcBorders>{}</w:tcBorders>", line("bottom", style));
+        for (table, first, last, expected) in [
+            (outer.as_str(), String::new(), String::new(), Some("single")),
+            (outer.as_str(), String::new(), own("nil"), Some("nil")),
+            (outer.as_str(), own("double"), String::new(), None),
+            ("", String::new(), own("double"), Some("double")),
+            ("", String::new(), String::new(), None),
+            ("", own("nil"), own("double"), Some("double")),
+        ] {
+            let body = format!(
+                concat!(
+                    "<w:tbl><w:tblPr>{}</w:tblPr><w:tblGrid><w:gridCol w:w=\"900\"/>",
+                    "<w:gridCol w:w=\"900\"/></w:tblGrid>",
+                    "<w:tr><w:tc><w:tcPr><w:vMerge w:val=\"restart\"/>{}</w:tcPr><w:p/></w:tc>",
+                    "<w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/>{}</w:tcPr><w:p/></w:tc>",
+                    "<w:tc><w:p/></w:tc></w:tr></w:tbl>"
+                ),
+                table, first, last
+            );
+            let doc = EditingDoc::new(74110);
+            seed_from_docx(&doc, &fixture::Package::new(&body).bytes()).unwrap();
+            let source = doc.source_metadata().unwrap();
+            let kept = source.structure.merged_lines.get("body:t0:r0c0");
+            let style = kept.and_then(|kept| match &kept.last {
+                Any::Map(side) => side.get("style").map(|style| style.to_string()),
+                _ => None,
+            });
+            assert_eq!(style.as_deref(), expected, "{table} {first} {last}");
+            let bottom = || {
+                let env = crate::bridge::RenderEnv::default();
+                let blocks = crate::bridge::yrs_doc_to_layout_blocks(&doc, "body", &env).unwrap();
+                let docx_layout::types::LayoutBlock::Table(table) = &blocks[0] else {
+                    panic!()
+                };
+                let borders = table.rows[0].cells[0].borders.clone();
+                borders.and_then(|borders| borders.bottom?.style)
+            };
+            if let Some(line) = expected.filter(|line| *line != "nil") {
+                let line = Some(if line == "single" { "solid" } else { line });
+                assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
+                let (editor, cell) = (EditCtx::local("", ""), crate::CellLoc::new("body", 0, 1, 1));
+                let crossed = crate::TableRange::cell(crate::CellLoc::new("body", 0, 0, 0));
+                let diagonal = Any::from_json(r#"{"style":"single","size":8}"#).unwrap();
+                doc.set_cell_borders(
+                    &editor,
+                    &crossed,
+                    &HashMap::from([("tl2br".to_owned(), diagonal)]),
+                )
+                .unwrap();
+                assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
+                doc.insert_row(&editor, &cell, true).unwrap();
+                assert_ne!(bottom().as_deref(), line, "{table} {first} {last}");
+            }
+        }
     }
 
     #[test]
@@ -9769,6 +10914,151 @@ mod tests {
         );
     }
 
+    fn cell_spacing_entry(doc: &yrs::Doc) -> Option<Out> {
+        let txn = doc.transact();
+        txn.get_map(crate::identity::SESSION)
+            .unwrap()
+            .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+    }
+
+    #[test]
+    fn different_cell_spacing_markers_converge() {
+        for spacing in [("N", true), ("Other", false)] {
+            let left = EditingDoc::new(2);
+            let right = EditingDoc::new(3);
+            seed_cell_edge_spacing(&left, Some(("N", false)));
+            seed_cell_edge_spacing(&right, Some(spacing));
+            let a = cell_spacing_entry(left.yrs_doc());
+            let b = cell_spacing_entry(right.yrs_doc());
+            assert_ne!(a, b);
+            let state = left.encode_state_as_update_v1();
+            left.apply_update_v1(&right.encode_state_as_update_v1())
+                .unwrap();
+            right.apply_update_v1(&state).unwrap();
+            let merged = cell_spacing_entry(left.yrs_doc());
+            assert!(merged == a || merged == b);
+            assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
+    #[test]
+    fn a_removed_cell_spacing_decision_can_be_seeded_again() {
+        let spacings = [("N", false), ("N", true), ("Other", false), ("Other", true)];
+        for first in spacings {
+            for second in spacings {
+                let doc = EditingDoc::new(2);
+                seed_cell_edge_spacing(&doc, Some(first));
+                seed_cell_edge_spacing(&doc, None);
+                assert_eq!(cell_spacing_entry(doc.yrs_doc()), None);
+                seed_cell_edge_spacing(&doc, Some(second));
+                let fresh = EditingDoc::new(3);
+                seed_cell_edge_spacing(&fresh, Some(second));
+                assert_eq!(
+                    cell_spacing_entry(doc.yrs_doc()),
+                    cell_spacing_entry(fresh.yrs_doc())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_spacing_is_one_independent_marker_across_seed_and_sync() {
+        use yrs::updates::decoder::Decode;
+        use yrs::{StateVector, Update};
+
+        let package = |flag: &str| {
+            let styles = format!(
+                r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+                fixture::NS
+            );
+            let settings = format!(
+                r#"<w:settings {}><w:compat>{flag}<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+                fixture::NS
+            );
+            fixture::Package::new(&fixture::para("00000001", &fixture::run("X")))
+                .styles(&styles)
+                .part("settings.xml", "rIdSet", "settings", "settings", &settings)
+                .bytes()
+        };
+        let seed = |client, bytes: &[u8]| {
+            let doc = EditingDoc::new(client);
+            seed_from_docx_with_generation_and_limits(
+                &doc,
+                bytes,
+                "fixed",
+                &docx_parse::ParseLimits::default(),
+                true,
+            )
+            .unwrap();
+            doc
+        };
+        let bytes = package("");
+        let left = seed(2, &bytes);
+        let right = seed(3, &bytes);
+        let state = left.encode_state_as_update_v1();
+        assert_eq!(right.encode_state_as_update_v1(), state);
+        left.apply_update_v1(&right.encode_state_as_update_v1())
+            .unwrap();
+        right.apply_update_v1(&state).unwrap();
+        assert_eq!(left.encode_state_as_update_v1(), state);
+        assert_eq!(right.encode_state_as_update_v1(), state);
+
+        let marker = EditingDoc::new(4);
+        seed_cell_edge_spacing(&marker, Some(("N", false)));
+        let clocks = marker.yrs_doc().transact().state_vector();
+        let client = cell_spacing_client("N", false);
+        assert!(client > 1 << 32 && client < crate::SEED_CLIENT_START);
+        assert_ne!(client, SEQUENCE_METADATA_CLIENT);
+        assert_eq!(clocks.get(&yrs::ClientID::new(client)), 1);
+        for i in 0..64 {
+            let style_id = format!("Style{i}Normal");
+            for inherited in [false, true] {
+                let client = cell_spacing_client(&style_id, inherited);
+                assert!((1 << 51..1 << 52).contains(&client));
+                assert!(client < crate::SEED_CLIENT_START);
+                let doc = EditingDoc::new(4);
+                seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
+                let state = doc.encode_state_as_update_v1();
+                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0).unwrap();
+            }
+        }
+
+        let without = seed(5, &package("<w:allowSpaceOfSameStyleInTable/>"));
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(&left.yrs_doc().transact(), &clocks),
+            without.encode_state_as_update_v1()
+        );
+
+        let plain = yrs::Doc::with_client_id(6);
+        plain.get_or_insert_map(crate::STORIES);
+        plain.get_or_insert_map(crate::identity::SESSION);
+        let original = cell_spacing_entry(left.yrs_doc());
+        assert!(original.is_some());
+        assert_eq!(cell_spacing_entry(without.yrs_doc()), None);
+        plain
+            .transact_mut()
+            .apply_update(Update::decode_v1(&state).unwrap())
+            .unwrap();
+        let update = {
+            let mut txn = plain.transact_mut();
+            let body = crate::story_ref(&txn, "body").unwrap();
+            yrs::Text::insert(&body, &mut txn, 0, "new ");
+            txn.encode_update_v1()
+        };
+        left.apply_update_v1(&update).unwrap();
+        let synced = left.encode_state_as_update_v1();
+        assert_ne!(synced, state);
+        assert_eq!(cell_spacing_entry(&plain), original);
+        assert_eq!(cell_spacing_entry(left.yrs_doc()), original);
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(
+                &plain.transact(),
+                &StateVector::default()
+            ),
+            synced
+        );
+    }
+
     #[test]
     fn opaque_sequence_names_accumulate_in_document_state() {
         let doc = EditingDoc::new(1);
@@ -9848,6 +11138,33 @@ mod tests {
                     .get(&txn, OPAQUE_SEQUENCES),
                 present.then(|| Out::Any(Any::Array(Vec::new().into()))),
                 "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_link_names_no_sequence() {
+        for (tag, text, code, names) in [
+            ("ins", "t", "instrText", Some(vec![Any::from("figure")])),
+            ("del", "delText", "delInstrText", None),
+        ] {
+            let mark = |kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+            let caption = format!(
+                r#"<w:{tag} w:id="1" w:author="A"><w:hyperlink w:anchor="top">{}<w:r><w:{code}> SEQ Figure </w:{code}></w:r>{}<w:r><w:{text}>1</w:{text}></w:r>{}</w:hyperlink></w:{tag}>"#,
+                mark("begin"),
+                mark("separate"),
+                mark("end")
+            );
+            let bytes = fixture::Package::new(&fixture::para("00000001", &caption)).bytes();
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            let txn = document.yrs_doc().transact();
+            assert_eq!(
+                txn.get_map(crate::identity::SESSION)
+                    .unwrap()
+                    .get(&txn, OPAQUE_SEQUENCES),
+                names.map(|names| Out::Any(Any::Array(names.into()))),
+                "{tag}"
             );
         }
     }
@@ -10138,7 +11455,7 @@ mod tests {
     }
 
     #[test]
-    fn full_width_vertical_merge_keeps_the_base_continuation_story() {
+    fn full_width_vertical_merge_leaves_no_cell_in_a_blank_continuation_row() {
         let bytes = fixture::Package::new(concat!(
             "<w:tbl><w:tblPr/><w:tblGrid>",
             "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
@@ -10156,10 +11473,115 @@ mod tests {
         else {
             panic!("expected a table");
         };
-        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 1);
+        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 2);
         assert_eq!(rows[0]["cells"][0]["tcPr"]["colspan"], 2);
-        assert_eq!(rows[1]["cells"].as_array().unwrap().len(), 1);
-        assert_eq!(doc.paragraphs("body:t0:r1c0").unwrap().len(), 1);
+        assert!(rows[1]["cells"].as_array().unwrap().is_empty());
+        assert!(doc.paragraphs("body:t0:r1c0").is_err());
+    }
+
+    #[test]
+    fn a_blank_full_width_continuation_keeps_its_cell_for_a_tracked_change() {
+        for (key, change) in [
+            ("cellMarker", "<w:cellIns w:id=\"7\" w:author=\"Ann\"/>"),
+            (
+                "tcPrChange",
+                "<w:tcPrChange w:id=\"7\" w:author=\"Ann\"><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr></w:tcPrChange>",
+            ),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid>",
+                    "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
+                    "</w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/>",
+                    "<w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/><w:vMerge/>{}",
+                    "</w:tcPr><w:p/></w:tc></w:tr></w:tbl>"
+                ),
+                change
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74106);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert!(
+                !rows[1]["cells"][0]["tcPr"][key].is_null(),
+                "{key}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_width_continuation_keeps_its_cell_for_tracked_paragraphs_and_rows() {
+        let change = |id: u32, name: &str| format!("<w:{name} w:id=\"{id}\" w:author=\"Ann\"/>");
+        let mark = |name| format!("<w:pPr><w:rPr>{}</w:rPr></w:pPr>", change(7, name));
+        let row = |id, name| format!("<w:trPr>{}</w:trPr>", change(id, name));
+        let format = concat!(
+            "<w:pPr><w:jc w:val=\"center\"/>",
+            "<w:pPrChange w:id=\"7\" w:author=\"Ann\"><w:pPr/></w:pPrChange></w:pPr>"
+        );
+        for (owner, covered, paragraph, cells) in [
+            (String::new(), String::new(), mark("ins"), 1),
+            (String::new(), String::new(), mark("del"), 1),
+            (String::new(), String::new(), format.to_owned(), 1),
+            (row(1, "del"), String::new(), String::new(), 1),
+            (String::new(), row(1, "ins"), String::new(), 1),
+            (row(1, "ins"), row(2, "ins"), String::new(), 1),
+            (row(1, "ins"), row(1, "ins"), String::new(), 0),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p>{}</w:p></w:tc></w:tr></w:tbl>"
+                ),
+                owner, covered, paragraph
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74107);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert_eq!(
+                rows[1]["cells"].as_array().unwrap().len(),
+                cells,
+                "{owner} {covered} {paragraph}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_width_continuation_joins_only_a_cell_with_the_same_look() {
+        let border = |color| json!({"borders": {"bottom": {"style": "single", "size": 8, "color": {"rgb": color}}}});
+        let fill = json!({"shading": {"fill": {"rgb": "00FF00"}}});
+        for (owner, covered, kept) in [
+            (json!({}), json!({}), 0),
+            (border("FF0000"), border("FF0000"), 0),
+            (border("FF0000"), border("0000FF"), 1),
+            (json!({}), border("FF0000"), 1),
+            (border("FF0000"), json!({}), 1),
+            (fill.clone(), fill.clone(), 0),
+            (json!({}), fill, 1),
+            (json!({}), json!({"verticalAlign": "center"}), 0),
+        ] {
+            let row = |merge, look: &Value| {
+                let mut formatting = look.clone();
+                formatting["vMerge"] = json!(merge);
+                json!({"cells": [{"formatting": formatting, "content": []}]})
+            };
+            let table = json!({"rows": [row("restart", &owner), row("continue", &covered)]});
+            assert_eq!(
+                super::source_cells(&table)[1].len(),
+                kept,
+                "{owner} {covered}"
+            );
+        }
     }
 
     #[test]
@@ -10187,7 +11609,7 @@ mod tests {
                 })
                 .collect::<Vec<Vec<bool>>>()
         };
-        let cases: [(Rows<'_>, &[&[bool]]); 6] = [
+        let cases: [(Rows<'_>, &[&[bool]]); 9] = [
             (
                 &[
                     &[(1, Some("restart")), (1, None)],
@@ -10225,7 +11647,33 @@ mod tests {
             ),
             (
                 &[&[(2, Some("restart"))], &[(2, Some("continue"))]],
-                &[&[false], &[false]],
+                &[&[false], &[true]],
+            ),
+            (
+                &[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]],
+                &[&[false, false], &[false]],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                    &[(1, Some("continue")), (1, None)],
+                    &[(1, Some("continue")), (1, None)],
+                ],
+                &[
+                    &[false, false],
+                    &[true, true],
+                    &[false, false],
+                    &[false, false],
+                ],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, None)],
+                    &[(1, Some("continue")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                ],
+                &[&[false, false], &[true, false], &[false, false]],
             ),
         ];
         for (rows, expected) in cases {
@@ -10376,6 +11824,35 @@ mod tests {
             (Vec::new(), vec!["pageBreak"])
         );
         assert!(!paragraph_starts_with_page_break(&paragraph));
+    }
+
+    #[test]
+    fn page_break_behind_a_linked_page_number_of_two_runs_keeps_its_place() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let bytes = fixture::Package::new(&fixture::para(
+            "00000001",
+            &format!(
+                r#"<w:hyperlink w:anchor="One">{}{}<w:r><w:instrText> PAGEREF One </w:instrText></w:r>{}{}{}{}<w:r><w:br w:type="page"/></w:r>{}</w:hyperlink>"#,
+                fixture::run("Intro"),
+                mark("begin"),
+                mark("separate"),
+                fixture::run("4"),
+                fixture::run("2"),
+                mark("end"),
+                fixture::run("Next"),
+            ),
+        ))
+        .bytes();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
+        let breaks: Vec<_> = lowered
+            .read
+            .provenance
+            .inline
+            .iter()
+            .filter(|record| matches!(record.content, InlineSource::Break { .. }))
+            .map(|record| record.pin.unit)
+            .collect();
+        assert_eq!(breaks, [6]);
     }
 
     #[test]
@@ -11461,6 +12938,33 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn row_breaks_use_whole_table_before_row_overrides() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "firstRow", "trPr": { "cantSplit": false } },
+                    { "type": "wholeTable", "trPr": { "cantSplit": true } },
+                    { "type": "lastCol", "trPr": { "cantSplit": false } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"cells":[{}]}, {"cells":[{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("trPr", "cantSplit", 0, 0, 1, 1));
+        assert!(style.turns_on("trPr", "cantSplit", 1, 0, 1, 1));
     }
 
     #[test]
@@ -13188,6 +14692,25 @@ mod tests {
     }
 
     #[test]
+    fn seeds_both_row_revisions_and_prefers_a_primary_deletion() {
+        let table = json!({"rows": [
+            {"cells": [], "structuralChange": {
+                "type": "tableRowInsertion", "info": {"id": 7, "author": "Alice"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralChange": {
+                "type": "tableRowDeletion", "info": {"id": 9, "author": "Bob"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralDeletion": {"id": 8, "author": "Carol"}}
+        ]});
+        let projected = project_table(&table, &StyleResolver::new(None), None, 12);
+        let rows = &projected.rows;
+        assert_eq!(rows[0].attrs["trIns"]["author"], "Alice");
+        assert_eq!(rows[0].attrs["trDel"]["author"], "Carol");
+        assert_eq!(rows[1].attrs["trDel"]["author"], "Bob");
+        assert_eq!(rows[2].attrs["trDel"]["author"], "Carol");
+    }
+
+    #[test]
     fn table_lowering_preserves_reference_payloads_and_synthetic_stories() {
         let paragraph = |id, text| {
             json!({
@@ -13301,7 +14824,6 @@ mod tests {
                     "body:t0:r1c0",
                     "body:t0:r2c0",
                     "body:t1:r0c0",
-                    "body:t1:r1c0",
                 ]
             );
             for (parent, table_index, source) in [
@@ -13357,7 +14879,6 @@ mod tests {
                 "body:t0:r0c1",
                 "body:t0:r2c0",
                 "body:t1:r0c0",
-                "body:t1:r1c0",
             ] {
                 let plan = context
                     .plans
@@ -14809,7 +16330,7 @@ mod shape_style_seed_tests {
         assert_eq!(payload["textBoxJson"], wire);
         let doc = EditingDoc::new(75376);
         let styles = crate::shape_styles::for_package(&content, &StyleResolver::default()).unwrap();
-        crate::shape_styles::seed(&doc, &styles);
+        crate::shape_styles::seed(&doc, Some(&styles));
         assert_eq!(payload["textBoxJson"], wire);
         assert!(doc.shape_style_resolver().is_some());
     }

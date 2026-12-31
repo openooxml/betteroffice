@@ -883,6 +883,8 @@ const rows: Row<Xlsx>[] = [
     call: ({ engine }) => engine.renderXlsxMarkdownJson(wasmEngine.exportXlsxStructuredJson(fixture, '{}'), '{}'),
   },
   { method: 'displayListCellLimit', call: ({ engine }) => engine.displayListCellLimit() },
+  { method: 'localizeFormula', call: ({ engine }) => engine.localizeFormula('=SUM(A1,1.5)', 'nl') },
+  { method: 'delocalizeFormula', call: ({ engine }) => engine.delocalizeFormula('=SOM(A1;1,5)', 'nl') },
   { method: 'font_preflight', call: ({ engine }) => engine.font_preflight(fixture) },
   { method: 'decodeFontFace', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.sfnt.zst'), 'zstd') },
   { method: 'decodeFontFace', name: 'decodeFontFace (uncompressed bytes)', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.ttf'), 'zstd') },
@@ -903,6 +905,7 @@ const exclusions: Exclusion[] = [
   { method: 'XlsxDocument.captureFormatJson', reason: GOLDEN },
   { method: 'XlsxDocument.chartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.conditionalFormatsJson', reason: GOLDEN },
+  { method: 'XlsxDocument.dataValidationsJson', reason: GOLDEN },
   { method: 'XlsxDocument.editChartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.findTextJson', reason: GOLDEN },
   { method: 'XlsxDocument.historyStateJson', reason: GOLDEN },
@@ -920,6 +923,7 @@ const notYetCovered: string[] = [];
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/xlsx/src/wasm/enginePng.ts';
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS (packages/xlsx/src/wasm/enginePngFonts.ts:11)';
 const oneEngineOnly: OneEngineOnly[] = [
+  { name: 'XlsxDocument.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'Only the native workbook includes the PDF painter.' },
   { name: 'XlsxDocument.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },
   { name: 'fontPackDiagnosticsJson', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },

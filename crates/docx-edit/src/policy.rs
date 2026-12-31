@@ -20,6 +20,8 @@ pub(crate) struct Owner {
     pub cell: bool,
     /// The `w:lock` value of an owning block content control.
     pub lock: Option<String>,
+    /// The owning block content control is a group control.
+    pub group: bool,
     /// The owning embed, row or table carries a pending revision.
     pub revision: bool,
 }
@@ -87,6 +89,7 @@ impl Ownership {
                                             parent: story_id.to_owned(),
                                             cell: true,
                                             lock: None,
+                                            group: false,
                                             revision: revision || row_revision,
                                         },
                                     );
@@ -102,6 +105,8 @@ impl Ownership {
                                     parent: story_id.to_owned(),
                                     cell: false,
                                     lock: map_string(map, txn, "lock"),
+                                    group: map_string(map, txn, "sdtType").as_deref()
+                                        == Some("group"),
                                     revision,
                                 },
                             );

@@ -162,6 +162,44 @@ impl CellRange {
             && other.start.col <= self.end.col
     }
 
+    /// The top left corner of the rectangle around `ranges`, from which the formulas of a rule on
+    /// all of them count. It stands in none of them where one starts lower and one further right.
+    #[doc(hidden)]
+    pub fn corner_of(ranges: &[CellRange]) -> Option<CellRef> {
+        let starts = || ranges.iter().map(|range| range.start);
+        let row = starts().map(|start| start.row).min()?;
+        Some(CellRef::new(row, starts().map(|start| start.col).min()?))
+    }
+
+    /// The cells outside `cut`, as at most four blocks from the top.
+    #[doc(hidden)]
+    pub fn without(&self, cut: CellRange) -> Vec<CellRange> {
+        if !self.overlaps(&cut) {
+            return vec![*self];
+        }
+        let block = |top, left, bottom, right| CellRange {
+            start: CellRef::new(top, left),
+            end: CellRef::new(bottom, right),
+        };
+        let (start, end) = (self.start, self.end);
+        let top = cut.start.row.max(start.row);
+        let bottom = cut.end.row.min(end.row);
+        let mut rest = Vec::with_capacity(4);
+        if start.row < top {
+            rest.push(block(start.row, start.col, top - 1, end.col));
+        }
+        if start.col < cut.start.col {
+            rest.push(block(top, start.col, bottom, cut.start.col - 1));
+        }
+        if cut.end.col < end.col {
+            rest.push(block(top, cut.end.col + 1, bottom, end.col));
+        }
+        if bottom < end.row {
+            rest.push(block(bottom + 1, start.col, end.row, end.col));
+        }
+        rest
+    }
+
     pub fn contains(&self, cell: CellRef) -> bool {
         cell.row >= self.start.row
             && cell.row <= self.end.row

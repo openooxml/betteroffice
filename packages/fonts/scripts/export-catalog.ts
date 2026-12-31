@@ -97,7 +97,7 @@ export function exportCatalog(): Record<string, string> {
     ...[...tables.HEAVIER_THAN_REGULAR].flatMap((weight) => [`Calibri ${weight}`, `Segoe UI ${weight}`]),
     ...['Calibri Light', 'Inter-Thin', 'Segoe UI Light', 'Segoe UI Semilight', 'Calibri Black',
       'Arial Heavy', 'Segoe UI Heavy', 'Unknown', 'Unknown Serif', 'Unknown Mono',
-      'Consolas', 'Baskerville', 'Sans-serif', 'Verdana', 'Calibri Unknown', '',
+      'Consolas', 'Baskerville', 'Sans-serif', 'Verdana', 'Aptos Narrow', 'Calibri Unknown', '',
       'Wingdings', 'Wingdings 2', 'Wingdings 3', 'Webdings'],
   ])];
   const cases: object[] = [];

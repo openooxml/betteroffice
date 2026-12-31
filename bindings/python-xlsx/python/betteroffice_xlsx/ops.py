@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
-from .edits import TaggedValue
+from .edits import DataValidationRule, TaggedValue
 
 HorizontalAlignment = Literal["left", "center", "right"]
 VerticalAlignment = Literal["top", "middle", "bottom"]
@@ -301,6 +301,21 @@ class SetAutoFilterOp(TypedDict):
     range: Optional[str]
 
 
+class _AddTableOp(TypedDict):
+    type: Literal["addTable"]
+    sheet: int
+    range: CellRange
+    name: str
+    header_row: bool
+    totals_row: bool
+
+
+class AddTableOp(_AddTableOp, total=False):
+    """``style`` names a built-in table style; without one the table draws none."""
+
+    style: Optional[str]
+
+
 class _AddConditionalFormatOp(TypedDict):
     type: Literal["addConditionalFormat"]
     sheet: int
@@ -318,6 +333,19 @@ class RemoveConditionalFormatOp(TypedDict):
     type: Literal["removeConditionalFormat"]
     sheet: int
     id: str
+
+
+class AddDataValidationOp(TypedDict):
+    type: Literal["addDataValidation"]
+    sheet: int
+    range: CellRange
+    rule: DataValidationRule
+
+
+class RemoveDataValidationOp(TypedDict):
+    type: Literal["removeDataValidation"]
+    sheet: int
+    range: CellRange
 
 
 SetChartAnchorOp = TypedDict(
@@ -425,8 +453,11 @@ XlsxOp = Union[
     SetHyperlinkOp,
     RemoveHyperlinkOp,
     SetAutoFilterOp,
+    AddTableOp,
     AddConditionalFormatOp,
     RemoveConditionalFormatOp,
+    AddDataValidationOp,
+    RemoveDataValidationOp,
     SetChartAnchorOp,
     MergeCellsOp,
     UnmergeCellsOp,

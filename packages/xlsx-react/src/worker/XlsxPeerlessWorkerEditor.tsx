@@ -1,9 +1,12 @@
+import { useInputConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
+import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
-  copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
+  clearedCells, copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, reachesSheetEdge,
+  sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
 } from '../selectionData';
 import {
   cellAtPoint, cellRect, chartRegionAtPoint, extendTo, hyperlinkAtCell, isProposalsAvailable,
@@ -20,7 +23,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReduc
 import type { KeyboardEvent, MouseEvent, SetStateAction, SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createXlsxCommandController, XlsxCommandAdmissionError, XlsxHostRefusalError } from '../commands/createXlsxCommandStore';
-import { isMacPlatform } from '../commands/descriptors';
+import { isMacPlatform, matchesChord } from '../commands/descriptors';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
 import { xlsxContextMenuEntries, type XlsxContextFreezeTarget } from '../contextMenu/menus';
@@ -29,10 +32,12 @@ import { REFUSAL_CAUSE_KEYS, type XlsxRefusalCause } from '../commands/refusalCa
 import type { XlsxCommandFailureCode } from '../commands/types';
 import type { InputDraft, InputSeal } from '../commands/inputCoordinator';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
-import { useCommandShortcuts } from '../commands/useCommandShortcuts';
+import { isTextField, leavesEditor, useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { useSaveRequest } from '../commands/useSaveRequest';
-import { usePeerlessWorkerXlsxCommands } from '../commands/usePeerlessWorkerXlsxCommands';
+import { useSlowSave } from '../commands/useSlowSave';
+import { deniedClipboard, usePeerlessWorkerXlsxCommands } from '../commands/usePeerlessWorkerXlsxCommands';
 import { WorkerInputRefusal } from '../commands/workerInputErrors';
+import { asError } from './asError';
 import { readWorkerCellInput } from './WorkerCellInputReader';
 import {
   createPeerlessWorkerInputCoordinator, PeerlessWorkerCommandRefusal, type PeerlessWorkerCommandInput,
@@ -44,6 +49,7 @@ import { EditorChromeContext, PeerlessChromeContext } from '../components/Editor
 import type { BorderStyle } from '../components/Toolbar';
 
 import { ToolbarCommandButton } from '../components/toolbar/ToolbarCommand';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from '../i18n';
 import type { XlsxRevealAlignment } from '../plugins/createPluginClients';
 import { createPeerlessPluginClients } from '../plugins/createPeerlessPluginClients';
@@ -68,10 +74,12 @@ import type { XlsxAsyncExportBridge } from './createAsyncEditorApi';
 import { PeerlessWorkbookSession, type PeerlessSessionWorkbookProps } from './usePeerlessSessionWorkbook';
 import { usePeerlessSessionWorkbook } from './usePeerlessSessionWorkbook';
 import {
-  PeerlessWorkerPaintSource, type WorkerFramePaint, type WorkerPaintRequest, type WorkerPaintResult,
+  PeerlessWorkerPaintSource, sameViewport, type WorkerFramePaint, type WorkerPaintRequest, type WorkerPaintResult,
 } from './PeerlessWorkerPaintSource';
 
-import { CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, type CellPaste } from '../clipboard';
+import {
+  CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste, type CellPaste,
+} from '../clipboard';
 import { WorkerCellEcho } from './WorkerCellEcho';
 import { WorkerDraftController, type WorkerNativeDraft } from './WorkerDraftController';
 import { PeerlessWorkerInputs } from './PeerlessWorkerInputs';
@@ -87,12 +95,58 @@ import {
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
 import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 
+const reloadPage = () => globalThis.location?.reload();
 const BRAND = '#217346';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function downloadWorkbook(bytes: Uint8Array, name: string) {
+  const anchor = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: XLSX_MIME }));
+  try {
+    anchor.href = url;
+    anchor.download = name;
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+function StoppedWorkbook({ run, details, fileName }: {
+  run: PeerlessWorkbookSession | null; details: string; fileName?: string;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [refusedInput, setRefusedInput] = useState(false);
+  const incomplete = refusedInput || run?.unsentInputIncomplete;
+  const action = run ? {
+    description: failed ? t('editor.recoveryFailed')
+      : t('editor.recoveryDescription') + (incomplete ? ` ${t('editor.recoveryIncomplete')}` : ''),
+    label: t('editor.downloadRecovery'),
+    disabled: busy,
+    async onClick() {
+      setBusy(true);
+      try {
+        const rescued = await run.rescue();
+        downloadWorkbook(rescued.bytes, fileName ?? 'workbook-recovery.xlsx');
+        setRefusedInput(rescued.incomplete);
+        setFailed(false);
+      } catch {
+        setFailed(true);
+      } finally { setBusy(false); }
+    },
+  } : undefined;
+  return <WorkbookFailure kind="stopped" details={details} action={action} style={{
+    position: 'relative', flex: '0 0 auto', padding: '10px 16px', borderTop: '1px solid #e0e0e0', background: '#fafafa',
+  }} />;
+}
 
 const chartKeys: Record<string, [number, number] | undefined> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -144,6 +198,23 @@ function commandSelection(target: WorkbookCommandSelection, previous?: Selection
 }
 
 const MAX_CLEAR_SCAN_CELLS = 10 * MAX_CLEAR_CELLS;
+type RowRuns = NonNullable<Parameters<typeof clearedCells>[2]>;
+
+function collectContent(
+  edits: CellInputEdit[], cells: readonly (readonly { input: string }[])[], top: number, left: number, runs?: RowRuns,
+) {
+  let index = 0;
+  cells.forEach((row, dr) => {
+    const at = top + dr;
+    if (runs) {
+      while (index < runs.length && runs[index]!.end < at) index++;
+      if (index === runs.length || runs[index]!.start > at) return;
+    }
+    row.forEach((cell, dc) => {
+      if (cell.input !== '') edits.push({ row: at, col: left + dc, input: '' });
+    });
+  });
+}
 
 function rangeA1(range: CellRange): string {
   return `${address({ row: range.top, col: range.left })}:${address({ row: range.bottom, col: range.right })}`;
@@ -174,7 +245,7 @@ function samePaintRequest(painted: WorkerPaintResult, request: WorkerPaintReques
   return previous.generation === request.generation && previous.sheet === request.sheet &&
     previous.navigation === request.navigation && previous.zoom === request.zoom &&
     previous.dpr === request.dpr && previous.width === request.width && previous.height === request.height &&
-    JSON.stringify(previous.viewport) === JSON.stringify(request.viewport);
+    sameViewport(previous.viewport, request.viewport);
 }
 
 const NEIGHBOR_FRAME_DELAY_MS = 400;
@@ -191,8 +262,7 @@ interface NeighborFrame {
 function sameFrameRequest(left: WorkerPaintRequest, right: WorkerPaintRequest): boolean {
   return left.generation === right.generation && left.sheet === right.sheet && left.zoom === right.zoom &&
     left.dpr === right.dpr && left.width === right.width && left.height === right.height &&
-    left.viewport.x === right.viewport.x && left.viewport.y === right.viewport.y &&
-    left.viewport.width === right.viewport.width && left.viewport.height === right.viewport.height;
+    sameViewport(left.viewport, right.viewport);
 }
 
 function revealAxis(position: number, size: number, frozen: boolean, band: number, scroll: number, body: number,
@@ -229,6 +299,7 @@ function shownSheets(sheets: WorkbookSheetSummary[], active: number): WorkbookSh
 
 export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const { t, lang } = useTranslation();
+  const collaborationPresence = props.collaboration?.presence ?? props.collaboration?.provider;
   const [cellClipboard] = useState(() => new CellClipboard());
   const rootRef = useRef<HTMLDivElement>(null);
   usePluginGestures(rootRef);
@@ -239,6 +310,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
+  const conventions = useInputConventions(props.formatLocale, props.formulaLocale, props.file);
+  const conventionsRef = useRef(conventions);
+  conventionsRef.current = conventions;
+  const heldSeparators = useRef<{ value: typeof conventions } | null>(null);
+  const holdSeparators = (task: () => void) => {
+    const held = { value: conventionsRef.current };
+    return () => {
+      heldSeparators.current = held;
+      try { task(); } finally { heldSeparators.current = null; }
+    };
+  };
   const propsRef = useRef(props);
   propsRef.current = props;
   const [commands] = useState(createXlsxCommandController);
@@ -258,7 +340,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const [renaming, setRenaming] = useState<number | null>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const pendingActivation = useRef<string | null>(null);
-  const [, bumpActivation] = useReducer((count: number) => count + 1, 0);
+  const [, refreshShell] = useReducer((count: number) => count + 1, 0);
   const [formatToken, setFormatTokenState, formatTokenRef] = useSyncedState<string | null>(null);
   const formatSource = useRef<string | null>(null);
   const formatRevision = useRef(0);
@@ -293,26 +375,50 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const nudgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealing = useRef<{ generation: number; navigation: number } | null>(null);
   const flushNudgeRef = useRef<(retained?: boolean) => void>(() => {});
-  const focus = useCallback(() => scrollRef.current?.focus({ preventScroll: true }), []);
+  const keyboardRef = useRef<() => HTMLElement | null>(() => null);
+  const beginTyping = useRef<() => boolean>(() => false);
+  const focus = useCallback(() => (keyboardRef.current() ?? scrollRef.current)?.focus({ preventScroll: true }), []);
   const nameNavigation = useRef<(cell: CellAddr) => void>(() => {});
   const sheetNavigation = useRef<(sheet: number) => void>(() => {});
   const sheetLayout = useRef(0);
   const navigateFromNameBox = useCallback((cell: CellAddr) => nameNavigation.current(cell), []);
-  const exportInput = useRef<ReturnType<typeof createPeerlessWorkerInputCoordinator> | null>(null);
+  const draftRef = useRef<WorkerDraftController | null>(null);
   const [bridge] = useState<WorkerEditorApiBridge & XlsxAsyncExportBridge>(() => ({
     coordinator: () => null, readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, focus,
-    exportCoordinator: () => exportInput.current, defaultFonts: () => propsRef.current.defaultFonts,
+    exportCoordinator: () => coordinatorRef.current, defaultFonts: () => propsRef.current.defaultFonts,
     editorDocument: () => pluginAccess, saved: (bytes) => propsRef.current.onSave?.(bytes),
-    clearSelection: () => {}, refreshProposals: () => {}, recoverInput: async () => {},
+    getPositionAtPoint(clientX, clientY) {
+      const owner = ownerRef.current;
+      const frame = sourceRef.current?.painted;
+      if (!owner?.current || owner.retiring || owner.failure || !frame || frame.request.generation !== owner.generation) return null;
+      return positionAtPoint(frame.displayList, frame.request.sheet, canvasRef.current, clientX, clientY);
+    },
+    clearSelection() {
+      const owner = ownerRef.current;
+      const sheetId = activeSheetId.current;
+      if (!owner || !sheetId) return;
+      navigation.current++;
+      dragging.current = false;
+      clickStart.current = null;
+      acknowledgedSelection.current = { owner, sheetId, target: JSON.stringify(owner.session.selection), cells: null };
+      setSelection(null);
+      setSelectedChart(null);
+      setChartPreview(null);
+      setFormatToken(null);
+      draftRef.current?.selectionChanged();
+      commands.refresh();
+      refreshShell();
+    },
+    refreshProposals: () => {}, recoverInput: async () => {},
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
   const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
-    backend: 'peerless', initialViewport: () => {
+    backend: 'peerless', formulaLocale: () => conventionsRef.current?.formulaLocale, initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,
-        dpr: window.devicePixelRatio || 1, requestGeneration: 0 };
+        dpr: window.devicePixelRatio || 1, requestGeneration: 0, ...conventions && { formatConventions: conventions } };
     },
   });
   const ownerRef = useRef(run);
@@ -401,6 +507,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       .catch(() => { if (!cancelled) setChartSheetExtent(null); });
     return () => { cancelled = true; };
   }, [run, run?.ready, active, selectedChart, chartResizing]);
+  /** When a text was last dropped, and when the user last pressed something: its message stays until they go on. */
+  const droppedAt = useRef(0);
+  const pressedAt = useRef(0);
   const report = useCallback((error: unknown) => {
     if (error instanceof XlsxHostRefusalError) {
       setRefusal({ code: error.code, message: error.message });
@@ -411,8 +520,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     } else if (error instanceof WorkerInputRefusal) {
       setRefusal({ code: error.code, detail: error.code === 'sheet-protected' ? undefined : error.message });
     } else if (error instanceof XlsxCommandAdmissionError) setRefusal({ code: error.code });
+    else if (deniedClipboard(error)) setRefusal({ code: 'clipboard-denied' });
     else setRefusal({ code: 'input-failed', detail: error instanceof Error ? error.message : String(error) });
   }, []);
+  /** A move cancelled with the entry before it says nothing: that entry reports itself. */
+  const reportMove = useCallback((error: unknown) => {
+    if (!(error instanceof PeerlessWorkerCommandRefusal && error.status.status === 'cancelled')) report(error);
+  }, [report]);
   const rangeTarget = (sheet: number, selected: Selection): WorkbookCommandSelection => {
     const sheetId = ownerRef.current?.session.editState.sheets?.find((entry) => entry.index === sheet)?.id ??
       ownerRef.current?.session.state.sheets.find((entry) => entry.index === sheet)?.id;
@@ -477,6 +591,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       })),
   }), [run]);
   const hidden = () => selectionHidden(sourceRef.current?.painted?.displayList.grid);
+  const hiddenForSheet = (sheet: number) => {
+    const painted = sourceRef.current?.painted;
+    const basis = ownerRef.current?.session.confirmedBasis;
+    return selectionHidden(painted?.request.sheet === sheet && painted.version === basis?.version
+      ? painted.displayList.grid : undefined);
+  };
   const navigationContext = () => {
     const owner = ownerRef.current;
     if (!owner?.current || owner.retiring || owner.failure) return null;
@@ -535,6 +655,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     activeCell: (selected: Selection) => selected.anchor,
     limits, hidden, merges,
     known: geometryKnown,
+    held: (run: () => void) => draftController.holdForField(run),
     query: (context: { sheet: number; selection: Selection }, direction: import('@betteroffice/xlsx').Direction | 'usedRange' | 'rowEnd' | 'merge' | undefined) =>
       ownerRef.current!.session.call.selectionData(context.sheet, context.selection.focus.row, context.selection.focus.col, direction),
     apply: (next: Selection, sheet = activeRef.current) => {
@@ -645,7 +766,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     resolveSheet: (sheetId) => (run?.session.editState.sheets ?? run?.session.state.sheets)?.find((sheet) => sheet.id === sheetId)?.index,
     editable,
-    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell)),
+    begin: () => beginTyping.current(),
+    formatConventions: () => heldSeparators.current ? heldSeparators.current.value : conventionsRef.current,
+    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.formatConventions),
     select: (sheet, cell, move) => {
       const base = selectionAt(cell);
       if (sheet !== activeRef.current || !sameSelection(selectionRef.current, base)) predict(sheet, base);
@@ -664,10 +787,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     dependency: () => causalSelection.current,
     navigate: () => {
       const selected = selectedTarget();
-      if (selected) void coordinatorRef.current?.command({ kind: 'select', payload: { selection: selected } }).result.catch(report);
+      if (selected) void coordinatorRef.current?.command({ kind: 'select', payload: { selection: selected } }).result.catch(reportMove);
     },
     committed: (ticket) => { void ticket.result.catch(report); commands.refresh(); },
     fail: (error) => run?.fail(error), report, focus,
+    leaves: (to) => leavesEditor(to, rootRef.current, commands),
   }), [run]);
   const capture = useCallback((): WorkerPaintRequest | null => {
     const owner = ownerRef.current;
@@ -678,7 +802,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       coversThroughSeq: Math.max(owner.session.throughSeq, coordinatorRef.current?.submittedThroughSeq ?? 0),
       width: scroll.clientWidth, height: scroll.clientHeight, zoom: scale, dpr: window.devicePixelRatio || 1,
       viewport: { x: scroll.scrollLeft / scale, y: scroll.scrollTop / scale,
-        width: scroll.clientWidth / scale, height: scroll.clientHeight / scale } };
+        width: scroll.clientWidth / scale, height: scroll.clientHeight / scale,
+        ...conventionsRef.current && { formatConventions: conventionsRef.current } } };
   }, []);
   const coordinator = useMemo(() => createPeerlessWorkerInputCoordinator({
     generation: () => run?.generation ?? 0, session: () => run?.session ?? null,
@@ -697,10 +822,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     gateCommit: (draft, target) => gateCommitRef.current(draft, target),
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
+    unreadInput: () => draftController.unreadInput || selectionNavigation.holdsInput,
     onEvent: (event, publish) => inputEvents.current(event, publish), onError: (error) => run?.fail(error),
-  }), [run, draftController]);
+  }), [run, draftController, selectionNavigation]);
   coordinatorRef.current = coordinator;
-  exportInput.current = coordinator;
+  draftRef.current = draftController;
   draftController.attach(coordinator);
   const pluginNavigator = useRef<XlsxPluginDocumentAccess['navigator'] | null>(null);
   const pluginNavigation = useRef<{ owner: PeerlessWorkbookSession; sheetId: string;
@@ -747,12 +873,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           !painted.provisional && (source?.coversThroughSeq ?? -1) >= sequence));
       };
     },
-    positionAtPoint: (clientX, clientY) => {
-      const owner = ownerRef.current;
-      const frame = sourceRef.current?.painted;
-      if (!owner?.current || owner.retiring || owner.failure || !frame || frame.request.generation !== owner.generation) return null;
-      return positionAtPoint(frame.displayList, frame.request.sheet, canvasRef.current, clientX, clientY);
-    } });
+    positionAtPoint: bridge.getPositionAtPoint });
   pluginBindingRef.current = pluginHost;
   const editGate = pluginHost.host;
 
@@ -842,7 +963,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
    * The cells of `range` that hold content, read inside the used range in bounded chunks; null when
    * more than a clear may change hold content or the area to read is too large.
    */
-  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange): Promise<CellInputEdit[] | null> => {
+  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs?: RowRuns): Promise<CellInputEdit[] | null> => {
     const { usedRange: used } = await owner.session.call.selectionData(sheet, 0, 0, 'usedRange');
     if (!used) return [];
     const top = Math.max(range.top, used.top), bottom = Math.min(range.bottom, used.bottom);
@@ -855,9 +976,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     for (let start = top; start <= bottom; start += rows) {
       const end = Math.min(bottom, start + rows - 1);
       const { cells } = await owner.session.call.cellInputs(sheet, rangeA1({ top: start, left, bottom: end, right }));
-      cells.forEach((row, dr) => row.forEach((cell, dc) => {
-        if (cell.input !== '') content.push({ row: start + dr, col: left + dc, input: '' });
-      }));
+      collectContent(content, cells, start, left, runs);
       if (content.length > MAX_CLEAR_CELLS) return null;
     }
     return content;
@@ -992,7 +1111,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         // Refused, these change nothing, so a draft depends only on what they depended on.
         const keepsActiveCell = command.kind === 'patchRangeStyle' || command.kind === 'setNumberFormat' ||
           command.kind === 'applyFormat' || command.kind === 'applyOps' && 'toolbar' in command.payload;
-        causalSelection.current = keepsActiveCell ? command.afterSeq ?? null : event.seq;
+        // An entry protection refuses takes the moves after it along, but not what is typed there.
+        const independent = run.session.editState.selectionEditable === false &&
+          (keepsActiveCell || command.kind === 'editCell' || command.kind === 'select' || command.kind === 'setActiveSheet');
+        causalSelection.current = independent ? null : keepsActiveCell ? command.afterSeq ?? null : event.seq;
       }
       if (command.kind === 'applyOps' && 'toolbar' in command.payload && command.payload.toolbar.id === 'paintFormat') {
         const target = command.payload.toolbar.target;
@@ -1022,7 +1144,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const command = issued.get(event.seq);
       if (event.status?.committed) {
         cellClipboard.changed();
-        setRefusal(null);
+        const unseen = pressedAt.current < droppedAt.current;
+        const remote = command?.kind === 'applyUpdate' || command?.kind === 'collabPipe';
+        setRefusal((shown) => unseen || remote && shown?.code === 'sheet-protected' ? shown : null);
       }
       issued.delete(event.seq);
       const refreshed = command?.kind === 'applyOps' && 'toolbar' in command.payload && command.payload.toolbar.id === 'refreshProposals';
@@ -1041,8 +1165,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (event.seq !== null) issued.delete(event.seq);
       if (event.seq !== null) echoRef.current?.refuse(event.seq);
       if (event.type === 'refused' && event.draft) {
-        draftController.refused(event.seq, event.draft);
-        report(event.error ?? new PeerlessWorkerCommandRefusal(event.status ?? { seq: event.seq ?? 0, status: 'refused' }, event.target, event.draft));
+        const refused = event.error ?? new PeerlessWorkerCommandRefusal(event.status ?? { seq: event.seq ?? 0, status: 'refused' }, event.target, event.draft);
+        if ((refused as { code?: unknown }).code === 'sheet-protected') {
+          // The view stays where the user went, and the worker follows it.
+          selectionCommands.clear();
+          const selected = selectedTarget();
+          if (selected) void coordinator.command({ kind: 'setActiveSheet',
+            payload: { args: [activeRef.current], target: selected, selection: selected } }).result.catch(reportMove);
+          droppedAt.current = performance.now();
+          draftController.dropped(event.draft);
+        } else draftController.refused(event.seq, event.draft);
+        report(refused);
       }
       return;
     }
@@ -1327,7 +1460,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     };
     pluginHost.beginLoad();
     cancelGestures();
-    setRefusal(null); presentation.reset();
+    setRefusal(null); droppedAt.current = 0; presentation.reset();
     activeSheetId.current = undefined;
     viewSheetId.current = undefined;
     pendingSheetReveal.current = null;
@@ -1437,7 +1570,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   useEffect(() => {
     neighborFrames.clear();
     neighborRevision.current += 1;
-  }, [proposals, neighborFrames]);
+  }, [proposals, neighborFrames, conventions]);
+  const paintedConventions = useRef(conventions);
+  useLayoutEffect(() => {
+    if (paintedConventions.current === conventions) return;
+    paintedConventions.current = conventions;
+    sourceRef.current?.schedule();
+  }, [conventions]);
   useEffect(() => {
     const source = sourceRef.current;
     if (!run || !source) return;
@@ -1519,9 +1658,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const command = (input: PeerlessWorkerCommandInput) => {
     const frame = sourceRef.current?.captureCommandFrame() ?? undefined;
     const selectionRevision = navigation.current;
+    const failed = input.kind === 'select' || input.kind === 'setActiveSheet' ? reportMove : report;
     if (input.kind === 'select' && !draftController.ownsFocus) {
-      void coordinator.command(input, { frame, selectionRevision }).result.catch(report);
-    } else void coordinator.runAfterPendingInput(() => coordinator.command(input, { frame, selectionRevision }).result).catch(report);
+      void coordinator.command(input, { frame, selectionRevision }).result.catch(failed);
+    } else void coordinator.runAfterPendingInput(() => coordinator.command(input, { frame, selectionRevision }).result).catch(failed);
   };
   const fillSelection = (source: CellRange, destination: CellRange) => {
     const current = selectionRef.current;
@@ -1540,26 +1680,43 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     command({ kind: 'fillRange',
       payload: { args: [sheet, from === sourceEnd ? from : `${from}:${sourceEnd}`, `${from}:${end}`], target } });
   };
+  const filteredClear = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs: RowRuns) => {
+    const used = reachesSheetEdge(range) ? (await owner.session.call.selectionData(sheet, 0, 0, 'usedRange')).usedRange : null;
+    const edits = clearedCells(range, () => used, runs);
+    if (!edits) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+    return edits;
+  };
   const clear = () => {
     const target = selectedTarget();
     const owner = ownerRef.current;
     const selected = selectionRef.current;
     if (!editable() || !target || !owner || !selected) return undefined;
     const cleared: PeerlessWorkerCommandInput = { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } };
-    if (!editGate.gatesEdits()) { command(cleared); return undefined; }
     const sheet = activeRef.current;
     const range = normalizeRange(selected);
+    const visibility = hiddenForSheet(sheet);
+    const ask = editGate.gatesEdits();
+    const hasHidden = visibility.hasHiddenRows(range);
+    if (!ask && !hasHidden) { command(cleared); return undefined; }
     const gated = coordinator.runAfterPendingInput(async () => {
-      const content = await contentCells(owner, sheet, range);
-      if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
-      const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
-      return edits.length > 0 ? edits : null;
+      const runs = hasHidden ? await visibility.workerRows(owner.session.call, sheet, range) : undefined;
+      if (runs?.length === 0) return [];
+      if (ask) {
+        const content = await contentCells(owner, sheet, range, runs);
+        if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+        const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
+        if (edits.length) return edits;
+      }
+      return runs ? filteredClear(owner, sheet, range, runs) : null;
     }, 'posted');
-    const ticket = coordinator.clipboard(() => gated, (edits): PeerlessWorkerCommandInput => edits
-      ? { kind: 'editCells', payload: { args: [sheet, edits], target, selection: target } } : cleared,
-    { frame: sourceRef.current?.captureCommandFrame() ?? undefined, selectionRevision: navigation.current });
-    void ticket.result.catch(report);
-    return ticket.result;
+    const ticket = coordinator.clipboard(() => gated, (edits) => {
+      if (!edits) return cleared;
+      if (!edits.length) return null;
+      return { kind: 'editCells', payload: { args: [sheet, edits], target, selection: target } };
+    }, { frame: sourceRef.current?.captureCommandFrame() ?? undefined, selectionRevision: navigation.current });
+    const result = ticket.result.then(() => ticket.seq !== null);
+    void result.catch(report);
+    return result;
   };
   const clipboardAllowed = (kind: 'copy' | 'cut' | 'paste') => {
     const owner = ownerRef.current;
@@ -1608,6 +1765,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const target = rangeTarget(sheet, selected);
     const range = normalizeRange(selected);
     if (kind === 'paste') {
+      const accepted = cellClipboard.current;
       let pasted: CellPaste | null = null;
       const ticket = coordinator.clipboard(() => {
         const reading = access.read!;
@@ -1615,7 +1773,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         return coordinator.runAfterPendingInput(async () => {
           await writing;
           const { text, html } = await reading;
-          pasted = cellClipboard.paste(owner, text, range, html, sheet);
+          pasted = cellClipboard.paste(owner, text, range, html, sheet, accepted);
           const rows = pasted ? [] : parseCellClipboardText(text);
           const edits: CellInputEdit[] = pasted?.edits ?? [];
           let lastCol = 0;
@@ -1660,7 +1818,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (write) { resolve!(new Blob([text], { type: 'text/plain' })); await write; }
       else await navigator.clipboard.writeText(text);
       checkOwner();
-      if (kind === 'copy') cellClipboard.capture(token, { owner, sheet, range, cells, cut: false }, Boolean(write));
+      cellClipboard.capture(token, { owner, sheet, range, cells, cut: false, cleared: kind === 'cut' }, Boolean(write));
     });
     cellClipboard.pending = written.catch(() => {});
     if (kind === 'cut') {
@@ -1712,8 +1870,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const view = await owner.session.call.sheetView(neighbor.index);
       if (!live() || view.sheet !== neighbor.index) return;
       const started = performance.now();
-      const frame = await owner.session.call.frame({ x: position?.x ?? view.initialScrollX,
-        y: position?.y ?? view.initialScrollY, width: current.viewport.width, height: current.viewport.height },
+      const frame = await owner.session.call.frame({ ...current.viewport, x: position?.x ?? view.initialScrollX,
+        y: position?.y ?? view.initialScrollY },
       { sheet: neighbor.index });
       if (performance.now() - started > NEIGHBOR_FRAME_BUDGET_MS) {
         costlyNeighbors.add(neighbor.id);
@@ -1816,18 +1974,39 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     };
   }, []);
 
+  /** A message that something failed no longer holds once the workbook is saved. */
+  const saved = useCallback(() => setRefusal((shown) => shown?.code === 'command-failed' ? null : shown), []);
+  const reportOutputError = useCallback((error: unknown) => {
+    try {
+      if (ownerRef.current?.ready) propsRef.current.onError?.(asError(error), { recoverable: true });
+      else propsRef.current.onError?.(asError(error));
+    } catch {}
+  }, []);
+  const [slowSave, watchSave] = useSlowSave(run, error);
   const requestSave = useSaveRequest({
     document: () => ownerRef.current?.current ? ownerRef.current : null,
-    onSaveRequest: props.onSaveRequest, fail: report,
+    onSaveRequest: props.onSaveRequest,
+    fail(error) {
+      if (coordinator.error) return commandReason('command-failed', { translate: t }).message;
+      reportOutputError(error);
+      const message = t('editor.failedToSave' as string as TranslationKey);
+      setRefusal({ code: 'command-failed', message });
+      return message;
+    },
   });
   usePeerlessWorkerXlsxCommands(commands, {
-    requestSave,
+    requestSave(save) {
+      const request = requestSave(save);
+      if (run && !run.failure) watchSave(request);
+      return request;
+    },
     session: () => run?.session ?? null, coordinator,
     status: () => run?.ready ? 'ready' : run && !run.failure || loading ? 'loading' : 'empty',
     readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,
     generation: () => run?.generation ?? 0, mutation: () => mutation.current,
     selection: () => selectedTarget() ?? null,
+    hidden: hiddenForSheet,
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
     view: () => ({ sheet: activeRef.current, selection: selectionRef.current, chartSelected: chartRef.current !== null,
@@ -1847,13 +2026,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     fail: (error) => run?.fail(error), afterPaint: () => coordinator.whenPresented().then(() => true, () => false),
     deliver(bytes) {
       if (propsRef.current.onSave) propsRef.current.onSave(bytes);
+      saved();
       if (propsRef.current.downloadOnSave ?? !propsRef.current.onSave) {
-        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: XLSX_MIME }));
-        const anchor = document.createElement('a');
-        anchor.href = url; anchor.download = propsRef.current.fileName ?? 'workbook.xlsx';
-        document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
+        downloadWorkbook(bytes, propsRef.current.fileName ?? 'workbook.xlsx');
       }
     },
+    outputFailed: reportOutputError,
+    printed: () => setRefusal((shown) => shown?.code === 'render-failed' ? null : shown),
     exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
     deliverPng(bytes) {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
@@ -1862,13 +2041,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       anchor.download = `${(propsRef.current.fileName ?? 'workbook.xlsx').replace(/\.xlsx$/i, '')}.png`;
       document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
     },
-    focusGrid: focus, refuse: (reason) => setRefusal(reason.code === 'edit-unsupported'
+    focusGrid: focus, refuse: (reason) => setRefusal(reason.code === 'edit-unsupported' || reason.code === 'command-failed'
       ? { code: reason.code, message: reason.message } : { code: reason.code as XlsxCommandFailureCode }),
     menu: {
       clipboard: menuClipboard,
       clear: () => clear() ?? Promise.resolve(),
       beginRename: () => setRenaming(activeRef.current),
-      activate: (name) => { pendingActivation.current = name.toLowerCase(); bumpActivation(); },
+      activate: (name) => { pendingActivation.current = name.toLowerCase(); refreshShell(); },
     },
   });
   useCommandShortcuts(commands, rootRef, props);
@@ -1990,12 +2169,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const onHeaderMouseDown = (axis: 'col' | 'row', index: number, event: MouseEvent) => {
     if (event.button !== 0 || fromPlugin(event) || !run?.ready || run.failure ||
-      draftController.cellInput?.contains(event.target as Node) ||
-      draftController.isComposing('cell') || draftController.isComposing('formula')) return;
-    draftController.commit('cell'); draftController.commit('formula'); flushNudge();
-    dropChart();
-    selectHeader(axis, index, event.shiftKey);
-    focus();
+      draftController.cellInput?.contains(event.target as Node)) return;
+    const press = () => {
+      draftController.commit('cell'); draftController.commit('formula'); flushNudge();
+      dropChart();
+      selectHeader(axis, index, event.shiftKey);
+      focus();
+    };
+    const sheet = activeRef.current;
+    if (!draftController.afterComposition(() => { if (activeRef.current === sheet) press(); })) press();
     // the labels are not focusable: the press's default action would blur the grid again.
     event.preventDefault();
   };
@@ -2114,18 +2296,29 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const fillCellAt = useCallback((clientX: number, clientY: number): CellAddr | null =>
     point({ clientX, clientY }).cell, []);
-  const openCell = (seed?: string) => {
+  beginTyping.current = () => {
     const selected = selectionRef.current;
-    if (!run?.ready || !editable() || !selected || !typingAllowed(selected.anchor)) return;
+    if (!run?.ready || !editable() || !selected || !typingAllowed(selected.anchor)) return false;
     reveal(activeRef.current, selected.anchor);
-    draftController.open(seed);
+    return true;
   };
-  const onMouseDown = (event: MouseEvent) => {
-    if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node) ||
-      draftController.isComposing('cell') || draftController.isComposing('formula')) return;
+  const openCell = (seed?: string) => { if (beginTyping.current()) draftController.open(seed); };
+  keyboardRef.current = () => draftController.tapped ? null : draftController.keyboardField;
+  const sheetLabel = catalog.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel');
+  const keyboard = useMemo(() => ({ label: sheetLabel, typing: typingAllowed }),
+    [sheetLabel, typingAllowed, pluginHost.activations]);
+  const onMouseDown = (event: MouseEvent, pressed?: ReturnType<typeof point>) => {
+    if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node)) return;
+    const at = pressed ?? (draftController.compositionId === undefined ? undefined : point(event));
+    const sheet = activeRef.current;
+    if (draftController.afterComposition(() => {
+      if (activeRef.current !== sheet) return;
+      onMouseDown(event, at);
+      dragging.current = false; chartDrag.current = null;
+    })) return;
     draftController.commit('cell'); draftController.commit('formula'); flushNudge();
     if (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())) return;
-    const { cell, chart } = point(event);
+    const { cell, chart } = at ?? point(event);
     clickStart.current = null;
     if (chart) {
       setSelectedChart({ id: chart.id, movable: chart.movable, resizable: chart.resizable,
@@ -2145,6 +2338,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     predict(activeRef.current, next, true);
     command({ kind: 'select', payload: { selection: rangeTarget(activeRef.current, next) } });
     clickStart.current = cell; dragging.current = true; focus();
+    // the press's default action would take the keyboard from the field to the sheet around it.
+    if (keyboardRef.current()) event.preventDefault();
   };
   const onMouseMove = (event: MouseEvent<HTMLDivElement>) => {
     if (fromPlugin(event) || run?.failure) return;
@@ -2191,7 +2386,40 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!cell || !start || !frame || cell.row !== start.row || cell.col !== start.col) return;
     followLink(cell.row, cell.col);
   };
+  const armedPaste = useRef<{
+    key: KeyboardEvent['nativeEvent'];
+    owner: typeof run;
+    apply(access: ReturnType<typeof clipboardAccess>): void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const win = scrollRef.current?.ownerDocument.defaultView;
+    if (!win) return;
+    const disarm = () => { armedPaste.current = null; };
+    const onPaste = (event: ClipboardEvent) => {
+      const paste = armedPaste.current;
+      disarm();
+      const grid = scrollRef.current;
+      if (!paste || paste.owner !== ownerRef.current || paste.key.defaultPrevented || event.defaultPrevented || !grid) return;
+      const active = (grid.getRootNode() as Document | ShadowRoot).activeElement;
+      if (!grid.contains(active) || isTextField(active) || inPluginChrome(active)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const read = readCellPaste(event.clipboardData);
+      void read.catch(() => {});
+      paste.apply({ read });
+    };
+    win.addEventListener('pointerdown', disarm, true);
+    win.addEventListener('paste', onPaste, true);
+    return () => {
+      disarm();
+      win.removeEventListener('pointerdown', disarm, true);
+      win.removeEventListener('paste', onPaste, true);
+    };
+  }, []);
   const onKeyDown = (event: KeyboardEvent) => {
+    armedPaste.current = null;
+    if (event.target === draftController.keyboardField && (draftController.fieldWaits || !draftController.getSnapshot().cell) &&
+      draftController.composesKey(event)) return;
     if (fromPlugin(event) || !run?.ready || run.failure || !selectionRef.current || !viewRef.current ||
       draftController.isComposing('formula') || commands.claimsKey(event)) return;
     const mod = event.metaKey || event.ctrlKey;
@@ -2226,18 +2454,24 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       }
       return;
     }
-    const afterNavigation = (task: () => void, cancel: () => void) => {
+    const afterNavigation = (task: () => void, cancel: () => void, reads = false) => {
       if (!selectionNavigation.beforeInput({ ...navigationOptions(), apply: (next) => {
         placeSelection(activeRef.current, next); return true;
-      } }, task, cancel)) task();
+      } }, task, cancel, reads)) task();
     };
     const pressed = commands.clipboardKey(event);
     if (pressed) {
       const kind = pressed === 'pastePlainText' ? 'paste' : pressed;
       if (clipboardAllowed(kind)) {
-        const access = pressed === 'pastePlainText' ? plainClipboardAccess() : clipboardAccess(kind);
-        const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
-        afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse);
+        const apply = (access: ReturnType<typeof clipboardAccess>) => {
+          const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
+          afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse, kind === 'copy');
+        };
+        if (pressed === 'paste' && matchesChord('Mod+v', event, isMacPlatform())) {
+          armedPaste.current = { key: event.nativeEvent, owner: ownerRef.current, apply };
+          return;
+        }
+        apply(pressed === 'pastePlainText' ? plainClipboardAccess() : clipboardAccess(kind));
       }
       event.preventDefault(); return;
     }
@@ -2294,7 +2528,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       return;
     }
     event.preventDefault();
-    if (!selectionNavigation.defer(navigationContext(), act, false)) act();
+    if (!selectionNavigation.defer(navigationContext(), holdSeparators(act), false)) act();
   };
 
   const sheets = catalog;
@@ -2308,11 +2542,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const painted = sourceRef.current?.painted;
   return <XlsxCommandContext.Provider value={commands.store}><EditorChromeContext.Provider value={true}>
     <PeerlessChromeContext.Provider value={true}>
-    <PeerlessWorkerInputs onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
+    <PeerlessWorkerInputs conventions={conventions} onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
       selectedChart={selectedChart !== null} error={Boolean(error)} readOnly={Boolean(props.readOnly)} navigation={navigation}
       cellEditable={typingAllowed} gateRevision={pluginHost.activations}>
       <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}
+        onPointerDownCapture={(event) => { pressedAt.current = performance.now(); draftController.tapped = event.pointerType === 'touch'; }}
         onKeyDownCapture={(event) => {
+          pressedAt.current = performance.now();
           if (!fromPlugin(event) && event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('[role="menu"]'))) {
             cellClipboard.cancelCut(); setFormatToken(null); commands.refresh();
           }
@@ -2326,6 +2562,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           minWidth: 0, color: '#202124', background: '#ffffff', fontFamily: 'ui-sans-serif, system-ui, sans-serif', ...props.style }}>
         <PeerlessSelectionEffect store={presentation} onChange={applySelectionFormat} />
         {toolbar != null && <div data-testid="xlsx-toolbar" style={{ flex: '0 0 auto' }}>{toolbar}</div>}
+        {collaborationPresence && <ConnectionEnded provider={collaborationPresence}
+          readOnly={props.readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
         <div ref={dockAreaRef} data-testid="xlsx-workspace" style={{ position: 'relative', display: 'flex', flex: 1, minHeight: 0 }}>
           {renderDock('left')}
           <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -2346,8 +2584,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           <div ref={scrollRef} id={gridId} data-testid="xlsx-scroll" tabIndex={0} onKeyDown={onKeyDown}
             role="group" aria-roledescription={t('a11y.gridRoleDescription')}
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}
-            onFocus={(event) => { if (event.target === event.currentTarget) announceRef.current?.(); }}
-            onMouseDown={onMouseDown} onMouseMove={onMouseMove} onClick={onClick}
+            onFocus={(event) => {
+              const field = keyboardRef.current();
+              if (event.target === event.currentTarget && field && event.relatedTarget !== field) field.focus({ preventScroll: true });
+              else if (event.target === event.currentTarget || event.target === field) announceRef.current?.();
+            }}
+            onBlur={() => { armedPaste.current = null; }}
+            onMouseDown={(event) => onMouseDown(event)} onMouseMove={onMouseMove} onClick={onClick}
             onDoubleClick={(event) => {
               if (fromPlugin(event) || point(event).chart) return;
               const cell = point(event).cell;
@@ -2367,8 +2610,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
                 onResizeNudge={nudgeChartResize}
                 controller={draftController} run={run} disabled={Boolean(error) || Boolean(props.readOnly)}
                 showSheetHeaders={Boolean(props.showSheetHeaders)}
-                onFill={fillSelection} cellAt={fillCellAt} fillHandle={props.fillHandle} />
-              <PeerlessWorkerPresence store={presentation} run={run} provider={props.collaboration?.provider}
+                onFill={fillSelection} cellAt={fillCellAt} fillHandle={props.fillHandle} keyboard={keyboard} />
+              <PeerlessWorkerPresence store={presentation} run={run} provider={collaborationPresence}
                 active={active} sheets={sheets} />
               {pluginHost.managed && <PluginOverlays host={pluginHost.host} activations={pluginHost.activations}
                 layerRef={pluginHost.overlayLayerRef} width={(painted?.displayList.width ?? 0) * (painted?.request.zoom ?? zoom)}
@@ -2379,18 +2622,21 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           {renderDock('bottom')}
           </div>
           {renderDock('right')}
-          {error && sheets.length === 0 && <WorkbookFailure kind="open" details={error.message} />}
+          {error && sheets.length === 0 && <WorkbookFailure kind={isEngineLoadError(error) ? 'load' : 'open'} details={error.message}
+            onReload={isEngineLoadError(error) ? reloadPage : undefined} />}
           {!props.file && !error && <div data-testid="xlsx-empty" role="status" style={{ position: 'absolute', inset: 0,
             display: 'grid', placeItems: 'center', color: '#5f6368', pointerEvents: 'none' }}>{t('editor.openPrompt')}</div>}
           {props.file && !run?.ready && !error ? <LoadingLayer>{props.loadingIndicator}</LoadingLayer> : null}
         </div>
         <PeerlessWorkerAccessibility store={presentation} active={active} sheets={sheets} onFollowLink={followLinkFromMirror} />
         <PeerlessWorkerAnnouncer store={presentation} active={active} sheets={tabs} focusTarget={scrollRef} announceRef={announceRef} />
+        {slowSave && <div role="status" dir="auto">{t('editor.slowSave')}</div>}
         {refusal && <div data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.cause ? t(REFUSAL_CAUSE_KEYS[refusal.cause])
             : <>{commandReason(refusal.code, { translate: t }).message}{refusal.detail ? `: ${refusal.detail}` : ''}</>)}
         </div>}
-        {error && sheets.length > 0 && <WorkbookFailure kind="stopped" details={error.message} />}
+        {error && sheets.length > 0 && <StoppedWorkbook key={run?.generation} details={error.message} fileName={props.fileName}
+          run={props.collaboration === undefined && run?.rescuable ? run : null} />}
         {gridMenu.element}{tabMenu.element}{headerMenu.element}
         {tabs.length > 0 && <div ref={tabsRef} data-testid="xlsx-sheet-tabs" role="tablist" aria-label={t('editor.sheetTabsLabel')}
           style={{ display: 'flex', gap: 2, padding: '4px 6px', borderTop: '1px solid #e0e0e0', background: '#fafafa', overflowX: 'auto' }}>
@@ -2424,14 +2670,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run} saved={saved}
       bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, latest, run, bridge }: {
+function AutosaveBridge({ props, latest, run, saved, bridge }: {
   props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
-  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
+  run: PeerlessWorkbookSession; saved: () => void; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
 }) {
   const postponed = useRef(false);
   useAutosave({
@@ -2450,6 +2696,7 @@ function AutosaveBridge({ props, latest, run, bridge }: {
       const onSave = latest.current.onSave;
       if (!run.current || run.failure || !onSave) return null;
       onSave(bytes);
+      saved();
       return bytes.byteLength;
     },
     subscribe: (changed) => {
@@ -2508,7 +2755,8 @@ function cycleEditorRegion(root: HTMLElement, grid: HTMLElement | null, backward
     const target = targets[index];
     if (!target) continue;
     target.focus();
-    if (root.ownerDocument.activeElement === target) return true;
+    const reached = root.ownerDocument.activeElement;
+    if (reached === target || target === grid && target.contains(reached)) return true;
   }
   return false;
 }

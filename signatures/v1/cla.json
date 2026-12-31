@@ -179,6 +179,84 @@
       "id": 142727701,
       "signed_at": "2026-12-12T16:58:23Z",
       "pull_request_no": 3180
+    },
+    {
+      "name": "rmorgans",
+      "id": 2200240,
+      "signed_at": "2026-12-16T06:43:14Z",
+      "pull_request_no": 3310
+    },
+    {
+      "name": "BjoernRave",
+      "id": 36173920,
+      "signed_at": "2026-12-17T14:38:39Z",
+      "pull_request_no": 3379
+    },
+    {
+      "name": "ben-ward",
+      "id": 396847,
+      "signed_at": "2026-12-17T21:06:53Z",
+      "pull_request_no": 3387
+    },
+    {
+      "name": "yipoai",
+      "id": 38052736,
+      "signed_at": "2026-12-18T03:53:45Z",
+      "pull_request_no": 3371
+    },
+    {
+      "name": "KrzysiekMazurkiewicz",
+      "id": 78723511,
+      "signed_at": "2026-12-18T06:59:53Z",
+      "pull_request_no": 3393
+    },
+    {
+      "name": "leonvisvim",
+      "id": 186526726,
+      "signed_at": "2026-12-21T05:52:47Z",
+      "pull_request_no": 3467
+    },
+    {
+      "name": "svbuh",
+      "id": 36266435,
+      "signed_at": "2026-12-21T18:40:17Z",
+      "pull_request_no": 3484
+    },
+    {
+      "name": "emmapereira",
+      "id": 47674911,
+      "signed_at": "2026-12-23T14:20:26Z",
+      "pull_request_no": 3543
+    },
+    {
+      "name": "arvinxx",
+      "id": 28616219,
+      "signed_at": "2026-12-23T15:09:39Z",
+      "pull_request_no": 3539
+    },
+    {
+      "name": "joshvanvliet",
+      "id": 155964554,
+      "signed_at": "2026-12-24T00:55:41Z",
+      "pull_request_no": 3561
+    },
+    {
+      "name": "sylvinus",
+      "id": 410452,
+      "signed_at": "2026-12-25T00:49:17Z",
+      "pull_request_no": 3617
+    },
+    {
+      "name": "Nezhinskiy",
+      "id": 103121580,
+      "signed_at": "2026-12-26T17:36:58Z",
+      "pull_request_no": 3661
+    },
+    {
+      "name": "feaio",
+      "id": 122511645,
+      "signed_at": "2026-12-29T09:24:15Z",
+      "pull_request_no": 3706
     }
   ]
 }

@@ -117,6 +117,13 @@ def test_bytes_export_is_deterministic_and_renders_the_same_markdown(sample_byte
     assert render_xlsx_markdown(full, max_rows=5) == export_xlsx_markdown(
         sample_bytes, markdown_options={"maxRows": 5}
     )
+    plain = render_xlsx_markdown(full, max_rows=5, block_markers=False)
+    assert plain == export_xlsx_markdown(
+        sample_bytes, markdown_options={"maxRows": 5, "blockMarkers": False}
+    )
+    assert plain["anchors"] == []
+    assert "<!-- xlsx-export:" not in plain["markdown"]
+    assert plain["markdown"].startswith("## Budget\n\n")
     with pytest.raises(ValueError):
         render_xlsx_markdown({**full, "schemaVersion": 2})
     with pytest.raises(ValueError):

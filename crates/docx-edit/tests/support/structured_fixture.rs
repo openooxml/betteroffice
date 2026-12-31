@@ -397,6 +397,12 @@ impl Package {
         self.part("styles.xml", "rIdStyles", "styles", "styles", xml)
     }
 
+    pub fn neutral_styles(self) -> Self {
+        self.styles(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>"#,
+        )
+    }
+
     pub fn numbering(self, xml: &str) -> Self {
         self.part(
             "numbering.xml",
