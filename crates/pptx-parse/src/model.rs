@@ -1140,6 +1140,7 @@ pub enum Bullet {
 
 /// The font `bullet` brings to a paragraph whose own marker is `own`; `None` keeps the font. A new
 /// sign brings one too, as a symbol font would draw another in its place.
+#[doc(hidden)]
 pub fn changed_marker_font(own: Option<&Bullet>, bullet: &Bullet) -> Option<&'static str> {
     match (own, bullet) {
         (Some(Bullet::AutoNumber { .. }), Bullet::AutoNumber { .. }) => None,

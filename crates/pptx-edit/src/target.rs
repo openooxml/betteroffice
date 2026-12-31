@@ -1191,15 +1191,12 @@ impl DeckSession {
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str::<pptx_parse::Bullet>(json).ok());
-                        let mut properties = cascade.story_properties(
+                        let properties = cascade.story_properties(
                             index,
                             source.level,
                             authored.as_ref(),
                             &owns.of(&view.story.id, source),
                         );
-                        properties.bullet_font =
-                            crate::paragraph::marker_font(primary, &view.story.id, source)
-                                .or(properties.bullet_font);
                         paragraph.list = effective_list(
                             &mut counters,
                             &properties,

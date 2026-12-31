@@ -1870,15 +1870,12 @@ impl<T: ReadTxn> Walker<'_, T> {
                 },
                 None => None,
             };
-            let mut properties = input.cascade.story_properties(
+            let properties = input.cascade.story_properties(
                 index,
                 snapshot.level,
                 authored.as_ref(),
                 &owns.of(&input.story.id, snapshot),
             );
-            properties.bullet_font =
-                crate::paragraph::marker_font(input.cascade.primary, &input.story.id, snapshot)
-                    .or(properties.bullet_font);
             let has_text = snapshot.runs.iter().any(|run| !run.text.is_empty());
             let list = paragraph_list(
                 &mut counters,

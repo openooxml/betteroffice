@@ -215,12 +215,11 @@ pub(crate) fn inherited_strikes(
         .collect()
 }
 
-/// The properties `paragraph` has in the file, and its place there.
-fn own_properties(
-    body: Option<&TextBody>,
+fn paragraph_strike(
+    cascade: &ParagraphCascade<'_>,
     story_id: &str,
     paragraph: &ParagraphSnapshot,
-) -> (Option<ParagraphProperties>, Option<usize>) {
+) -> Option<String> {
     let source = paragraph.source_paragraphs.first();
     let xml = match source {
         Some(source) => source.xml.as_deref(),
@@ -234,33 +233,13 @@ fn own_properties(
     let own = if let Some(xml) = xml {
         pptx_parse::text_paragraph_properties(xml).ok()
     } else if source.is_none() {
-        body.and_then(|body| source_index.and_then(|index| body.paragraphs.get(index)))
+        cascade
+            .primary
+            .and_then(|body| source_index.and_then(|index| body.paragraphs.get(index)))
             .map(|paragraph| paragraph.properties.clone())
     } else {
         None
     };
-    (own, source_index)
-}
-
-/// The font saving gives a new marker.
-pub fn marker_font(
-    body: Option<&TextBody>,
-    story_id: &str,
-    paragraph: &ParagraphSnapshot,
-) -> Option<BulletFont> {
-    let bullet = serde_json::from_str(paragraph.bullet_json.as_deref()?).ok()?;
-    let own = own_properties(body, story_id, paragraph).0;
-    let own = own.and_then(|own| own.bullet);
-    pptx_parse::changed_marker_font(own.as_ref(), &bullet)
-        .map(|font| BulletFont::Typeface(font.to_owned()))
-}
-
-fn paragraph_strike(
-    cascade: &ParagraphCascade<'_>,
-    story_id: &str,
-    paragraph: &ParagraphSnapshot,
-) -> Option<String> {
-    let (own, source_index) = own_properties(cascade.primary, story_id, paragraph);
     let primary = TextBody {
         list_style: cascade
             .primary
@@ -1235,11 +1214,16 @@ impl<'a> ParagraphCascade<'a> {
         own: &OwnParagraph,
     ) -> ParagraphProperties {
         let mut properties = self.inherited(index, level);
-        if let Some(own) = own.within(self.primary) {
-            merge_source_properties(&mut properties, &own.properties);
+        let own = own.within(self.primary).map(|own| &own.properties);
+        if let Some(own) = own {
+            merge_source_properties(&mut properties, own);
         }
-        if authored.is_some() {
-            properties.bullet = authored.cloned();
+        if let Some(authored) = authored {
+            let own = own.and_then(|own| own.bullet.as_ref());
+            if let Some(font) = pptx_parse::changed_marker_font(own, authored) {
+                properties.bullet_font = Some(BulletFont::Typeface(font.to_owned()));
+            }
+            properties.bullet = Some(authored.clone());
         }
         if let Some(Bullet::AutoNumber {
             restart, start_at, ..
