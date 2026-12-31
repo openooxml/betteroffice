@@ -310,7 +310,7 @@ fn source_with_gained_breaks<'s>(
     if insertions.is_empty() {
         return Some((Cow::Borrowed(source), true));
     }
-    insertions.sort_by_key(|(at, _)| at.start);
+    crate::sort::sort_by_key(&mut insertions, &|(at, _)| at.start);
     let mut written = source.to_owned();
     for (at, content) in insertions.into_iter().rev() {
         written.replace_range(at, &content);
@@ -446,7 +446,7 @@ fn marks(xml: &str) -> Option<Marks> {
         };
         *marks.ids.entry((kind, id())).or_insert(0) += 1;
     }
-    marks.permissions.sort();
+    crate::sort::sort(&mut marks.permissions);
     marks.text = offset;
     Some(marks)
 }
@@ -752,7 +752,7 @@ pub(crate) fn root_with_prefixes<'s>(
     if edits.is_empty() {
         return Some(Cow::Borrowed(source));
     }
-    edits.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| range.start);
     let mut patched = String::with_capacity(source.len());
     let mut cursor = 0;
     for (range, text) in edits {
@@ -842,7 +842,7 @@ fn layout<'s>(
         .iter()
         .map(|ordinal| Some((spans.get(ordinal)?.end, *ordinal)))
         .collect::<Option<_>>()?;
-    ends.sort_unstable();
+    crate::sort::sort(&mut ends);
     let mut ends = ends.into_iter().peekable();
     let mut prefixes: HashMap<&str, &str> = HashMap::new();
     let mut stack: Vec<&str> = Vec::new();
@@ -1495,7 +1495,7 @@ fn restorations(
             revision.range.clone(),
         ));
     }
-    replacements.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut replacements, &|(range, _)| range.start);
     Some(replacements)
 }
 
@@ -2343,7 +2343,9 @@ fn comment_removal_spans(
             spans.push(span(run)?);
         }
     }
-    spans.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
+    crate::sort::sort_by_key(&mut spans, &|range| {
+        (range.start, std::cmp::Reverse(range.end))
+    });
     let mut outer = Vec::new();
     let mut end = 0;
     for range in spans {
@@ -2477,6 +2479,81 @@ pub(super) fn changes_comment_references(
         counts
     };
     counts(source) != counts(written)
+}
+
+/// The marks of comments in the paragraph `xml`, in order: element name, canonical ID and place. A
+/// reference is its whole run.
+fn placed_comment_marks(xml: &str) -> Option<Vec<(&str, String, Range<usize>)>> {
+    let tags = tags(xml)?;
+    let mut marks = Vec::new();
+    let mut run = 0;
+    for (index, tag) in tags.iter().enumerate() {
+        let closed = |name| {
+            let mut behind = tags[index..].iter();
+            behind.find(|tag| tag.end && tag.name == name)
+        };
+        let place = match tag.name {
+            "w:r" if !tag.end => {
+                run = tag.range.start;
+                continue;
+            }
+            "w:commentRangeStart" | "w:commentRangeEnd" if tag.empty => tag.range.clone(),
+            "w:commentRangeStart" | "w:commentRangeEnd" if !tag.end => {
+                tag.range.start..closed(tag.name)?.range.end
+            }
+            "w:commentReference" if !tag.end => run..closed("w:r")?.range.end,
+            _ => continue,
+        };
+        let id = unescaped(xml, attribute(tag, "w:id")?)?;
+        marks.push((tag.name, canonical_id(id), place));
+    }
+    Some(marks)
+}
+
+/// The canonical IDs of the comments `xml` holds a mark of.
+pub(super) fn comment_ids(xml: &str) -> HashSet<String> {
+    comment_keys(xml).into_iter().map(|(_, id)| id).collect()
+}
+
+/// The patched paragraph `patch` with the marks of the comments that only the model's paragraph
+/// `written` holds, as those of a reply given since, each directly behind the last one in the row
+/// of marks before it there that `patch` holds too. `None` where that row has none. A comment the
+/// source of the part holds a mark of, by its canonical ID in `source_ids`, is not among them.
+pub(super) fn with_new_comments<'p>(
+    source_ids: impl FnOnce() -> &'p HashSet<String>,
+    written: &str,
+    patch: &'p str,
+) -> Option<Cow<'p, str>> {
+    // A part with a prefix of its own is not read here.
+    if !written.contains("<w:comment") || !patch.starts_with("<w:p") {
+        return Some(Cow::Borrowed(patch));
+    }
+    let marks = placed_comment_marks(written).unwrap_or_default();
+    let own = comment_ids(patch);
+    if marks.iter().all(|(_, id, _)| own.contains(id)) {
+        return Some(Cow::Borrowed(patch));
+    }
+    let source_ids = source_ids();
+    let mut result = Cow::Borrowed(patch);
+    for (index, (_, id, place)) in marks.iter().enumerate() {
+        if own.contains(id) || source_ids.contains(id) {
+            continue;
+        }
+        let held = placed_comment_marks(&result)?;
+        let mut next = place.start;
+        let mut row = marks[..index].iter().rev().take_while(|(_, _, before)| {
+            let beside = before.end == next;
+            next = before.start;
+            beside
+        });
+        let at = row.find_map(|(name, id, _)| {
+            let mut held = held.iter();
+            held.find(|(other, held, _)| other == name && held == id)
+        });
+        let at = at?.2.end;
+        result.to_mut().insert_str(at, &written[place.clone()]);
+    }
+    Some(result)
 }
 
 /// The comment markers of `source`, a story part's source XML, whose comment is not one
@@ -2792,7 +2869,7 @@ fn row_spans(xml: &str) -> Option<Vec<RowSpan>> {
             _ => {}
         }
     }
-    rows.sort_by_key(|row| row.span.start);
+    crate::sort::sort_by_key(&mut rows, &|row| row.span.start);
     Some(rows)
 }
 
@@ -3956,7 +4033,7 @@ fn splice_fragments<'a>(
     source: &'a str,
     mut edits: Vec<(Range<usize>, u8, &'a str)>,
 ) -> Option<Vec<&'a str>> {
-    edits.sort_by_key(|(range, rank, _)| (range.start, *rank));
+    crate::sort::sort_by_key(&mut edits, &|(range, rank, _)| (range.start, *rank));
     let mut fragments = Vec::with_capacity(edits.len() * 2 + 1);
     let mut cursor = 0;
     for (range, _, text) in edits {
@@ -4560,6 +4637,61 @@ mod tests {
     use crate::serializer::{S13SaveRequest, write_docx_s13, write_docx_s13_with_warnings};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_patch_gains_the_marks_of_a_new_comment_behind_those_it_follows() {
+        let mark = |side: &str, id: u32| format!(r#"<w:commentRange{side} w:id="{id}"/>"#);
+        let run = |inner: &str| format!("<w:r>{inner}</w:r>");
+        let reference = |id: u32| run(&format!(r#"<w:commentReference w:id="{id}"/>"#));
+        let (words, data) = (
+            run("<w:t>Xnoted</w:t>"),
+            run(r#"<w:fldChar w:fldCharType="begin"><w:fldData>QUFB</w:fldData></w:fldChar>"#),
+        );
+        let line =
+            |start: &str, middle: &str, end: &str| format!("<w:p>{start}{middle}{end}</w:p>");
+        let patch = line(
+            &mark("Start", 1),
+            &(words.clone() + &data),
+            &(mark("End", 1) + &reference(1)),
+        );
+        let model = line(
+            &(mark("Start", 1) + &mark("Start", 2) + &mark("Start", 3)),
+            &words,
+            &(mark("End", 1)
+                + &(mark("End", 2) + &reference(2))
+                + &(mark("End", 3) + &reference(3))
+                + &reference(1)),
+        );
+        let source_ids = HashSet::from(["1".to_owned()]);
+        let gained = with_new_comments(|| &source_ids, &model, &patch);
+        let expected = model.replace(&words, &(words.clone() + &data));
+        assert_eq!(gained.as_deref(), Some(expected.as_str()));
+        let closed = |xml: &str, id: u32| {
+            ["Start", "End"].iter().fold(xml.to_owned(), |xml, side| {
+                let whole = format!(r#"<w:commentRange{side} w:id="{id}"></w:commentRange{side}>"#);
+                xml.replace(&mark(side, id), &whole)
+            })
+        };
+        let whole = closed(&patch, 1);
+        let gained = with_new_comments(|| &source_ids, &model, &whole);
+        assert_eq!(gained, Some(Cow::Owned(closed(&expected, 1))));
+        // The reference stands in the next paragraph, and the model's writer gives this one another.
+        let ends = |xml: &str| xml.replace(&reference(1), "");
+        let model_alone = ends(&model).replace(&mark("End", 1), &(mark("End", 1) + &reference(1)));
+        let first = ends(&patch);
+        let gained = with_new_comments(|| &source_ids, &model_alone, &first);
+        assert_eq!(gained, Some(Cow::Owned(ends(&expected))));
+
+        let known = HashSet::from(["1", "2", "3"].map(str::to_owned));
+        let same = with_new_comments(|| &known, &model, &patch);
+        assert!(matches!(same, Some(Cow::Borrowed(same)) if same == patch));
+        let alone = line(&mark("Start", 2), &words, &(mark("End", 2) + &reference(2)));
+        assert_eq!(with_new_comments(|| &source_ids, &alone, &patch), None);
+        let other = patch.replace("w:", "x:");
+        assert!(
+            with_new_comments(|| &source_ids, &model, &other).is_some_and(|same| same == other)
+        );
+    }
 
     #[test]
     fn a_story_loss_is_what_the_whole_part_holds_fewer_of() {

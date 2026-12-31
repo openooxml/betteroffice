@@ -749,7 +749,9 @@ pub fn patch_paragraph_id_references(xml: &str, renames: &HashMap<u32, String>) 
 /// Applies disjoint edits in one pass. Edits at the same offset land later-listed first.
 fn apply(xml: &str, edits: Vec<(Range<usize>, String)>) -> String {
     let mut edits: Vec<_> = edits.into_iter().enumerate().collect();
-    edits.sort_by_key(|(index, (range, _))| (range.start, std::cmp::Reverse(*index)));
+    crate::sort::sort_by_key(&mut edits, &|(index, (range, _))| {
+        (range.start, std::cmp::Reverse(*index))
+    });
     let mut output = String::with_capacity(xml.len());
     let mut cursor = 0;
     for (_, (range, text)) in edits {

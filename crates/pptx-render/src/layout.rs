@@ -963,7 +963,7 @@ impl SlideRenderer {
         if self.fallback_font().is_none() {
             return session.save();
         }
-        session.save_with_autofit_resolver(|snapshot, baseline| {
+        session.save_with_autofit_of_changes(|snapshot, baseline| {
             let mut autofit = HashMap::new();
             for (index, slide) in snapshot.slides.iter().enumerate() {
                 let base = baseline.slides.iter().find(|base| base.id == slide.id);

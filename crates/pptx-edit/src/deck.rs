@@ -3921,16 +3921,69 @@ pub(crate) fn shape_parts<T: ReadTxn>(
 /// The seed state `snapshot_doc` reads back for `package`, computed without
 /// materializing a scratch document. `save` diffs the live doc against this.
 pub fn baseline_snapshot(package: &PptxPackage) -> EditResult<DeckSnapshot> {
-    seeded_snapshot(package, true)
+    seeded_snapshot(package, true, &HashSet::new())
+}
+
+/// The deck as it is and as its package has it. The slides of `unread` are the same in both and
+/// have only their place and their parts.
+pub(crate) fn snapshots_to_save<T: ReadTxn>(
+    txn: &T,
+    package: &PptxPackage,
+    unread: &HashSet<String>,
+) -> EditResult<(DeckSnapshot, DeckSnapshot)> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::bump(|work| work.live_snapshots += 1);
+    let before = seeded_snapshot(package, true, unread)?;
+    let as_before: HashMap<&str, &SlideSnapshot> = before
+        .slides
+        .iter()
+        .filter(|slide| unread.contains(&slide.id))
+        .map(|slide| (slide.id.as_str(), slide))
+        .collect();
+    let slides = required_map(txn, SLIDES)?;
+    let shapes = required_map(txn, SHAPES)?;
+    let stories = required_map(txn, STORIES)?;
+    let mut walk = ShapeWalk::default();
+    let mut now = Vec::new();
+    for id in live_slide_ids(txn)? {
+        now.push(match as_before.get(id.as_str()) {
+            Some(slide) => (*slide).clone(),
+            None => snapshot_slide(&slides, &shapes, &stories, package, txn, &id, &mut walk)?,
+        });
+    }
+    let now = snapshot_with_slides(txn, now)?;
+    Ok((now, before))
+}
+
+fn unread_slide(slide: &Slide, id: String) -> SlideSnapshot {
+    SlideSnapshot {
+        header_footer: None,
+        title: None,
+        hidden: None,
+        hidden_edit: None,
+        layout: None,
+        id,
+        source_part_path: Some(slide.part_path.clone()),
+        layout_part_path: slide.layout_part_path.clone(),
+        name: None,
+        notes: String::new(),
+        background: None,
+        background_edited: false,
+        shapes: Vec::new(),
+    }
 }
 
 /// [`baseline_snapshot`] as seeds before schema 2.2 resolved run colours:
 /// without the slide colour map.
 pub(crate) fn legacy_baseline_snapshot(package: &PptxPackage) -> EditResult<DeckSnapshot> {
-    seeded_snapshot(package, false)
+    seeded_snapshot(package, false, &HashSet::new())
 }
 
-fn seeded_snapshot(package: &PptxPackage, color_map: bool) -> EditResult<DeckSnapshot> {
+fn seeded_snapshot(
+    package: &PptxPackage,
+    color_map: bool,
+    unread: &HashSet<String>,
+) -> EditResult<DeckSnapshot> {
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.seeded_snapshots += 1);
     let mut slide_id_by_part = HashMap::new();
@@ -3950,7 +4003,11 @@ fn seeded_snapshot(package: &PptxPackage, color_map: bool) -> EditResult<DeckSna
                 .id,
         );
         slide_id_by_part.insert(slide.part_path.clone(), slide_id.clone());
-        slides.push(baseline_slide(package, slide, slide_id, color_map)?);
+        slides.push(if unread.contains(&slide_id) {
+            unread_slide(slide, slide_id)
+        } else {
+            baseline_slide(package, slide, slide_id, color_map)?
+        });
     }
     Ok(DeckSnapshot {
         width_emu: baseline_integer("widthEmu", package.presentation.width_emu)?,
@@ -3967,6 +4024,8 @@ fn baseline_slide(
     slide_id: String,
     color_map: bool,
 ) -> EditResult<SlideSnapshot> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_source_slide_read();
     let mut theme = pptx_parse::slide_theme(
         package,
         Some(&slide.part_path),

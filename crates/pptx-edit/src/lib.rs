@@ -146,6 +146,10 @@ pub struct DeckSession {
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
+    /// The number of the last save and the slides it found as in the file, each with its part. One
+    /// that nothing has touched since is not read again.
+    #[cfg(any(feature = "engine", test))]
+    kept_slides: RefCell<(u64, std::collections::HashMap<String, String>)>,
     story_owners: story_owners::StoryOwners,
     broken_shapes: broken_shapes::BrokenShapes,
 }
@@ -284,6 +288,8 @@ impl DeckSession {
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             story_owners: Default::default(),
             broken_shapes: Default::default(),
         })
@@ -362,6 +368,8 @@ impl DeckSession {
         Ok(Self {
             package: Arc::new(package),
             baseline_epoch: self.epoch(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             ..self
         })
     }

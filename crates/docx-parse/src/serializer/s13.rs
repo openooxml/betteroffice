@@ -826,7 +826,7 @@ fn write_package(
                 written
             }
         };
-        stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
+        stories.write_keeping(&package, &path, &mut context, &keep_section, &|context| {
             if context.field_spans.whole {
                 replay_codes(context);
             }
@@ -1146,7 +1146,7 @@ fn number_copied_groups(package: &mut Package) {
 
     let mut taken: Option<HashSet<u32>> = None;
     let mut written: Vec<usize> = package.overrides.keys().copied().collect();
-    written.sort_unstable();
+    crate::sort::sort(&mut written);
     for index in written {
         let (Some(xml), Some(source)) = (
             package.overrides.get(&index).and_then(|bytes| text(bytes)),
@@ -2092,7 +2092,7 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
-        self.write_keeping(package, path, context, |written| written, serialize)
+        self.write_keeping(package, path, context, &|written| written, &serialize)
     }
 
     /// The part at `path` written whole, also where the save has only some of its paragraphs to
@@ -2128,8 +2128,8 @@ impl StoryParts<'_> {
         package: &Package,
         path: &str,
         context: &mut SerializerContext,
-        keep: impl Fn(String) -> String,
-        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+        keep: &dyn Fn(String) -> String,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
         set_story_drawings(context, &package.text(path).unwrap_or_default());
@@ -2203,7 +2203,7 @@ impl StoryParts<'_> {
             strict,
             keeps,
             &mut staged,
-            &serialize,
+            serialize,
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
@@ -2399,7 +2399,7 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
         let needs_retry = || source.filter(|xml| self.is_written_again(xml));
         let carried = &context.field_spans.carried;
@@ -2442,14 +2442,14 @@ impl StoryParts<'_> {
         strict: bool,
         keeps: bool,
         context: &mut SerializerContext,
-        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
             part.changed.extend(carried.iter().copied());
-            part.changed.sort_unstable();
+            crate::sort::sort(&mut part.changed);
             part.changed.dedup();
             part.paragraph_patches
                 .retain(|patch| !carried.contains(&patch.ordinal));
@@ -2517,6 +2517,35 @@ impl StoryParts<'_> {
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }
+        let formatting_alone = keeps && super::splice::format_only_part(part);
+        // A patch is made without the marks of a reply, which only the model holds.
+        let source_ids = OnceCell::new();
+        let mut unplaced = Vec::new();
+        let patches_used = !model_only || formatting_alone;
+        for (ordinal, patch) in patched.iter_mut().filter(|_| patches_used) {
+            let model = written.written.get(ordinal).map_or("", String::as_str);
+            let ids = || source_ids.get_or_init(|| super::splice::comment_ids(source));
+            let with = match super::splice::with_new_comments(ids, model, patch) {
+                Some(Cow::Borrowed(_)) => continue,
+                Some(Cow::Owned(with)) => Some(with),
+                None => None,
+            };
+            if let Some(with) = with {
+                *patch = with;
+                continue;
+            }
+            let lost = [
+                "w:commentRangeStart",
+                "w:commentRangeEnd",
+                "w:commentReference",
+            ];
+            unplaced.push(super::context::DroppedParagraph {
+                ordinal: *ordinal,
+                para_id: assignments.get(ordinal).cloned().unwrap_or_default(),
+                text: super::splice::paragraph_text(patch, 80).unwrap_or_default(),
+                dropped: lost.map(str::to_owned).to_vec(),
+            });
+        }
         if !written.conflict && !part.replaced.is_empty() {
             written.conflict =
                 super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
@@ -2526,7 +2555,6 @@ impl StoryParts<'_> {
         }
         let empty = BTreeMap::new();
         let original = part;
-        let formatting_alone = keeps && super::splice::format_only_part(original);
         let mut model_part;
         let (part, patches) = if model_only {
             model_part = part.clone();
@@ -2577,6 +2605,9 @@ impl StoryParts<'_> {
         let part = original;
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
+            for paragraph in unplaced.into_iter().filter(|_| !model_only) {
+                context.add_dropped_paragraph(&part.part, paragraph);
+            }
             for reason in reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(&reason) {
                     record_kept(
@@ -2634,6 +2665,9 @@ impl StoryParts<'_> {
                 }
             });
         if let Some(replaced) = replaced {
+            for paragraph in unplaced {
+                context.add_dropped_paragraph(&part.part, paragraph);
+            }
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
                     record_kept(
@@ -2758,7 +2792,7 @@ fn edited(part: &S13SplicedPart) -> Vec<u32> {
 
 /// `xml` without `spans`, of which one may hold another.
 fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
-    spans.sort_by_key(|span| span.start);
+    crate::sort::sort_by_key(&mut spans, &|span| span.start);
     let mut kept = String::with_capacity(xml.len());
     let mut at = 0;
     for span in spans {
@@ -4662,7 +4696,9 @@ pub fn build_patched_document_xml(
             &serialized_xml[serialized_span.start..serialized_span.end],
         ));
     }
-    replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
+    crate::sort::sort_by(&mut replacements, &|(left, _), (right, _)| {
+        right.start.cmp(&left.start)
+    });
 
     let mut patched = original_xml.to_owned();
     for (span, replacement) in &replacements {
@@ -5016,7 +5052,9 @@ fn build_selective_document_xml(
         .into_iter()
         .map(|(span, paragraph)| Ok((span, serialize_paragraph(paragraph, context)?)))
         .collect::<Result<Vec<_>, ParseError>>()?;
-    replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
+    crate::sort::sort_by(&mut replacements, &|(left, _), (right, _)| {
+        right.start.cmp(&left.start)
+    });
 
     let mut patched = original_xml.to_owned();
     for (span, replacement) in &replacements {
@@ -5154,7 +5192,9 @@ fn build_source_patched_document_xml(
         }
         replacements.push((span, replacement));
     }
-    replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
+    crate::sort::sort_by(&mut replacements, &|(left, _), (right, _)| {
+        right.start.cmp(&left.start)
+    });
     if replacements
         .windows(2)
         .any(|pair| pair[1].0.end > pair[0].0.start)
