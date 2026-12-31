@@ -1346,17 +1346,26 @@ fn what_is_no_part_of_the_regrouping_is_still_undone() {
 fn an_undone_ungrouping_is_not_redone_once_its_group_is_in_another() {
     let session = open(&moved_group());
     let slide = slide_id(&session, 0);
+    let gamma = ids(&shapes(&session), &["Gamma"]).remove(0);
     let old = shapes(&session)[0].clone();
     let alpha = old.children[0].id.clone();
+    let turn = |angle: f64| session.set_shape_rotation(&ctx(), &slide, &gamma, angle);
+    turn(10.0).unwrap();
     session.ungroup_shapes(&ctx(), &slide, &old.id).unwrap();
     session
         .move_shape(&ctx(), &slide, &alpha, 9_000, 9_000)
         .unwrap();
-    assert!(session.undo() && session.undo());
+    assert!(session.undo() && session.undo() && session.undo());
     group_untracked(&session, &["Old group", "Gamma"]);
-    let before = session.snapshot().unwrap();
-    while session.redo() {}
-    assert_eq!(session.snapshot().unwrap().slides, before.slides);
+    let grouped = |session: &DeckSession| shapes(session)[0].children.clone();
+    let before = grouped(&session);
+    // the turn came before the ungrouping and is redone, the move came after it and is not
+    assert!(session.redo());
+    assert!(!session.redo());
+    let after = grouped(&session);
+    assert_eq!(names(&after), ["Old group", "Gamma"]);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1].rotation_deg, 10.0);
 }
 
 #[test]

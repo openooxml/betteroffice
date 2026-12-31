@@ -482,28 +482,31 @@ impl DeckUndoManager {
     }
 
     /// Drops the steps that something `regrouped` outside the history has left without ground:
-    /// those that wrote what it overwrote, and every regrouping it rests on, whose undo would
-    /// bring back a part of a group.
+    /// those that wrote what it overwrote, every regrouping it rests on, whose undo would bring
+    /// back a part of a group, and what would be redone after one of them.
     pub(crate) fn drop_regrouped(&mut self, doc: &Doc, regrouped: Regrouped) -> EditResult<()> {
-        let mut shapes = regrouped.shapes;
-        let undo = self.inner.undo_stack().iter().map(|step| (step, false));
-        let redo = self.inner.redo_stack().iter().map(|step| (step, true));
-        let mut steps: Vec<_> = undo.chain(redo).collect();
-        let all = steps.len();
-        while let Some(at) = steps.iter().position(|(step, _)| {
-            touches(step, &regrouped.overwrote) || !step.meta().is_disjoint(&shapes)
+        let Regrouped {
+            mut shapes,
+            overwrote,
+        } = regrouped;
+        let (undo, redo) = (self.inner.undo_stack(), self.inner.redo_stack());
+        let steps: Vec<&Step> = undo.iter().chain(redo).collect();
+        let mut gone = vec![false; steps.len()];
+        while let Some(at) = (0..steps.len()).find(|&at| {
+            let step = steps[at];
+            !gone[at] && (touches(step, &overwrote) || !step.meta().is_disjoint(&shapes))
         }) {
-            let (step, _) = steps.remove(at);
-            shapes.extend(step.meta().iter().cloned());
+            gone[at] = true;
+            shapes.extend(steps[at].meta().iter().cloned());
         }
-        if steps.len() == all {
+        if !gone.contains(&true) {
             return Ok(());
         }
-        let left = |wanted: bool| -> Vec<Step> {
-            let left = steps.iter().filter(|(_, undone)| *undone == wanted);
-            left.map(|(step, _)| (*step).clone()).collect()
-        };
-        let (undo, redo) = (left(false), left(true));
+        let (undo_gone, redo_gone) = gone.split_at(undo.len());
+        let kept = undo.iter().zip(undo_gone).filter(|(_, gone)| !**gone);
+        let undo: Vec<_> = kept.map(|(step, _)| step.clone()).collect();
+        let last = redo_gone.iter().rposition(|gone| *gone);
+        let redo = redo[last.map_or(0, |at| at + 1)..].to_vec();
         self.inner = self.built(doc, undo, redo)?;
         Ok(())
     }
