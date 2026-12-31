@@ -15,7 +15,7 @@ use crate::eval::{
 use crate::parser::Expr;
 use crate::reference::RowRange;
 
-use super::criteria::Criterion;
+use super::criteria::{Criterion, text_number, truth_named};
 use super::omitted;
 use super::stats::numbers_value;
 
@@ -380,9 +380,8 @@ fn criterion(column: usize, value: &CellValue, ctx: &EvalContext<'_>) -> Option<
         CellValue::Text { value } if value.is_empty() => return None,
         CellValue::Text { value }
             if !value.starts_with(['<', '>', '='])
-                && ctx.parse_number(value).is_none()
-                && !value.eq_ignore_ascii_case("true")
-                && !value.eq_ignore_ascii_case("false") =>
+                && text_number(value, ctx).is_none()
+                && truth_named(value, ctx).is_none() =>
         {
             Criterion::parse(&format!("{value}*"), ctx)
         }

@@ -25,10 +25,11 @@ function mount(worker?: ReturnType<typeof createPeerlessShellController>) {
   const comment = mock(async (_action: WorkerCommentAction): Promise<DocxCommandResult> => results.shift() ?? { ok: true, status: 'executed' });
   const controller = worker ?? { beginComment: mock(async () => draft), comment } as never;
   const errors: string[] = [];
+  const told: string[] = [];
   let hook!: ReturnType<typeof useWorkerComments>;
-  function Harness({ readOnly }: { readOnly: boolean }) {
-    hook = useWorkerComments({ controller, documentKey: 'doc', readOnly, setOpen() {}, setExpanded() {},
-      selectionAnchor: () => ({ y: 10, right: 0 }), focus() {}, onError: error => errors.push(error.message) });
+  function Harness({ readOnly, documentKey = 'doc' }: { readOnly: boolean; documentKey?: string }) {
+    hook = useWorkerComments({ controller, documentKey, readOnly, setOpen() {}, setExpanded() {},
+      selectionAnchor: () => ({ y: 10, right: 0 }), focus() {}, onError: error => errors.push(error.message), notify: result => { if (!result.ok) told.push(result.failure.code); } });
     const items = useCommentSidebarItems({ comments: [], trackedChanges: [], callbacks: hook.callbacks,
       isAddingComment: hook.adding, addCommentYPosition: hook.addCommentY });
     return <>{items.map(item => <div key={item.id}>{item.render({ isExpanded: false, onToggleExpand() {}, measureRef() {} })}</div>)}</>;
@@ -36,7 +37,7 @@ function mount(worker?: ReturnType<typeof createPeerlessShellController>) {
   const view = render(<Harness readOnly={false} />);
   const textarea = () => view.container.querySelector('textarea');
   const submit = () => [...view.container.querySelectorAll('button')].at(-1)!;
-  return { view, Harness, hook: () => hook, comment, results, errors, draft, textarea, submit };
+  return { view, Harness, hook: () => hook, comment, results, errors, told, draft, textarea, submit };
 }
 
 function heldWorker() {
@@ -65,16 +66,17 @@ const settle = () => act(async () => { await new Promise<void>((resolve) => setI
 
 test('the composer is read-only while its add waits for the worker acknowledgement', async () => {
   const worker = heldWorker();
-  const { hook, errors, textarea, submit } = mount(worker.controller);
+  const { hook, errors, told, textarea, submit } = mount(worker.controller);
   await act(async () => { await hook().beginAddComment(); });
   fireEvent.change(textarea()!, { target: { value: 'A' } });
   await act(async () => { fireEvent.click(submit()); });
   await settle();
   expect(worker.submit.mock.calls.map(([intent]) => intent.payload.body)).toEqual(['A']);
   expect(textarea()!.readOnly).toBe(true);
-  await act(async () => { worker.acks[0]!({ status: 'refused', seq: 1, reason: 'stale-version' }); });
+  await act(async () => { worker.acks[0]!({ status: 'refused', seq: 1, reason: 'invalid-range' }); });
   await settle();
-  expect(errors).toEqual(['stale-version']);
+  expect(errors).toEqual(['invalid-range']);
+  expect(told).toEqual(['command-failed']);
   expect(textarea()!.readOnly).toBe(false);
   expect(textarea()!.value).toBe('A');
   fireEvent.change(textarea()!, { target: { value: 'AB' } });
@@ -128,6 +130,19 @@ test('refused sidebar replies, resolves and deletes report through onError', asy
   expect(errors).toEqual(['unknown-comment', 'read-only', 'document-replaced']);
 });
 
+test('an answer refused after its editor is gone is reported but not told on the next page', async () => {
+  const { view, hook, comment, errors, told } = mount();
+  let refuse!: (result: DocxCommandResult) => void;
+  comment.mockImplementationOnce(() => new Promise(resolve => { refuse = resolve; }));
+  let answered!: ReturnType<NonNullable<ReturnType<typeof hook>['callbacks']['onCommentReply']>>;
+  await act(async () => { answered = hook().callbacks.onCommentReply!(7, 'Answer'); });
+  view.unmount();
+  refuse(refused('document-replaced'));
+  expect(await answered).toBe(false);
+  expect(errors).toEqual(['document-replaced']);
+  expect(told).toEqual([]);
+});
+
 test('an open composer hides while the editor is read-only and keeps its draft and text for editing again', async () => {
   const { view, Harness, hook, comment, textarea } = mount();
   await act(async () => { await hook().beginAddComment(); });
@@ -140,4 +155,41 @@ test('an open composer hides while the editor is read-only and keeps its draft a
   expect(hook().composerHidden).toBe(false);
   expect(textarea()?.value).toBe('Kept');
   expect(comment).not.toHaveBeenCalled();
+});
+
+test('a second press on Resolve, Reopen or Delete is part of the first', async () => {
+  const { hook, comment, errors, told } = mount();
+  for (const name of ['onCommentResolve', 'onCommentUnresolve', 'onCommentDelete'] as const) {
+    comment.mockClear();
+    let settle!: (result: DocxCommandResult) => void;
+    comment.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    await act(async () => { hook().callbacks[name]!(7); hook().callbacks[name]!(7); });
+    expect(comment).toHaveBeenCalledTimes(1);
+    await act(async () => { settle(refused('stale-version')); });
+    expect([errors.splice(0), told.splice(0)]).toEqual([['stale-version'], ['command-failed']]);
+    await act(async () => { hook().callbacks[name]!(7); });
+    expect(comment).toHaveBeenCalledTimes(2);
+  }
+});
+
+test('deleting a thread again right after one deleted it says nothing; one that somebody else deleted is told', async () => {
+  const { hook, comment, results, errors, told } = mount();
+  await act(async () => { hook().callbacks.onCommentDelete!(7); });
+  results.push(refused('unknown-comment'), { ok: true, status: 'executed' }, refused('unknown-comment'));
+  await act(async () => { hook().callbacks.onCommentDelete!(7); });
+  expect([errors, told]).toEqual([[], []]);
+  await act(async () => { hook().callbacks.onCommentDelete!(7); });
+  expect(comment.mock.calls.map(([action]) => action)).toEqual(Array.from({ length: 3 }, () => ({ kind: 'delete', id: 7 })));
+  await act(async () => { hook().callbacks.onCommentDelete!(8); });
+  expect([errors, told]).toEqual([['unknown-comment'], ['command-failed']]);
+});
+
+test('a refused answer is not told over the document opened since', async () => {
+  const { view, Harness, hook, comment, told } = mount();
+  let settle!: (result: DocxCommandResult) => void;
+  comment.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  await act(async () => { void hook().callbacks.onCommentReply!(7, 'For the first document'); });
+  view.rerender(<Harness readOnly={false} documentKey="next" />);
+  await act(async () => { settle(refused('stale-version')); });
+  expect(told).toEqual([]);
 });

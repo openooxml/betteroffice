@@ -38,6 +38,28 @@ export interface DocxStoredMarks {
     clear: boolean;
     delta: YrsInlineFormatDelta;
 }
+/** A row height in twips, or `auto` for the height its content needs. */
+export type DocxRowHeight = 'auto' | {
+    atLeast: number;
+} | {
+    exact: number;
+};
+export interface DocxTablePatch {
+    width?: number | null;
+    widthType?: string | null;
+    justification?: 'left' | 'center' | 'right' | null;
+}
+/** @internal Rows `first` to `last` of a table and what to set on them. */
+export type DocxRowFormat = readonly [first: number, last: number, format: DocxTableRowPatch];
+/** A row property left out keeps its value. */
+export interface DocxTableRowPatch {
+    height?: DocxRowHeight;
+    cantSplit?: boolean;
+}
+/** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
+export interface DocxTableColumnPatch {
+    width: number | 'equal';
+}
 export interface DocxCommandTableContext {
     story: string;
     tableIndex: number;
@@ -49,11 +71,29 @@ export interface DocxCommandTableContext {
     /** The selected cells, when more than one is selected. */
     cells?: YrsTableRange;
     canSplitCell: boolean;
+    /** How many leading rows repeat on every page. */
+    headerRows?: number;
+    /** The first and last selected row, including all of every merged cell the selection touches. */
+    selectedRows?: {
+        first: number;
+        last: number;
+    };
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
+    /** Height of the selected rows; left out when it differs among them. */
+    rowHeight?: DocxRowHeight;
+    /** Whether the selected rows stay on one page; left out when it differs among them. */
+    rowCantSplit?: boolean;
+    /** Stored width in twips of the selected columns; left out when it differs among them. */
+    columnWidth?: number;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+    cellDiagonals?: {
+        down: boolean;
+        up: boolean;
+    };
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -415,6 +455,10 @@ export interface DocxCommandPayloads {
     insertEquation: DocxSelectionIntent & {
         omml: string;
     };
+    /** Adds an empty footnote at the end of the selection and puts the caret in it. */
+    insertFootnote: DocxSelectionIntent;
+    /** Removes the footnote the caret is in, or whose reference it touches. */
+    deleteFootnote: DocxSelectionIntent;
     insertTable: DocxSelectionIntent & {
         rows: number;
         columns: number;
@@ -439,15 +483,32 @@ export interface DocxCommandPayloads {
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
     };
-    setTableProperties: DocxSelectionIntent & {
-        op: 'patch';
-        patch: {
-            width?: number | null;
-            widthType?: string | null;
-            justification?: 'left' | 'center' | 'right' | null;
-        };
-        expectVersion?: string;
+    /** Repeats the first `count` rows of the selected table on every page. */
+    setTableHeaderRows: DocxSelectionIntent & {
+        count: number;
     };
+    /**
+     * `patch` changes the table. `format` changes the table, the selected rows and the selected columns
+     * as one undo step. `equalRows` and the column width `equal` even out the selected rows or columns,
+     * or all of them when only one is selected. `equalRows` and `columns` need the layout of the
+     * current document and are refused as `layout-pending` without it.
+     */
+    setTableProperties: DocxSelectionIntent & {
+        expectVersion?: string;
+    } & ({
+        op: 'patch';
+        patch: DocxTablePatch;
+    } | {
+        op: 'equalRows';
+        patch?: undefined;
+    } | {
+        op: 'format';
+        patch: {
+            table?: DocxTablePatch;
+            rows?: DocxTableRowPatch;
+            columns?: DocxTableColumnPatch;
+        };
+    });
     pasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;
         merge?: true;

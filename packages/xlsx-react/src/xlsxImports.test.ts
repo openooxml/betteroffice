@@ -19,7 +19,7 @@ const deferredModules = ['XlsxEditorContent.tsx', 'LegacyXlsxEditor.tsx', 'XlsxA
   'worker/PeerlessWorkerSurface.tsx', 'worker/PeerlessWorkerInputs.tsx', 'worker/WorkerDraftController.ts',
   'worker/WorkerPresentationStore.ts', 'worker/createAsyncEditorApi.ts', 'commands/peerlessWorkerInputCoordinator.ts',
   'commands/usePeerlessWorkerXlsxCommands.ts', 'plugins/createPeerlessPluginDocument.ts', 'plugins/createPeerlessPluginClients.ts']
-  .map((path) => `packages/xlsx-react/src/${path}`);
+  .map((path) => `packages/xlsx-react/src/${path}`).concat('shared/BlobFile.tsx', 'shared/readInput.ts', 'shared/editorRef.ts');
 
 test('default editor static chunks exclude the legacy and in-thread editors', async () => {
   const result = await build({
@@ -47,7 +47,7 @@ test('default editor static chunks exclude the legacy and in-thread editors', as
   expect(deferredModules.map((path) => [path, staticInputs.has(path), deferredInputs.has(path)]))
     .toEqual(deferredModules.map((path) => [path, false, true]));
   expect(staticInputs.has('packages/xlsx-react/src/worker/XlsxWorkerEditor.tsx')).toBe(true);
-  expect(staticInputs.has('packages/xlsx/src/wasm/loader.ts')).toBe(false);
+  expect([...staticInputs].filter((path) => path.startsWith('packages/xlsx/src/'))).toEqual([]);
   expect(deferredInputs.has('packages/xlsx/src/wasm/loader.ts')).toBe(true);
   const files = new Map(result.outputFiles.map((file) => [file.path, file.contents]));
   const bytes = [...seen].reduce((sum, path) => sum + gzipSync(files.get(resolve(root, path))!, { level: 9 }).length, 0);

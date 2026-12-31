@@ -185,6 +185,8 @@ struct Filler<'a> {
     /// Per prepared run, the width of the text after it that continues the
     /// word it ends in; see [`word_continuations`].
     continuations: Vec<f32>,
+    /// Whether the paragraph has a floating picture or one with a line of its own.
+    picture_outside: bool,
 }
 
 /// Paragraph space-before in px, floored at zero.
@@ -303,6 +305,12 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
         cumulative_height,
         pending_float_skip,
         continuations: word_continuations(p.prepared, p.context.runs),
+        picture_outside: p.prepared.iter().any(|run| {
+            matches!(
+                run,
+                PreparedRun::SkippedImage { .. } | PreparedRun::OwnLineImage(_)
+            )
+        }),
     };
     filler.run()?;
 
@@ -633,19 +641,27 @@ impl Filler<'_> {
         } else {
             self.p.body_width
         };
-        let line_edge_is_paragraph_edge = self.cur.left_offset == 0.0
+        let line_edge = if self.cur.left_offset == 0.0
             && self.cur.right_offset == 0.0
             && self.cur.available == full_width
             && self.cur.segment_zones.as_deref().is_none_or(
                 |segments| matches!(segments, [segment] if segment.available_width == full_width),
-            );
+            ) {
+            if self.picture_outside {
+                tabs::LineEdge::BesidePicture
+            } else {
+                tabs::LineEdge::Paragraph
+            }
+        } else {
+            tabs::LineEdge::Narrowed
+        };
         tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
-            line_edge_is_paragraph_edge,
+            line_edge,
             self.p.default_tab_twips,
         )
     }
@@ -1407,6 +1423,7 @@ impl<'a> OpenGlyphRun<'a> {
                 bidi_level: self.segment.level,
                 x_offset: self.x_offset,
                 advance: self.advance,
+                small_caps: self.segment.small_caps,
             },
             self.text
                 .shaped

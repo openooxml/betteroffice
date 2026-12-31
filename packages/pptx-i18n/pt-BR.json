@@ -6,6 +6,9 @@
     "failed": "A edição está indisponível. Baixe a apresentação recuperada.",
     "disabled": "Este recurso está indisponível neste modo de edição.",
     "recovery": "Baixar apresentação recuperada",
+    "recoveryFailed": "Não foi possível baixar a apresentação recuperada. Tente novamente.",
+    "recoveryIncomplete": "Suas últimas alterações podem estar faltando.",
+    "recoveryOlder": "Não foi possível recuperar as últimas alterações. Você pode baixar a apresentação como estava às {time}.",
     "image": "Preparando imagem"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} selecionado",
     "editingText": "Editando {name}"
   },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
+  },
   "editor": {
     "appLabel": "Editor de slides da apresentação",
     "opening": "Abrindo apresentação…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "A edição está indisponível. Baixe a apresentação recuperada para manter suas alterações.",
     "loadError": "O editor não pôde ser carregado",
     "loadErrorDescription": "Verifique sua conexão e recarregue a página.",
+    "failedToSave": "Não foi possível salvar a apresentação. Suas alterações ainda estão aqui.",
     "reloadPage": "Recarregar página",
     "showDetails": "Mostrar detalhes",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout alterado",
     "backgroundChanged": "Plano de fundo alterado",
+    "slideHidden": "Slide ocultado",
+    "slideShown": "Slide exibido",
     "rowInserted": "Linha inserida",
     "rowDeleted": "Linha excluída",
     "columnInserted": "Coluna inserida",

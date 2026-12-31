@@ -95,6 +95,7 @@ impl EditingDoc {
             }
         }
         self.apply_verbatim_v1(&checkpoint.update)?;
+        self.set_own_layout(None);
         if let Some(ids) = checkpoint.ids.get(&self.client_id) {
             self.ids.adopt(ids);
         }

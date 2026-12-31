@@ -196,6 +196,26 @@ pub fn language_neutral_pptx() -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+/// The demo deck, all text of its first slide painted with a gradient.
+pub(crate) fn gradient_text_pptx() -> Vec<u8> {
+    const GRADIENT: &str = concat!(
+        r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>"#,
+        r#"<a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst></a:gradFill>"#,
+    );
+    let mut parts = demo_pptx_parts();
+    let slide = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let mut xml = String::from_utf8(std::mem::take(&mut slide.1)).unwrap();
+    while let Some(end) = xml.find("</a:solidFill><a:latin") {
+        let start = xml[..end].rfind("<a:solidFill>").unwrap();
+        xml.replace_range(start..end + "</a:solidFill>".len(), GRADIENT);
+    }
+    slide.1 = xml.into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 pub(crate) fn centered_pptx() -> Vec<u8> {
     let mut parts = demo_pptx_parts();
     let slide = parts

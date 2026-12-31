@@ -9,12 +9,19 @@ pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 pub use open_options::OpenOptions;
 
 mod error;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod presentation;
 #[cfg(feature = "raster")]
 mod render;
 mod types;
 
 pub use error::Error;
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf::pdf_warning_kind_name;
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{
     Presentation, export_pptx_markdown, export_pptx_markdown_with_options, export_pptx_structured,

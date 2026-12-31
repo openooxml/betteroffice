@@ -1,9 +1,11 @@
 //! Lexical patching of a preserved worksheet's `<cols>` and `<sheetData>`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::Peekable;
 use std::ops::{Range, RangeInclusive};
 
+use quick_xml::events::attributes::Attributes;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
@@ -11,12 +13,14 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::{Cell, CellRange, CellRef, CellValue, ColId, ColStyle, Sheet, Workbook};
 
 use crate::axis::SheetAxes;
+use crate::cell_metadata::DynamicArrayMarks;
+use crate::formula::same_apart_from_references;
 use crate::future_functions::FormulaNames;
 use crate::package::{XmlAttribute, attributes, remove_attribute, set_attribute};
 use crate::read::{SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy};
 use crate::write::{
-    SharedStringPlan, cell_value_markup, col_runs, fmt_num, fragment, shared_string_index,
-    write_cell, write_col_run, write_cols, write_row,
+    SharedStringPlan, StoredText, cell_value_markup, col_runs, fmt_num, fragment,
+    shared_string_index, write_cell, write_col_run, write_cols, write_row,
 };
 use crate::xml::{attr, next_event, reader, resolve_entity, text_attribute, xml_err};
 use crate::{MAX_DEPTH, ParseError};
@@ -45,6 +49,14 @@ thread_local! {
     static DETECTOR_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The cells of a source sheet whose content was written since it was read, or `None` where not
+/// every write is known.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WrittenCells<'a> {
+    pub(crate) cells: Option<&'a BTreeSet<(usize, u32, u32)>>,
+    pub(crate) source_sheet: usize,
+}
+
 /// One edited sheet against the source it was read from.
 pub(crate) struct SheetPatch<'a> {
     pub(crate) sheet: &'a Sheet,
@@ -56,6 +68,8 @@ pub(crate) struct SheetPatch<'a> {
     pub(crate) retained: &'a SharedStringCells,
     pub(crate) plan: Option<&'a SharedStringPlan>,
     pub(crate) styles: &'a StyleMatch<'a>,
+    pub(crate) dynamic_arrays: &'a DynamicArrayMarks<'a>,
+    pub(crate) written: WrittenCells<'a>,
     /// The defined names this sheet's formulas resolve.
     pub(crate) names: FormulaNames<'a>,
 }
@@ -103,6 +117,18 @@ struct FormulaMarkup {
     reference: Option<CellRange>,
     /// carries `r1`/`r2` or something else this crate cannot move.
     positional: bool,
+}
+
+/// What a cell written anew keeps of its source tag.
+#[derive(Clone, Copy, Default)]
+struct KeptAttributes<'d> {
+    /// The value is an error the model holds as its text.
+    error: bool,
+    /// The `cm` of a formula that spills by itself.
+    mark: Option<&'d str>,
+    /// The `vm` of a value the file holds more of: a picture, a stock. Not that of a formula,
+    /// whose next result can be another picture with the same value.
+    value_mark: Option<&'d str>,
 }
 
 struct SourceCol {
@@ -762,7 +788,8 @@ impl SheetPatch<'_> {
                         original,
                         dirty,
                     )? {
-                        self.emit_cell(&mut body, at, cell, original)?;
+                        let kept = self.kept(data, source_cell, at, cell, original);
+                        self.emit_cell(&mut body, at, cell, original, kept)?;
                     }
                 }
                 None => self.emit_cell(
@@ -770,6 +797,7 @@ impl SheetPatch<'_> {
                     at,
                     model_cell.expect("one side is present"),
                     None,
+                    KeptAttributes::default(),
                 )?,
             }
             columns = Some(match columns {
@@ -971,7 +999,8 @@ impl SheetPatch<'_> {
                 });
             }
         }
-        let markup = cell_value_markup(cell, self.sst_index, None);
+        let stored = keeps_error(data, source, cell, original).then_some(StoredText::Error);
+        let markup = cell_value_markup(cell, self.sst_index, stored);
         match markup.ty {
             Some(ty) => {
                 if let Some(attribute) = attributes
@@ -1038,21 +1067,67 @@ impl SheetPatch<'_> {
         cached_value_slot(data, source)
     }
 
+    /// What `cell`, written anew at `at`, keeps of its source.
+    fn kept<'d>(
+        &self,
+        data: &'d [u8],
+        source: &SourceCell,
+        at: CellRef,
+        cell: &Cell,
+        original: Option<&Cell>,
+    ) -> KeptAttributes<'d> {
+        let Some(original) = original else {
+            return KeptAttributes::default();
+        };
+        let array = cell.formula.is_some()
+            && self.sheet.array_formula(at).is_some()
+            && self.original.array_formula(source.at).is_some();
+        KeptAttributes {
+            error: keeps_error(data, source, cell, original),
+            mark: array
+                .then(|| tag_attribute(&data[source.tag.clone()], "cm"))
+                .flatten()
+                .filter(|mark| self.dynamic_arrays.contains(mark)),
+            value_mark: (cell.formula.is_none() && original.formula.is_none())
+                .then(|| tag_attribute(&data[source.tag.clone()], "vm"))
+                .flatten()
+                .filter(|_| cell.value == original.value && self.was_not_written(source.at, at)),
+        }
+    }
+
+    /// Whether the cell read at `source` and now at `at` is known to hold what it held. Its value
+    /// does not tell: all pictures in cells have the same one, and an array can fill it in.
+    fn was_not_written(&self, source: CellRef, at: CellRef) -> bool {
+        let cell = (self.written.source_sheet, source.row, source.col);
+        let known = self
+            .written
+            .cells
+            .is_some_and(|cells| !cells.contains(&cell));
+        let mut arrays = self.sheet.array_formulas();
+        known && !arrays.any(|(_, range)| range.contains(at))
+    }
+
     fn emit_cell(
         &self,
         out: &mut Vec<u8>,
         at: CellRef,
         cell: &Cell,
         original: Option<&Cell>,
+        kept: KeptAttributes<'_>,
     ) -> Result<(), ParseError> {
-        let retained = shared_string_index(
-            cell,
-            at,
-            self.workbook,
-            self.sst_index,
-            self.retained,
-            self.plan,
-        );
+        let stored = if kept.error {
+            Some(StoredText::Error)
+        } else {
+            shared_string_index(
+                cell,
+                at,
+                self.workbook,
+                self.sst_index,
+                self.retained,
+                self.plan,
+            )
+            .map(StoredText::SharedString)
+        };
         let mut writer = Writer::new(std::mem::take(out));
         let style = if original.is_some()
             || self
@@ -1073,8 +1148,10 @@ impl SheetPatch<'_> {
             cell,
             style,
             self.sst_index,
-            retained,
+            stored,
             self.sheet.array_formula(at),
+            kept.mark,
+            kept.value_mark,
             self.names,
         )
         .map_err(xml_err)?;
@@ -1610,6 +1687,33 @@ fn spans_exclude(attributes: &[XmlAttribute], min: u32, max: u32) -> bool {
     match (first.parse::<u32>(), last.parse::<u32>()) {
         (Ok(first), Ok(last)) => min < first || max > last,
         _ => false,
+    }
+}
+
+/// Whether `cell` still shows an error of the source that the model holds as its text.
+fn keeps_error(data: &[u8], source: &SourceCell, cell: &Cell, original: &Cell) -> bool {
+    matches!(&cell.value, CellValue::Text { value } if value.starts_with('#'))
+        && cell.value == original.value
+        && match (&original.formula, &cell.formula) {
+            (Some(source), Some(formula)) => same_apart_from_references(source, formula),
+            (None, None) => true,
+            _ => false,
+        }
+        && tag_attribute(&data[source.tag.clone()], "t") == Some("e")
+}
+
+/// The value of one attribute as the tag spells it.
+fn tag_attribute<'d>(tag: &'d [u8], name: &str) -> Option<&'d str> {
+    let tag = std::str::from_utf8(tag).ok()?.strip_prefix('<')?;
+    let tag = tag.trim_end_matches(['/', '>']);
+    let mut attributes = Attributes::new(tag, tag.find(|c: char| c.is_ascii_whitespace())?);
+    let found = attributes
+        .with_checks(false)
+        .filter_map(Result::ok)
+        .find(|attribute| attribute.key.as_ref() == name.as_bytes())?;
+    match found.value {
+        Cow::Borrowed(value) => std::str::from_utf8(value).ok(),
+        Cow::Owned(_) => None,
     }
 }
 

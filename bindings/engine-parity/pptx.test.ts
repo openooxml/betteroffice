@@ -337,10 +337,10 @@ const rows: Row<Pptx>[] = [
     name: 'PptxDocument.snapshotJson after internal change snapshots',
     call: ({ doc }) => {
       doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 }));
-      const internal = doc as Doc & { changeSnapshotJson(publish: boolean): string };
-      const selection = internal.changeSnapshotJson(false);
-      const first = internal.changeSnapshotJson(true);
-      const second = internal.changeSnapshotJson(true);
+      const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
+      const selection = internal.changeSnapshotJson(slideId(doc, 1));
+      const first = internal.changeSnapshotJson();
+      const second = internal.changeSnapshotJson();
       expect(selection).not.toContain(PNG_BASE64);
       expect(first).toContain(PNG_BASE64);
       expect(second).not.toContain(PNG_BASE64);
@@ -403,6 +403,7 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
   },
+  { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
     method: 'PptxDocument.setSlideNotesJson',
@@ -437,6 +438,25 @@ const rows: Row<Pptx>[] = [
     method: 'PptxDocument.addPictureJson',
     mutates: true,
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
+  },
+  {
+    method: 'PptxDocument.groupShapesJson',
+    mutates: true,
+    call: ({ doc }) => doc.groupShapesJson(json({
+      slideId: ids(doc, 'Body').slideId,
+      shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+    })),
+  },
+  {
+    method: 'PptxDocument.ungroupShapesJson',
+    mutates: true,
+    call: ({ doc }) => {
+      const group = JSON.parse(doc.groupShapesJson(json({
+        slideId: ids(doc, 'Body').slideId,
+        shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+      })));
+      return doc.ungroupShapesJson(json({ slideId: group.slideId, shapeId: group.shapeId }));
+    },
   },
   { method: 'PptxDocument.removeShapeJson', mutates: true, call: ({ doc }) => doc.removeShapeJson(json(ids(doc, 'Picture'))) },
   { method: 'PptxDocument.bringShapeToFrontJson', mutates: true, call: ({ doc }) => doc.bringShapeToFrontJson(json(ids(doc, 'Title'))) },
@@ -664,6 +684,10 @@ const oneEngineOnly: OneEngineOnly[] = [
   {
     name: 'PptxDocument.changeSnapshotJson', side: 'native', reason: 'BY_DESIGN',
     note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
+  },
+  {
+    name: 'PptxDocument.applyUpdates', side: 'native', reason: 'BY_DESIGN',
+    note: 'The WASM binding uses skip_typescript and is typed locally in recoveryUpdates.ts.',
   },
   {
     name: 'PptxRenderer.renderPngTarget', side: 'native', reason: 'BY_DESIGN',

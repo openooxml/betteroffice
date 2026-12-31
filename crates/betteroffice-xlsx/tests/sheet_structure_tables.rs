@@ -4,7 +4,11 @@
 //! becomes `#REF!`, as Excel saves it. Undo brings the tables and the
 //! formulas back.
 
-use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, Op, Workbook};
+use betteroffice_xlsx::{
+    CalculationOptions, CellRange, CellRef, CellValue, DataValidationRule, DataValidationType,
+    EditFailureCode, EditHistory, EditOperation, EditRequest, EditStep, Op, RangeAddress,
+    RangeTarget, Workbook,
+};
 use xlsx_model::{CellProvider, ErrorValue, SheetId};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -312,4 +316,1665 @@ fn undo_restores_the_table_and_the_structured_reference() {
         Some("SUM(Amounts[Amt])")
     );
     assert_eq!(value(&workbook, "A1"), number(3.0));
+}
+
+fn edit(workbook: &mut Workbook, op: Op) -> Result<(), String> {
+    workbook
+        .apply_ops(vec![op], CalculationOptions::default())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn range(workbook: &Workbook) -> String {
+    workbook.model().tables[0].range.to_a1()
+}
+
+/// A table follows the rows and columns around it, in the saved part too, and
+/// the structured references to it keep their values.
+#[test]
+fn a_table_follows_inserted_and_deleted_rows_and_columns() {
+    let sheet = SheetId(1);
+    let cases = [
+        (
+            Op::InsertRows {
+                sheet,
+                at: 0,
+                count: 2,
+            },
+            "A3:A5",
+            3.0,
+        ),
+        (
+            Op::InsertRows {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A4",
+            3.0,
+        ),
+        (
+            Op::InsertRows {
+                sheet,
+                at: 3,
+                count: 1,
+            },
+            "A1:A3",
+            3.0,
+        ),
+        (
+            Op::DeleteRows {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A2",
+            2.0,
+        ),
+        (
+            Op::DeleteRows {
+                sheet,
+                at: 2,
+                count: 5,
+            },
+            "A1:A2",
+            1.0,
+        ),
+        (
+            Op::InsertCols {
+                sheet,
+                at: 0,
+                count: 1,
+            },
+            "B1:B3",
+            3.0,
+        ),
+        (
+            Op::DeleteCols {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A3",
+            3.0,
+        ),
+    ];
+    for (op, expected, sum) in cases {
+        let mut workbook = Workbook::open(&book()).unwrap();
+        let opened = workbook.model().tables.clone();
+        edit(&mut workbook, op.clone()).unwrap();
+        assert_eq!(range(&workbook), expected, "{op:?}");
+        assert_eq!(value(&workbook, "A1"), number(sum), "{op:?}");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(range(&reopened), expected, "saved after {op:?}");
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.model().tables, opened, "undo of {op:?}");
+        assert_eq!(value(&workbook, "A1"), number(3.0), "undo of {op:?}");
+    }
+}
+
+#[test]
+fn an_edit_that_would_break_a_table_is_refused() {
+    let sheet = SheetId(1);
+    for op in [
+        Op::DeleteRows {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 1,
+            count: 2,
+        },
+        Op::DeleteCols {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    ] {
+        let mut workbook = Workbook::open(&book()).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, op.clone()).unwrap_err();
+        assert!(error.contains("Table Amounts"), "{op:?}: {error}");
+        assert_eq!(workbook.model(), &before, "{op:?}");
+    }
+}
+
+/// No save can tell two tables of one name apart, so neither of them moves.
+#[test]
+fn a_table_that_shares_its_name_stays_where_it_is() {
+    let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/tables/table2.xml" {
+            *bytes = table(2, "AMOUNTS", "A1:A3", "Price").into_bytes();
+        }
+        if name == "xl/worksheets/sheet4.xml" {
+            *bytes = worksheet("", "").into_bytes();
+        }
+    }
+    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    for sheet in [SheetId(1), SheetId(2)] {
+        let insert = |at| Op::InsertRows {
+            sheet,
+            at,
+            count: 1,
+        };
+        let mut workbook = Workbook::open(&book).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, insert(1)).unwrap_err();
+        assert!(error.contains("shares its name"), "{error}");
+        assert_eq!(workbook.model(), &before);
+        edit(&mut workbook, insert(3)).unwrap();
+        assert_eq!(workbook.model().tables, before.tables);
+    }
+}
+
+/// Only a table that reaches the last row gives rows up; any other one would lose them unseen.
+#[test]
+fn a_table_near_the_last_row_keeps_all_its_rows() {
+    let book = book_with_table(&table(1, "Amounts", "A1:A1048570", "Amt"));
+    let insert = |count| Op::InsertRows {
+        sheet: SheetId(1),
+        at: 0,
+        count,
+    };
+    let mut workbook = Workbook::open(&book).unwrap();
+    let error = edit(&mut workbook, insert(7)).unwrap_err();
+    assert!(error.contains("would leave the sheet grid"), "{error}");
+    assert_eq!(range(&workbook), "A1:A1048570");
+    edit(&mut workbook, insert(6)).unwrap();
+    assert_eq!(range(&workbook), "A7:A1048576");
+}
+
+/// A table over whole columns still takes rows while the last rows of the sheet are empty.
+#[test]
+fn a_table_that_reaches_the_last_row_takes_rows() {
+    let sheet = SheetId(1);
+    let insert = |at| Op::InsertRows {
+        sheet,
+        at,
+        count: 2,
+    };
+    let book = book_with_table(&table(1, "Amounts", "A1:A1048576", "Amt"));
+    for (at_row, expected) in [(3, "A1:A1048576"), (0, "A3:A1048576")] {
+        let options = CalculationOptions::default();
+        let mut workbook = Workbook::open_recalculated(&book, options).unwrap();
+        edit(&mut workbook, insert(at_row)).unwrap();
+        assert_eq!(range(&workbook), expected);
+        assert_eq!(value(&workbook, "A1"), number(21.0), "{expected}");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(range(&reopened), expected);
+        workbook.undo(options).unwrap();
+        assert_eq!(range(&workbook), "A1:A1048576", "undo of {expected}");
+        assert_eq!(value(&workbook, "A1"), number(21.0), "undo of {expected}");
+
+        let cell = betteroffice_xlsx::CellState {
+            value: number(5.0),
+            ..Default::default()
+        };
+        let last = Op::SetCell {
+            sheet,
+            at: at("A1048575"),
+            cell,
+        };
+        edit(&mut workbook, last).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, insert(at_row)).unwrap_err();
+        assert!(error.contains("would discard content"), "{error}");
+        assert_eq!(workbook.model(), &before);
+    }
+}
+
+/// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
+#[test]
+fn an_empty_formula_does_not_block_a_row_insert() {
+    let mut workbook = Workbook::open(&book_with(
+        r#"<row r="3"><c r="A3"><f ca="1"/><v>5</v></c></row>"#,
+    ))
+    .unwrap();
+    let sheet = other(&workbook);
+    edit(
+        &mut workbook,
+        Op::InsertRows {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(value(&workbook, "A4"), number(5.0));
+}
+
+/// The same beside the array, saved, undone and redone.
+#[test]
+fn an_empty_formula_does_not_block_a_row_insert_beside_its_array() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    for observed in [false, true] {
+        for (at_row, second) in [(0, "A5"), (4, "A4")] {
+            let mut workbook = Workbook::open(&book).unwrap();
+            let observer = observed.then(|| workbook.observe_update_v1(|_| {}).unwrap());
+            let sheet = other(&workbook);
+            let insert = Op::InsertRows {
+                sheet,
+                at: at_row,
+                count: 1,
+            };
+            let opened = workbook.model().clone();
+            edit(&mut workbook, insert.clone()).unwrap();
+            let first = if at_row == 0 { "A4" } else { "A3" };
+            let reopened = Workbook::open_recalculated(&workbook.save().unwrap(), options).unwrap();
+            for book in [&workbook, &reopened] {
+                assert_eq!(value(book, first), number(5.0));
+                assert_eq!(value(book, second), number(6.0));
+            }
+            workbook.encode_state_as_update_v1();
+            let edited = workbook.model().clone();
+            workbook.undo(options).unwrap();
+            assert_eq!(workbook.model(), &opened);
+            workbook.redo(options).unwrap();
+            assert_eq!(workbook.model(), &edited);
+            edit(&mut workbook, insert).unwrap();
+            workbook.encode_state_as_update_v1();
+            drop(observer);
+        }
+    }
+}
+
+/// The next result would overwrite what such an edit puts among the cells of the array.
+#[test]
+fn an_edit_through_an_array_with_empty_formulas_is_refused() {
+    let book = book_with(concat!(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:B5">{1,2;3,4;5,6}</f><v>1</v></c><c r="B3"><f ca="1"/><v>2</v></c></row>"#,
+        r#"<row r="4"><c r="A4"><f ca="1"/><v>3</v></c><c r="B4"><f ca="1"/><v>4</v></c></row>"#,
+        r#"<row r="5"><c r="A5"><f ca="1"/><v>5</v></c><c r="B5"><f ca="1"/><v>6</v></c></row>"#,
+        r#"<row r="6"><c r="A6"><v>99</v></c></row>"#,
+    ));
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open(&book).unwrap();
+    let sheet = other(&workbook);
+    let rows = |insert, at, count| match insert {
+        true => Op::InsertRows { sheet, at, count },
+        false => Op::DeleteRows { sheet, at, count },
+    };
+    let row = |row, before| Op::MoveRows {
+        sheet,
+        row,
+        count: 1,
+        before,
+    };
+    let opened = workbook.model().clone();
+    let mut through = vec![
+        rows(true, 3, 1),
+        rows(true, 4, 2),
+        rows(false, 2, 1),
+        rows(false, 3, 1),
+        rows(false, 4, 2),
+        Op::InsertCols {
+            sheet,
+            at: 1,
+            count: 1,
+        },
+        Op::DeleteCols {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    ];
+    if cfg!(feature = "unstable-track-moves") {
+        through.extend([row(3, 7), row(7, 3)]);
+    }
+    for op in through {
+        let error = edit(&mut workbook, op.clone()).unwrap_err();
+        assert!(
+            error.contains("cannot be safely rewritten"),
+            "{op:?}: {error}"
+        );
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+    }
+    let error = edit(&mut workbook, rows(false, 3, u32::MAX)).unwrap_err();
+    assert!(error.contains("exceeds sheet bounds"), "{error}");
+    let columns = Op::DeleteCols {
+        sheet,
+        at: 0,
+        count: 2,
+    };
+    let kept = |workbook: &Workbook| {
+        let sheet = workbook.model().sheet(sheet).unwrap();
+        let values = sheet
+            .iter_cells()
+            .map(|(at, cell)| (at, cell.value.clone()));
+        (
+            sheet.array_formulas().collect::<Vec<_>>(),
+            values.collect::<Vec<_>>(),
+        )
+    };
+    for (op, left) in [
+        (rows(true, 2, 1), Some("A7")),
+        (rows(true, 5, 1), Some("A7")),
+        (rows(false, 0, 2), Some("A4")),
+        (rows(false, 2, 3), Some("A3")),
+        (rows(false, 5, 1), None),
+        (columns, None),
+    ] {
+        edit(&mut workbook, op.clone()).unwrap();
+        workbook.recalculate_all(options);
+        if let Some(left) = left {
+            assert_eq!(value(&workbook, left), number(99.0), "{op:?}");
+        }
+        let edited = kept(&workbook);
+        workbook.undo(options).unwrap();
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+        workbook.redo(options).unwrap();
+        assert_eq!(kept(&workbook), edited, "{op:?}");
+        workbook.undo(options).unwrap();
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(kept(&saved), kept(&workbook), "{op:?}");
+    }
+}
+
+/// Two results in `A3:A4`, the second marked with an empty formula, and 99 in column `A` of `row`.
+fn growing_array(formula: &str, row: u32) -> Vec<u8> {
+    book_with(&format!(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{formula}</f><v>1</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>2</v></c></row><row r="{row}"><c r="A{row}"><v>99</v></c></row>"#
+    ))
+}
+
+/// Inserts or deletes the row below the array of [`growing_array`].
+fn shift_below(sheet: SheetId, insert: bool) -> Op {
+    let (at, count) = (4, 1);
+    match insert {
+        true => Op::InsertRows { sheet, at, count },
+        false => Op::DeleteRows { sheet, at, count },
+    }
+}
+
+/// A program's formula, or none, without a step in the history.
+fn program(workbook: &mut Workbook, address: &str, input: &str) {
+    write_on(
+        workbook,
+        "sheet:3",
+        at(address),
+        &[input],
+        EditHistory::None,
+    );
+}
+
+fn recovered(workbook: &Workbook) -> Workbook {
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    restored.unwrap().0
+}
+
+/// The undo or redo is refused and says `why`, changes nothing and stays the next step. Later edits
+/// and their undo go on.
+fn refuses(workbook: &mut Workbook, redo: bool, why: &str) {
+    let before = workbook.model().clone();
+    let depth = workbook.history_state();
+    for _ in 0..2 {
+        let step = match redo {
+            true => workbook.redo(OPTIONS),
+            false => workbook.undo(OPTIONS),
+        };
+        let error = step.unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(workbook.model(), &before);
+        assert_eq!(workbook.history_state(), depth);
+    }
+    if !redo {
+        let note = text(other(workbook), "H1", "note");
+        workbook.apply_ops(vec![note], OPTIONS).unwrap();
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &before);
+    }
+}
+
+/// Where a formula names a table, a data validation of this session follows a row edit too, comes
+/// back with its undo, after a crash as well, and is saved where it stands.
+#[test]
+fn a_data_validation_follows_a_row_edit_beside_a_table_formula() {
+    let book = growing_array("SEQUENCE(2)", 6);
+    let (sheet, count) = (SheetId(3), 1);
+    let rules = |workbook: &Workbook| {
+        let rules = workbook.data_validations(sheet, None).unwrap();
+        let rules = rules.iter();
+        let rules = rules.map(|info| (info.ranges.join(" "), info.rule.formula1.clone()));
+        rules.collect::<Vec<_>>()
+    };
+    let rule = Op::AddDataValidation {
+        sheet,
+        range: CellRange::new(at("C2"), at("C9")),
+        rule: DataValidationRule {
+            formula1: Some("$E$1:$E$6".into()),
+            ..DataValidationRule::new(DataValidationType::List)
+        },
+    };
+    let (insert, delete) = (
+        Op::InsertRows {
+            sheet,
+            at: 4,
+            count,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 4,
+            count,
+        },
+    );
+    for (op, range, list) in [
+        (insert, "C2:C10", "$E$1:$E$7"),
+        (delete, "C2:C8", "$E$1:$E$5"),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let both = vec![rule.clone(), op.clone()];
+        let error = workbook.apply_ops(both, OPTIONS).unwrap_err().to_string();
+        assert!(error.contains("in a step of their own"), "{error}");
+        assert!(rules(&workbook).is_empty());
+
+        edit(&mut workbook, rule.clone()).unwrap();
+        let before = workbook.model().clone();
+        edit(&mut workbook, op).unwrap();
+        let after = workbook.model().clone();
+        let moved = vec![(range.to_string(), Some(list.to_string()))];
+        assert_eq!(rules(&workbook), moved);
+
+        assert!(workbook.undo(OPTIONS).unwrap().applied);
+        assert_eq!(workbook.model(), &before);
+        let mut workbook = recovered(&workbook);
+        assert!(workbook.redo(OPTIONS).unwrap().applied);
+        assert_eq!(workbook.model(), &after);
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(rules(&saved), moved);
+    }
+}
+
+/// In a workbook that used to refuse every row and column edit, one beside an array is undone and
+/// redone, also in rows that its formula reads and after a crash.
+#[test]
+fn a_row_edit_beside_an_array_is_undone_and_redone() {
+    let shift = |insert, at| {
+        let (sheet, count) = (SheetId(3), 1);
+        match insert {
+            true => Op::InsertRows { sheet, at, count },
+            false => Op::DeleteRows { sheet, at, count },
+        }
+    };
+    let reading = "SEQUENCE(COUNT(D8:D9))";
+    for (formula, op) in [
+        ("SEQUENCE(2)", shift(false, 5)),
+        ("SEQUENCE(2)", shift(true, 4)),
+        ("SEQUENCE(2)", shift(true, 0)),
+        (reading, shift(false, 7)),
+        (reading, shift(true, 8)),
+    ] {
+        for crash in [false, true] {
+            let mut workbook = Workbook::open(&growing_array(formula, 6)).unwrap();
+            let sheet = other(&workbook);
+            for (cell, value) in [("D8", "8"), ("D9", "9")] {
+                program(&mut workbook, cell, value);
+            }
+            workbook.recalculate_all(OPTIONS);
+            let start = workbook.model().sheets.clone();
+            edit(&mut workbook, op.clone()).unwrap();
+            let edited = workbook.model().sheets.clone();
+            assert_ne!(edited, start);
+            for round in 0..3 {
+                if crash {
+                    workbook = recovered(&workbook);
+                }
+                workbook.undo(OPTIONS).unwrap();
+                assert_eq!(workbook.model().sheets, start, "{formula} {op:?} {round}");
+                assert_eq!(workbook.model().value(sheet, at("A6")), number(99.0));
+                workbook.redo(OPTIONS).unwrap();
+                assert_eq!(workbook.model().sheets, edited, "{formula} {op:?} {round}");
+            }
+        }
+    }
+}
+
+/// An array beside an insertion fills the new cells when its formula reads across them. The undo
+/// would take them out of its result.
+#[test]
+fn an_insertion_that_an_array_has_grown_into_is_not_undone() {
+    let down = |row| growing_array("SEQUENCE(ROWS(C4:C5))", row);
+    let across = |column| {
+        book_with(&format!(
+            r#"<row r="3"><c r="A3"><f t="array" ref="A3:B3">SEQUENCE(1,COLUMNS(B5:C5))</f><v>1</v></c><c r="B3"><f ca="1"/><v>2</v></c><c r="{column}3"><v>99</v></c></row>"#
+        ))
+    };
+    for (book, rows, third) in [
+        (down(6), true, "A5"),
+        (down(5), true, "A5"),
+        (across("D"), false, "C3"),
+        (across("C"), false, "C3"),
+    ] {
+        let mut workbook = Workbook::open(&book).unwrap();
+        let sheet = other(&workbook);
+        workbook.recalculate_all(OPTIONS);
+        let (at, count) = (2, 1);
+        let insertion = match rows {
+            true => shift_below(sheet, true),
+            false => Op::InsertCols { sheet, at, count },
+        };
+        workbook.apply_ops(vec![insertion], OPTIONS).unwrap();
+        assert_eq!(value(&workbook, third), number(3.0));
+        let mut restored = recovered(&workbook);
+        refuses(&mut workbook, false, "array formula fills");
+        refuses(&mut restored, false, "array formula fills");
+    }
+}
+
+/// A formula can get longer by a deletion, here a list of free places. The undo is refused where it
+/// fills the place of the deleted row by then.
+#[test]
+fn a_deletion_that_an_array_has_grown_into_is_not_undone() {
+    for (first, comes_back) in [(5, false), (8, true)] {
+        let filled: String = (first..first + 3)
+            .map(|row| format!(r#"<row r="{row}"><c r="B{row}"><v>{row}</v></c></row>"#))
+            .collect();
+        let last = first + 2;
+        let free = format!(
+            r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(5-COUNTA(B{first}:B{last}))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>{filled}"#
+        );
+        let mut workbook = Workbook::open_recalculated(&book_with(&free), OPTIONS).unwrap();
+        let start = workbook.model().clone();
+        let (sheet, at, count) = (other(&workbook), first - 1, 1);
+        edit(&mut workbook, Op::DeleteRows { sheet, at, count }).unwrap();
+        assert_eq!(value(&workbook, "A5"), number(3.0));
+        if comes_back {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &start);
+        } else {
+            refuses(&mut workbook, false, "array formula fills");
+        }
+    }
+}
+
+/// Or it reaches the last row or column of the sheet by the deletion. The undo would push its last
+/// result off the sheet, and the redo would bring that back as a number.
+#[test]
+fn a_deletion_that_brings_an_array_to_the_edge_of_the_sheet_is_not_undone() {
+    let down = r#"<row r="1048574"><c r="A1048574"><f t="array" ref="A1048574:A1048575">SEQUENCE(IF(ROWS(C1:C2)=2,2,4))</f><v>1</v></c></row><row r="1048575"><c r="A1048575"><f ca="1"/><v>2</v></c></row>"#;
+    let across = r#"<row r="3"><c r="XFB3"><f t="array" ref="XFB3:XFC3">SEQUENCE(1,IF(COLUMNS(A5:B5)=2,2,4))</f><v>1</v></c><c r="XFC3"><f ca="1"/><v>2</v></c></row>"#;
+    let (sheet, at, count) = (SheetId(3), 0, 1);
+    for (array, deletion, last) in [
+        (down, Op::DeleteRows { sheet, at, count }, "A1048576"),
+        (across, Op::DeleteCols { sheet, at, count }, "XFD3"),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&book_with(array), OPTIONS).unwrap();
+        assert_eq!(value(&workbook, last), CellValue::Empty);
+        edit(&mut workbook, deletion).unwrap();
+        assert_eq!(value(&workbook, last), number(4.0));
+        let mut restored = recovered(&workbook);
+        refuses(&mut workbook, false, "at the sheet boundary");
+        refuses(&mut restored, false, "at the sheet boundary");
+    }
+}
+
+/// An edit outside the history can change what an array formula fills, so it closes the row and
+/// column edits before it that used to be refused, for undo and for redo and also after a crash.
+/// Those after it are open.
+#[test]
+fn an_edit_outside_the_history_closes_the_row_edits_before_it() {
+    let why = "changed outside the undo history";
+    let sheet = SheetId(3);
+    let (at, count) = (0, 1);
+    for op in [
+        Op::InsertRows { sheet, at, count },
+        Op::DeleteRows { sheet, at, count },
+        Op::InsertCols { sheet, at, count },
+        Op::DeleteCols { sheet, at, count },
+    ] {
+        for (redo, crash) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+            edit(&mut workbook, op.clone()).unwrap();
+            if redo {
+                workbook.undo(OPTIONS).unwrap();
+            }
+            program(&mut workbook, "D20", "7");
+            if crash {
+                workbook = recovered(&workbook);
+            }
+            refuses(&mut workbook, redo, why);
+            let before = workbook.model().clone();
+            edit(&mut workbook, insert_rows(3, 0)).unwrap();
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &before, "{op:?}");
+        }
+    }
+}
+
+/// Where every row and column edit used to be refused, one goes only as a step of its own: together
+/// with another edit its undo could not bring everything back.
+#[test]
+fn a_row_edit_stands_alone_where_it_used_to_be_refused() {
+    let named = growing_array("SEQUENCE(ROWS(C4:C5))", 6);
+    let plain = without_table_formulas(COUNTED, &[]);
+    let sheet = SheetId(3);
+    let row = || insert_rows(3, 6);
+    let (index, name) = (0, String::from("New"));
+    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
+    let format = Op::SetRangeNumberFormat {
+        sheet,
+        range: CellRange::new(at("A3"), at("A4")),
+        format: betteroffice_xlsx::NumberFormatMutation::Percent,
+    };
+    let rename = Op::RenameSheet {
+        sheet: SheetId(0),
+        name: "Renamed".into(),
+    };
+    for (case, (book, ops)) in [
+        (&named, vec![row(), row()]),
+        (&named, vec![row(), Op::AddSheet { index, name }]),
+        (&named, vec![row(), Op::MoveSheet { from: 3, to: 0 }]),
+        (&named, vec![rename, row()]),
+        (&named, vec![format.clone(), row()]),
+        (&named, vec![row(), format]),
+        (&named, vec![text(sheet, "B1", "note"), row()]),
+        (&plain, vec![reads.clone(), row()]),
+        (&plain, vec![row(), reads, row()]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut workbook = Workbook::open_recalculated(book, OPTIONS).unwrap();
+        let start = workbook.model().clone();
+        let error = workbook.apply_ops(ops.clone(), OPTIONS).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("in a step of their own"), "{case}: {error}");
+        assert_eq!(workbook.model(), &start, "{case}");
+        for op in ops {
+            edit(&mut workbook, op).unwrap();
+        }
+    }
+
+    // other edits share a step as ever
+    let mut workbook = Workbook::open_recalculated(&named, OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let notes = vec![text(sheet, "B1", "note"), text(sheet, "B2", "note")];
+    workbook.apply_ops(notes, OPTIONS).unwrap();
+    assert_ne!(workbook.model(), &start);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
+}
+
+/// A deleted row can hold the very value that an array formula waits for, which would fill its place
+/// at once. No row or column goes from that sheet until the array has its room.
+#[test]
+fn no_row_is_deleted_beside_an_array_without_room() {
+    let mut workbook = Workbook::open(&growing_array("SEQUENCE(3)", 5)).unwrap();
+    let sheet = other(&workbook);
+    workbook.recalculate_all(OPTIONS);
+    let blocked = workbook.model().clone();
+    let shown = value(&workbook, "A3");
+    assert!(matches!(&shown, CellValue::Error { value } if value.as_str() == "#SPILL!"));
+    let (at, count) = (7, 1);
+    for op in [
+        shift_below(sheet, false),
+        Op::DeleteRows { sheet, at, count },
+        Op::DeleteCols { sheet, at, count },
+    ] {
+        let error = edit(&mut workbook, op).unwrap_err();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &blocked);
+    }
+    for op in [
+        insert_rows(3, 0),
+        Op::DeleteRows {
+            sheet: SheetId(0),
+            at: 1,
+            count,
+        },
+    ] {
+        edit(&mut workbook, op).unwrap();
+        assert_ne!(workbook.model().sheets, blocked.sheets);
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, blocked.sheets);
+    }
+
+    edit(&mut workbook, text(sheet, "B8", "note")).unwrap();
+    write_on(
+        &mut workbook,
+        "sheet:3",
+        CellRef::parse_a1("A5").unwrap(),
+        &[""],
+        EditHistory::Separate,
+    );
+    workbook.recalculate_all(OPTIONS);
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    let filled = workbook.model().sheets.clone();
+    edit(&mut workbook, Op::DeleteRows { sheet, at, count }).unwrap();
+    assert_eq!(value(&workbook, "B8"), CellValue::Empty);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model().sheets, filled);
+}
+
+/// A step the workbook has always taken is undone and redone exactly where it always was: not while
+/// a formula names a table that a program wrote since, with an array or without, also after a crash.
+#[test]
+fn an_older_step_waits_until_no_formula_names_a_table() {
+    let array = r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">SEQUENCE(ROWS(C4:C5))</f><v>1</v></c></row><row r="4"><c r="A4"><v>2</v></c></row>"#;
+    let why = "cannot be safely rewritten";
+    for (rows, crash) in [(array, false), (array, true), ("", false), ("", true)] {
+        let book = without_table_formulas(rows, &[]);
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let sheet = other(&workbook);
+        program(&mut workbook, "B7", "7");
+        let start = workbook.model().sheets.clone();
+        edit(&mut workbook, shift_below(sheet, true)).unwrap();
+        program(&mut workbook, "B1", "=SUM(Amounts[Amt])");
+        if crash {
+            workbook = recovered(&workbook);
+        }
+        refuses(&mut workbook, false, why);
+        program(&mut workbook, "B1", "");
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model().sheets, start);
+        program(&mut workbook, "B1", "=SUM(Amounts[Amt])");
+        refuses(&mut workbook, true, why);
+        program(&mut workbook, "B1", "");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(value(&workbook, "B8"), number(7.0));
+    }
+}
+
+/// 1, 2, 3 in `A3:A5` by one formula, without empty ones, and 99 in `A6`.
+const COUNTED: &str = concat!(
+    r#"<row r="3"><c r="A3"><f t="array" ref="A3:A5">SEQUENCE(3)</f><v>1</v></c></row>"#,
+    r#"<row r="4"><c r="A4"><v>2</v></c></row><row r="5"><c r="A5"><v>3</v></c></row>"#,
+    r#"<row r="6"><c r="A6"><v>99</v></c></row>"#,
+);
+
+/// Every row edit used to be refused in a workbook with a formula that names a table.
+#[test]
+fn an_edit_through_an_array_is_refused_where_a_formula_names_a_table() {
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let start = workbook.model().clone();
+    let insertion = |at| Op::InsertRows {
+        sheet,
+        at,
+        count: 1,
+    };
+    let deletion = |at, count| Op::DeleteRows { sheet, at, count };
+    for op in [insertion(3), deletion(2, 1), deletion(3, 1), deletion(4, 2)] {
+        let error = edit(&mut workbook, op).unwrap_err();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &start);
+    }
+    for (op, below) in [
+        (insertion(2), "A7"),
+        (insertion(5), "A7"),
+        (deletion(2, 3), "A3"),
+    ] {
+        edit(&mut workbook, op.clone()).unwrap();
+        assert_eq!(value(&workbook, below), number(99.0), "{op:?}");
+        let edited = workbook.model().clone();
+        for _ in 0..2 {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &start, "{op:?}");
+            workbook.redo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &edited, "{op:?}");
+        }
+        workbook.undo(OPTIONS).unwrap();
+    }
+}
+
+/// [`book_with`], but no formula names a table, and with `replaced` in its parts.
+fn without_table_formulas(extra: &str, replaced: &[(&str, &str)]) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&book_with(extra)).unwrap();
+    let formulas = [
+        ("SUM(Amounts[Amt])", "1+2"),
+        ("SUM(Prices[Price])", "10+20"),
+    ];
+    for (_, bytes) in &mut parts {
+        for (from, to) in formulas.iter().chain(replaced) {
+            let xml = String::from_utf8(bytes.clone()).unwrap();
+            *bytes = xml.replace(from, to).into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// One batch can change whether a workbook used to refuse row and column edits. Each edit is asked
+/// as the workbook stands by then, and its undo as that edit was answered.
+#[test]
+fn a_batch_is_asked_as_the_workbook_stands_at_each_edit() {
+    let column = |workbook: &Workbook| ["A3", "A4", "A5", "A6"].map(|cell| value(workbook, cell));
+    let reads = |sheet, address| formula_cell(sheet, address, "SUM(Amounts[Amt])");
+
+    // the first formula that names a table is written after the row
+    let book = without_table_formulas(COUNTED, &[]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let start = column(&workbook);
+    let ops = vec![insert_rows(3, 3), reads(sheet, "A6")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+
+    // nor does a recovery make it one the workbook used to refuse
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let displaced = Op::DeleteRows {
+        sheet,
+        at: 5,
+        count: 1,
+    };
+    let ops = vec![insert_rows(3, 3), displaced, reads(sheet, "B1")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    let edited = column(&workbook);
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let restored = Workbook::restore_recovery_checkpoint(&saved.unwrap());
+    let mut workbook = restored.unwrap().0;
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+        assert_eq!(column(&workbook), edited, "{round}");
+    }
+
+    // the last one goes before it
+    let mut workbook = Workbook::open_recalculated(&book_with(COUNTED), OPTIONS).unwrap();
+    let write = |address, value| Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            value,
+            ..Default::default()
+        },
+    };
+    let clear = |address| write(address, CellValue::Empty);
+    let ops = vec![
+        clear("A1"),
+        clear("A2"),
+        insert_rows(3, 3),
+        write("A6", number(98.0)),
+    ];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    assert_eq!(value(&workbook, "A6"), number(98.0));
+
+    // the undo clears it before the row goes, which a table with a formula on cells waits for
+    let kept =
+        r#"name="Amt"><calculatedColumnFormula>B2*$D$20</calculatedColumnFormula></tableColumn>"#;
+    let book = without_table_formulas(COUNTED, &[(r#"name="Amt"/>"#, kept)]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let start = workbook.model().clone();
+    let ops = vec![insert_rows(0, 0), reads(SheetId(0), "A1")];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for round in 0..3 {
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &start, "{round}");
+        workbook.redo(OPTIONS).unwrap();
+    }
+}
+
+/// Moving rows to where they are is no edit of them, whatever the workbook holds by then.
+#[cfg(feature = "unstable-track-moves")]
+#[test]
+fn a_move_to_the_same_place_refuses_nothing() {
+    let book = without_table_formulas(COUNTED, &[]);
+    let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+    let sheet = other(&workbook);
+    let stays = Op::MoveRows {
+        sheet,
+        row: 0,
+        count: 1,
+        before: 0,
+    };
+    let reads = formula_cell(sheet, "B1", "SUM(Amounts[Amt])");
+    let ops = vec![insert_rows(3, 3), reads, stays];
+    workbook.apply_ops(ops, OPTIONS).unwrap();
+    for _ in 0..2 {
+        assert!(workbook.undo(OPTIONS).unwrap().applied);
+        assert!(workbook.redo(OPTIONS).unwrap().applied);
+    }
+}
+
+/// Other workbooks have taken edits through an array all along, and their undo answers as it did:
+/// a formula that was deleted fills its own cell from then on, so nothing that stands beside it by
+/// then is written over.
+#[test]
+fn an_edit_through_an_array_is_undone_as_before_elsewhere() {
+    let book = without_table_formulas(COUNTED, &[]);
+    for (count, written, after) in [(1, "A4", "A5"), (3, "A4", "A7")] {
+        let mut workbook = Workbook::open_recalculated(&book, OPTIONS).unwrap();
+        let sheet = other(&workbook);
+        let (at_row, none) = (2, EditHistory::None);
+        let deletion = Op::DeleteRows {
+            sheet,
+            at: at_row,
+            count,
+        };
+        edit(&mut workbook, deletion).unwrap();
+        write_on(&mut workbook, "sheet:3", at(written), &["590"], none);
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(value(&workbook, after), number(590.0), "{count}");
+        assert_eq!(value(&workbook, "A3"), number(1.0), "{count}");
+        let sheet = workbook.model().sheet(sheet).unwrap();
+        assert_eq!(sheet.array_formula(at("A3")), None, "{count}");
+    }
+}
+
+/// No row edit gets into a shared session, so its undo and redo have none to cut an array with.
+#[test]
+fn a_shared_session_takes_no_row_edit_beside_an_array() {
+    let book = growing_array("SEQUENCE(Data!$F$1)", 6);
+    let mut people = [7, 8].map(|client| Workbook::open_collaborative(&book, client).unwrap());
+    let sheet = other(&people[0]);
+    let sync = |people: &mut [Workbook; 2]| {
+        for (from, to) in [(0, 1), (1, 0)] {
+            let state = people[from].encode_state_as_update_v1();
+            people[to].apply_update_v1(&state, OPTIONS).unwrap();
+        }
+        for workbook in people {
+            assert_eq!(value(workbook, "A6"), number(99.0));
+        }
+    };
+    let refused = |people: &mut [Workbook; 2]| {
+        for workbook in people {
+            for insert in [true, false] {
+                let before = workbook.model().clone();
+                let longer = formula_cell(sheet, "A3", "{1;2;3}");
+                let ops = vec![shift_below(sheet, insert), longer];
+                let error = workbook.apply_ops(ops, OPTIONS).unwrap_err();
+                let shared = betteroffice_xlsx::Error::CollaborativeStructureOperation;
+                assert_eq!(error.to_string(), shared.to_string());
+                assert_eq!(workbook.model(), &before);
+            }
+        }
+    };
+    refused(&mut people);
+    write(&mut people[0], at("F1"), &["3"], EditHistory::Separate);
+    sync(&mut people);
+    refused(&mut people);
+    assert!(people[0].undo(OPTIONS).unwrap().applied);
+    sync(&mut people);
+    assert!(people[0].redo(OPTIONS).unwrap().applied);
+    sync(&mut people);
+    for workbook in &people {
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(value(&saved, "A6"), number(99.0));
+    }
+}
+
+/// The reader keeps no range of more than 262,144 cells, so such an array cannot move.
+#[test]
+fn an_array_too_large_to_keep_refuses_a_row_edit() {
+    let mut workbook = Workbook::open(&book_with(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A300000">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
+    ))
+    .unwrap();
+    let above = Op::InsertRows {
+        sheet: other(&workbook),
+        at: 0,
+        count: 1,
+    };
+    let error = edit(&mut workbook, above).unwrap_err();
+    assert!(error.contains("cannot be safely rewritten"), "{error}");
+}
+
+/// The empty formula of an array stays behind when its result gets shorter.
+#[test]
+fn an_empty_formula_left_by_an_array_blocks_neither_undo_nor_edits() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open(&book).unwrap();
+    let sheet = other(&workbook);
+    let count = 1;
+    edit(&mut workbook, formula_cell(sheet, "A3", "{5}")).unwrap();
+    let shorter = workbook.model().clone();
+    let above = Op::InsertRows {
+        sheet,
+        at: 0,
+        count,
+    };
+    edit(&mut workbook, above).unwrap();
+    assert_eq!(value(&workbook, "A4"), number(5.0));
+    workbook.undo(options).unwrap();
+    assert_eq!(workbook.model(), &shorter);
+    workbook.encode_state_as_update_v1();
+}
+
+/// A what-if data table reads as an empty formula. Its cells are attributes no edit rewrites.
+#[test]
+fn a_what_if_data_table_refuses_a_row_or_column_edit() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><v>2</v></c><c r="C3"><v>7</v></c></row><row r="5"><c r="A5"><f t="dataTable" ref="A5:A6" dt2D="0" dtr="0" r1="C3"/><v>4</v></c></row><row r="6"><c r="A6"><v>5</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    let count = 1;
+    for observed in [false, true] {
+        let mut workbook = Workbook::open(&book).unwrap();
+        let observer = observed.then(|| workbook.observe_update_v1(|_| {}).unwrap());
+        let sheet = other(&workbook);
+        let clear = Op::SetCell {
+            sheet,
+            at: at("A5"),
+            cell: Default::default(),
+        };
+        let shifts = [
+            Op::InsertRows {
+                sheet,
+                at: 0,
+                count,
+            },
+            Op::DeleteRows {
+                sheet,
+                at: 3,
+                count,
+            },
+            Op::InsertCols {
+                sheet,
+                at: 1,
+                count,
+            },
+            Op::DeleteCols {
+                sheet,
+                at: 1,
+                count,
+            },
+        ];
+        let opened = workbook.model().clone();
+        for shift in shifts {
+            let error = edit(&mut workbook, shift.clone()).unwrap_err();
+            assert!(error.contains("cannot be safely rewritten"), "{error}");
+            assert_eq!(workbook.model(), &opened);
+
+            edit(&mut workbook, clear.clone()).unwrap();
+            edit(&mut workbook, shift).unwrap();
+            workbook.undo(options).unwrap();
+            workbook.undo(options).unwrap();
+            assert_eq!(workbook.model(), &opened);
+        }
+        drop(observer);
+    }
+}
+
+/// [`book`] with six amounts, 1 to 6, on `Data` and with `part` for its table.
+fn book_with_table(part: &str) -> Vec<u8> {
+    let rows = (2..8)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}"><v>{}</v></c></row>"#,
+                row - 1
+            )
+        })
+        .collect::<String>();
+    let header = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Amt</t></is></c></row>"#;
+    let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
+    for (name, bytes) in &mut parts {
+        match name.as_str() {
+            "xl/worksheets/sheet2.xml" => {
+                *bytes = worksheet(&format!("{header}{rows}"), TABLE_PART).into_bytes();
+            }
+            "xl/tables/table1.xml" => *bytes = part.as_bytes().to_vec(),
+            _ => {}
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn table_part(bytes: &[u8]) -> String {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let (_, part) = parts
+        .into_iter()
+        .find(|(name, _)| name == "xl/tables/table1.xml")
+        .unwrap();
+    String::from_utf8(part).unwrap()
+}
+
+/// A sort covers fewer rows than its table once rows were added below it.
+#[test]
+fn a_sort_range_keeps_its_own_rows() {
+    let sheet = SheetId(1);
+    let delete = |at, count| Op::DeleteRows { sheet, at, count };
+    let insert = |at, count| Op::InsertRows { sheet, at, count };
+    let sorted = |range: &str, sort: &str| {
+        table(1, "Amounts", range, "Amt").replace(
+            "<tableColumns",
+            &format!(r#"<autoFilter ref="{range}"/>{sort}<tableColumns"#),
+        )
+    };
+    let sort = |range: &str| {
+        format!(r#"<sortState ref="{range}"><sortCondition ref="{range}"/></sortState>"#)
+    };
+    for (op, range, expected) in [
+        (delete(4, 1), "A1:A6", sort("A3:A4")),
+        (delete(6, 1), "A1:A6", sort("A3:A4")),
+        (delete(1, 1), "A1:A6", sort("A2:A3")),
+        (delete(2, 1), "A1:A6", sort("A3")),
+        (delete(2, 2), "A1:A5", String::new()),
+        (insert(5, 1), "A1:A8", sort("A3:A4")),
+        (insert(3, 1), "A1:A8", sort("A3:A5")),
+        (insert(1, 1), "A1:A8", sort("A4:A5")),
+        (insert(0, 2), "A3:A9", sort("A5:A6")),
+    ] {
+        let source = sorted("A1:A7", &sort("A3:A4"));
+        let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+        edit(&mut workbook, op.clone()).unwrap();
+        let saved = table_part(&workbook.save().unwrap());
+        assert_eq!(saved, sorted(range, &expected), "{op:?}");
+        workbook.undo(CalculationOptions::default()).unwrap();
+        let undone = table_part(&workbook.save().unwrap());
+        assert_eq!(undone, source, "undo of {op:?}");
+    }
+}
+
+/// A save leaves the formula a table keeps for new rows as it is. While another formula reads the
+/// table, an edit that would strand its addresses is refused, as every such edit was before.
+#[test]
+fn a_table_that_keeps_a_formula_on_cells_stays_while_a_formula_reads_it() {
+    let part = |formula: &str| {
+        table(1, "Amounts", "A1:A7", "Amt").replace(
+            r#"name="Amt"/>"#,
+            &format!(r#"name="Amt">{formula}</tableColumn>"#),
+        )
+    };
+    let calculated = |formula: &str| {
+        part(&format!(
+            "<calculatedColumnFormula>{formula}</calculatedColumnFormula>"
+        ))
+    };
+    let insert = |sheet| Op::InsertRows {
+        sheet: SheetId(sheet),
+        at: 0,
+        count: 1,
+    };
+    for source in [
+        calculated("B2*$D$20"),
+        calculated("SUM(B:B)"),
+        calculated("B2*("),
+        part("<totalsRowFormula>SUM(Later!2:2)</totalsRowFormula>"),
+    ] {
+        let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+        let before = workbook.model().clone();
+        for sheet in [0, 1] {
+            let error = edit(&mut workbook, insert(sheet)).unwrap_err();
+            assert!(
+                error.contains("keeps a formula that names cells"),
+                "{error}"
+            );
+            assert_eq!(workbook.model(), &before);
+        }
+        assert_eq!(table_part(&workbook.save().unwrap()), source);
+        let step = serde_json::json!({
+            "expectVersion": workbook.version(),
+            "steps": [{ "op": "insertRows", "position": "above", "target": {
+                "sheetId": "sheet:1", "range": { "kind": "a1", "a1": "A1" } } }]
+        });
+        let refused = workbook
+            .apply_edits(&serde_json::from_value(step).unwrap())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.failure.code, EditFailureCode::Unsupported);
+
+        let later = other(&workbook);
+        let write = |address, formula: Option<&str>| Op::SetCell {
+            sheet: later,
+            at: at(address),
+            cell: betteroffice_xlsx::CellState {
+                formula: formula.map(str::to_owned),
+                ..Default::default()
+            },
+        };
+        let clear = [write("A1", None), write("A2", None)];
+        let read = write("A1", Some("SUM(Amounts[Amt])"));
+        let shift = [clear.to_vec(), vec![insert(1), read.clone()]].concat();
+        let options = CalculationOptions::default();
+        workbook.apply_ops(clear.to_vec(), options).unwrap();
+        let late = workbook.apply_ops(vec![read, insert(1)], options);
+        assert!(late.is_err());
+        workbook.undo(options).unwrap();
+        workbook.apply_ops(shift, options).unwrap();
+        assert_eq!(range(&workbook), "A2:A8");
+
+        for undone in [false, true] {
+            let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+            workbook.apply_ops(clear.to_vec(), options).unwrap();
+            edit(&mut workbook, insert(1)).unwrap();
+            if undone {
+                workbook.undo(options).unwrap();
+            }
+            let request = EditRequest {
+                expect_version: workbook.version(),
+                source: Default::default(),
+                history: EditHistory::None,
+                calculation: Default::default(),
+                steps: vec![EditStep::new(EditOperation::SetFormulas {
+                    target: RangeTarget {
+                        sheet_id: "sheet:3".into(),
+                        range: RangeAddress::A1 { a1: "A1".into() },
+                    },
+                    formulas: vec![vec!["SUM(Amounts[Amt])".into()]],
+                })],
+            };
+            workbook.apply_edits(&request).unwrap().unwrap();
+            let before = workbook.model().clone();
+            let step = if undone {
+                workbook.redo(options)
+            } else {
+                workbook.undo(options)
+            };
+            assert!(step.is_err());
+            assert_eq!(workbook.model(), &before);
+        }
+    }
+    let source = calculated("Amounts[[#This Row],[Amt]]*2");
+    let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+    edit(&mut workbook, insert(1)).unwrap();
+    let saved = table_part(&workbook.save().unwrap());
+    assert_eq!(saved, source.replace("A1:A7", "A2:A8"));
+}
+
+const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
+
+/// Writes `inputs` into the cells of `Data` from `from` to the right.
+fn write(workbook: &mut Workbook, from: CellRef, inputs: &[&str], history: EditHistory) {
+    write_on(workbook, "sheet:1", from, inputs, history);
+}
+
+fn write_on(
+    workbook: &mut Workbook,
+    sheet: &str,
+    from: CellRef,
+    inputs: &[&str],
+    history: EditHistory,
+) {
+    let to = CellRef::new(from.row, from.col + inputs.len() as u32 - 1);
+    let request = EditRequest {
+        expect_version: workbook.version(),
+        source: Default::default(),
+        history,
+        calculation: Default::default(),
+        steps: vec![EditStep::new(EditOperation::SetCellInputs {
+            target: RangeTarget {
+                sheet_id: sheet.into(),
+                range: RangeAddress::A1 {
+                    a1: format!("{}:{}", from.to_a1(), to.to_a1()),
+                },
+            },
+            inputs: vec![inputs.iter().map(|input| (*input).into()).collect()],
+        })],
+    };
+    workbook.apply_edits(&request).unwrap().unwrap();
+}
+
+fn insert_rows(sheet: u32, at: u32) -> Op {
+    Op::InsertRows {
+        sheet: SheetId(sheet),
+        at,
+        count: 1,
+    }
+}
+
+fn text(sheet: SheetId, address: &str, text: &str) -> Op {
+    Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            value: CellValue::Text { value: text.into() },
+            ..Default::default()
+        },
+    }
+}
+
+fn formula_cell(sheet: SheetId, address: &str, formula: &str) -> Op {
+    Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            formula: Some(formula.into()),
+            ..Default::default()
+        },
+    }
+}
+
+/// A step holds the column names, and the formulas that use them, from when it was recorded. After
+/// a rename outside the history, no row or column edit from before it is undone or redone.
+#[test]
+fn a_row_edit_from_before_a_rename_outside_the_history_is_refused() {
+    let columns = r#"count="1"><tableColumn id="1" name="Amt"/>"#;
+    let part = table(1, "Amounts", "A1:B7", "Amt").replace(
+        columns,
+        r#"count="2"><tableColumn id="1" name="Amt"/><tableColumn id="2" name="Qty"/>"#,
+    );
+    let source = book_with_table(&part);
+    let insert_column = Op::InsertCols {
+        sheet: SheetId(1),
+        at: 0,
+        count: 1,
+    };
+    for (step, names) in [
+        (vec![insert_rows(1, 0)], ["Quiet", "Qty"]),
+        (vec![insert_rows(1, 3)], ["Amt", "Quiet"]),
+        (vec![insert_column], ["Amt", "Quiet"]),
+        (vec![insert_rows(0, 0)], ["Quiet", "Qty"]),
+        (vec![insert_rows(0, 0)], ["Qty", "Amt"]),
+    ] {
+        for undone in [false, true] {
+            let case = format!("{step:?} {names:?} {undone}");
+            let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
+            edit(&mut workbook, text(SheetId(1), "B1", "Qty")).unwrap();
+            let sum = "SUM(Amounts[Amt])+First!A3";
+            edit(&mut workbook, formula_cell(SheetId(3), "A3", sum)).unwrap();
+            workbook.apply_ops(step.clone(), OPTIONS).unwrap();
+            if undone {
+                workbook.undo(OPTIONS).unwrap();
+            }
+            let start = workbook.model().tables[0].range.start;
+            write(&mut workbook, start, &names, EditHistory::None);
+            let before = workbook.model().clone();
+            let refused = match undone {
+                true => workbook.redo(OPTIONS),
+                false => workbook.undo(OPTIONS),
+            };
+            let error = refused.unwrap_err().to_string();
+            let expected = "changed outside the undo history";
+            assert!(error.contains(expected), "{case}: {error}");
+            assert_eq!(workbook.model(), &before, "{case}");
+
+            let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+            let mut restored = Workbook::restore_recovery_checkpoint(&saved.unwrap())
+                .unwrap()
+                .0;
+            let refused = match undone {
+                true => restored.redo(OPTIONS),
+                false => restored.undo(OPTIONS),
+            };
+            assert_eq!(refused.unwrap_err().to_string(), error, "{case}");
+
+            edit(&mut workbook, insert_rows(1, 0)).unwrap();
+            assert!(workbook.undo(OPTIONS).unwrap().applied, "{case}");
+            assert_eq!(workbook.model().tables, before.tables, "{case}");
+            assert_eq!(formula(&workbook, "A3"), {
+                let cells = &before.sheets[3];
+                cells.cell(at("A3")).and_then(|cell| cell.formula.clone())
+            });
+            if !undone {
+                assert!(workbook.undo(OPTIONS).is_err(), "{case}");
+            }
+        }
+    }
+}
+
+/// A rename that is in the history comes back with it, before the row edit or after it.
+#[test]
+fn a_recorded_rename_next_to_a_row_edit_is_undone_in_its_turn() {
+    let sheet = SheetId(1);
+    let source = book_with_table(&table(1, "Amounts", "A1:A7", "AMT"));
+    for steps in [
+        [insert_rows(1, 0), text(sheet, "A2", "Total")],
+        [text(sheet, "A1", "Total"), insert_rows(1, 0)],
+    ] {
+        for crash in [false, true] {
+            let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
+            for op in steps.clone() {
+                edit(&mut workbook, op).unwrap();
+            }
+            for (undo, expected) in [(true, "AMT"), (false, "Total"), (true, "AMT")] {
+                for _ in 0..2 {
+                    if crash {
+                        workbook = recovered(&workbook);
+                    }
+                    let step = match undo {
+                        true => workbook.undo(OPTIONS),
+                        false => workbook.redo(OPTIONS),
+                    };
+                    assert!(step.unwrap().applied);
+                }
+                assert_eq!(workbook.model().tables[0].columns, [expected]);
+                assert_eq!(value(&workbook, "A1"), number(21.0));
+            }
+        }
+    }
+}
+
+/// Only the names of the columns need the column list, so a part that lists its columns twice, for
+/// two kinds of readers, still follows a row.
+#[test]
+fn a_table_with_alternate_column_lists_follows_its_rows() {
+    let source = table(1, "Amounts", "A1:A7", "Amt");
+    let start = source.find("<tableColumns").unwrap();
+    let end = source.find("</table>").unwrap();
+    let columns = &source[start..end];
+    let source = source.replace(
+        columns,
+        &format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:x"><mc:Choice Requires="x">{columns}</mc:Choice><mc:Fallback>{columns}</mc:Fallback></mc:AlternateContent>"#
+        ),
+    );
+    let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+    edit(
+        &mut workbook,
+        Op::DeleteRows {
+            sheet: SheetId(1),
+            at: 2,
+            count: 1,
+        },
+    )
+    .unwrap();
+    let saved = workbook.save().unwrap();
+    assert_eq!(table_part(&saved), source.replace("A1:A7", "A1:A6"));
+    let reopened = Workbook::open(&saved).unwrap();
+    assert_eq!(range(&reopened), "A1:A6");
+    assert_eq!(value(&workbook, "A1"), number(19.0));
+}
+
+const CANNOT_BE_SHARED: &str = "this workbook cannot be shared: a formula names a table that \
+    inserted or deleted rows or columns have moved; save the file and share the saved file instead";
+
+/// Six numbers in `Amounts`, and [`book`]'s formulas and sheet list with `replaced` in them.
+fn book_naming(replaced: &[(&str, &str)]) -> Vec<u8> {
+    let book = book_with_table(&table(1, "Amounts", "A1:A7", "Amt"));
+    let mut parts = ooxml_opc::unzip_parts(&book).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet4.xml" || name == "xl/workbook.xml" {
+            let mut xml = String::from_utf8(bytes.clone()).unwrap();
+            for (from, to) in replaced {
+                xml = xml.replace(from, to);
+            }
+            *bytes = xml.into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// Who opens `file` to share it and takes over the state of `workbook`.
+fn taken_over(workbook: &Workbook, file: &[u8]) -> Result<Workbook, String> {
+    let error = |error: betteroffice_xlsx::Error| error.to_string();
+    let state = workbook.try_encode_state_as_update_v1().map_err(error);
+    let since_nothing = workbook.encode_diff_v1(&[0]).map_err(error);
+    assert_eq!(since_nothing.map(drop), state.clone().map(drop));
+    let mut joiner = Workbook::open_collaborative_recalculated(file, 7, OPTIONS).unwrap();
+    joiner.apply_update_v1(&state?, OPTIONS).map_err(error)?;
+    Ok(joiner)
+}
+
+/// The end of a sheet list, with `names` as (attributes, formula).
+fn defining(names: &[(&str, &str)]) -> String {
+    let names = names
+        .iter()
+        .map(|(name, formula)| format!(r#"<definedName name="{name}">{formula}</definedName>"#));
+    format!(
+        "</sheets><definedNames>{}</definedNames>",
+        names.collect::<String>()
+    )
+}
+
+fn through_amounts() -> [Op; 5] {
+    let (sheet, count) = (SheetId(1), 1);
+    [
+        insert_rows(1, 0),
+        insert_rows(1, 3),
+        Op::DeleteRows {
+            sheet,
+            at: 3,
+            count,
+        },
+        Op::InsertCols {
+            sheet,
+            at: 0,
+            count,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 5,
+            count: 2,
+        },
+    ]
+}
+
+/// A state does not say where rows and columns moved a table, so whoever takes it over would see a
+/// total over other rows. The saved file says it.
+#[test]
+fn a_workbook_with_a_moved_table_that_a_formula_names_is_not_shared() {
+    let total = "SUM(amounts[Amt])";
+    let by_name = |formula, names: &[_]| {
+        let names = defining(names);
+        book_naming(&[("SUM(Amounts[Amt])", formula), ("</sheets>", &names)])
+    };
+    let twice = [("Twice", "2*Total"), ("Total", total)];
+    let on_other = [("Total\" localSheetId=\"3", total), ("Total", "7")];
+    let colored = r#"</sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>total&gt;5</formula></cfRule></conditionalFormatting>"#;
+    let named = defining(&[("Total", total)]);
+    let colors = [
+        ("SUM(Amounts[Amt])", "SUM(Data!A1:A9)"),
+        ("</sheets>", &named),
+        ("</sheetData>", colored),
+    ];
+    for file in [
+        book_naming(&[]),
+        by_name("total", &[("Total", total)]),
+        by_name("Twice/2", &twice),
+        by_name("Total", &on_other),
+        by_name("Other!Total", &on_other),
+        book_naming(&colors),
+    ] {
+        for op in through_amounts() {
+            let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+            for _ in 0..2 {
+                let joiner = taken_over(&workbook, &file).unwrap();
+                assert_eq!(value(&joiner, "A1"), number(21.0));
+                edit(&mut workbook, op.clone()).unwrap();
+                let refused = taken_over(&workbook, &file).err();
+                assert_eq!(refused.as_deref(), Some(CANNOT_BE_SHARED), "{op:?}");
+                workbook.undo(OPTIONS).unwrap();
+            }
+            workbook.redo(OPTIONS).unwrap();
+            assert!(taken_over(&workbook, &file).is_err(), "redo of {op:?}");
+
+            let file = workbook.save().unwrap();
+            let saved = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+            let joiner = taken_over(&saved, &file).unwrap();
+            assert_eq!(value(&joiner, "A1"), value(&workbook, "A1"), "{op:?}");
+            assert_eq!(joiner.model().tables, workbook.model().tables, "{op:?}");
+        }
+    }
+}
+
+/// Everything else is shared as before: a table that stays, one that no formula names, and one
+/// that only a text or a name no cell calculates with names.
+#[test]
+fn a_workbook_whose_cells_calculate_with_no_moved_table_is_shared() {
+    let by_cells = "SUM(Data!A1:A9)";
+    let back = Op::DeleteRows {
+        sheet: SheetId(1),
+        at: 3,
+        count: 1,
+    };
+    let fewer = Op::SetCell {
+        sheet: SheetId(1),
+        at: at("A4"),
+        cell: betteroffice_xlsx::CellState {
+            value: number(50.0),
+            ..Default::default()
+        },
+    };
+    let named = book_naming(&[]);
+    let mut cases = [
+        vec![insert_rows(1, 9)],
+        vec![insert_rows(0, 0)],
+        vec![insert_rows(3, 5)],
+        vec![insert_rows(1, 3), back],
+        vec![insert_rows(1, 3), formula_cell(SheetId(3), "A1", by_cells)],
+        vec![fewer],
+    ]
+    .map(|ops| (named.clone(), ops))
+    .to_vec();
+    let quoted = r#"IF("Amounts[Amt]"="",0,SUM(Data!A1:A9))"#;
+    let total = ("Total", "SUM(Amounts[Amt])");
+    for (formula, end) in [
+        (by_cells, "</sheets>".to_string()),
+        (quoted, "</sheets>".to_string()),
+        (by_cells, defining(&[total, ("Twice", "2*Total")])),
+        (by_cells, defining(&[("Sum", total.1)])),
+        (
+            "Total",
+            defining(&[total, ("Total\" localSheetId=\"3", "21")]),
+        ),
+    ] {
+        let file = book_naming(&[("SUM(Amounts[Amt])", formula), ("</sheets>", &end)]);
+        // no session takes over a header cell that moved
+        for op in through_amounts().into_iter().filter(keeps_header) {
+            cases.push((file.clone(), vec![op]));
+        }
+    }
+    for (file, ops) in cases {
+        let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+        for op in &ops {
+            edit(&mut workbook, op.clone()).unwrap();
+        }
+        let joiner =
+            taken_over(&workbook, &file).unwrap_or_else(|error| panic!("{ops:?}: {error}"));
+        for address in ["A1", "A2"] {
+            assert_eq!(
+                value(&joiner, address),
+                value(&workbook, address),
+                "{ops:?}"
+            );
+        }
+    }
+}
+
+fn keeps_header(op: &Op) -> bool {
+    !matches!(op, Op::InsertRows { at: 0, .. } | Op::InsertCols { .. })
+}
+
+/// What the engine does not read, or not calculate, may still read the table.
+#[test]
+fn a_formula_that_may_read_a_moved_table_is_not_shared() {
+    let names = defining(&[
+        ("Total", "LAMBDA(SUM(Amounts[Amt]))"),
+        ("Other", "2"),
+        ("Über", "SUM(Amounts[Amt])"),
+        ("Own\" localSheetId=\"3", "SUM(Amounts[Amt])"),
+    ]);
+    let file = book_naming(&[("SUM(Amounts[Amt])", "1"), ("</sheets>", &names)]);
+    for (formula, shared) in [
+        ("Total()", false),
+        ("Total(", false),
+        ("SUM(Amounts[Amt", false),
+        ("Total&\"open", false),
+        ("Other&\"open", true),
+        ("Other(", true),
+        ("SUM(", true),
+        ("über+Über", false),
+        ("Other!Own", false),
+        ("Own", true),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+        edit(&mut workbook, insert_rows(1, 3)).unwrap();
+        taken_over(&workbook, &file).unwrap();
+        edit(&mut workbook, formula_cell(SheetId(0), "C1", formula)).unwrap();
+        assert_eq!(taken_over(&workbook, &file).is_ok(), shared, "{formula}");
+    }
 }

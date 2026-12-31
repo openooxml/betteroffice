@@ -48,6 +48,8 @@ export type CollaborationStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface CollaborationStatusChange {
     status: CollaborationStatus;
     synced: boolean;
+    /** When sharing ends, call `connect()` for `retry` or reload the page for `reload`. */
+    ended?: 'retry' | 'reload';
 }
 export type CollaborationErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
 export declare class CollaborationError extends Error {
@@ -185,6 +187,12 @@ export type PptxEditStep = {
     expect?: {
         background: ShapeFill | null;
     };
+}
+/** Leaves the slide out of the slide show, or puts it back in. */
+ | {
+    op: 'setSlideHidden';
+    target: PptxSlideTarget;
+    hidden: boolean;
 } | {
     op: 'setShapeRect';
     target: PptxShapeTarget;
@@ -219,6 +227,17 @@ export type PptxEditStep = {
     expect?: {
         outline: ShapeOutline | null;
     };
+}
+/** Groups two or more of the slide's shapes; its receipt targets the new group. */
+ | {
+    op: 'groupShapes';
+    target: PptxSlideTarget;
+    shapeIds: string[];
+}
+/** Puts a group's shapes back on the slide, where the group drew them. */
+ | {
+    op: 'ungroupShapes';
+    target: PptxShapeTarget;
 };
 export interface PptxEditRequest {
     /** The version the targets were read at; a changed deck refuses with `stale-version`. */
@@ -347,6 +366,15 @@ export type ProposalEdit = {
     slideId: string;
     shapeId: string;
 } | {
+    type: 'groupShapes';
+    ref?: string;
+    slideId: string;
+    shapeIds: string[];
+} | {
+    type: 'ungroupShapes';
+    slideId: string;
+    shapeId: string;
+} | {
     type: 'reorderShape';
     slideId: string;
     shapeId: string;
@@ -456,6 +484,10 @@ export type ProposalEdit = {
     type: 'setSlideNotes';
     slideId: string;
     text: string;
+} | {
+    type: 'setSlideHidden';
+    slideId: string;
+    hidden: boolean;
 };
 export interface ProposalStripEntry {
     slideId: string;
@@ -718,7 +750,7 @@ export {};
 
 // ---- session/commandCollaboration.d.ts ----
 import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
-import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { PptxPresenceCursor, PptxPresencePeer } from '../collaboration/types';
 import type { PresentationCommandClient } from './commandProtocol';
 type Channel = CollaborationPipeChannel<PptxPresenceCursor, PptxPresencePeer>;
@@ -844,7 +876,7 @@ export type PresentationCommandAccessMethods = Pick<PresentationHandle, Exclude<
 };
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
-export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText", "setSlideLayout"];
+export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "setSlideHidden", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "groupShapes", "ungroupShapes", "insertText", "setSlideLayout"];
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
 export type PresentationCommandMutation = {
     [K in keyof PresentationCommandMutationMethods]: {
@@ -1645,6 +1677,8 @@ export interface PresentationSlideSummary {
     index: number;
     name: string | null;
     layoutPartPath: string | null;
+    /** Left out of the slide show; omitted when it is shown. */
+    hidden?: boolean;
 }
 export interface PresentationSlideLayoutSummary {
     partPath: string;
@@ -1731,6 +1765,8 @@ export declare class PptxPeerNotReadyError extends Error {
 export declare class PptxWorkerEditorFailedError extends Error {
     readonly cause: unknown;
     readonly code = "editor-failed";
+    /** Set when the engine could not be loaded. */
+    readonly reason?: 'engine-load-failed';
     constructor(cause: unknown);
 }
 export declare class PptxWorkerEditorDisposedError extends Error {
@@ -1804,11 +1840,14 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     deleteSlide: true;
     moveSlide: true;
     setSlideNotes: true;
+    setSlideHidden: true;
     setSlideLayout: true;
     addTextBox: true;
     addShape: true;
     addLine: true;
     addPicture: true;
+    groupShapes: true;
+    ungroupShapes: true;
     removeShape: true;
     moveShape: true;
     resizeShape: true;
@@ -1839,8 +1878,8 @@ export declare function sameReplayValue(left: unknown, right: unknown): boolean;
 export declare function matchingReplayReply(local: PresentationReplayReply, remote: PresentationReplayReply): boolean;
 
 // ---- shared/collaboration-pipe/main.d.ts ----
-import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions } from './protocol';
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
+type Status = PipeStatusChange['status'];
 type TransportEvent = {
     type: 'open';
 } | {
@@ -1897,6 +1936,10 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     private nextListenerId;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
+    /** What helps once the worker gave this provider up while the document stays open. */
+    private lost;
     private peerList;
     private seq;
     /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -1924,17 +1967,15 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     constructor(channel: CollaborationPipeChannel<C, P>, transport: PipeHostTransport, options: PipedCollaborationOptions<E, P>);
     get status(): Status;
     get synced(): boolean;
+    get ended(): PipeStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly P[];
     setCursor(cursor: C | null, broadcast: boolean): void;
     onPeers(listener: (peers: readonly P[]) => void): () => void;
-    onStatus(listener: (change: {
-        status: Status;
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: E) => void): () => void;
     connect(): void;
-    disconnect(): void;
+    disconnect(ended?: 'retry'): void;
     destroy(): void;
     private transportError;
     /** Leaves the connection main holds: drops the subscription, disconnects, clears queued bytes and peers. */
@@ -1971,9 +2012,17 @@ export {};
  * answers with frames to send, state and the transport calls its own failures need.
  */
 export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
+/** Why the editor gives a replica up when it closes the document; every other loss ends the connection. */
+export declare const REPLICA_RETIRED = "Collaboration replica is retired";
 export interface PipeError {
     code: PipeErrorCode;
     message: string;
+    cause?: string;
+}
+export interface PipeStatusChange {
+    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+    synced: boolean;
+    ended?: 'retry' | 'reload';
 }
 export interface PipeUser {
     name: string;
@@ -2070,12 +2119,10 @@ export type PipeOutput<P = PipePeer> = {
     do: 'leave';
     data: ArrayBuffer | null;
     through: number;
-} | {
+} | ({
     do: 'status';
-    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
-    synced: boolean;
     through: number;
-} | {
+} & PipeStatusChange) | {
     do: 'peers';
     peers: P[];
     timeOrigin: number;
@@ -3621,6 +3668,8 @@ export interface ShapeSnapshot {
     flipV: boolean;
     /** The geometry the shape draws at, present only while it has none of its own. */
     inherited?: InheritedGeometry | null;
+    /** The rectangle a group made in this session measures its shapes in. */
+    childFrame?: ShapeRect;
     /** Hides this shape and its descendants; omitted when false. */
     hidden?: boolean;
     textBox?: boolean;
@@ -3688,7 +3737,10 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
     headerFooter?: SlideHeaderFooter | null;
     title?: string | null;
+    /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
     hidden?: boolean | null;
+    /** The visibility an edit gave the slide, where the file has another. */
+    hiddenEdit?: boolean;
     layout?: SlideLayoutSnapshot | null;
     id: string;
     sourcePartPath: string | null;
@@ -3729,6 +3781,12 @@ export interface CommentReceipt {
     slideId: string;
     parentId: string | null;
     resolved: boolean;
+}
+export interface SlideHiddenReceipt {
+    slideId: string;
+    /** `null` when the deck was stored before slide visibility was read. */
+    before: boolean | null;
+    after: boolean;
 }
 export interface SlideReceipt {
     slideId: string;
@@ -3847,6 +3905,13 @@ export interface ShapeStrokeReceipt {
     shapeId: string;
     before: ShapeStroke | null;
     after: ShapeStroke | null;
+}
+export interface UngroupReceipt {
+    slideId: string;
+    /** The group that is gone. */
+    shapeId: string;
+    /** Its shapes, now on the slide itself, from back to front. */
+    shapeIds: string[];
 }
 export interface ShapeAdjustReceipt {
     slideId: string;
@@ -4324,6 +4389,7 @@ export class PptxDocument {
      */
     findTextJson(request: string): string;
     formatTextJson(args: string): string;
+    groupShapesJson(args: string): string;
     insertParagraphBreakJson(args: string): string;
     insertSlideJson(args: string): string;
     insertSlideProfiledJson(args: string): string;
@@ -4392,6 +4458,7 @@ export class PptxDocument {
     setShapeRectJson(args: string): string;
     setShapeRotationJson(args: string): string;
     setShapeStrokeJson(args: string): string;
+    setSlideHiddenJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
     setStoryParagraphsJson(args: string): string;
@@ -4408,6 +4475,7 @@ export class PptxDocument {
      */
     undoProfiledJson(): string;
     undoReceiptJson(): string;
+    ungroupShapesJson(args: string): string;
     /**
      * Runs every check of `applyEditsJson`, staging included, without changing anything:
      * `{"ok":true,"baseVersion","wouldApply","previews"}`.
@@ -4521,11 +4589,12 @@ export interface InitOutput {
     readonly pptxdocument_anchorCaretJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyUpdateJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_applyUpdates: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly pptxdocument_bringShapeForwardJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
-    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
@@ -4545,6 +4614,7 @@ export interface InitOutput {
     readonly pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_groupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertParagraphBreakJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4593,6 +4663,7 @@ export interface InitOutput {
     readonly pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setSlideHiddenJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4605,6 +4676,7 @@ export interface InitOutput {
     readonly pptxdocument_undoJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoProfiledJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoReceiptJson: (a: number) => [number, number, number, number];
+    readonly pptxdocument_ungroupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];
@@ -4662,7 +4734,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, UngroupReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideHiddenReceipt, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -4833,6 +4905,8 @@ export interface PresentationHandle extends CollaborationReplica {
     moveSlide(slideId: string, toIndex: number): SlideReceipt;
     /** Sets a slide's speaker notes; empty text clears them. */
     setSlideNotes(slideId: string, text: string): void;
+    /** Leaves a slide out of the slide show, or puts it back in. */
+    setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
     setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
     addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
     addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
@@ -4842,6 +4916,10 @@ export interface PresentationHandle extends CollaborationReplica {
     setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
     setShapeStroke(slideId: string, shapeId: string, stroke: ShapeStroke): ShapeStrokeReceipt;
     setShapeAdjust(slideId: string, shapeId: string, adjustments: Record<string, number>): ShapeAdjustReceipt;
+    /** Groups two or more shapes of the slide, on the layer of the topmost one. */
+    groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
+    /** Puts the shapes of a group back on the slide, where the group drew them. */
+    ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
     /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
     setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
     removeShape(slideId: string, shapeId: string): ShapeReceipt;
@@ -4905,7 +4983,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideHidden", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "groupShapes", "ungroupShapes", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {
@@ -4961,6 +5039,7 @@ type PresentationMetadata = {
         index: number;
         name: string | null;
         layoutPartPath: string | null;
+        hidden?: boolean;
     }[];
     layouts?: {
         partPath: string;

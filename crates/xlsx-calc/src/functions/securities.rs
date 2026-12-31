@@ -147,14 +147,22 @@ pub(crate) fn accrintm(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// PRICE(settlement, maturity, rate, yld, redemption, frequency, [basis]):
 /// the clean price per 100 face of a periodic-coupon bond, excel's
-/// documented sum over the coupons left, even when one is.
+/// documented sum over the coupons left, and simple interest for the last one.
 pub(crate) fn price(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     compute(|| {
         let (bond, rate, yld, redemption) = bond_args(args, ctx)?;
         if rate < 0.0 || yld < 0.0 || redemption <= 0.0 {
             return Err(ErrorValue::Num);
         }
-        Flows::regular(&bond.coupon).price(rate, yld, redemption, bond.freq, ctx)
+        let c = &bond.coupon;
+        if c.remaining <= 1.0 {
+            charge(ctx, 1)?;
+            let f = bond.freq as f64;
+            let cash = 100.0 * rate / f;
+            let interest = 1.0 + c.lead() * yld / f;
+            return Ok((redemption + cash) / interest - cash * c.accrued / c.length);
+        }
+        Flows::regular(c).price(rate, yld, redemption, bond.freq, ctx)
     })
 }
 
@@ -181,8 +189,8 @@ pub(crate) fn yield_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 }
 
 /// DURATION(settlement, maturity, coupon, yld, frequency, [basis]): the
-/// macaulay duration in years, each payment timed by COUPDAYSNC over
-/// COUPDAYS into its period.
+/// macaulay duration in years, each payment timed by the part of the coupon
+/// period that is left.
 pub(crate) fn duration(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     compute(|| {
         let (bond, coupon, yld) = duration_args(args, ctx)?;
@@ -509,6 +517,19 @@ impl Coupon {
             remaining: period.remaining as f64,
         })
     }
+
+    /// the part of the period left until the next coupon. on the actual/360
+    /// and actual/365 bases excel takes the days gone by from the period's
+    /// nominal length here, not the days COUPDAYSNC counts. those stand for
+    /// the last coupon, and once the nominal length has gone by.
+    fn lead(&self) -> f64 {
+        let nominal = self.length - self.accrued;
+        if self.remaining > 1.0 && nominal > 0.0 {
+            nominal / self.length
+        } else {
+            self.to_next / self.length
+        }
+    }
 }
 
 /// the quasi-coupon dates of a schedule anchored at one date: `at(k)` is `k`
@@ -578,7 +599,7 @@ struct Flows {
 impl Flows {
     fn regular(c: &Coupon) -> Self {
         Flows {
-            lead: c.to_next / c.length,
+            lead: c.lead(),
             first: 1.0,
             regular: c.remaining - 1.0,
             accrued: c.accrued / c.length,
@@ -670,7 +691,7 @@ fn macaulay(bond: &Bond, coupon: f64, yld: f64, ctx: &EvalContext<'_>) -> Result
     let f = bond.freq as f64;
     let cash = 100.0 * coupon / f;
     let base = 1.0 + yld / f;
-    let lead = c.to_next / c.length - 1.0;
+    let lead = c.lead() - 1.0;
     let (mut weighted, mut total) = (0.0, 0.0);
     for k in 1..=payments {
         let t = k as f64 + lead;
@@ -820,7 +841,11 @@ fn odd_last_args(
     let basis = optional(args, ctx, 7, 0.0)?;
     let (settlement, maturity, last) =
         (day(settlement, ctx)?, day(maturity, ctx)?, day(last, ctx)?);
-    let (freq, basis) = (frequency(freq)?, day_basis(basis)?);
+    // every basis that counts actual days takes them over the actual period
+    let (freq, basis) = match (frequency(freq)?, day_basis(basis)?) {
+        (freq, 2 | 3) => (freq, 1),
+        given => given,
+    };
     if !(maturity > settlement && settlement > last) {
         return Err(ErrorValue::Num);
     }

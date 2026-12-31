@@ -6,7 +6,7 @@ import { isWorkbookCalculationContextCommand } from '../../../../shared/office-s
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isRuleOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -42,7 +42,7 @@ export function hasEngineBatchEdit(steps: unknown): boolean {
     if (!step || typeof step !== 'object') return false;
     const prototype = Object.getPrototypeOf(step);
     return (prototype === null || prototype === Object.prototype) &&
-      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+      (hasRangeSource(step) || step.copyFrom !== undefined || isRuleOrNameEdit(step));
   });
 }
 
@@ -520,6 +520,9 @@ export interface WorkbookStructuralRefusalResult {
 
 const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
 
+/** A row or column edit that a table cannot follow. */
+const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
+
 const INVALID_TABLE = new RegExp(`^(?:${[
   '.+ is not a built-in table style$',
   '.+ is not a valid table name: ',
@@ -532,6 +535,8 @@ const INVALID_TABLE = new RegExp(`^(?:${[
   'header cell [A-Z]+[1-9]\\d* ',
 ].join('|')})`);
 
+const DATA_VALIDATION_SHIFT = /^a data validation on sheet .+ cannot be rewritten for this sheet edit$/;
+
 function isTableHeaderRefusal(message: string): boolean {
   return message.startsWith('table header edit is unsupported: ');
 }
@@ -542,7 +547,7 @@ export function structuralRefusalCause(message: string): WorkbookStructuralRefus
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     message === 'fill cannot safely preserve Excel tables' ||
-    CREATED_TABLE_SHIFT.test(message) || isTableHeaderRefusal(message)) return 'table';
+    CREATED_TABLE_SHIFT.test(message) || TABLE_STAYS.test(message) || isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -586,6 +591,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {
     return new WorkbookCommandRefusal('unsupported');
   }
+  // the engine will not make the step, whatever it says
+  if (method === 'undo' || method === 'redo') return structuralRefusal(error.message);
   if (['applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'propose', 'acceptProposal'].includes(method ?? '') &&
     error.message === 'number format table is full') return new WorkbookCommandRefusal('limit-exceeded');
   if (method === 'applyOps' && (
@@ -595,6 +602,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('limit-exceeded');
   }
   if (method === 'applyOps' && (
+    TABLE_STAYS.test(error.message) ||
+    error.message === 'In this workbook, insert or delete rows and columns in a step of their own.' ||
     /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
     /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||
@@ -603,9 +612,11 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^chart .+ cannot be resized: a one-cell extent is not written back$/.test(error.message) ||
     /^chart .+ cannot change its anchor kind$/.test(error.message) ||
     /^cannot move sheet \d+ tracks: .+$/.test(error.message) ||
-    CREATED_TABLE_SHIFT.test(error.message)
+    CREATED_TABLE_SHIFT.test(error.message) || DATA_VALIDATION_SHIFT.test(error.message)
   )) return structuralRefusal(error.message);
-  if (method === 'applyOps' && INVALID_TABLE.test(error.message)) return new WorkbookCommandRefusal('invalid-step');
+  if (method === 'applyOps' && (
+    INVALID_TABLE.test(error.message) || error.message.startsWith('invalid data validation: ')
+  )) return new WorkbookCommandRefusal('invalid-step');
   if (method === 'resizeChart' &&
     /^(?:chart .+ is pinned to the sheet and cannot be resized|chart .+ cannot be resized: a one-cell extent is not written back|chart .+ cannot be resized to that size)$/.test(error.message)) {
     return structuralRefusal(error.message);
@@ -1007,7 +1018,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
       const { steps } = op.args[0];
       if (layoutBatch && batch.ok) {
         const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
-          !isConditionalFormatOrNameEdit(steps[receipt.stepIndex]));
+          !isRuleOrNameEdit(steps[receipt.stepIndex]));
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>

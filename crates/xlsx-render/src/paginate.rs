@@ -234,10 +234,24 @@ impl fmt::Display for PaginateError {
 
 impl std::error::Error for PaginateError {}
 
+impl PrintLayoutInput<'_> {
+    #[doc(hidden)]
+    pub fn paginate_for_pdf(&mut self) -> Result<Vec<PrintPage>, PaginateError> {
+        paginate_inner(self, true)
+    }
+}
+
 /// Starts each print area on a new page and emits its row and column bands in page order.
 /// Bands repeat only the titles before their first track and count them toward capacity.
 /// We chose this rule for overlapping titles. Excel's behavior is unverified.
 pub fn paginate(input: &PrintLayoutInput<'_>) -> Result<Vec<PrintPage>, PaginateError> {
+    paginate_inner(&mut input.clone(), false)
+}
+
+fn paginate_inner(
+    input: &mut PrintLayoutInput<'_>,
+    omit_oversized_headings: bool,
+) -> Result<Vec<PrintPage>, PaginateError> {
     let mut paper = input.paper;
     if input.orientation_landscape {
         std::mem::swap(&mut paper.width_pt, &mut paper.height_pt);
@@ -257,19 +271,31 @@ pub fn paginate(input: &PrintLayoutInput<'_>) -> Result<Vec<PrintPage>, Paginate
     }) {
         return Err(PaginateError::TracksTooShort);
     }
-    let rows = Axis::new(
+    let mut rows = Axis::new(
         input.row_heights_pt,
         input.title_rows,
         heading_height,
         printable_height,
     )?;
-    let cols = Axis::new(
+    let mut cols = Axis::new(
         input.col_widths_pt,
         input.title_cols,
         heading_width,
         printable_width,
     )?;
-    let scale = effective_scale(input, &rows, &cols);
+    let mut scale = effective_scale(input, &rows, &cols);
+    if omit_oversized_headings
+        && input.headings.is_some()
+        && input.areas.iter().any(|area| {
+            !rows.heading_fits((area.start.row, area.end.row), scale)
+                || !cols.heading_fits((area.start.col, area.end.col), scale)
+        })
+    {
+        input.headings = None;
+        rows.heading_pt = 0.0;
+        cols.heading_pt = 0.0;
+        scale = effective_scale(input, &rows, &cols);
+    }
     let (row_breaks, col_breaks) = match input.scaling {
         PrintScaling::Percent(_) => (
             sorted_breaks(input.row_breaks),
@@ -449,6 +475,21 @@ impl<'a> Axis<'a> {
             heading_pt,
             printable_pt,
         })
+    }
+
+    fn heading_fits(&self, (first, last): (u32, u32), scale: f64) -> bool {
+        let capacity = self.printable_pt / scale;
+        let mut visible = false;
+        for index in first..=last {
+            let size = track_size(self.tracks[index as usize]);
+            if size > 0.0 {
+                visible = true;
+                if fits_capacity(self.heading_pt + size, capacity) {
+                    return true;
+                }
+            }
+        }
+        !visible
     }
 
     fn repeated_titles(&self, start: u32) -> Option<(u32, u32)> {

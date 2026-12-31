@@ -96,7 +96,7 @@ async function expectSummary(page: Page, orientation: 'horizontal' | 'vertical',
   await expect(summary(page)).toHaveAttribute('data-orientation', orientation);
   await expect(summary(page).locator('.docx-review-summary__count')).toHaveText(new RegExp(`\\b${count}\\b`));
   const acceptAll = summary(page).locator('.docx-review-accept-all');
-  await expect(acceptAll).toHaveAccessibleName('Accept all changes');
+  await expect(acceptAll).toHaveAccessibleName(orientation === 'horizontal' ? 'Accept all' : 'Accept all changes');
   await expect(acceptAll).toBeVisible();
 }
 

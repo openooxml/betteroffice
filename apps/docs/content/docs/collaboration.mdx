@@ -41,7 +41,10 @@ adapter is [`createRoomTransport`](https://github.com/openooxml/betteroffice/blo
 it handles WebSocket reconnects, binary ownership, and backpressure. If you write
 your own adapter, implement the `CollaborationTransport` exported by the format
 package. A `false` return from `send` means the adapter must emit `drain` when it
-can accept another frame.
+can accept another frame. Emit `error` only when the connection must not come back:
+the provider disconnects on it and waits for the next `provider.connect()`. When a
+connection breaks or an attempt fails, emit `close` and try again. Browsers fire a
+WebSocket's `error` event before its `close` event, so forward `close` alone.
 
 ## Connect an editor
 
@@ -75,11 +78,21 @@ Pass the collaboration options to your editor:
 ```tsx
 const collaboration = { clientId, initialUpdate, onReplica };
 
-<DocxEditor documentBuffer={docxBytes} collaboration={collaboration} />;
+<DocxEditor file={docxBytes} collaboration={collaboration} />;
 <XlsxEditor file={xlsxBytes} collaboration={collaboration} />;
 <PptxEditor file={pptxBytes} fonts={fonts} collaboration={collaboration} />;
 <VsdxEditor file={vsdxBytes} fonts={fonts} collaboration={collaboration} />;
 ```
+
+Decide this before the document is opened. In the Word, Excel and PowerPoint
+editors, switching `collaboration` on or off, or changing `clientId`,
+`initialUpdate` or a presentation's `roomId`, opens the file you passed again,
+without the edits made since. To keep them, see
+[sharing a document with unsaved edits](./collaboration-hosting#who-writes-the-file).
+The Visio editor keeps unsaved changes and reports an error instead of switching.
+
+Pass the same `initialUpdate` object on every render. A new copy of it opens a Word
+or Excel file again.
 
 `clientId` must be unique per open peer. `initialUpdate` must represent the
 shared starting state for that document. The demo generates these states with

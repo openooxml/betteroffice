@@ -152,6 +152,14 @@ function mount(
   return { ref, view, show, answer, has, textarea: view.getByTestId('yrs-input') as HTMLTextAreaElement };
 }
 
+test('collapsing a backward viewer selection preserves the display head', () => {
+  const pagedRef = createRef<PagedEditorRef>();
+  const { ref } = mount(frame('A'), undefined, pagedRef);
+  act(() => ref.current!.setSelectionFromDisplay(12, 1));
+  act(() => pagedRef.current!.collapseViewerSelection());
+  expect(ref.current!.displaySelection()).toEqual({ anchor: 1, head: 1 });
+});
+
 test('a missing viewer navigation leaves the selection gesture and pending copy untouched', async () => {
   const pagedRef = createRef<PagedEditorRef>();
   const { ref, answer } = mount(frame('A'), undefined, pagedRef);

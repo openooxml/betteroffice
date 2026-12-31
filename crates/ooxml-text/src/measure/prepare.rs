@@ -124,6 +124,7 @@ pub(super) struct ShapedSegment {
     pub glyph_start: u32,
     pub glyph_end: u32,
     pub level: u8,
+    pub small_caps: bool,
 }
 
 /// The glyphs a run was measured with, kept only under `authoritativeShaping`.
@@ -1048,17 +1049,15 @@ pub fn run_character_faces(
         }
         let family = family_for_slot(run, slot, &defaults.font_family);
         let entry = chains[slot.index()].get_or_insert_with(|| {
-            let resolved = match font_chains.chain_for(family, run.bold, run.italic) {
+            let style = (run.bold, run.italic);
+            let resolved = if slot == FontSlot::EastAsia {
                 // as measurement: text can reach a script slot after its fonts were collected
-                Err(_) if slot == FontSlot::EastAsia => {
-                    let base = family_for_slot(run, FontSlot::HAnsi, &defaults.font_family);
-                    font_chains
-                        .chain_for(base, run.bold, run.italic)
-                        .or_else(|_| font_chains.chain_for(base, false, false))
-                        .ok()?
-                }
-                resolved => resolved.ok()?,
-            };
+                let base = family_for_slot(run, FontSlot::HAnsi, &defaults.font_family);
+                font_chains.script_chain_for(family, base, style, style)
+            } else {
+                font_chains.chain_for(family, run.bold, run.italic)
+            }
+            .ok()?;
             validate_chain(store, &resolved).ok()?;
             let resolver = styled_font_resolver(
                 font_chains.coverage_only(&resolved),
@@ -1375,18 +1374,17 @@ fn prepare_text_run(
             // Release the previous rebuilt chain before allocating the next, so
             // a run never holds two of them at once.
             oversized = Vec::new();
-            let resolved = match input.chain_for(family, bold, italic) {
+            let resolved = if matches!(slot, FontSlot::EastAsia | FontSlot::Cs) {
                 // Text can reach a script slot after its fonts were collected
                 // (a resident edit); it measures with the run's own family.
-                Err(_) if matches!(slot, FontSlot::EastAsia | FontSlot::Cs) => {
-                    let base = family_for_slot(run, FontSlot::HAnsi, &input.defaults.font_family);
-                    input
-                        .chain_for(base, bold, italic)
-                        .or_else(|_| input.chain_for(base, run.bold, run.italic))
-                        .or_else(|_| input.chain_for(base, false, false))?
-                }
-                resolved => resolved?,
-            };
+                let base = family_for_slot(run, FontSlot::HAnsi, &input.defaults.font_family);
+                let (style, run_style) = ((bold, italic), (run.bold, run.italic));
+                input
+                    .font_chains
+                    .script_chain_for(family, base, style, run_style)
+            } else {
+                input.chain_for(family, bold, italic)
+            }?;
             validate_chain(store, &resolved)?;
             slot_resolvers[index].get_or_insert_with(|| {
                 styled_font_resolver(
@@ -1556,6 +1554,7 @@ fn prepare_text_run(
                 glyph_start,
                 glyph_end: measured.glyphs.len() as u32,
                 level: seg_level,
+                small_caps: seg_scale < 1.0,
             });
         }
         let mut glyph_clusters = cluster_advances(
@@ -1810,6 +1809,103 @@ mod tests {
             "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_stand_in_leaves_letters_it_lacks_to_the_runs_own_family() {
+        macro_rules! face {
+            ($name:literal) => {
+                include_bytes!(concat!("../../../../packages/fonts/assets/", $name)).as_slice()
+            };
+        }
+        let korean = include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf").as_slice();
+        let mut store = FontStore::new();
+        let [latin, arabic, korean, hebrew] = [
+            face!("Selawik-Bold.ttf"),
+            face!("NotoSansArabic-Bold.ttf"),
+            korean,
+            face!("NotoSansHebrew-Regular.ttf"),
+        ]
+        .map(|bytes| store.register(bytes.to_vec()).unwrap());
+        let slots = serde_json::json!({ "eastAsia": "Second", "cs": "Second" });
+        let mut input = input_with(serde_json::json!([{
+            "kind": "text", "text": "a\u{5d0}\u{633}\u{ac00}", "bold": true,
+            "fontFamily": "First", "fontSlots": slots
+        }]));
+        input.authoritative_shaping = true;
+        let own = [latin, arabic, korean].map(FontId::to_u32).to_vec();
+        let mut faces = |chains: &[(&str, Vec<u32>)]| {
+            input.font_chains = chains
+                .iter()
+                .map(|(key, ids)| (key.to_string(), ids.clone()))
+                .collect();
+            let request = input.as_request();
+            let prepared = prepare_runs(&store, &request).unwrap();
+            let [PreparedRun::Text(text)] = prepared.as_slice() else {
+                panic!("one text run");
+            };
+            let shaped = [0, 1, 2, 3].map(|at| text.shaped.segment_at(at).unwrap().font);
+            let run = &input.block.runs[0];
+            let typed = run_character_faces(
+                &store,
+                request.font_chains,
+                request.defaults,
+                run,
+                "\u{ac00}",
+            );
+            (shaped, typed.unwrap()[0].unwrap().0)
+        };
+        let loaded = vec![("first|1|0", own), ("second|0|0", vec![hebrew.to_u32()])];
+        let ([.., arabic_face, korean_face], typed) = faces(&loaded);
+        assert_eq!((arabic_face, korean_face, typed), (arabic, korean, korean));
+
+        let stand_in = ("second|1|0", vec![hebrew.to_u32()]);
+        let marked = [
+            loaded.clone(),
+            vec![stand_in.clone(), ("second|1|0|stand-in", vec![])],
+        ]
+        .concat();
+        assert_eq!(faces(&marked), ([latin, hebrew, arabic, korean], korean));
+
+        let real = [loaded, vec![stand_in]].concat();
+        assert_eq!(faces(&real), ([latin, hebrew, hebrew, hebrew], hebrew));
+    }
+
+    #[test]
+    fn a_typed_letter_previews_in_the_face_it_measures_with_beside_letters_a_stand_in_lacks() {
+        let mut store = FontStore::new();
+        let bold = include_bytes!("../../../../packages/fonts/assets/Selawik-Bold.ttf").as_slice();
+        let korean = include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf").as_slice();
+        let [bold, korean, lent] =
+            [bold, korean, FIXTURE].map(|bytes| store.register(bytes.to_vec()).unwrap());
+        let mut input = input_with(serde_json::json!([{
+            "kind": "text", "text": "\u{201c}", "bold": true, "fontFamily": "First",
+            "fontSlots": { "eastAsia": "Second", "hint": "eastAsia" }
+        }]));
+        input.authoritative_shaping = true;
+        input.font_chains = [
+            ("first|1|0", vec![bold.to_u32(), korean.to_u32()]),
+            ("second|0|0", vec![lent.to_u32()]),
+            ("second|1|0", vec![lent.to_u32()]),
+            ("second|1|0|stand-in", vec![]),
+        ]
+        .map(|(key, ids)| (key.to_string(), ids))
+        .into();
+        let request = input.as_request();
+        let prepared = prepare_runs(&store, &request).unwrap();
+        let [PreparedRun::Text(text)] = prepared.as_slice() else {
+            panic!("one text run");
+        };
+        assert_eq!(text.shaped.segment_at(0).unwrap().font, lent);
+        let typed = run_character_faces(
+            &store,
+            request.font_chains,
+            request.defaults,
+            &input.block.runs[0],
+            "\u{201c}\u{ac00}",
+        );
+        let faces: Vec<_> = typed.unwrap().iter().map(|face| face.unwrap().0).collect();
+        assert_eq!(faces, [lent, korean]);
     }
 
     #[test]
