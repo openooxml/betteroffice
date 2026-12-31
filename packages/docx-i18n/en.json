@@ -359,7 +359,14 @@
       "altText": {
         "title": "Title",
         "description": "Description"
-      }
+      },
+      "rowHeight": "Row height",
+      "heightRules": {
+        "atLeast": "At least",
+        "exact": "Exactly"
+      },
+      "allowRowBreak": "Allow row to break across pages",
+      "columnWidth": "Column width"
     },
     "footnoteProperties": {
       "title": "Footnote & Endnote Properties",
@@ -693,6 +700,7 @@
     "toggleNoWrap": "Toggle no-wrap",
     "height": "Height",
     "toggleHeaderRow": "Toggle header row",
+    "distributeRows": "Distribute rows evenly",
     "distributeColumns": "Distribute columns evenly",
     "autoFit": "Auto-fit to contents",
     "tableProperties": "Table properties...",
@@ -756,6 +764,7 @@
     "linkRemoved": "Link removed",
     "linkCopied": "Link copied to clipboard",
     "pasteFailed": "The paste could not be completed. Nothing was changed.",
+    "tableChangeFailed": "The table change could not be completed. Nothing was changed.",
     "cutRefused": "The selection holds objects that cannot be cut. Nothing was changed.",
     "failedToSave": "The document could not be saved. Your changes are still here.",
     "documentInput": "Document input",

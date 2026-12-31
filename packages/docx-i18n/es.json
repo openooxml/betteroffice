@@ -359,7 +359,14 @@
       "altText": {
         "title": "Título",
         "description": "Descripción"
-      }
+      },
+      "rowHeight": "Alto de fila",
+      "heightRules": {
+        "atLeast": "Mínimo",
+        "exact": "Exacto"
+      },
+      "allowRowBreak": "Permitir dividir la fila entre páginas",
+      "columnWidth": "Ancho de columna"
     },
     "footnoteProperties": {
       "title": "Propiedades de notas al pie y notas al final",
@@ -693,6 +700,7 @@
     "toggleNoWrap": "Activar o desactivar sin ajuste de texto",
     "height": "Alto",
     "toggleHeaderRow": "Activar o desactivar fila de encabezado",
+    "distributeRows": "Distribuir filas uniformemente",
     "distributeColumns": "Distribuir columnas uniformemente",
     "autoFit": "Ajuste automático al contenido",
     "tableProperties": "Propiedades de la tabla...",
@@ -756,6 +764,7 @@
     "linkRemoved": "Vínculo quitado",
     "linkCopied": "Vínculo copiado en el portapapeles",
     "pasteFailed": "No se pudo completar el pegado. No se ha cambiado nada.",
+    "tableChangeFailed": "No se pudo completar el cambio en la tabla. No se ha cambiado nada.",
     "cutRefused": "La selección contiene objetos que no se pueden cortar. No se ha cambiado nada.",
     "failedToSave": "No se pudo guardar el documento. Sus cambios siguen aquí.",
     "documentInput": "Entrada del documento",

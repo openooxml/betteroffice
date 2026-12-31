@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
+import { paintedRowHeight, tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
 import type { PeerlessFrameGeometry } from './viewStore';
 
 type Cell = { story: string; row: number; column: number; colspan?: number; rowspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
@@ -32,6 +32,28 @@ test('column borders and the right edge sit on the cell edges and span the fragm
   ]);
   expect(handles[0]).toMatchObject({ minDelta: -188, maxDelta: 188 });
   expect(handles[2]).toMatchObject({ minDelta: -188, maxDelta: Infinity });
+});
+
+test('the height a row is shown at comes from the current document and built pages', () => {
+  const split = grid(1, 900).map((cell) => ({ ...cell, rects: [...cell.rects, { ...cell.rects[0]!, pageIndex: 1, y: 96, height: 30 }] }));
+  const height = (cells: Cell[], rowIndex: number, unbuiltPages: number[] = [], view: Record<string, unknown> = {}, provisional = false) => {
+    const shown = geometry(cells);
+    return paintedRowHeight({ throughSeq: 4, presentedThroughSeq: 4, editState: { tableContext: { story: 'body', tableIndex: 0, rowIndex,
+      columnIndex: 0, rowCount: 2, columnCount: 3 } }, geometry: { ...shown, coversThroughSeq: 4, layoutProvisional: provisional,
+      objects: { ...shown.objects, unbuiltPages } }, ...view } as never);
+  };
+  const whole = [...grid(0, 880), ...split];
+  expect(height(whole, 0)).toBe(300);
+  expect(height(whole, 1)).toBe(750);
+  expect(height([...grid(0, 880), ...grid(1, 900)], 1, [1])).toBeUndefined();
+  expect(height([...grid(0, 880), ...grid(1, 900)], 0, [1])).toBe(300);
+  expect(height(grid(1, 96, 1), 1, [0])).toBeUndefined();
+  expect(height(whole, 1, [3])).toBe(750);
+  expect(height(whole, 1, [], {}, true)).toBeUndefined();
+  expect(height(whole, 1, [], { throughSeq: 5 })).toBeUndefined();
+  expect(height(whole, 1, [], { throughSeq: 5, versionSinceSeq: 3 })).toBe(750);
+  expect(height(grid(0, 880).slice(1), 0)).toBe(300);
+  expect(paintedRowHeight(null)).toBeUndefined();
 });
 
 test('a table split across pages gets handles per page fragment and only on the pages asked for', () => {

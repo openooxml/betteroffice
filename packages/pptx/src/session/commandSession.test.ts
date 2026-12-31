@@ -607,6 +607,14 @@ test('every change gives the deck as it is through random edits', async () => {
           deleteSlide: () => now.slides.length > 1 ? invoke('deleteSlide', slide!.id) : undefined,
           moveSlide: () => slide && invoke('moveSlide', slide.id, random(now.slides.length)),
           hideSlide: () => slide && invoke('setSlideHidden', slide.id, random(2) === 0),
+          group: () => {
+            const members = slide?.shapes.filter((item) => !item.graphic).slice(-2) ?? [];
+            return members.length > 1 ? invoke('groupShapes', slide!.id, members.map((item) => item.id)) : undefined;
+          },
+          ungroup: () => {
+            const group = slide?.shapes.find((item) => item.kind === 'group');
+            return group && invoke('ungroupShapes', slide!.id, group.id);
+          },
           duplicateSlide: () => slide && invoke('duplicateSlide', slide.id, random(now.slides.length + 1)),
           notes: () => slide && invoke('setSlideNotes', slide.id, `notes ${step}`),
           picture: () => slide && invoke('addPicture', slide.id, { name: 'Picture', rect, contentType: 'image/png',
@@ -692,8 +700,8 @@ test('every change gives the deck as it is through random edits', async () => {
   if (process.env.PPTX_CHANGE_SEQUENCES) console.log('CHANGES', JSON.stringify({ first, sequences, partial, whole, committed: Object.fromEntries(committed) }));
   expect(whole).toBe(0);
   expect(partial).toBeGreaterThan(sequences);
-  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'duplicateSlide',
-    'notes', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
+  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'group',
+    'ungroup', 'duplicateSlide', 'notes', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
     expect(committed.get(name) ?? 0, name).toBeGreaterThan(0);
   }
 }, Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25) * 2000);

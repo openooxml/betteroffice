@@ -359,7 +359,14 @@
       "altText": {
         "title": "Titel",
         "description": "Beschreibung"
-      }
+      },
+      "rowHeight": "Zeilenhöhe",
+      "heightRules": {
+        "atLeast": "Mindestens",
+        "exact": "Genau"
+      },
+      "allowRowBreak": "Zeilenwechsel auf Seiten zulassen",
+      "columnWidth": "Spaltenbreite"
     },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
@@ -693,6 +700,7 @@
     "toggleNoWrap": "Textumbruch umschalten",
     "height": "Höhe",
     "toggleHeaderRow": "Überschriftenzeile umschalten",
+    "distributeRows": "Zeilen gleichmäßig verteilen",
     "distributeColumns": "Spalten gleichmäßig verteilen",
     "autoFit": "An Inhalt anpassen",
     "tableProperties": "Tabelleneigenschaften...",
@@ -756,6 +764,7 @@
     "linkRemoved": "Link entfernt",
     "linkCopied": "Link in Zwischenablage kopiert",
     "pasteFailed": "Das Einfügen konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
+    "tableChangeFailed": "Die Tabellenänderung konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
     "cutRefused": "Die Auswahl enthält Objekte, die nicht ausgeschnitten werden können. Es wurde nichts geändert.",
     "failedToSave": "Das Dokument konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "documentInput": "Dokumenteingabe",

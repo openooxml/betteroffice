@@ -10,6 +10,7 @@ import type {
 } from '@betteroffice/docx/collaboration';
 import type { PointPosition } from '@betteroffice/docx/plugin-api';
 import type { DocxTextRange } from '@betteroffice/docx/yrs';
+import type { DocxTableValue } from '../../commands/types';
 
 /**
  * The text under a client point in the rendered layout of `version`. `position`, `pageIndex`
@@ -62,6 +63,9 @@ export interface TableContextInfo {
   tableIndent?: number;
   tableCaption?: string;
   tableDescription?: string;
+  rowHeight?: DocxTableValue['rowHeight'];
+  rowCantSplit?: boolean;
+  columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
   cellDiagonals?: { down: boolean; up: boolean };

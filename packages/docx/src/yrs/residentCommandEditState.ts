@@ -1,11 +1,14 @@
-import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
+import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
+import { wholeCellRange } from './residentCommandTables';
+import { positionSegments } from './residentPositionSegments';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandSelection,
   DocxCommandTableContext,
   DocxEditState,
+  DocxRowHeight,
   DocxStoredMarks,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
@@ -43,7 +46,7 @@ export function hyperlinkAt(
   if (index < 0) return null;
   let start = 0;
   let boundary: YrsHyperlinkAttrs | null = null;
-  for (const segment of engine.paragraphSegments(story, [index])[0] ?? []) {
+  for (const segment of positionSegments(engine, story, [index])[0] ?? []) {
     const end = start + (segment.kind === 'text' ? segment.text.length : 1);
     const link = segment.attributes.hyperlink as YrsHyperlinkAttrs | undefined;
     if (link && typeof link.href === 'string' && link.href) {
@@ -94,6 +97,24 @@ function validTablePayload(value: unknown): value is TablePayload {
         typeof cell.story === 'string' && (cell.tcPr === undefined || object(cell.tcPr))));
 }
 
+/** What all `values` are, or nothing when they differ. */
+function common<T>(values: readonly T[]): T | undefined {
+  const first = JSON.stringify(values[0]);
+  return values.every((value) => JSON.stringify(value) === first) ? values[0] : undefined;
+}
+
+function rowHeight(row: TablePayload['rows'][number]): DocxRowHeight {
+  const { height, heightRule } = row.trPr ?? {};
+  return typeof height !== 'number' || !(height > 0) ? 'auto' : heightRule === 'exact' ? { exact: height } : { atLeast: height };
+}
+
+/** Whether all of `rows`, the first being row `top` of the table, stay on one page. */
+function rowsCantSplit(engine: DocxWorkerCommandEngine, table: YrsTableLoc, rows: TablePayload['rows'], top: number): boolean | undefined {
+  const own = rows.map((row) => (row.trPr?._originalFormatting as { cantSplit?: unknown } | null | undefined)?.cantSplit);
+  const styled = own.every((value) => typeof value === 'boolean') ? [] : engine.styleCantSplit(table, top, top + rows.length - 1);
+  return common(own.map((value, row) => typeof value === 'boolean' ? value : styled[row]));
+}
+
 function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxCommandTableContext | null {
   const focused = resolveLiveCell(engine, story);
   if (!focused || ![focused.tableIndex, focused.row, focused.column].every(Number.isSafeInteger)) return null;
@@ -132,6 +153,11 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     const value = own(key);
     return typeof value === 'string' ? value : '';
   };
+  const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
+  const rows = payload.rows.slice(first.row, last.row + 1);
+  const height = common(rows.map(rowHeight));
+  const cantSplit = rowsCantSplit(engine, focused, rows, first.row);
+  const columnWidth = common(payload.grid?.slice(first.column, last.column + 1) ?? []);
   const headerRows = leadingHeaderRows(payload);
   const draws = (side: 'tl2br' | 'tr2bl') => {
     const style = (borders as Record<string, { style?: unknown } | null | undefined> | null | undefined)?.[side]?.style;
@@ -151,6 +177,9 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
     tableCaption: text('caption'), tableDescription: text('description'),
+    ...(height === undefined ? {} : { rowHeight: height }),
+    ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
+    ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),

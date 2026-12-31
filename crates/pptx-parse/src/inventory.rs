@@ -126,6 +126,17 @@ pub(crate) fn slide_source(
     source
 }
 
+/// Whether a `p:grpSp` directly holds a drawing the model does not represent, such as ink.
+pub(crate) fn has_omitted_drawings(group: &XmlElement, elements: ShapeElements) -> bool {
+    let (mut shapes, mut omitted) = (Vec::new(), Vec::new());
+    let walk = Walk {
+        elements,
+        relationships: &[],
+    };
+    walk.children(group, &[], &mut shapes, &mut omitted);
+    !omitted.is_empty()
+}
+
 /// The inventory of a parsed notes page's root element.
 pub(crate) fn notes_source(root: &XmlElement, part_path: &str) -> NotesSource {
     let other_text_shapes = root

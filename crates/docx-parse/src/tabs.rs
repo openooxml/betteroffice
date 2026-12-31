@@ -54,7 +54,9 @@ pub fn parse_tab_stops(tabs: Option<&XmlElement>) -> Vec<TabStop> {
         .children_named("w", "tab")
         .filter_map(parse_tab_stop)
         .collect();
-    stops.sort_by(|left, right| left.position.total_cmp(&right.position));
+    crate::sort::sort_by(&mut stops, &|left, right| {
+        left.position.total_cmp(&right.position)
+    });
     stops
 }
 
@@ -86,7 +88,9 @@ pub fn merge_tab_stops(style: Option<&[TabStop]>, direct: Option<&[TabStop]>) ->
                 }
             }
             let mut result: Vec<_> = by_position.into_values().collect();
-            result.sort_by(|left, right| left.position.total_cmp(&right.position));
+            crate::sort::sort_by(&mut result, &|left, right| {
+                left.position.total_cmp(&right.position)
+            });
             result
         }
     }

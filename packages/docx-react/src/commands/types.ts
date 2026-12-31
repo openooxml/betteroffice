@@ -62,7 +62,11 @@ export type DocxTableAction =
   | { type: 'cellTextDirection'; direction: string | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
+  | { type: 'rowCantSplit'; cantSplit: boolean }
+  | { type: 'distributeRows' }
   | { type: 'toggleHeaderRow' }
+  /** Width in twips of the selected columns. */
+  | { type: 'columnWidth'; width: number }
   | { type: 'distributeColumns' }
   | { type: 'autoFitContents' }
   | {
@@ -113,6 +117,12 @@ export type DocxTableValue = {
   /** Title and description of the table for screen readers. */
   tableCaption?: string;
   tableDescription?: string;
+  /** Height in twips of the selected rows; `auto` follows their content. Left out when it differs among them. */
+  rowHeight?: 'auto' | { atLeast: number } | { exact: number };
+  /** Whether the selected rows stay on one page. Left out when it differs among them. */
+  rowCantSplit?: boolean;
+  /** Width in twips of the selected columns. Left out when it differs among them. */
+  columnWidth?: number;
   /** The diagonals the cell holding the caret draws, when the editor can change them. */
   cellDiagonals?: { down: boolean; up: boolean };
 };

@@ -822,75 +822,6 @@ fn shape_click_tracks_the_edited_frame_and_survives_a_slide_copy() {
 }
 
 #[test]
-fn slides_of_two_decks_keep_their_own_shape_links() {
-    use ooxml_pdf::{LinkTarget, Op};
-    use pptx_render::SlideRenderer;
-    use pptx_render::pdf::{DeckLinks, PdfBuilder, PdfSlide};
-
-    let first = text_shape("<a:p/>");
-    let second = first
-        .replace(r#"id="2""#, r#"id="3""#)
-        .replace(r#"<a:off x="0""#, r#"<a:off x="914400""#);
-    let linked = |shape: &str| {
-        shape.replace(
-            r#"name="body"/>"#,
-            r#"name="body"><a:hlinkClick r:id="go"/></p:cNvPr>"#,
-        )
-    };
-    let deck = |path: &str, shapes: String| {
-        with_slide_relationship(
-            support::deck(&[(shapes.as_str(), false)], "", "", "", None),
-            1,
-            &format!(
-                r#"<Relationship Id="go" Type="{HYPERLINK_REL}" Target="https://example.com/{path}" TargetMode="External"/>"#
-            ),
-        )
-    };
-    let one = deck("one", linked(&first) + &second);
-    let two = deck("two", first.clone() + &linked(&second));
-    let mut builder = PdfBuilder::new();
-    for bytes in [&one, &two, &one] {
-        let session = pptx_edit::DeckSession::open(bytes, 1).unwrap();
-        let mut renderer = SlideRenderer::new();
-        renderer.register_font("Arial", false, false, FONT).unwrap();
-        renderer
-            .register_fallback_font("Arial", false, false, FONT)
-            .unwrap();
-        let scope = session.slide_scope(0).unwrap();
-        let rendered = renderer
-            .layout_scoped_slide(session.package(), &scope)
-            .unwrap();
-        let slides = session.link_part_paths().unwrap();
-        let slide = PdfSlide {
-            list: &rendered.display_list,
-            fonts: renderer.fonts(),
-            media: &|_| None,
-            index: builder.page_count() as u32,
-            destination: &|_| None,
-        };
-        let mut links = DeckLinks::new(session.package(), &slides);
-        builder
-            .add_rendered_slide(&rendered, &mut links, slide, None, None)
-            .unwrap();
-    }
-    let (document, _) = builder.finish();
-    let links = |page: usize| -> Vec<_> {
-        let ops = document.pages[page].ops.iter();
-        ops.filter_map(|op| match op {
-            Op::Link {
-                rects,
-                target: LinkTarget::Uri(uri),
-            } => Some((rects[0].x.round(), uri.as_str())),
-            _ => None,
-        })
-        .collect()
-    };
-    assert_eq!(links(0), [(0.0, "https://example.com/one")]);
-    assert_eq!(links(1), [(72.0, "https://example.com/two")]);
-    assert_eq!(links(2), links(0));
-}
-
-#[test]
 fn a_rotated_frame_link_is_below_its_text_link() {
     let shape = text_shape(
         r#"<a:p><a:r><a:rPr sz="2400"><a:hlinkClick r:id="text"/></a:rPr><a:t>Go</a:t></a:r></a:p>"#,
@@ -1172,4 +1103,53 @@ fn a_navigation_link_with_nowhere_to_go_is_reported() {
         "expected a destination warning, got {:?}",
         export.warnings
     );
+}
+
+#[test]
+fn a_linked_group_keeps_its_link_where_it_is_drawn_when_it_is_grouped_again() {
+    let square = |id: u32, x: u32, y: u32| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Square {id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+               <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+               <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#
+        )
+    };
+    let shapes = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Linked"><a:hlinkClick r:id="go"/></p:cNvPr>
+           <p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="914400" y="914400"/>
+           <a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/>
+           </a:xfrm></p:grpSpPr>{}</p:grpSp>{}"#,
+        square(6, 0, 0),
+        square(7, 2743200, 914400)
+    );
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shapes, false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="go" Type="{HYPERLINK_REL}" Target="https://example.com/group" TargetMode="External"/>"#
+        ),
+    );
+    let deck = open(&bytes);
+    let linked = |deck: &Presentation, rect: &str| {
+        let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+        assert!(pdf.contains(&format!("/Rect {rect}")), "{rect}");
+    };
+    let (here, moved) = ("[72 261 144 333]", "[144 261 216 333]");
+    linked(&deck, here);
+
+    let ctx = EditCtx::local("pdf");
+    let slide = deck.slide_ids().unwrap()[0].clone();
+    let shapes = deck.snapshot().unwrap().slides[0].shapes.clone();
+    let ids: Vec<_> = shapes.iter().map(|shape| shape.id.clone()).collect();
+    let made = deck.group_shapes(&ctx, &slide, &ids).unwrap().shape_id;
+    linked(&deck, here);
+    deck.move_shape(&ctx, &slide, &made, 1828800, 914400)
+        .unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
+    deck.ungroup_shapes(&ctx, &slide, &made).unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
 }

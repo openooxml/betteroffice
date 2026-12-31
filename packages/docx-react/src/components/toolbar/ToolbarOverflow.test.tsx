@@ -764,6 +764,7 @@ describe('overflow coverage', () => {
       'Vertical alignment',
       'Table alignment',
       'Toggle header row',
+      'Distribute rows evenly',
       'Distribute columns evenly',
       'Auto-fit to contents',
       'Toggle no-wrap',

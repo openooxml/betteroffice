@@ -82,7 +82,6 @@ pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
 mod revision_colors;
-mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
@@ -115,6 +114,7 @@ mod typed_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod work_counters;
 
+pub(crate) use ooxml_drawingml::transcode;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 #[cfg(target_arch = "wasm32")]

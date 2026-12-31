@@ -594,7 +594,16 @@ fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result
 /// when it is not a date this locale (US order) recognises or the workbook's
 /// date system cannot hold it.
 pub(crate) fn parse_date_text(raw: &str, ctx: &EvalContext<'_>) -> Option<i64> {
-    let (y, m, d) = date_parts(raw)?;
+    // a month name, whole or its first three letters, straight before 0, as in
+    // `MONTH(name&0)`: excel reads the first day of that month in the year 00
+    let month = raw.strip_suffix('0').and_then(|name| {
+        let is = |month: &str| name.eq_ignore_ascii_case(month);
+        MONTHS.iter().position(|full| is(full) || is(&full[..3]))
+    });
+    let (y, m, d) = match month {
+        Some(index) => (year_field("0"), index as i64 + 1, 1),
+        None => date_parts(raw)?,
+    };
     let y = match y {
         Some(y) => y,
         None => current_year(ctx)?,
@@ -965,21 +974,22 @@ fn year_field(field: &str) -> Option<i64> {
     })
 }
 
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
 fn month_name(field: &str) -> Option<i64> {
-    const MONTHS: [&str; 12] = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
     let lower = field.to_ascii_lowercase();
     if lower.len() < 3 {
         return None;

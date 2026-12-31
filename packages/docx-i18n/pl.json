@@ -359,7 +359,14 @@
       "altText": {
         "title": "Tytuł",
         "description": "Opis"
-      }
+      },
+      "rowHeight": "Wysokość wiersza",
+      "heightRules": {
+        "atLeast": "Co najmniej",
+        "exact": "Dokładnie"
+      },
+      "allowRowBreak": "Zezwalaj na dzielenie wiersza między strony",
+      "columnWidth": "Szerokość kolumny"
     },
     "footnoteProperties": {
       "title": "Właściwości przypisów dolnych i końcowych",
@@ -693,6 +700,7 @@
     "toggleNoWrap": "Przełącz zawijanie tekstu",
     "height": "Wysokość",
     "toggleHeaderRow": "Przełącz wiersz nagłówka",
+    "distributeRows": "Rozłóż wiersze równomiernie",
     "distributeColumns": "Rozłóż kolumny równomiernie",
     "autoFit": "Autodopasowanie do zawartości",
     "tableProperties": "Właściwości tabeli...",
@@ -756,6 +764,7 @@
     "linkRemoved": "Usunięto łącze",
     "linkCopied": "Skopiowano łącze do schowka",
     "pasteFailed": "Nie udało się ukończyć wklejania. Nic nie zostało zmienione.",
+    "tableChangeFailed": "Nie udało się ukończyć zmiany tabeli. Nic nie zostało zmienione.",
     "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
     "failedToSave": "Nie udało się zapisać dokumentu. Zmiany nadal tu są.",
     "documentInput": "Dane wejściowe dokumentu",

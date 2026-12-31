@@ -359,7 +359,14 @@
       "altText": {
         "title": "عنوان",
         "description": "الوصف"
-      }
+      },
+      "rowHeight": "ارتفاع الصف",
+      "heightRules": {
+        "atLeast": "على الأقل",
+        "exact": "تمامًا"
+      },
+      "allowRowBreak": "السماح بتقسيم الصف عبر الصفحات",
+      "columnWidth": "عرض العمود"
     },
     "footnoteProperties": {
       "title": "خصائص الحواشي السفلية والتعليقات الختامية",
@@ -693,6 +700,7 @@
     "toggleNoWrap": "تبديل عدم الالتفاف",
     "height": "الارتفاع",
     "toggleHeaderRow": "تبديل صف الرأس",
+    "distributeRows": "توزيع الصفوف بالتساوي",
     "distributeColumns": "توزيع الأعمدة بالتساوي",
     "autoFit": "احتواء تلقائي حسب المحتويات",
     "tableProperties": "خصائص الجدول…",
@@ -756,6 +764,7 @@
     "linkRemoved": "تمت إزالة الارتباط",
     "linkCopied": "تم نسخ الارتباط إلى الحافظة",
     "pasteFailed": "تعذّر إكمال اللصق. لم يتم تغيير أي شيء.",
+    "tableChangeFailed": "تعذّر إكمال تغيير الجدول. لم يتم تغيير أي شيء.",
     "cutRefused": "يحتوي التحديد على كائنات لا يمكن قصها. لم يتم تغيير أي شيء.",
     "failedToSave": "تعذر حفظ المستند. لا تزال تغييراتك هنا.",
     "documentInput": "إدخال المستند",

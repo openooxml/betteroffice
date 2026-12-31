@@ -87,7 +87,7 @@ fn write_abstract_numbering(writer: &mut XmlWriter, numbering: &AbstractNumberin
             .end_element();
     }
     let mut levels: Vec<_> = numbering.levels.iter().collect();
-    levels.sort_by(|left, right| left.ilvl.total_cmp(&right.ilvl));
+    crate::sort::sort_by(&mut levels, &|left, right| left.ilvl.total_cmp(&right.ilvl));
     for level in levels {
         write_level(writer, level);
     }
