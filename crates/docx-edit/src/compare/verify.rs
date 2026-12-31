@@ -9,13 +9,14 @@ use yrs::{Any, Transact};
 use super::format::{Formats, RunStyles, View};
 use super::options::CompareLimits;
 use super::text::{self, COMPLEX_SCRIPT_BOLD, COMPLEX_SCRIPT_ITALIC, Hunk, UnitAttrs};
-use super::xml::Namespaces;
+use super::xml::BodyIndex;
 use super::{
-    CompareDiagnostic, CompareDiagnosticCode, CompareInput, RevisionNumbers, location, package,
+    CompareDiagnostic, CompareDiagnosticCode, CompareInput, RevisionNumbers, Whole, location,
+    package, resolve,
 };
 use crate::ops::{Chunk, ChunkKind, capture_pilcrow};
 use crate::structured::Severity;
-use crate::target::{EditTextView, ParagraphView, StoryView, TextAtom};
+use crate::target::{EditTextView, ParagraphView, StoryView, TextAtom, story_read_projection};
 use crate::{DEL, EditingDoc, INS, story_ref};
 
 /// A body paragraph a comparison changed, and what reading it back must show.
@@ -24,6 +25,8 @@ pub(crate) struct ChangedParagraph {
     pub session: usize,
     pub block: usize,
     pub path: Vec<u32>,
+    pub(super) whole: Option<Whole>,
+    pub mark_id: Option<u32>,
     pub revised_text: String,
     pub revised_atoms: Vec<TextAtom>,
     /// The revised formatting of each UTF-16 unit, in comparable form.
@@ -40,6 +43,7 @@ pub(crate) struct ChangedParagraph {
 /// What a saved comparison must satisfy.
 pub(crate) struct ComparePostconditions {
     pub original: Vec<u8>,
+    pub revised: Option<Vec<u8>>,
     pub document_part: String,
     pub author: String,
     pub date: String,
@@ -133,7 +137,11 @@ fn chunks_within(chunks: &[Chunk], start: u32, end: u32) -> &[Chunk] {
 
 /// Embed kinds before the paragraph's first inline unit, and its mark's properties without
 /// identity and bookkeeping.
-fn frame(doc: &EditingDoc, paragraph: &ParagraphView) -> (Vec<String>, String) {
+pub(super) fn frame(
+    doc: &EditingDoc,
+    paragraph: &ParagraphView,
+    whole: Option<Whole>,
+) -> (Vec<String>, String) {
     let txn = doc.yrs_doc().transact();
     let Ok(story) = story_ref(&txn, BODY) else {
         return (Vec::new(), String::new());
@@ -152,7 +160,15 @@ fn frame(doc: &EditingDoc, paragraph: &ParagraphView) -> (Vec<String>, String) {
                 let (_, properties) = capture_pilcrow(map, &txn);
                 let kept: BTreeMap<String, Any> = properties
                     .into_iter()
-                    .filter(|(key, _)| !key.starts_with('_') && key != "textId")
+                    .filter(|(key, _)| {
+                        !key.starts_with('_')
+                            && key != "textId"
+                            && !matches!(
+                                (whole, key.as_str()),
+                                (Some(Whole::Insertion), crate::PPR_INS)
+                                    | (Some(Whole::Deletion), crate::PPR_DEL)
+                            )
+                    })
                     .collect();
                 mark = text::attrs_key(&kept);
             }
@@ -220,15 +236,7 @@ fn serialized_revisions(
             } else {
                 found.push((local == "ins", id));
             }
-        } else if matches!(
-            local,
-            "moveFrom"
-                | "moveTo"
-                | "rPrChange"
-                | "pPrChange"
-                | "moveFromRangeStart"
-                | "moveToRangeStart"
-        ) {
+        } else if super::xml::is_revision(local) {
             return Err(format!("the paragraph holds an unexpected w:{local}"));
         }
         serialized_revisions(child, author, date, found, formats)?;
@@ -236,34 +244,25 @@ fn serialized_revisions(
     Ok(())
 }
 
-/// The element `path` names below `root`, entering namespaces along the way; `children` holds
-/// the body's children so the lookup below the body is constant.
-fn element_at<'a>(
-    root: &'a docx_parse::XmlElement,
-    children: &[&'a docx_parse::XmlElement],
-    path: &[u32],
-    ns: &mut Namespaces,
-) -> Option<&'a docx_parse::XmlElement> {
-    ns.enter(root);
-    let (body, rest) = path.split_first()?;
-    let (first, rest) = rest.split_first()?;
-    ns.enter(root.child_elements().nth(*body as usize)?);
-    let mut current = *children.get(*first as usize)?;
-    for step in rest {
-        ns.enter(current);
-        current = current.child_elements().nth(*step as usize)?;
-    }
-    Some(current)
-}
-
-/// Checks the effective run formatting of every changed paragraph in both views of the output
-/// against the inputs', read from source XML rather than the editing session.
-fn check_formats(
+fn check_xml(
     original: &[(String, Vec<u8>)],
+    original_xml: &str,
     output_xml: &str,
-    part: &str,
     expected: &ComparePostconditions,
-) -> Result<(), Vec<CompareDiagnostic>> {
+) -> Result<Vec<Range<usize>>, Vec<CompareDiagnostic>> {
+    let part = expected.document_part.as_str();
+    let fail = || mismatch("the body paragraphs cannot be read", Some(part), None);
+    if let Some(revised) = &expected.revised {
+        let parts = ooxml_opc::unzip_parts(revised).map_err(unreadable_output)?;
+        let (_, wanted) = parts.iter().find(|(name, _)| name == part).ok_or_else(fail)?;
+        if !resolve::matches(output_xml.as_bytes(), original_xml.as_bytes(), wanted, part) {
+            return Err(mismatch(
+                "resolving the tracked changes did not restore both inputs",
+                Some(part),
+                None,
+            ));
+        }
+    }
     let styles = RunStyles::read(original).map_err(|message| {
         mismatch(
             format!("the original's styles cannot be read: {message}"),
@@ -271,35 +270,41 @@ fn check_formats(
             None,
         )
     })?;
-    let document = package::parse(output_xml.as_bytes(), part).ok_or_else(|| {
-        mismatch(
-            "the saved main document part cannot be read",
-            Some(part),
-            None,
-        )
-    })?;
-    let root = document
-        .root()
-        .ok_or_else(|| mismatch("the saved main document part is empty", Some(part), None))?;
-    let body_index = expected
-        .paragraphs
-        .first()
-        .map_or(0, |paragraph| paragraph.path[0] as usize);
-    let children: Vec<&docx_parse::XmlElement> = root
-        .child_elements()
-        .nth(body_index)
-        .map(|body| body.child_elements().collect())
-        .unwrap_or_default();
+    let a = package::parse(original_xml.as_bytes(), part).ok_or_else(fail)?;
+    let b = package::parse(output_xml.as_bytes(), part).ok_or_else(fail)?;
+    let source = BodyIndex::new(a.root().ok_or_else(fail)?, original_xml).ok_or_else(fail)?;
+    let saved = BodyIndex::new(b.root().ok_or_else(fail)?, output_xml).ok_or_else(fail)?;
+    let (mut cursor_original, mut cursor_output) = (0, 0);
+    let mut spans = Vec::with_capacity(expected.paragraphs.len());
+    let mut inserted = HashMap::<&[u32], u32>::new();
     for paragraph in &expected.paragraphs {
-        let fail = || {
-            mismatch(
-                "a changed paragraph's effective formatting differs from the input it restores",
+        let original_path = &paragraph.path;
+        let mut path = original_path.clone();
+        for (index, step) in path.iter_mut().enumerate() {
+            if let Some(count) = inserted.get(&original_path[..index]) {
+                *step = step.checked_add(*count).ok_or_else(fail)?;
+            }
+        }
+        let mut before = source.span(original_xml, original_path).ok_or_else(fail)?;
+        let after = saved.span(output_xml, &path).ok_or_else(fail)?;
+        if paragraph.whole == Some(Whole::Insertion) {
+            before.end = before.start;
+            let (_, parent) = original_path.split_last().ok_or_else(fail)?;
+            *inserted.entry(parent).or_default() += 1;
+        }
+        if before.start < cursor_original
+            || after.start < cursor_output
+            || original_xml[cursor_original..before.start] != output_xml[cursor_output..after.start]
+        {
+            return Err(mismatch(
+                "the main document part changed outside the changed paragraphs",
                 Some(part),
-                Some(paragraph.path.clone()),
-            )
-        };
-        let mut ns = Namespaces::default();
-        let element = element_at(root, &children, &paragraph.path, &mut ns).ok_or_else(fail)?;
+                Some(path),
+            ));
+        }
+        (cursor_original, cursor_output) = (before.end, after.end);
+        spans.push(after);
+        let (element, mut ns) = saved.element(&path).ok_or_else(fail)?;
         let original = styles
             .paragraph(element, &mut ns, View::Original)
             .map(|read| read.0);
@@ -309,10 +314,21 @@ fn check_formats(
         if original.as_ref() != Some(&paragraph.original_formats)
             || accepted.as_ref() != Some(&paragraph.revised_formats)
         {
-            return Err(fail());
+            return Err(mismatch(
+                "a changed paragraph's effective formatting differs from the input it restores",
+                Some(part),
+                Some(path),
+            ));
         }
     }
-    Ok(())
+    if original_xml[cursor_original..] != output_xml[cursor_output..] {
+        return Err(mismatch(
+            "the main document part changed outside the changed paragraphs",
+            Some(part),
+            None,
+        ));
+    }
+    Ok(spans)
 }
 
 fn unreadable_output(message: String) -> Vec<CompareDiagnostic> {
@@ -409,61 +425,68 @@ pub(crate) fn verify_saved_comparison(
             None,
         ));
     };
-    let (mut cursor_original, mut cursor_output) = (0, 0);
-    let mut output_spans = Vec::with_capacity(expected.paragraphs.len());
-    for paragraph in &expected.paragraphs {
-        let spans = docx_parse::element_span(original_xml, &paragraph.path)
-            .zip(docx_parse::element_span(output_xml, &paragraph.path));
-        let Some((before, after)) = spans else {
-            return Err(mismatch(
-                "a changed paragraph is not where the original has it",
-                Some(part),
-                Some(paragraph.path.clone()),
-            ));
-        };
-        if before.start < cursor_original
-            || after.start < cursor_output
-            || original_xml[cursor_original..before.start] != output_xml[cursor_output..after.start]
-        {
-            return Err(mismatch(
-                "the main document part changed outside the changed paragraphs",
-                Some(part),
-                Some(paragraph.path.clone()),
-            ));
-        }
-        (cursor_original, cursor_output) = (before.end, after.end);
-        output_spans.push(after);
-    }
-    if original_xml[cursor_original..] != output_xml[cursor_output..] {
-        return Err(mismatch(
-            "the main document part changed outside the changed paragraphs",
-            Some(part),
-            None,
-        ));
-    }
-
-    check_formats(&original, output_xml, part, expected)?;
+    let output_spans = check_xml(&original, original_xml, output_xml, expected)?;
     let (Some((saved, accepted, rejected)), Some((source, source_view, _))) =
         (seeded(bytes), seeded(&expected.original))
     else {
         return Err(mismatch("the saved document cannot be opened", None, None));
     };
-    let count = source_view.paragraphs.len();
+    let revised = expected.revised.as_ref().map(|bytes| seeded(bytes));
+    let revised = match revised {
+        Some(Some((doc, view, _))) => Some((doc, view)),
+        Some(None) => return Err(mismatch("the revised document cannot be opened", None, None)),
+        None => None,
+    };
+    let mut changed = HashMap::new();
+    let mut insertions = 0;
+    for (paragraph, span) in expected.paragraphs.iter().zip(&output_spans) {
+        let index = paragraph.session + insertions;
+        if changed.insert(index, (paragraph, span)).is_some() {
+            return Err(mismatch("two changes share a paragraph slot", Some(part), None));
+        }
+        insertions += usize::from(paragraph.whole == Some(Whole::Insertion));
+    }
+    let count = source_view.paragraphs.len() + insertions;
     let mut formats = expected
         .paragraphs
         .iter()
         .flat_map(|p| &p.format_ids)
         .peekable();
-    if formats.peek().is_some() {
+    if formats.peek().is_some() || revised.is_some() {
         let revisions = saved
             .list_changes(BODY)
             .map_err(|_| mismatch("the saved revisions cannot be read", Some(part), None))?;
+        let marks = revisions.iter().filter_map(|change| {
+            let kind = match change.kind {
+                crate::queries::ChangeKind::ParagraphMarkInsertion => Whole::Insertion,
+                crate::queries::ChangeKind::ParagraphMarkDeletion => Whole::Deletion,
+                _ => return None,
+            };
+            Some((kind, &change.revision_id, &change.author, &change.date))
+        });
+        let mut planned = expected
+            .paragraphs
+            .iter()
+            .filter_map(|p| p.whole.zip(p.mark_id));
+        for (kind, id, author, date) in marks {
+            if planned
+                .next()
+                .is_none_or(|(whole, number)| kind != whole || *id != number.to_string())
+                || author != &expected.author
+                || date != &expected.date
+            {
+                return Err(mismatch("the saved paragraph marks changed", Some(part), None));
+            }
+        }
+        if planned.next().is_some() {
+            return Err(mismatch("a tracked paragraph mark was lost", Some(part), None));
+        }
         let reopened = revisions
             .iter()
             .filter(|change| change.kind == crate::queries::ChangeKind::RunPropertiesChanged);
         for change in reopened {
             if formats.next().map(u32::to_string).as_ref() != Some(&change.revision_id)
-                || change.author != expected.author.trim()
+                || change.author != expected.author
                 || change.date != expected.date
             {
                 return Err(mismatch(
@@ -488,18 +511,37 @@ pub(crate) fn verify_saved_comparison(
             None,
         ));
     }
-    let changed: HashMap<usize, (&ChangedParagraph, &Range<usize>)> = expected
-        .paragraphs
-        .iter()
-        .zip(&output_spans)
-        .map(|(paragraph, span)| (paragraph.session, (paragraph, span)))
-        .collect();
+    if revised.is_some() {
+        let txn = saved.yrs_doc().transact();
+        let story = story_ref(&txn, BODY)
+            .map_err(|_| mismatch("the saved body cannot be read", Some(part), None))?;
+        let chunks = saved.chunk_snapshot(BODY, &story, &txn);
+        for (view, removed) in [
+            (EditTextView::Accepted, Whole::Deletion),
+            (EditTextView::Original, Whole::Insertion),
+        ] {
+            let projection = story_read_projection(&txn, &chunks, view);
+            for (index, paragraph) in accepted.paragraphs.iter().enumerate() {
+                let planned = changed.get(&index).and_then(|(p, _)| p.whole);
+                if projection.joined_pilcrows.contains(&paragraph.pilcrow)
+                    != (planned == Some(removed))
+                {
+                    return Err(mismatch(
+                        "the saved paragraph marks join different paragraphs than planned",
+                        Some(part),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+    let mut originals = source_view.paragraphs.iter();
+    let mut wanted = revised.as_ref().map(|(_, view)| view.paragraphs.iter());
+    let mut old_blocks = Vec::new();
+    let mut new_blocks = Vec::new();
     for index in 0..count {
-        let (before, now, then) = (
-            &source_view.paragraphs[index],
-            &accepted.paragraphs[index],
-            &rejected.paragraphs[index],
-        );
+        let (now, then) = (&accepted.paragraphs[index], &rejected.paragraphs[index]);
+        let whole = changed.get(&index).and_then(|(p, _)| p.whole);
         let fail = |message: &str| {
             mismatch(
                 message,
@@ -509,18 +551,46 @@ pub(crate) fn verify_saved_comparison(
                     .map(|(paragraph, _)| paragraph.path.clone()),
             )
         };
-        if then.text != before.text || then.atoms != before.atoms {
-            return Err(fail(
-                "rejecting every change does not restore the original text",
-            ));
-        }
-        if frame(&saved, now) != frame(&source, before) {
-            return Err(fail(
-                "a paragraph's properties or surrounding blocks changed",
-            ));
+        let (blocks, properties) = frame(&saved, now, whole);
+        old_blocks.extend(blocks.iter().cloned());
+        new_blocks.extend(blocks);
+        let before = if whole == Some(Whole::Insertion) {
+            if !then.text.is_empty() || !then.atoms.is_empty() {
+                return Err(fail("rejecting an inserted paragraph leaves content"));
+            }
+            None
+        } else {
+            let before = originals.next().ok_or_else(|| fail("an original paragraph was lost"))?;
+            if then.text != before.text || then.atoms != before.atoms {
+                return Err(fail(
+                    "rejecting every change does not restore the original text",
+                ));
+            }
+            let (leading, mark) = frame(&source, before, None);
+            if leading != old_blocks || mark != properties {
+                return Err(fail(
+                    "a paragraph's properties or surrounding blocks changed",
+                ));
+            }
+            old_blocks.clear();
+            Some(before)
+        };
+        if whole != Some(Whole::Deletion)
+            && let (Some((doc, _)), Some(wanted)) = (&revised, &mut wanted)
+        {
+            let after = wanted.next().ok_or_else(|| fail("an extra revised paragraph appeared"))?;
+            let (leading, mark) = frame(doc, after, None);
+            if leading != new_blocks
+                || mark != properties
+                || after.text != now.text
+                || after.atoms != now.atoms
+            {
+                return Err(fail("accepting changes does not restore the revised paragraph"));
+            }
+            new_blocks.clear();
         }
         let Some((paragraph, span)) = changed.get(&index) else {
-            if now.text != before.text || now.has_revisions() {
+            if before.is_none_or(|p| now.text != p.text) || now.has_revisions() {
                 return Err(fail("an unchanged paragraph changed"));
             }
             continue;
@@ -540,7 +610,9 @@ pub(crate) fn verify_saved_comparison(
             ));
         }
         let restored = text::unit_attrs(&saved, BODY, then);
-        let original = text::unit_attrs(&source, BODY, before);
+        let original = before
+            .map(|p| text::unit_attrs(&source, BODY, p))
+            .unwrap_or_default();
         if restored.len() != original.len()
             || !restored
                 .iter()
@@ -591,9 +663,22 @@ pub(crate) fn verify_saved_comparison(
                 "the run formatting revisions differ from the planned ids",
             ));
         }
+        if let Some(kind) = paragraph.whole {
+            if paragraph.mark_id.is_none()
+                || found.first() != Some(&(kind == Whole::Insertion, paragraph.mark_id))
+                || resolve::tracked_mark(root).is_none()
+                || root.has_child("w", "r")
+            {
+                return Err(fail("the paragraph mark differs from the planned revision"));
+            }
+            found.remove(0);
+        }
         let mut serialized: Vec<(bool, Option<u32>)> = found;
         serialized.sort_unstable();
-        let mut planned: Vec<(bool, Option<u32>)> = expected.change_ids[paragraph.changes.clone()]
+        let mut planned: Vec<(bool, Option<u32>)> = expected
+            .change_ids
+            .get(paragraph.changes.clone())
+            .ok_or_else(|| fail("a planned revision id is missing"))?
             .iter()
             .flat_map(|ids| {
                 ids.deletion
@@ -608,6 +693,9 @@ pub(crate) fn verify_saved_comparison(
                 "the serialized revisions do not carry their planned ids",
             ));
         }
+    }
+    if originals.next().is_some() || wanted.is_some_and(|mut rest| rest.next().is_some()) {
+        return Err(mismatch("a body paragraph was lost", Some(part), None));
     }
     Ok(())
 }

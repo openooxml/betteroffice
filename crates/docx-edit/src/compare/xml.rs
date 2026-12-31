@@ -1,9 +1,10 @@
 //! Namespace-aware source XML: canonical forms without bookkeeping, and body paragraph models.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
-use docx_parse::{XmlElement, XmlNode};
+use docx_parse::{XmlElement, XmlNode, element_span};
 
 use super::CompareDiagnosticCode;
 use crate::target::AtomKind;
@@ -46,6 +47,82 @@ const REVISION_ELEMENTS: [&str; 24] = [
 #[derive(Clone, Default)]
 pub(crate) struct Namespaces {
     bindings: Vec<(String, String)>,
+}
+
+pub(super) fn child_spans(xml: &str, count: usize) -> Option<Vec<Range<usize>>> {
+    let mut cursor = 0;
+    let mut spans = Vec::with_capacity(count);
+    for index in 0..count {
+        let path: &[u32] = if index == 0 { &[0] } else { &[] };
+        let span = element_span(xml.get(cursor..)?, path)?;
+        spans.push(cursor + span.start..cursor + span.end);
+        cursor += span.end;
+    }
+    Some(spans)
+}
+
+pub(super) struct BodyIndex<'a> {
+    body: u32,
+    ns: Namespaces,
+    children: Vec<&'a XmlElement>,
+    spans: Vec<Range<usize>>,
+}
+
+impl<'a> BodyIndex<'a> {
+    pub fn new(root: &'a XmlElement, xml: &str) -> Option<Self> {
+        let mut ns = Namespaces::default();
+        ns.enter(root);
+        let (index, body) = root
+            .child_elements()
+            .enumerate()
+            .find(|(_, child)| ns.w_local(child) == Some("body"))?;
+        ns.enter(body);
+        let children: Vec<_> = body.child_elements().collect();
+        let body = index as u32;
+        let range = element_span(xml, &[body])?;
+        let mut spans = child_spans(xml.get(range.clone())?, children.len())?;
+        for span in &mut spans {
+            span.start += range.start;
+            span.end += range.start;
+        }
+        Some(Self {
+            body,
+            ns,
+            children,
+            spans,
+        })
+    }
+
+    pub fn element(&self, path: &[u32]) -> Option<(&'a XmlElement, Namespaces)> {
+        let [body, first, rest @ ..] = path else {
+            return None;
+        };
+        if *body != self.body {
+            return None;
+        }
+        let mut ns = self.ns.clone();
+        let mut element = *self.children.get(*first as usize)?;
+        for step in rest {
+            ns.enter(element);
+            element = element.child_elements().nth(*step as usize)?;
+        }
+        Some((element, ns))
+    }
+
+    pub fn span(&self, xml: &str, path: &[u32]) -> Option<Range<usize>> {
+        let [body, first, rest @ ..] = path else {
+            return None;
+        };
+        if *body != self.body {
+            return None;
+        }
+        let span = self.spans.get(*first as usize)?.clone();
+        if rest.is_empty() {
+            return Some(span);
+        }
+        let inner = element_span(xml.get(span.clone())?, rest)?;
+        Some(span.start + inner.start..span.start + inner.end)
+    }
 }
 
 impl Namespaces {
@@ -103,6 +180,20 @@ fn is_bookkeeping_attribute(uri: Option<&str>, local: &str, element_w: Option<&s
         Some(XML) => local == "space" && matches!(element_w, Some("t" | "delText" | "instrText")),
         _ => false,
     }
+}
+
+pub(super) fn strip_bookkeeping(element: &mut XmlElement, ns: &mut Namespaces) {
+    let mark = ns.enter(element);
+    element.attributes.retain(|key, _| {
+        let (uri, local) = ns.resolve(key, true);
+        !is_bookkeeping_attribute(uri, local, None)
+    });
+    for node in &mut element.children {
+        if let XmlNode::Element(child) = node {
+            strip_bookkeeping(child, ns);
+        }
+    }
+    ns.leave(mark);
 }
 
 pub(super) fn is_bookkeeping_element(local: Option<&str>) -> bool {
@@ -315,6 +406,7 @@ pub(crate) struct SourceParagraph {
     pub para_id: Option<String>,
     /// The first content the comparison cannot edit, if any.
     pub blocker: Option<Blocker>,
+    pub section: bool,
 }
 
 impl SourceParagraph {
@@ -550,6 +642,7 @@ pub(crate) fn read_paragraph(
         units: Vec::new(),
         para_id: None,
         blocker: None,
+        section: false,
     };
     let block = |paragraph: &mut SourceParagraph, code, message: String| {
         if paragraph.blocker.is_none() {
@@ -566,7 +659,10 @@ pub(crate) fn read_paragraph(
         let child_mark = ns.enter(child);
         let local = ns.w_local(child).map(str::to_owned);
         match local.as_deref() {
-            Some("pPr") => paragraph.ppr = canonical_string(child, ns),
+            Some("pPr") => {
+                paragraph.section |= child.has_child("w", "sectPr");
+                paragraph.ppr = canonical_string(child, ns);
+            }
             Some("r") => read_run(child, ns, &mut paragraph, &empty, native_save),
             name if is_bookkeeping_element(name) => {}
             _ => {

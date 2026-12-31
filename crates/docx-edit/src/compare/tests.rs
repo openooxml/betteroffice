@@ -804,7 +804,14 @@ fn whole_paragraph_changes_are_refused_in_both_modes() {
                 &options(&format!(r#","unsupported":"{policy}""#)),
             );
             assert_eq!(refused(&outcome), vec![code], "{policy}");
+            assert!(matches!(outcome, CompareOutcome::Refused(d) if d.needs_composer));
         }
+        let (_, changes, diagnostics) =
+            checked_redline(&original, &revised, &CompareOptions::new(AUTHOR, DATE));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, code);
+        assert_eq!(diagnostics[0].severity, Severity::Info);
     }
     let revised = docx(&[p("Uno"), p("Two"), p("New"), p("Three")].concat());
     let (_, failed) = compare(&original, &revised, &options(""));
@@ -1735,6 +1742,51 @@ fn wrapper_and_body_level_changes_are_structure_changes() {
 }
 
 #[test]
+fn paragraph_counts_do_not_hide_frame_changes() {
+    let sized = |body: &str, width: u32| {
+        let mut input = parts(body);
+        replace_xml(
+            &mut input,
+            "word/document.xml",
+            "</w:sectPr>",
+            &format!(r#"<w:pgSz w:w="{width}" w:h="15840"/></w:sectPr>"#),
+        );
+        zip(&input)
+    };
+    let wrapped = |body: &str| format!(r#"<w:customXml w:element="clause">{body}</w:customXml>"#);
+    let end = p("End");
+    let added = format!("{}{end}", p("Added"));
+    let base = sized(&end, 12240);
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    for changed in [sized(&added, 11906), sized(&wrapped(&added), 12240)] {
+        for (from, to, code) in [
+            (&base, &changed, CompareDiagnosticCode::ParagraphInsertion),
+            (&changed, &base, CompareDiagnosticCode::ParagraphDeletion),
+        ] {
+            let (_, live) = compare(from, to, &options(""));
+            assert_eq!(refused(&live), [code]);
+            assert!(matches!(live, CompareOutcome::Refused(d) if !d.needs_composer));
+            let result = compare_docx(from, to, &opts).unwrap();
+            assert!(matches!(
+                result, CompareResult::Refused { diagnostics }
+                    if diagnostics[0].code == CompareDiagnosticCode::StructureChange
+                        && diagnostics[0].message.contains("around its body blocks")
+            ));
+        }
+    }
+    let a = docx(&wrapped(&end));
+    let b = docx(&wrapped(&added));
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let (_, live) = compare(from, to, &options(""));
+        assert!(matches!(live, CompareOutcome::Refused(d) if d.needs_composer));
+        let (_, changes, _) = checked_redline(from, to, &opts);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].original.path, [0, 0, 0]);
+        assert_eq!(changes[0].revised.path, [0, 0, 0]);
+    }
+}
+
+#[test]
 fn formatting_the_save_path_cannot_keep_is_refused() {
     let shaded = |fill: &str, text: &str| {
         format!(
@@ -1818,6 +1870,22 @@ fn composed(
     revised: &[u8],
     options: &CompareOptions,
 ) -> (Vec<u8>, Vec<ComparedChange>, Vec<CompareDiagnostic>) {
+    let (docx, changes, diagnostics) = checked_redline(original, revised, options);
+    assert!(changes.iter().all(|c| c.original.text != c.revised.text));
+    for diagnostic in &diagnostics {
+        assert_eq!(diagnostic.code, CompareDiagnosticCode::FormattingChange);
+        assert_eq!(diagnostic.severity, Severity::Info);
+        assert_eq!(diagnostic.locations[0].input, CompareInput::Original);
+        assert_eq!(diagnostic.locations[1].input, CompareInput::Revised);
+    }
+    (docx, changes, diagnostics)
+}
+
+fn checked_redline(
+    original: &[u8],
+    revised: &[u8],
+    options: &CompareOptions,
+) -> (Vec<u8>, Vec<ComparedChange>, Vec<CompareDiagnostic>) {
     let result = compare_docx(original, revised, options).unwrap();
     let CompareResult::Compared {
         docx,
@@ -1838,13 +1906,6 @@ fn composed(
     output.remove(main);
     before.remove(main);
     assert_eq!(output, before);
-    assert!(changes.iter().all(|c| c.original.text != c.revised.text));
-    for diagnostic in &diagnostics {
-        assert_eq!(diagnostic.code, CompareDiagnosticCode::FormattingChange);
-        assert_eq!(diagnostic.severity, Severity::Info);
-        assert_eq!(diagnostic.locations[0].input, CompareInput::Original);
-        assert_eq!(diagnostic.locations[1].input, CompareInput::Revised);
-    }
     let read = |doc: &EditingDoc| {
         let txn = doc.yrs_doc().transact();
         let view = StoryView::build(doc, &txn, BODY, EditTextView::Accepted).unwrap();
@@ -1853,7 +1914,12 @@ fn composed(
             .iter()
             .map(|p| {
                 let attrs = text::unit_attrs(doc, BODY, p);
-                (p.text.clone(), p.atoms.clone(), attrs)
+                (
+                    p.text.clone(),
+                    p.atoms.clone(),
+                    attrs,
+                    verify::frame(doc, p, None),
+                )
             })
             .collect::<Vec<_>>()
     };
@@ -1864,9 +1930,9 @@ fn composed(
         crate::seed::seed_from_docx(&expected, input).unwrap();
         let revisions = doc.list_changes(BODY).unwrap();
         assert!(!revisions.is_empty());
-        let ctx = EditCtx::local(AUTHOR, UTC);
+        let ctx = EditCtx::local(options.author.trim(), UTC);
         for revision in revisions {
-            assert_eq!(revision.author, AUTHOR);
+            assert_eq!(revision.author, options.author.trim());
             assert_eq!(revision.date, UTC);
             let target = ChangeTarget::Revision(revision.revision_id);
             if accept {
@@ -1879,6 +1945,439 @@ fn composed(
         assert_eq!(read(&doc), read(&expected));
     }
     (docx, changes, diagnostics)
+}
+
+#[test]
+fn whole_paragraphs_anchor_to_the_next_kept_paragraph() {
+    let base = docx(&[p("One"), p("Two"), p("End")].concat());
+    let more = docx(&format!(
+        "<w:p/>{}{}{}{}<w:p></w:p>{}{}",
+        p("A😀"), p("One"), p("B"), p("C"), p("Two"), p("End")
+    ));
+    let settings = CompareOptions::new(AUTHOR, DATE);
+    for (from, to, kind, code) in [
+        (&base, &more, ChangeKind::Insertion, CompareDiagnosticCode::ParagraphInsertion),
+        (&more, &base, ChangeKind::Deletion, CompareDiagnosticCode::ParagraphDeletion),
+    ] {
+        let (saved, changes, diagnostics) = checked_redline(from, to, &settings);
+        assert_eq!(changes.len(), 5);
+        assert_eq!(diagnostics.len(), 5);
+        let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+        let name = if kind == ChangeKind::Insertion {
+            "ins"
+        } else {
+            "del"
+        };
+        let ids = xml
+            .split("w:id=\"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().parse::<u32>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(xml.matches(&format!("</w:{name}>")).count(), 3);
+        for pos in [0, 5] {
+            let span = docx_parse::element_span(&xml, &[0, pos]).unwrap();
+            assert!(xml[span].ends_with("</w:rPr></w:pPr></w:p>"));
+        }
+        for (index, (position, anchor, text)) in
+            [(0, 0, ""), (1, 0, "A😀"), (3, 1, "B"), (4, 1, "C"), (5, 1, "")]
+                .into_iter()
+                .enumerate()
+        {
+            let change = &changes[index];
+            assert_eq!(change.id, format!("change-{index}"));
+            assert_eq!(change.kind, kind);
+            let (full, empty) = if kind == ChangeKind::Insertion {
+                (&change.revised, &change.original)
+            } else {
+                (&change.original, &change.revised)
+            };
+            assert_eq!(full.path, [0, position]);
+            assert_eq!(full.text, text);
+            assert_eq!((full.start, full.end), (0, text.encode_utf16().count() as u32));
+            assert_eq!(empty.path, [0, anchor]);
+            assert_eq!((empty.start, empty.end, empty.text.as_str()), (0, 0, ""));
+            let diagnostic = &diagnostics[index];
+            assert_eq!((diagnostic.code, diagnostic.severity), (code, Severity::Info));
+            assert_eq!(diagnostic.locations.len(), 2);
+            for (location, span) in diagnostic
+                .locations
+                .iter()
+                .zip([&change.original, &change.revised])
+            {
+                assert_eq!(location.path.as_ref(), Some(&span.path));
+                assert_eq!((location.start, location.end), (Some(span.start), Some(span.end)));
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_runs_still_need_a_content_revision() {
+    let a = docx(&p("End"));
+    let b = docx(&format!("<w:p><w:r/></w:p>{}", p("End")));
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    let part = "word/document.xml";
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let (saved, _, _) = checked_redline(from, to, &opts);
+        let xml = String::from_utf8(unzip(&saved)[part].clone()).unwrap();
+        let wrapper = docx_parse::element_span(&xml, &[0, 0, 1]).unwrap();
+        assert!(xml[wrapper.clone()].contains("w:id=\"2\""));
+        for replacement in ["", "<w:r/>"] {
+            let mut damaged = xml.clone();
+            damaged.replace_range(wrapper.clone(), replacement);
+            assert!(!resolve::matches(
+                damaged.as_bytes(),
+                &unzip(from)[part],
+                &unzip(to)[part],
+                part
+            ));
+        }
+    }
+}
+
+#[test]
+fn paragraph_replacements_keep_mark_formatting_and_source_spelling() {
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    let tail = p("End");
+    let a = docx(&format!(
+        "<w:p w14:paraId='0000AAAA'><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>\
+         <w:r w:rsidR='11111111'><w:t xml:space='preserve'>A&#38;B</w:t><w:t/></w:r></w:p>{tail}"
+    ));
+    let b = docx(&format!(
+        r#"<w:p xmlns:mc="{}" w14:paraId="0000AAAA" w14:textId="0000BBBB" mc:Ignorable="w14"><w:pPr><w:rPr><w:i/></w:rPr></w:pPr><w:r w:rsidR="22222222"><w:t>A&amp;B</w:t></w:r></w:p>{tail}"#,
+        docx_parse::namespaces::MC
+    ));
+    let (saved, changes, _) = checked_redline(&a, &b, &opts);
+    assert_eq!(changes[0].revised.path, [0, 1]);
+    assert_eq!(changes[1].original.path, [0, 1]);
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    assert_eq!(xml.matches("paraId=").count(), 1);
+    assert!(!xml.contains("textId=") && !xml.contains("22222222") && !xml.contains("Ignorable"));
+    assert!(xml.contains(
+        "<w:r w:rsidR='11111111'><w:delText xml:space='preserve'>A&#38;B</w:delText><w:delText/>"
+    ));
+    assert!(xml.contains("<w:pPr><w:rPr><w:del "));
+    assert!(xml.contains("<w:pPr><w:rPr><w:ins "));
+    for props in [
+        r#"<w:pStyle w:val="Heading1"/>"#,
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>"#,
+        r#"<w:spacing w:after="120"/>"#,
+        "<w:bidi/>",
+        "<w:rPr/>",
+    ] {
+        let changed = format!("<w:p><w:pPr>{props}</w:pPr>{}</w:p>", plain("Same"));
+        let a = docx(&format!("{}{tail}", p("Same")));
+        let b = docx(&format!("{changed}{tail}"));
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let (_, changes, diagnostics) = checked_redline(from, to, &opts);
+            assert_eq!(changes.len(), 2);
+            assert_eq!(changes[0].kind, ChangeKind::Deletion);
+            assert_eq!(changes[1].kind, ChangeKind::Insertion);
+            assert_eq!(diagnostics.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn uneditable_runs_and_line_breaks_use_whole_paragraphs() {
+    let a = docx(&format!("{}{}", p("Text"), p("End")));
+    for run in [
+        formatted("Text", r#"<w:bdr w:val="single"/>"#),
+        formatted("New", r#"<w:b w:val="0"/>"#),
+        "<w:r><w:t>Text</w:t><w:br/><w:tab/><w:softHyphen/><w:noBreakHyphen/></w:r>".into(),
+    ] {
+        let b = docx(&format!("<w:p>{run}</w:p>{}", p("End")));
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let (_, live) = compare(from, to, &options(""));
+            assert!(matches!(live, CompareOutcome::Refused(d) if d.needs_composer));
+            let (_, changes, _) = checked_redline(from, to, &CompareOptions::new(AUTHOR, DATE));
+            assert_eq!(changes.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn moves_ambiguous_gaps_and_large_gaps_are_in_document_order() {
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    let body = |items: &[&str]| docx(&items.iter().map(|s| p(s)).collect::<String>());
+    let a = body(&["A", "B", "End"]);
+    let b = body(&["B", "A", "End"]);
+    let (_, changes, _) = checked_redline(&a, &b, &opts);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].original.text, "A");
+    assert_eq!(changes[1].revised.text, "A");
+    let b = body(&["C", "D", "End"]);
+    let (_, changes, _) = checked_redline(&a, &b, &opts);
+    assert_eq!(
+        changes.iter().map(|c| c.kind).collect::<Vec<_>>(),
+        [ChangeKind::Deletion, ChangeKind::Deletion, ChangeKind::Insertion, ChangeKind::Insertion]
+    );
+    let gap = |prefix| {
+        let mut body = (0..65).map(|i| p(&format!("{prefix} {i}"))).collect::<String>();
+        body.push_str(&p("End"));
+        docx(&body)
+    };
+    let many = gap("Old");
+    let (_, live) = compare(&many, &b, &options(""));
+    assert_eq!(refused(&live), [CompareDiagnosticCode::LimitExceeded]);
+    assert!(matches!(live, CompareOutcome::Refused(d) if d.needs_composer));
+    let (_, changes, _) = checked_redline(&many, &b, &opts);
+    assert_eq!(changes.len(), 67);
+    assert!(matches!(
+        compare_docx(&many, &gap("New"), &opts).unwrap(),
+        CompareResult::Refused { diagnostics }
+            if diagnostics[0].code == CompareDiagnosticCode::LimitExceeded
+    ));
+}
+
+#[test]
+fn segments_keep_their_final_mark_and_require_one_on_both_sides() {
+    let table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    let a = docx(&format!("{}{table}{}{}", p("One"), p("Old"), p("Two")));
+    let b = docx(&format!("{}{}{table}{}", p("One"), p("Last"), p("Two")));
+    let (_, changes, _) = checked_redline(&a, &b, &opts);
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].kind, ChangeKind::Insertion);
+    assert_eq!(changes[1].kind, ChangeKind::Replacement);
+    assert_eq!(changes[1].original.text, "One");
+    assert_eq!(changes[1].revised.text, "Last");
+    assert_eq!(changes[2].kind, ChangeKind::Deletion);
+    checked_redline(&b, &a, &opts);
+    let empty = docx(&format!("{table}{}{}", p("Old"), p("Two")));
+    let different = docx(&format!(
+        "{}<w:p><w:pPr><w:bidi/></w:pPr>{}</w:p>{table}{}{}",
+        p("One"), plain("Last"), p("Old"), p("Two")
+    ));
+    for (from, to, code) in [
+        (&empty, &a, CompareDiagnosticCode::ParagraphInsertion),
+        (&a, &empty, CompareDiagnosticCode::ParagraphDeletion),
+        (&a, &different, CompareDiagnosticCode::FormattingChange),
+    ] {
+        assert!(matches!(
+            compare_docx(from, to, &opts).unwrap(),
+            CompareResult::Refused { diagnostics } if diagnostics[0].code == code
+        ));
+    }
+}
+
+#[test]
+fn whole_paragraphs_bind_word_namespaces_in_both_directions() {
+    let main = "word/document.xml";
+    for namespace in [W, "http://purl.oclc.org/ooxml/wordprocessingml/main"] {
+        let input = |prefix: &str, body: &str| {
+            let mut input = parts("");
+            let xml = format!(
+                r#"<w:document xmlns:{prefix}="{namespace}"><w:body>{body}</w:body></w:document>"#
+            );
+            input.insert(main.into(), xml.replace("w:", &format!("{prefix}:")).into_bytes());
+            zip(&input)
+        };
+        let a = input("w", &p("End"));
+        let b = input("x", &format!("{}{}", p("New"), p("End")));
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            checked_redline(from, to, &CompareOptions::new(AUTHOR, DATE));
+        }
+    }
+}
+
+#[test]
+fn outer_spaces_are_trimmed_for_text_formatting_and_paragraph_marks() {
+    let a = docx(&format!("{}{}{}", p("Old"), p("Keep"), p("End")));
+    let b = docx(&format!(
+        "{}<w:p>{}</w:p>{}{}",
+        p("New"),
+        formatted("Keep", "<w:b/>"),
+        p("Added"),
+        p("End")
+    ));
+    let opts = CompareOptions::new(" Review team ", DATE);
+    let (saved, changes, diagnostics) = checked_redline(&a, &b, &opts);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
+    assert_eq!(diagnostics[1].code, CompareDiagnosticCode::ParagraphInsertion);
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    assert_eq!(xml.matches(r#"w:author="Review team""#).count(), 5);
+}
+
+#[test]
+fn whole_paragraphs_share_the_id_sequence_and_limits_with_text_and_formatting() {
+    let inputs = |id| {
+        let marker = format!(
+            r#"<w:p><w:bookmarkStart w:id="{id}" w:name="x"/><w:bookmarkEnd w:id="{id}"/></w:p>"#
+        );
+        (
+            docx(&format!("{marker}{}{}{}", p("Old"), p("Keep"), p("End"))),
+            docx(&format!(
+                "{marker}{}<w:p>{}</w:p>{}{}",
+                p("New"), formatted("Keep", "<w:b/>"), p("Added"), p("End")
+            )),
+        )
+    };
+    let (a, b) = inputs(41);
+    let opts = CompareOptions::new(AUTHOR, DATE);
+    let (saved, changes, diagnostics) = checked_redline(&a, &b, &opts);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].kind, ChangeKind::Replacement);
+    assert_eq!(changes[1].revised.text, "Added");
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::FormattingChange);
+    assert_eq!(diagnostics[1].code, CompareDiagnosticCode::ParagraphInsertion);
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    let ids = xml
+        .split("w:id=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap().parse::<u32>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [41, 41, 42, 43, 44, 45, 46]);
+    for (name, value, code) in [
+        ("maxChanges", 2usize, CompareDiagnosticCode::LimitExceeded),
+        ("maxDiagnostics", 1, CompareDiagnosticCode::DiagnosticsTruncated),
+        ("maxOutputBytes", 1, CompareDiagnosticCode::LimitExceeded),
+        ("maxStagedBytes", 1, CompareDiagnosticCode::BatchRefused),
+        (
+            "maxExpandedBytes",
+            unzip(&b).values().map(Vec::len).sum(),
+            CompareDiagnosticCode::LimitExceeded,
+        ),
+    ] {
+        let wire = json!({"author": AUTHOR, "date": DATE, "limits": {(name): value}});
+        let (result, bytes) = compare_docx_json(&a, &b, &wire.to_string()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(bytes, None, "{name}");
+        let last = result["diagnostics"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["code"], json!(code));
+    }
+    let (a, b) = inputs(i32::MAX - 4);
+    assert!(matches!(
+        compare_docx(&a, &b, &opts).unwrap(),
+        CompareResult::Refused { diagnostics }
+            if diagnostics.last().unwrap().code == CompareDiagnosticCode::LimitExceeded
+    ));
+}
+
+#[test]
+fn whole_paragraphs_reject_non_text_content_and_section_boundaries() {
+    let end = p("End");
+    let a = docx(&end);
+    for content in [
+        r#"<w:hyperlink r:id="rIdLink"><w:r><w:t>Link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        "<w:r><w:drawing/></w:r>",
+        r#"<w:bookmarkStart w:id="7" w:name="x"/><w:bookmarkEnd w:id="7"/>"#,
+        r#"<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/>"#,
+        "<w:sdt><w:sdtContent><w:r><w:t>Control</w:t></w:r></w:sdtContent></w:sdt>",
+        r#"<w:r><w:br w:type="page"/></w:r>"#,
+        "<w:pPr><w:sectPr/></w:pPr>",
+    ] {
+        let b = docx(&format!("<w:p>{content}</w:p>{end}"));
+        let code = if content.contains("sectPr") {
+            CompareDiagnosticCode::FormattingChange
+        } else {
+            CompareDiagnosticCode::UnsupportedContent
+        };
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let result = compare_docx(from, to, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+            assert!(matches!(
+                &result, CompareResult::Refused { diagnostics } if diagnostics[0].code == code
+            ), "{content}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_live_refusal_carries_the_standalone_redline() {
+    use crate::session::{EditSessionCore, Host};
+
+    let session = EditSessionCore::new(1, Host::deterministic());
+    let original = docx(&p("End"));
+    let revised = docx(&format!("{}{}", p("New"), p("End")));
+    let wire = json!({"author": AUTHOR, "date": DATE}).to_string();
+    let result = session.compare_docx_json(&original, &revised, &wire).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["diagnostics"][0]["code"], "paragraph-insertion");
+    let (json, saved) = compare_docx_json(&original, &revised, &wire).unwrap();
+    assert_eq!(result["standalone"]["result"], json);
+    assert!(saved.is_some() && result["standalone"]["docx"].is_string());
+}
+
+#[test]
+fn resolver_and_verifier_reject_broken_whole_paragraphs() {
+    let original = docx(&p("End"));
+    let revised = docx(&format!("{}{}", p("New"), p("End")));
+    let (saved, _, _) = checked_redline(&original, &revised, &CompareOptions::new(AUTHOR, DATE));
+    let part = "word/document.xml";
+    let settings = options("");
+    let revised_doc = EditingDoc::new(2);
+    let mut diagnostics = Diagnostics::new(256, UnsupportedPolicy::Fail);
+    let inspection = inspect_comparison(
+        (&EditingDoc::new(1), &original),
+        (&revised_doc, &revised),
+        &settings,
+        true,
+        &mut diagnostics,
+    )
+    .unwrap_or_else(|_| panic!("inspection refused: {:?}", diagnostics.items));
+    let mut plan = plan_comparison(&inspection, &revised_doc, &settings);
+    plan.paragraphs[0].mark_id = Some(1);
+    let expected = ComparePostconditions {
+        original: original.clone(),
+        revised: Some(revised.clone()),
+        document_part: part.into(),
+        author: AUTHOR.into(),
+        date: UTC.into(),
+        paragraphs: plan.paragraphs,
+        change_ids: vec![RevisionNumbers {
+            deletion: None,
+            insertion: Some(2),
+        }],
+    };
+    verify_saved_comparison(&saved, &expected, &settings.limits).unwrap();
+    let mut parts = unzip(&saved);
+    let xml = String::from_utf8(parts[part].clone()).unwrap();
+    let remove = |path: &[u32]| {
+        let mut damaged = xml.clone();
+        damaged.replace_range(docx_parse::element_span(&xml, path).unwrap(), "");
+        damaged
+    };
+    for damaged in [
+        remove(&[0, 0, 0, 0, 0]),
+        remove(&[0, 0, 1]),
+        xml.replace(
+            &xml[docx_parse::element_span(&xml, &[0, 0, 1]).unwrap()],
+            &plain("New"),
+        ),
+        remove(&[0, 1]),
+        xml.replacen("Reviewer", "Other", 1),
+        xml.replacen("w:ins ", "w:del ", 1),
+        xml.replace("</w:ins>", "</w:ins><w:r/>"),
+    ] {
+        assert!(!resolve::matches(
+            damaged.as_bytes(),
+            &unzip(&original)[part],
+            &unzip(&revised)[part],
+            part
+        ));
+        parts.insert(part.into(), damaged.into_bytes());
+        let errors =
+            verify_saved_comparison(&zip(&parts), &expected, &settings.limits).unwrap_err();
+        assert_eq!(errors[0].code, CompareDiagnosticCode::RoundtripMismatch);
+    }
+    for damaged in [
+        xml.replace("Reviewer", "Other"),
+        xml.replacen("w:id=\"1\"", "w:id=\"7\"", 1),
+        xml.replacen(UTC, "2024-01-01T00:00:00Z", 1),
+        xml.replace("<w:body>", "<w:body>\n"),
+        xml.replace("w:id=\"2\"", "w:id=\"1\""),
+    ] {
+        parts.insert(part.into(), damaged.into_bytes());
+        let errors =
+            verify_saved_comparison(&zip(&parts), &expected, &settings.limits).unwrap_err();
+        assert_eq!(errors[0].code, CompareDiagnosticCode::RoundtripMismatch);
+    }
 }
 
 fn formatted(text: &str, props: &str) -> String {
@@ -2345,6 +2844,15 @@ fn report_lists_all_blockers_alongside_supported_formatting() {
         plain("Other"),
         plain("1")
     ));
+    let (_, live) = compare(&original, &revised, &options(r#","unsupported":"report""#));
+    assert_eq!(
+        refused(&live),
+        [
+            CompareDiagnosticCode::FormattingChange,
+            CompareDiagnosticCode::FormattingChange,
+            CompareDiagnosticCode::FieldChange,
+        ]
+    );
     let mut options = CompareOptions::new(AUTHOR, DATE);
     options.unsupported = UnsupportedPolicy::Report;
     let result = compare_docx(&original, &revised, &options).unwrap();
@@ -2356,10 +2864,7 @@ fn report_lists_all_blockers_alongside_supported_formatting() {
             .iter()
             .map(|d| (d.code, d.severity))
             .collect::<Vec<_>>(),
-        [
-            (CompareDiagnosticCode::FormattingChange, Severity::Error),
-            (CompareDiagnosticCode::FieldChange, Severity::Error),
-        ]
+        [(CompareDiagnosticCode::FieldChange, Severity::Error)]
     );
 }
 
