@@ -389,7 +389,7 @@ test('a newly acknowledged comment can lose its anchor before the first cleanup'
   try {
     const id = await controller.ref.insertComment({ paraId: cell.paraId, author: 'Ada', text: 'New comment' });
     expect(id).not.toBeNull();
-    expect(reads).toEqual([false]);
+    expect(reads).toEqual([true]);
     expect(events.splice(0)).toEqual([['change', [...ids(comments), id]]]);
     await editor.deleteAnchor();
     await editor.waitForEvents(3);
