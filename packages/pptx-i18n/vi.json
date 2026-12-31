@@ -112,6 +112,12 @@
     "objectSelected": "Đã chọn {name}",
     "editingText": "Đang chỉnh sửa {name}"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "appLabel": "Trình chỉnh sửa trang chiếu",
     "opening": "Đang mở bản trình bày…",

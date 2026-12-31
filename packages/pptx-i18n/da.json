@@ -112,6 +112,12 @@
     "objectSelected": "{name} valgt",
     "editingText": "Redigerer {name}"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "appLabel": "Editor til præsentationsdias",
     "opening": "Åbner præsentation…",

@@ -220,6 +220,12 @@
     "moveSheetLeft": "Déplacer vers la gauche",
     "moveSheetRight": "Déplacer vers la droite"
   },
+  "connection": {
+    "ended": "La connexion a été interrompue.",
+    "notShared": "Les autres ne verront pas ce que vous écrivez maintenant.",
+    "saveCopy": "Enregistrez d’abord une copie.",
+    "connectAgain": "Se reconnecter"
+  },
   "editor": {
     "appLabel": "Éditeur de feuilles de calcul",
     "demoCellText": "OpenOOXML xlsx",

@@ -112,6 +112,12 @@
     "objectSelected": "{name} ausgewählt",
     "editingText": "{name} wird bearbeitet"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "appLabel": "Folieneditor für Präsentationen",
     "opening": "Präsentation wird geöffnet…",

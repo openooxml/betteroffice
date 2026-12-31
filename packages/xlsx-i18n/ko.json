@@ -220,6 +220,12 @@
     "moveSheetLeft": "왼쪽으로 이동",
     "moveSheetRight": "오른쪽으로 이동"
   },
+  "connection": {
+    "ended": "연결이 끊어졌습니다.",
+    "notShared": "지금부터 입력하는 내용은 다른 사용자와 공유되지 않습니다.",
+    "saveCopy": "먼저 복사본을 저장하세요.",
+    "connectAgain": "다시 연결"
+  },
   "editor": {
     "appLabel": "스프레드시트 편집기",
     "demoCellText": "OpenOOXML xlsx",

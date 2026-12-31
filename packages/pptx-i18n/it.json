@@ -112,6 +112,12 @@
     "objectSelected": "{name} selezionato",
     "editingText": "Modifica di {name}"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di diapositive di presentazione",
     "opening": "Apertura della presentazione…",
