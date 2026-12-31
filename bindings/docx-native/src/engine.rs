@@ -2582,6 +2582,32 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "fit_table_columns")]
+    pub fn fit_table_columns(
+        &self,
+        env: Env,
+        table_json: String,
+        widths: Float64Array,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .fit_table_columns(&table_json, &widths)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "fitted_column_widths")]
+    pub fn fitted_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+    ) -> Result<Either<Float64Array, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .fitted_column_widths(&table_json)
+            .map(|widths| optional_result(widths.map(Float64Array::new)))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "format_range")]
     pub fn format_range(
         &self,
