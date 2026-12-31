@@ -124,7 +124,10 @@ for (const [engine, yrs] of [['wasm', wasmYrs], ['native', nativeYrs as unknown 
 
     test(`${engine}: keeps form field data bound to a prefix its run declares (${route})`, async () => {
       const xml = await typedAndSaved(yrs, RUN_BOUND_PARAGRAPH, 'Mark', route);
-      expect(count(xml, '<w:ffData xmlns:ext="urn:x"><w:name w:val="T"/><ext:foo/></w:ffData>')).toBe(1);
+      const kept = route === 'product save'
+        ? RUN_BOUND_PARAGRAPH.replace('Mark ', 'Markx ')
+        : '<w:ffData xmlns:ext="urn:x"><w:name w:val="T"/><ext:foo/></w:ffData>';
+      expect(count(xml, kept)).toBe(1);
     });
 
     for (const after of ['Label', 'Other']) {
@@ -135,10 +138,15 @@ for (const [engine, yrs] of [['wasm', wasmYrs], ['native', nativeYrs as unknown 
         expect(xml).toContain(`${after}x`);
       });
 
-      test(`${engine}: saves an ffData element of another namespace as no form field data when "${after}" is typed (${route})`, async () => {
+      const outcome = route === 'product save' ? 'keeps an ffData element of another namespace as it was' : 'saves an ffData element of another namespace as no form field data';
+      test(`${engine}: ${outcome} when "${after}" is typed (${route})`, async () => {
         const xml = await typedBesideField(yrs, FOREIGN, after, route);
-        expect(count(xml, 'ffData')).toBe(0);
-        expect(count(xml, '<w:fldChar w:fldCharType="begin"/>')).toBe(1);
+        if (route === 'product save') {
+          expect(count(xml, FOREIGN.paragraph.replace('Label ', after === 'Label' ? 'Labelx ' : 'Label '))).toBe(1);
+        } else {
+          expect(count(xml, 'ffData')).toBe(0);
+          expect(count(xml, '<w:fldChar w:fldCharType="begin"/>')).toBe(1);
+        }
         expect(xml).toContain(`${after}x`);
       });
     }
