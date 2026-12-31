@@ -346,6 +346,7 @@ pub fn place_text(
 
 pub struct PreparedGlyphRun<'a> {
     run: &'a GlyphRunPrimitive,
+    size: f64,
 }
 
 impl<'a> PreparedGlyphRun<'a> {
@@ -357,10 +358,13 @@ impl<'a> PreparedGlyphRun<'a> {
         if run.glyphs.is_empty() {
             return Ok(None);
         }
-        if !run.size.is_finite() || run.size <= 0.0 || run.size > f32::MAX as f64 {
+        let size = run.small_caps_scale.map_or(run.size, |percentage| {
+            run.size * f64::from(percentage.get()) / 100.0
+        });
+        if !size.is_finite() || size <= 0.0 || size > f32::MAX as f64 {
             return Err("glyph run size must be finite and positive".to_string());
         }
-        Ok(Some(Self { run }))
+        Ok(Some(Self { run, size }))
     }
 }
 
@@ -368,11 +372,11 @@ pub fn place_glyph_run(
     run: &PreparedGlyphRun<'_>,
     mut emit: impl FnMut(PlacementEvent<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let run = run.run;
+    let PreparedGlyphRun { run, size } = *run;
     let bounds = cluster_bounds(&run.text, run.glyphs.iter().map(|glyph| glyph.cluster));
     emit(PlacementEvent::Segment(PlacementSegment {
         font: FontId::from_u32(run.font_id),
-        size: run.size as f32,
+        size: size as f32,
         synthetic_bold: run.synthetic_bold,
         skew: run.synthetic_italic,
         fill: &run.color,
@@ -1367,6 +1371,27 @@ mod tests {
         }
         assert!(oversized.entries.is_empty());
         assert_eq!(oversized.key_bytes, 0);
+    }
+
+    #[test]
+    fn glyphs_are_placed_at_their_share_of_the_text_size() {
+        for (scale, expected) in [(None, 16.0), (Some(80), 12.8)] {
+            let run = serde_json::from_value(serde_json::json!({
+                "fontId": 0, "size": 16.0, "color": "#000000", "text": "b", "smallCapsScale": scale,
+                "glyphs": [{ "id": 1, "x": 0.0, "y": 0.0, "cluster": 0, "advance": 8.0 }]
+            }))
+            .unwrap();
+            let prepared = PreparedGlyphRun::new(&run, |_| Ok(())).unwrap().unwrap();
+            let mut size = 0.0;
+            place_glyph_run(&prepared, |event| {
+                if let PlacementEvent::Segment(segment) = event {
+                    size = segment.size;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert!((size - expected).abs() < 0.001, "{size}");
+        }
     }
 
     #[test]

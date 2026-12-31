@@ -960,6 +960,9 @@ pub struct GlyphRunPrimitive {
     pub font_id: u32,
     /// font size in px.
     pub size: f64,
+    /// The percentage of `size`, the size of the text, that the glyphs are drawn at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_caps_scale: Option<std::num::NonZeroU8>,
     pub color: String,
     /// SOURCE TEXT — the a11y mirror renders this as real characters and the
     /// glyph `cluster`s index into it. REQUIRED.
@@ -4037,9 +4040,20 @@ fn text_shadow_of(fmt: &RunFormattingIn) -> Option<String> {
     }
 }
 
+fn in_small_capitals(fmt: &RunFormattingIn) -> bool {
+    fmt.small_caps == Some(true) && fmt.all_caps != Some(true)
+}
+
+/// The glyph painter draws every outline solid.
+fn has_dashed_outline(fmt: &RunFormattingIn) -> bool {
+    fmt.modern_effects
+        .as_ref()
+        .and_then(|effects| effects.pointer("/textOutline/dash")?.as_str())
+        .is_some_and(|dash| dash != "solid")
+}
+
 fn text_primitive_requires_browser_path(fmt: &RunFormattingIn) -> bool {
-    (fmt.small_caps == Some(true) && fmt.all_caps != Some(true))
-        || fmt.hidden == Some(true)
+    fmt.hidden == Some(true)
         || fmt.text_shadow == Some(true)
         || fmt.emboss == Some(true)
         || fmt.imprint == Some(true)
@@ -4752,6 +4766,7 @@ fn emit_text_watermark(
         prims.push(Primitive::GlyphRun(GlyphRunPrimitive {
             font_id: face.to_u32(),
             size: round3(font_px),
+            small_caps_scale: None,
             color,
             paint_text: glyph_paint_text(fonts.store, face, &text).map(Box::new),
             text,
@@ -5120,6 +5135,7 @@ struct LineTextItem<'a> {
 struct MeasuredSlice {
     font: ooxml_text::FontId,
     size_px: f64,
+    small_caps: bool,
     glyphs: Vec<ooxml_text::MeasuredGlyph>,
     clusters: Vec<MeasuredCluster>,
 }
@@ -8188,7 +8204,8 @@ fn authoritative_line_items<'a>(
 /// Hands the line's measured glyphs to the text items of joining and Indic
 /// scripts, and of Latin, Greek or Cyrillic text that asks for optional
 /// ligatures or contextual alternates, which reshaping cluster by cluster would
-/// break apart. Consecutive clusters of one glyph run become one item. Other
+/// break apart, and of small capitals, whose size and face the measure chose.
+/// Consecutive clusters of one glyph run become one item. Other
 /// text keeps its items and their reshape, as does text with no glyph run: a
 /// field, a dropped run, an older payload, or a format that paints through the
 /// browser.
@@ -8209,7 +8226,8 @@ fn attach_measured_glyphs<'a>(
                 .ligatures
                 .as_deref()
                 .is_some_and(|value| value != "none");
-        item.text.chars().any(ooxml_text::is_joining_or_indic)
+        in_small_capitals(item.fmt)
+            || item.text.chars().any(ooxml_text::is_joining_or_indic)
             || (optional
                 && ooxml_text::word_typography_mask(&item.text)
                     .into_iter()
@@ -8238,12 +8256,13 @@ fn attach_measured_glyphs<'a>(
         let glyph_run = first
             .run_index
             .filter(|_| joins(&first) && !text_primitive_requires_browser_path(first.fmt))
+            .filter(|_| !in_small_capitals(first.fmt) || !has_dashed_outline(first.fmt))
             .and_then(|run_index| {
                 runs.iter().find(|run| {
                     run.head.run_index as usize == run_index
                         && run.head.bidi_level == first.level
-                        && (run.head.start_char as usize..run.head.end_char as usize)
-                            .contains(&first.source_start)
+                        && first.source_start >= run.head.start_char as usize
+                        && first.source_end <= run.head.end_char as usize
                 })
             })
             .filter(|run| {
@@ -8251,7 +8270,7 @@ fn attach_measured_glyphs<'a>(
                     .store
                     .metrics(ooxml_text::FontId::from_u32(run.head.font_id))
                     .is_ok()
-                    && (first.fmt.all_caps != Some(true)
+                    && (first.fmt.all_caps != Some(true) && !in_small_capitals(first.fmt)
                         || run.glyphs.iter().all(|glyph| glyph.id != 0))
             });
         let Some(glyph_run) = glyph_run else {
@@ -8409,6 +8428,7 @@ fn measured_slice(
         .then_some(MeasuredSlice {
             font: ooxml_text::FontId::from_u32(glyph_run.head.font_id),
             size_px: points * 96.0 / 72.0 * script_scale_of(first.fmt),
+            small_caps: glyph_run.head.small_caps,
             glyphs,
             clusters,
         })
@@ -9328,6 +9348,7 @@ fn emit_line<'a>(
                     }
                     if let Some(decoration) = underline_decoration(
                         &run.fmt,
+                        effective_font_px_of(&run.fmt),
                         &attrs,
                         pen_x,
                         baseline_y_of(&run.fmt, baseline),
@@ -9751,6 +9772,7 @@ fn emit_tab_leader(
 
 fn underline_decoration(
     fmt: &RunFormattingIn,
+    font_px: f64,
     attrs: &DocAttrs,
     x: f64,
     baseline: f64,
@@ -9769,7 +9791,6 @@ fn underline_decoration(
         ),
         _ => return None,
     };
-    let font_px = effective_font_px_of(fmt);
     let mut attrs = attrs.clone();
     attrs.style = Some(style);
     Some(DecorationPrimitive {
@@ -9840,7 +9861,9 @@ fn emit_text_segment(
 ) {
     let word_revisions = ctx.mark_styles.is_word();
     let shape = ctx.shape;
-    let font_px = effective_font_px_of(fmt);
+    let font_px = measured
+        .filter(|_| in_small_capitals(fmt))
+        .map_or_else(|| effective_font_px_of(fmt), |(slice, _)| slice.size_px);
     let paint_baseline = baseline_y_of(fmt, baseline);
     let comment_ids: Option<Vec<String>> = fmt
         .comment_ids
@@ -10105,9 +10128,15 @@ fn emit_text_segment(
             thickness,
             word_revisions,
         )));
-    } else if let Some(mut decoration) =
-        underline_decoration(fmt, &attrs, x, paint_baseline, width, ctx.mark_styles)
-    {
+    } else if let Some(mut decoration) = underline_decoration(
+        fmt,
+        font_px,
+        &attrs,
+        x,
+        paint_baseline,
+        width,
+        ctx.mark_styles,
+    ) {
         if let Some(deletion_color) = word_deletion_color {
             decoration.color = deletion_color.to_owned();
         }
@@ -10303,7 +10332,7 @@ fn emit_measured_glyph_run(
         glyph_start = cluster.glyph_end;
         cluster_x += target;
     }
-    prims.push(Primitive::GlyphRun(glyph_run_primitive(
+    let mut run = glyph_run_primitive(
         store,
         slice.font,
         slice.size_px,
@@ -10316,7 +10345,12 @@ fn emit_measured_glyph_run(
         bidi_level,
         attrs.clone(),
         paint_clip,
-    )));
+    );
+    if slice.small_caps {
+        let percentage = ooxml_text::WORD_SMALL_CAPS_ADVANCE_SCALE * 100.0;
+        run.small_caps_scale = std::num::NonZeroU8::new(percentage.round() as u8);
+    }
+    prims.push(Primitive::GlyphRun(run));
 }
 
 /// A glyph run of `font` carrying `fmt`'s paint state.
@@ -10347,6 +10381,7 @@ fn glyph_run_primitive(
     GlyphRunPrimitive {
         font_id: font.to_u32(),
         size: round3(size_px),
+        small_caps_scale: None,
         color: color.to_string(),
         paint_text: glyph_paint_text(store, font, &text).map(Box::new),
         text,
@@ -10501,7 +10536,7 @@ fn try_emit_glyph_runs(
     }
     // Browser-shaped text primitives are still the faithful path for CSS-only
     // effects such as small-caps, text-emphasis, and hidden dotted underlines.
-    if text_primitive_requires_browser_path(fmt) {
+    if text_primitive_requires_browser_path(fmt) || in_small_capitals(fmt) {
         return false;
     }
     let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
