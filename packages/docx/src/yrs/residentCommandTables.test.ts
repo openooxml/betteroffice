@@ -532,6 +532,34 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_cell_text_direction_turns_the_cell_and_back', async () => {
+  const arm = await inCell();
+  const turn = (textDirection: unknown) => ({ op: 'format', patch: { cells: { textDirection } } });
+  const direction = () => payload(arm)!.rows[0]!.cells[0]!.tcPr?.textDirection;
+  expect(direction()).toBeUndefined();
+  for (const turned of ['btLr', 'tbRl']) {
+    const applied = execute(arm, tableCommand(arm, 'setTableProperties', turn(turned)));
+    expect(applied.status).toBe('applied');
+    expect(applied.editState?.tableContext?.cellTextDirection).toBe(turned);
+    expect(direction()).toBe(turned);
+  }
+  expect(undo(arm).status).toBe('applied');
+  expect(direction()).toBe('btLr');
+  expect(redo(arm).status).toBe('applied');
+  expect(direction()).toBe('tbRl');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const reopened = await openCommandEngine([], { bytes: saved });
+  expect(payload(reopened)!.rows.map(({ cells }) => cells.map(({ tcPr }) => tcPr?.textDirection ?? null)).flat())
+    .toEqual(['tbRl', ...payload(arm)!.rows.flatMap(({ cells }) => cells).slice(1).map(() => null)]);
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(null))).status).toBe('applied');
+  expect(direction()).toBeUndefined();
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(null))).status).toBe('noop');
+  for (const bad of ['sideways', 5]) {
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(bad))))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
 test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
   const arm = await inCell('C');
   const rows = () => payload(arm)!.rows.map(({ trPr }) => [trPr?.height ?? null, trPr?.heightRule ?? null,
@@ -555,6 +583,7 @@ test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
 
 test('the_same_table_settings_again_make_no_undo_step', async () => {
   for (const values of [{ op: 'patch', patch: { justification: 'center' } }, { op: 'patch', patch: { width: null, widthType: 'auto' } },
+    { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
     { op: 'format', patch: { table: { justification: 'center' }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
     const arm = await inCell('A', sizedTable([2000, 2000], [cell('A') + cell('B')], '<w:tblW w:w="4000" w:type="dxa"/>'));
     const before = payload(arm);
@@ -924,6 +953,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
     ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
+    ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
     ['setTableHeaderRows', { count: 1 }],
   ];
   for (const [kind, extra] of kinds) {
@@ -960,8 +990,6 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
   expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})))
     .toMatchObject({ status: 'refused', reason: 'invalid-selection' });
   expect(execute(arm, tableCommand(arm, 'insertTableColumn', { side: 'right', suggesting: { name: 'W', date: '2026-01-01' } })))
-    .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: { name: 'W', date: '2026-01-01' } })))
     .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
@@ -1159,6 +1187,11 @@ test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
   expect(firstColumn(arm)).toEqual(unsorted);
   expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below', suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
   expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(undo(arm).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
+  expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [0, 2, 1, 3, 4])).toThrow('suggested rows');
+  expect(firstColumn(arm)).toEqual(unsorted);
 
   const merged = await inCell('C', table([cell('A', '<w:gridSpan w:val="2"/>'), cell('B') + cell('C'), cell('D') + cell('E')]) + paragraph('After'));
   expect(sortBy(merged, { keys })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
@@ -1245,9 +1278,9 @@ test('rows_set_to_repeat_stay_first_until_they_repeat_no_longer', async () => {
   expect(sorted(arm)).toEqual([['a', 'b', 'c', 'd'], [false, false, false, false]]);
 }, TIMEOUT);
 
-test('a_row_takes_its_height_and_its_page_setting_along_when_sorted', async () => {
+test('a_row_takes_its_height_its_page_setting_and_its_turned_text_along_when_sorted', async () => {
   const arm = await inCell('b', table([cell('c'), cell('b'), cell('a')], 1) + paragraph('After'));
-  const format = { op: 'format', patch: { rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 2600 } } };
+  const format = { op: 'format', patch: { rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 2600 }, cells: { textDirection: 'btLr' } } };
   expect(execute(arm, tableCommand(arm, 'setTableProperties', format)).status).toBe('applied');
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
   await inCellOn(arm, 'c');
@@ -1256,8 +1289,8 @@ test('a_row_takes_its_height_and_its_page_setting_along_when_sorted', async () =
     const { grid, rows } = payload(from)!;
     expect(grid).toEqual([2600]);
     expect(rows.map((row) => [cellText(from, row.cells[0]!.story), row.trPr?.height ?? null, row.trPr?.heightRule ?? null,
-      (row.trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false]))
-      .toEqual([['a', null, null, false], ['c', null, null, false], ['b', 567, 'exact', true]]);
+      (row.trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false, row.cells[0]!.tcPr?.textDirection ?? null]))
+      .toEqual([['a', null, null, false, null], ['c', null, null, false, null], ['b', 567, 'exact', true, 'btLr']]);
   }
 }, TIMEOUT);
 
@@ -1388,6 +1421,81 @@ test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', asyn
   }
 }, TIMEOUT);
 
+const ada = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
+const bob = { name: 'Bob', date: '2026-01-02T00:00:00Z' };
+const rowMarks = (arm: Arm) => payload(arm)!.rows.map((row) => (row.trPr?.trDel as { author: string } | undefined)?.author ?? null);
+function resolveBy(arm: Arm, author: string, kind: 'acceptRevision' | 'rejectRevision') {
+  return execute(arm, tableCommand(arm, kind, {
+    revisionId: arm.engine.geometryReader.listRevisions().find((revision) => revision.author === author)!.revisionId,
+    expectVersion: arm.engine.proposalEngine.version(),
+  })).status;
+}
+
+test('suggesting_the_deletion_of_a_table_marks_the_rows_until_it_is_resolved', async () => {
+  const arm = await inCell('C');
+  const story = cellStory(arm, 'C');
+  const before = JSON.stringify(payload(arm));
+  const applied = execute(arm, tableCommand(arm, 'deleteTable', { suggesting: ada }));
+  expect(applied.status).toBe('applied');
+  expect(rowMarks(arm)).toEqual(['Ada', 'Ada']);
+  expect(arm.engine.geometryReader.listRevisions().map(({ kind }) => kind)).toEqual(['tableDel']);
+  expect(validFocus(arm, applied).story).toBe(story);
+
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(resolveBy(arm, 'Ada', 'rejectRevision')).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  await inCellOn(arm, 'C');
+  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: ada })).status).toBe('applied');
+  expect(resolveBy(arm, 'Ada', 'acceptRevision')).toBe('applied');
+  expect(payload(arm)).toBeNull();
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)!.rows).toHaveLength(2);
+}, TIMEOUT);
+
+for (const kind of ['deleteTable'] as const) {
+  test(`suggesting_${kind}_keeps_an_earlier_row_deletion`, async () => {
+    const arm = await inCell('C');
+    expect(execute(arm, tableCommand(arm, 'deleteTableRow', { suggesting: bob })).status).toBe('applied');
+    const suggest = () => {
+      selectCells(arm, [0, 0], [1, 0]);
+      return execute(arm, tableCommand(arm, kind, { suggesting: ada })).status;
+    };
+    expect(suggest()).toBe('applied');
+    expect(rowMarks(arm)).toEqual(['Ada', 'Bob']);
+    const marked = JSON.stringify(payload(arm));
+    expect(suggest()).toBe('noop');
+    expect(JSON.stringify(payload(arm))).toBe(marked);
+    expect(resolveBy(arm, 'Ada', 'rejectRevision')).toBe('applied');
+    expect(rowMarks(arm)).toEqual([null, 'Bob']);
+    expect(resolveBy(arm, 'Bob', 'acceptRevision')).toBe('applied');
+    expect(rowMarks(arm)).toEqual([null]);
+  }, TIMEOUT);
+}
+
+const offset = (row: string) => `<w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>${row}</w:tr>`;
+const offsetBody = paragraph('Before') + table([], 4).replace('</w:tbl>', `${offset(cell('A') + cell('B'))}${offset(cell('C') + cell('D'))}</w:tbl>`) + paragraph('After');
+
+test('suggesting_refuses_table_commands_that_record_no_revision', async () => {
+  for (const [bodyXml, first] of [[body, 0], [offsetBody, 1]] as const) {
+    const arm = await inCell('A', bodyXml);
+    const before = arm.engine.encodeState();
+    for (const [kind, extra] of [
+      ['insertTableColumn', { side: 'right' }], ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
+      ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
+    ] as const) {
+      for (const last of [first, first + 1]) {
+        selectCells(arm, [0, first], [1, last]);
+        expect([kind, execute(arm, tableCommand(arm, kind, { ...extra, suggesting: ada }))])
+          .toMatchObject([kind, { status: 'refused', reason: 'unsupported-suggesting' }]);
+      }
+    }
+    expect(arm.engine.encodeState()).toEqual(before);
+    expect(['A', 'B', 'C', 'D'].map((text) => cellText(arm, cellStory(arm, text)))).toEqual(['A', 'B', 'C', 'D']);
+  }
+}, TIMEOUT);
+
 test('suggesting_delete_table_row_again_is_a_noop_that_keeps_the_first_author', async () => {
   const arm = await inCell('C');
   const suggest = (name: string) => execute(arm, tableCommand(arm, 'deleteTableRow', {
@@ -1416,6 +1524,7 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
   setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
+    { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
     { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
   setTableHeaderRows: [{ count: 1 }],
 };
@@ -1459,3 +1568,18 @@ test('no table command changes a table whose content control locks its contents'
   execute(arm, tableCommand(arm, 'select', { selection: selection(arm.engine.paragraphs(story)[0]!.paraId, 0, 0, story) }));
   expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
 }, TIMEOUT * 3);
+
+for (const route of ['every row', 'the table', 'a selection across it'] as const) {
+  test(`suggesting_the_removal_of_${route.replaceAll(' ', '_')}_keeps_a_table_with_grid_offsets`, async () => {
+    const arm = await inCell('A', offsetBody);
+    const [start, end] = arm.engine.paragraphs('body').map(({ paraId }) => paraId);
+    selectCells(arm, [0, 1], [1, 2]);
+    const across = { anchor: { story: 'body', paraId: start, offset: 0 }, focus: { story: 'body', paraId: end, offset: 5 } };
+    const result = route === 'a selection across it'
+      ? execute(arm, tableCommand(arm, 'deleteBackward', { selection: across, suggesting: ada }))
+      : execute(arm, tableCommand(arm, route === 'every row' ? 'deleteTableRow' : 'deleteTable', { suggesting: ada }));
+    expect(result.status).toBe('applied');
+    expect(new Set(arm.engine.geometryReader.listRevisions().map(({ author }) => author))).toEqual(new Set(['Ada']));
+    expect(['A', 'B', 'C', 'D'].map((text) => cellText(arm, cellStory(arm, text)))).toEqual(['A', 'B', 'C', 'D']);
+  }, TIMEOUT);
+}

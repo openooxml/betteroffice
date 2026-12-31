@@ -70,6 +70,11 @@ export interface DocxTableRowPatch {
 export interface DocxTableColumnPatch {
     width: number | 'equal';
 }
+/** A cell property left out keeps its value. */
+export interface DocxTableCellPatch {
+    /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+    textDirection?: 'btLr' | 'tbRl' | null;
+}
 export interface DocxCommandTableContext {
     story: string;
     tableIndex: number;
@@ -101,6 +106,8 @@ export interface DocxCommandTableContext {
     columnWidth?: number;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** The cell's `w:textDirection`, when it has one. */
+    cellTextDirection?: string;
     /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
     cellDiagonals?: {
         down: boolean;
@@ -497,7 +504,7 @@ export interface DocxCommandPayloads {
         count: number;
     };
     /**
-     * `patch` changes the table. `format` changes the table, the selected rows and the selected columns
+     * `patch` changes the table. `format` changes the table and the selected rows, columns and cells
      * as one undo step. `equalRows` and the column width `equal` even out the selected rows or columns,
      * or all of them when only one is selected. `equalRows` and `columns` need the layout of the
      * current document and are refused as `layout-pending` without it.
@@ -516,6 +523,7 @@ export interface DocxCommandPayloads {
             table?: DocxTablePatch;
             rows?: DocxTableRowPatch;
             columns?: DocxTableColumnPatch;
+            cells?: DocxTableCellPatch;
         };
     } | {
         op: 'sort';

@@ -67,5 +67,6 @@ export interface TableContextInfo {
   columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
 }

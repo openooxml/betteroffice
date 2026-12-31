@@ -16,7 +16,7 @@ published yet: names and shapes may still change.
 | Go back | `checkpoint`, `restore`, `changes_since` |
 | Save | `export`, `verify`: which parts of the original file are gone, and of which elements it has fewer |
 | Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |
-| PowerPoint only | `accept_attributed`: accept with a comment on each change of a slide that stays |
+| Accept with comments (PowerPoint, Excel) | `accept_attributed`: accept with a comment of the author on each change of a slide that stays, or on each changed cell |
 
 `compare` for workbooks requests what was typed into cells. Formats, tables, charts
 and settings that differ are only listed, and so is a formula that names something

@@ -109,6 +109,7 @@ export type ResidentEngineSession = Pick<
   | 'setCellShading'
   | 'setCellBorders'
   | 'setTableProperties'
+  | 'setCellTextFormat'
   | 'setTableHeaderRows'
   | 'insertTable'
   | 'insertTableFragment'
@@ -990,8 +991,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
-    deleteTable: (table) => applyCommandMutation(table.story, () => {
-      const receipt = JSON.parse(session.delete_table(JSON.stringify(table)));
+    deleteTable: (table, author) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.delete_table(JSON.stringify(table), author?.name, author?.date));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
@@ -1025,6 +1026,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.reorder_rows(JSON.stringify(table), Uint32Array.from(order)));
       markProjectionStories(receipt.changedStoryIds);
+      return receipt;
+    }),
+    setCellTextFormat: (range, patch) => applyCommandMutation(range.anchor.story, () => {
+      const receipt = JSON.parse(session.set_cell_text_format(JSON.stringify(range), JSON.stringify(patch)));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
     setTableHeaderRows: (table, count) => applyCommandMutation(table.story, () => {

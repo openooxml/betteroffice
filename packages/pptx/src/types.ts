@@ -330,6 +330,17 @@ export interface ShapeRect {
   height: number;
 }
 
+/** The width and height every slide of a deck has, in EMU. */
+export interface SlideSize {
+  width: number;
+  height: number;
+}
+
+export interface SlideSizeReceipt {
+  before: SlideSize;
+  after: SlideSize;
+}
+
 export interface TransformReceipt {
   slideId: string;
   shapeId: string;
@@ -432,6 +443,23 @@ export interface PresetShapeDraft {
   text?: string;
   style?: TextStyle;
   textAnchor?: TextVerticalAnchor;
+}
+
+/**
+ * A new table with even column widths and row heights, a header row and banded rows, in the
+ * deck's default table style. Its cells start with the story ids
+ * `story:{shapeId}:table:{row}:{column}`, counted from zero.
+ */
+export interface TableDraft {
+  /** Defaults to `Table`. */
+  name?: string;
+  rect: ShapeRect;
+  /** 1 to 75, as in PowerPoint. */
+  rows: number;
+  /** 1 to 75, as in PowerPoint. */
+  columns: number;
+  /** Cell texts row by row; missing rows and cells stay empty. */
+  cells?: string[][];
 }
 
 export interface PictureDraft {

@@ -617,6 +617,7 @@ test('every change gives the deck as it is through random edits', async () => {
           },
           duplicateSlide: () => slide && invoke('duplicateSlide', slide.id, random(now.slides.length + 1)),
           notes: () => slide && invoke('setSlideNotes', slide.id, `notes ${step}`),
+          slideSize: () => invoke('setSlideSize', pick([9144000, 9906000, 12192000]), 6858000),
           picture: () => slide && invoke('addPicture', slide.id, { name: 'Picture', rect, contentType: 'image/png',
             mediaBase64: pick([pixel, otherPixel]) }),
           textBox: () => slide && invoke('addTextBox', slide.id, draft),
@@ -644,13 +645,14 @@ test('every change gives the deck as it is through random edits', async () => {
           accept: () => proposal && invoke('acceptProposal', proposal.id, { force: true }),
           reject: () => proposal && invoke('rejectProposal', proposal.id),
           peer: () => {
-            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), pick([9001, 101])!);
             const theirs = JSON.parse(peer.snapshotJson()) as DeckSnapshot;
             const vector = peer.encodeStateVector();
             for (let edit = random(3); edit >= 0; edit -= 1) {
               const target = pick(theirs.slides)!;
               const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
-              if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
+              if (!random(5)) peer.setSlideSizeJson(JSON.stringify({ width: pick([9144000, 9906000]), height: 6858000 }));
+              else if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
               else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
               else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
             }
@@ -701,7 +703,7 @@ test('every change gives the deck as it is through random edits', async () => {
   expect(whole).toBe(0);
   expect(partial).toBeGreaterThan(sequences);
   if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'group',
-    'ungroup', 'duplicateSlide', 'notes', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
+    'ungroup', 'duplicateSlide', 'notes', 'slideSize', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
     expect(committed.get(name) ?? 0, name).toBeGreaterThan(0);
   }
 }, Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25) * 2000);

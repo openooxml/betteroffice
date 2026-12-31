@@ -126,12 +126,18 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
-    pub fn delete_table(&self, table_json: &str) -> EngineResult<String> {
+    pub fn delete_table(
+        &self,
+        table_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let ctx = edit_ctx(author_name, author_date)?;
         let receipt = self
             .engine
             .doc()
-            .delete_table(&EditCtx::local("", ""), &table)
+            .delete_table(&ctx, &table)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

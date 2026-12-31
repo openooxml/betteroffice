@@ -140,3 +140,33 @@ test('worker hyperlink dialog edits the captured text range and preserves its di
   expect(await zip.file('word/document.xml')!.async('string')).toContain('Seed');
   expect(await zip.file('word/_rels/document.xml.rels')!.async('string')).toContain('https://example.com/link');
 });
+
+test('the hanging indent of an opened document is named and placed as one on the ruler, also dragged and undone', async ({ page }) => {
+  const file = await seed(false), zip = await JSZip.loadAsync(file.buffer), xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('<w:body>', '<w:body><w:p><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr><w:r><w:t>Hanging</w:t></w:r></w:p>'));
+  await page.goto('/?format=docx&peerless=1');
+  await page.locator('input[type=file]').last().setInputFiles({ ...file, buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
+  const input = page.locator('.paged-editor__input');
+  await input.focus();
+  await input.press('ControlOrMeta+Home');
+  const ruler = page.locator('.docx-horizontal-ruler'), marker = ruler.getByRole('slider', { name: 'First line indent', exact: true });
+  const hangs = async (inches: string) => {
+    // the marker moves when the document answers
+    await expect(async () => {
+      await marker.hover();
+      await expect(ruler.getByRole('tooltip')).toHaveText(`Hanging indent: ${inches}"`, { timeout: 500 });
+    }).toPass({ timeout: 20000 });
+    const [first, left] = [(await marker.boundingBox())!, (await ruler.getByRole('slider', { name: 'Left indent', exact: true }).boundingBox())!];
+    expect(Math.round(left.x - first.x)).toBe(Number(inches) * 96);
+    return first;
+  };
+  const from = await hangs('0.25');
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 - 24, from.y + from.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await hangs('0.50');
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await hangs('0.25');
+});
