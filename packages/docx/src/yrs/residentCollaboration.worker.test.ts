@@ -1433,13 +1433,15 @@ for (const variant of ['default', 'first'] as const) for (const writes of ['nobo
     const { engine } = page;
     if (writes.startsWith('the same')) engine.splitParagraph(end);
     const add = (at = {}) => page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'final', variant, ...at, expectVersion: engine.proposalEngine.version() } as never).ack;
-    expect(await add()).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
-    expect((await add({ page: 0 })).status).toBe('applied');
+    // Who joins once somebody wrote there finds the end of the text as a section of its own.
+    const itsOwn = writes.startsWith('somebody');
+    if (!itsOwn) expect(await add()).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    expect((await add(itsOwn ? {} : { page: 0 })).status).toBe('applied');
     server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
       const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
       expect(closingParagraphs(xml).map(({ ids }) => ids)).toEqual([[], []]);
-      expect([xml.split('<w:headerReference ').length - 1, xml.includes('<w:titlePg')]).toEqual([1, false]);
+      expect([xml.split('<w:headerReference ').length - 1, [...xml.matchAll(/<w:titlePg/g)].map(({ index }) => index > xml.lastIndexOf('</w:p>'))]).toEqual([1, itsOwn && variant === 'first' ? [true] : []]);
     }
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

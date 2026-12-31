@@ -29,5 +29,10 @@ export type ResidentSectionParagraphs = readonly {
 export declare function readSectionSnapshot(engine: ResidentEngineSession, base: Document, opened: Document | undefined, margins: Record<string, DocxSectionMargins>, seeded: ReadonlyMap<string, string>, nativeSections?: boolean, only?: ResidentSectionParagraphs): ResidentSectionSnapshot;
 /** `document` with each section keyed by the body paragraph that closes it in the freshly seeded session. */
 export declare function withSectionIds(document: Document, closing: readonly string[]): Document;
+/** `document` with the sections of its text: those that `closing` closes with their marks, and the end. Each takes over the headers and footers it does not name. */
+export declare function withTextSections(document: Document, closing: readonly {
+    paraId: string;
+    mark: SectionProperties;
+}[]): Document;
 export declare function withSectionNames(document: Document, names: ReadonlyMap<string, string>): Document;
 export declare function withSectionSnapshot(document: Document, snapshot: ResidentSectionSnapshot): Document;

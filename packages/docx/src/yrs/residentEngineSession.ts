@@ -459,7 +459,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const shownBody = added.size ? partDocument().package.document : undefined, shown = shownBody?.sections ?? [];
     const early = !endsInBreak && shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && named(properties).some(id => added.has(id)));
     const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
-    const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
+    const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.slice(0, -1).map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
