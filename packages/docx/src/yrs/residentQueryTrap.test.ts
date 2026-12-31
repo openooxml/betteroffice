@@ -61,15 +61,17 @@ test('a display-list query trap terminates the worker instead of acknowledging f
     worker.onmessage = event => { replies.push(event.data); receive(event); };
     client.onFailure(error => failures.push(error));
     const posted = spyOn(worker, 'postMessage');
-    const hit = spyOn(queryEngine, 'hitTestRegionsByHandle').mockImplementation(() => {
+    const hit = spyOn(worker.sessions[0]!.drawnPages!, 'displayHitTestRegionsJson').mockImplementation(() => {
       throw new WebAssembly.RuntimeError('query allocation failed');
     });
+    const sent = spyOn(queryEngine, 'openDisplayList');
     const log = spyOn(console, 'error').mockImplementation(() => {});
     try {
       await expect(client.edit(command)).rejects.toMatchObject({
         code: 'trap', message: 'Document worker trapped: query allocation failed',
       });
       expect(hit).toHaveBeenCalledTimes(1);
+      expect(sent, 'the page sent into the engine that trapped').not.toHaveBeenCalled();
       const request = posted.mock.calls[0]![0];
       if (request.type !== 'edit') throw new Error('Expected a worker edit request');
       expect(replies.filter(reply => reply.id === request.id)).toEqual([
@@ -83,6 +85,7 @@ test('a display-list query trap terminates the worker instead of acknowledging f
       expect(posted).toHaveBeenCalledTimes(1);
     } finally {
       log.mockRestore();
+      sent.mockRestore();
       hit.mockRestore();
       posted.mockRestore();
     }

@@ -654,6 +654,8 @@
       "bottom": "Bottom border",
       "left": "Left border",
       "right": "Right border",
+      "diagonalDown": "Diagonal down border",
+      "diagonalUp": "Diagonal up border",
       "styleAriaLabel": "Border style",
       "tooltip": "Borders"
     },

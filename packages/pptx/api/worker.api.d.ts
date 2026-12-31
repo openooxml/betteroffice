@@ -1731,6 +1731,8 @@ export declare class PptxPeerNotReadyError extends Error {
 export declare class PptxWorkerEditorFailedError extends Error {
     readonly cause: unknown;
     readonly code = "editor-failed";
+    /** Set when the engine could not be loaded. */
+    readonly reason?: 'engine-load-failed';
     constructor(cause: unknown);
 }
 export declare class PptxWorkerEditorDisposedError extends Error {
@@ -4525,7 +4527,7 @@ export interface InitOutput {
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
-    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;

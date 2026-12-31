@@ -1809,21 +1809,42 @@ fn exact_at(value: f64, digits: i64) -> bool {
     n <= 22 && twos >= n && odd % 5u64.pow(n as u32) == 0
 }
 
-/// `value` at fifteen significant digits. scaled to a whole number of them,
-/// one clear of a half by more than the product's own error is rounded as it
-/// is; the others are written out.
+/// `value` at fifteen significant digits, half away from zero. a whole number
+/// of so many digits is its own; others are scaled to one. the product is off by
+/// at most half of its last place, so it rounds right unless it ends on a half,
+/// and there what the product lost decides.
 pub(crate) fn fifteen(value: f64) -> f64 {
     let size = value.abs();
-    let places = POW10.partition_point(|power| size * power < 1e14);
-    if let Some(power) = POW10.get(places) {
-        let scaled = size * power;
-        let digits = scaled.round();
-        if scaled < 1e15 && (scaled - digits).abs() < 0.5 - 1.2e-16 * scaled {
-            return (digits / power).copysign(value);
+    if (1e-7..1e15).contains(&size) {
+        if size as i64 as f64 == size {
+            return value;
         }
+        let twos = (size.to_bits() >> 52) as i32 - 1023;
+        let mut power = POW10[(14 - ((twos * 1233) >> 12)) as usize];
+        let mut scaled = size * power;
+        if scaled >= 1e15 {
+            power /= 10.0;
+            scaled = size * power;
+        }
+        let mut digits = (scaled + 0.5) as i64 as f64;
+        if digits - scaled == 0.5 && product_loss(size, power, scaled) < 0.0 {
+            digits -= 1.0;
+        }
+        return (digits / power).copysign(value);
     }
     let (m, e) = fifteen_digits(size);
     decimal_to_f64(m, e).copysign(value)
+}
+
+/// what `a * b` is above the rounded `product`, exactly.
+fn product_loss(a: f64, b: f64, product: f64) -> f64 {
+    let halves = |x: f64| {
+        let wide = 134_217_729.0 * x;
+        let high = wide - (wide - x);
+        (high, x - high)
+    };
+    let ((ah, al), (bh, bl)) = (halves(a), halves(b));
+    ((ah * bh - product) + ah * bl + al * bh) + al * bl
 }
 
 const POW10: [f64; 23] = [
@@ -2481,9 +2502,11 @@ mod round_fifteen_tests {
                 .parse()
                 .unwrap();
             let beside = f64::from_bits(half.to_bits() + next() % 7 - 3);
+            let edge: f64 = format!("1e{}", next() as i64 % 24 - 8).parse().unwrap();
+            let edge = f64::from_bits(edge.to_bits() + next() % 7 - 3);
             let date = 30_000.0 + (next() % 2_600_000_000) as f64 / 86_400.0;
             let any = f64::from_bits(next() >> 1);
-            for value in [half, beside, date, any]
+            for value in [half, beside, edge, date, any]
                 .into_iter()
                 .filter(|v| v.is_normal())
             {

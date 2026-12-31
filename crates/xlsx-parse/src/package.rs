@@ -389,6 +389,32 @@ impl PreservedPackage {
         crate::write::annotations_follow(wb, self, origins, axes)
     }
 
+    /// The data validations a save writes on `wb`'s sheet at `index`: the ones this package
+    /// keeps, moved with the edits since it was read, under the session's own.
+    #[doc(hidden)]
+    pub fn data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<crate::SheetDataValidation>, ParseError> {
+        crate::write::sheet_data_validations(wb, index, Some(self), origins, axes)
+    }
+
+    /// Those of [`Self::data_validations`] that no edit of the session has touched, each with its
+    /// number in the sheet's part.
+    #[doc(hidden)]
+    pub fn file_data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<(u32, crate::SheetDataValidation)>, ParseError> {
+        crate::write::file_data_validations(wb, index, self, origins, axes)
+    }
+
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
     /// would strand.
     #[doc(hidden)]
@@ -2233,9 +2259,18 @@ pub(crate) struct PartContentType {
 }
 
 struct SheetEntry {
+    name: Option<String>,
     relationship_id: Option<String>,
     sheet_id: Option<u32>,
     attributes: Vec<XmlAttribute>,
+}
+
+/// The names of the sheets `workbook_xml` lists, in the order of its source sheets.
+#[doc(hidden)]
+pub fn source_sheet_names(workbook_xml: &[u8]) -> Vec<String> {
+    let entries = parse_sheet_entries(workbook_xml).unwrap_or_default();
+    let names = entries.into_iter().map(|entry| entry.name);
+    names.map(Option::unwrap_or_default).collect()
 }
 
 fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
@@ -2253,6 +2288,7 @@ fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
                     && sheets_depth.is_some_and(|sheets| depth == sheets + 1) =>
             {
                 entries.push(SheetEntry {
+                    name: attr(&element, b"name")?,
                     relationship_id: attr(&element, b"id")?,
                     sheet_id: attr(&element, b"sheetId")?.and_then(|id| id.parse().ok()),
                     attributes: attributes(&element)?,
