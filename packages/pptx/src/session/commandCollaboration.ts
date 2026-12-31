@@ -1,5 +1,5 @@
 import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
-import type { PipeCommandPayload, PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { PptxPresenceCursor, PptxPresencePeer } from '../collaboration/types';
 import type { PresentationCommandClient } from './commandProtocol';
 
@@ -17,7 +17,7 @@ export function createPresentationCollaborationPipe() {
         else endpoints.set(provider, { receive, lost });
         return {
           post(ops) {
-            if (retired || !endpoints.has(provider)) return Promise.reject(new Error(retired ?? 'Collaboration replica is retired'));
+            if (retired || !endpoints.has(provider)) return Promise.reject(new Error(retired ?? REPLICA_RETIRED));
             return post({ provider, ops });
           },
           close() { endpoints.delete(provider); },

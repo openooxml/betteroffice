@@ -55,6 +55,8 @@ export interface OpenedCommandArm extends CommandArm {
   resident: ResidentEngineSession;
   /** The host metadata JSON opening the package returned, which a save of it takes. */
   hostJson?: string;
+  /** The package opened. */
+  bytes: Uint8Array;
 }
 
 export async function openCommandEngine(
@@ -171,7 +173,7 @@ export async function openCommandEngine(
     measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } },
     renderEnv: {},
   }));
-  return { engine, resident: engine, native: raw, hostJson, state: stateAt(selected), version: 0, seq: 0 };
+  return { engine, resident: engine, native: raw, hostJson, bytes, state: stateAt(selected), version: 0, seq: 0 };
 }
 
 export function command<K extends DocxCommandKind>(

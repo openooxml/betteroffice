@@ -1,3 +1,4 @@
+import { withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
 import type { NavigationContext, NavigationOptions } from '../selectionData';
 import { createSelectionDataNavigation, selectionFrameContains, selectionHidden, selectionMerges } from '../selectionData';
 import { openWorkbookSession, rangeRect, selectionAt } from '@betteroffice/xlsx';
@@ -374,7 +375,7 @@ export function useSessionWorkbook(
       value && typeof value === 'object' && 'message' in value ? String(value.message) : String(value)
     );
     setError(error);
-    latest.current.props.onError?.(error);
+    latest.current.props.onError?.(withEngineLoadReason(error));
   }, []);
 
   useEffect(() => {

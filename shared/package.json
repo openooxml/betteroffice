@@ -18,6 +18,7 @@
     "./collaboration-pipe/main": "./collaboration-pipe/main.ts",
     "./collaboration-pipe/protocol": "./collaboration-pipe/protocol.ts",
     "./collaboration-pipe/worker": "./collaboration-pipe/worker.ts",
+    "./ConnectionEnded": "./ConnectionEnded.tsx",
     "./docxText": "./docxText.ts",
     "./editor-host/Editor.": "./editor-host/Editor.tsx",
     "./editor-host/collaboration/createRoomTransport": "./editor-host/collaboration/createRoomTransport.ts",

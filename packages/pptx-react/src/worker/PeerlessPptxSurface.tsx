@@ -1,3 +1,4 @@
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
 import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import { isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
@@ -504,6 +505,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />}
       {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
     </EditorChromeContext.Provider></div>}
+    {props.collaboration?.presence && <ConnectionEnded provider={props.collaboration.presence}
+      readOnly={props.readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
     {!failure && (!props.file || !presentation || empty) && <div role="status" data-testid="pptx-worker-status" style={{ position: 'absolute' }}>
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')
         : props.loadingIndicator !== undefined ? props.loadingIndicator : t('worker.preparing')}

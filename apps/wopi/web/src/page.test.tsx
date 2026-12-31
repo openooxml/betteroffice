@@ -1,6 +1,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { GlobalWindow } from "happy-dom";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
 import { CollaborationError } from "../../../../packages/docx/src/collaboration/types";
@@ -1028,6 +1029,29 @@ test("a page that was sent more than it can take asks for a reload, also after C
     await act(async () => { await h.loaded.actions.close!(); });
     expect(h.view.getByRole("alert").textContent).toMatch(reload);
   } finally { warning.mockRestore(); }
+});
+
+test("the editor's own line about the connection hides only behind a banner that says the same", async () => {
+  const h = await mount();
+  const said = () => h.view.queryByRole("alert")?.className.split(" ").includes("wopi-cut-off") ?? false;
+  await act(async () => mounts[0]!.onError(new Error("Could not read a cursor.")));
+  expect(said()).toBe(false);
+  await act(async () => mounts[0]!.onError(new CollaborationError("transport", "Transport error: offline"), "retry"));
+  expect(said()).toBe(true);
+  const sheet = document.createElement("style");
+  sheet.textContent = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  document.head.append(sheet);
+  const editor = h.view.getByTestId("editor");
+  editor.innerHTML = '<div data-testid="connection-ended"><span>You are no longer connected.</span><button>Reload page</button></div>';
+  const shown = (selector: string) => getComputedStyle(editor.querySelector(selector)!).display !== "none";
+  expect(shown("div")).toBe(false);
+  await act(async () => { h.snapshotEvent(false, "lockedElsewhere"); });
+  expect(h.view.getByRole("alert").textContent).toContain("edited elsewhere");
+  expect(said()).toBe(false);
+  expect([shown("div"), shown("button")]).toEqual([true, false]);
+  sheet.remove();
+  await act(async () => { h.snapshotEvent(true, null); });
+  expect(said()).toBe(false);
 });
 
 test("a stalled Close completes after timeout and a second Close is a no-op", async () => {

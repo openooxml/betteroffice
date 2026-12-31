@@ -1,7 +1,8 @@
 //! Field data (`w:fldData`), which the model does not hold: put back after a save into the
 //! paragraphs that read as before.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::paragraph_identity::{
@@ -69,6 +70,22 @@ const END: char = '\u{3}';
 const SIMPLE: char = '\u{4}';
 const CLOSE: char = '\u{5}';
 
+/// A text between two tags as the parser reads it: without the comments and CDATA in it.
+fn text_in(mut xml: &str) -> String {
+    let mut text = String::new();
+    loop {
+        let (plain, other) = xml.split_at(xml.find('<').unwrap_or(xml.len()));
+        text.push_str(&unescaped(plain, 0..plain.len()).unwrap_or_default());
+        let close = match other {
+            "" => return text,
+            other if other.starts_with("<!--") => "-->",
+            other if other.starts_with("<![CDATA[") => "]]>",
+            _ => "?>",
+        };
+        xml = other.split_once(close).map_or("", |(_, rest)| rest);
+    }
+}
+
 /// The data of the field character or simple field that starts at `at`.
 fn data_in<'a>(xml: &'a str, tags: &[Tag<'a>], at: usize) -> Option<Data<'a>> {
     let holder = &tags[at];
@@ -101,6 +118,49 @@ fn data_in<'a>(xml: &'a str, tags: &[Tag<'a>], at: usize) -> Option<Data<'a>> {
 impl Paragraph<'_> {
     fn data(&self) -> impl Iterator<Item = Data<'_>> {
         self.marks.iter().filter_map(|mark| mark.data)
+    }
+
+    /// Its fields that stand in no other one which ends here too, each by its letters and digits,
+    /// with its marks. A save may write what is between those in another way. One that ends in a
+    /// later paragraph reads to the end of this one.
+    fn outer_fields(&self) -> Vec<(String, Range<usize>)> {
+        // The first letter and the first mark of each open field, and all four of each whole one.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let mut whole: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        let mut next = 0;
+        for (at, letter) in self.reads.char_indices() {
+            if matches!(letter, BEGIN | SIMPLE) {
+                open.push((at, next));
+            }
+            next += usize::from(matches!(letter, BEGIN | SEPARATE | END | SIMPLE));
+            if matches!(letter, END | CLOSE)
+                && let Some((start, first)) = open.pop()
+            {
+                // Those in it leave their paragraph only with it.
+                while whole.pop_if(|(letters, _)| letters.start > start).is_some() {}
+                whole.push((start..at + 1, first..next));
+            }
+        }
+        let open = open.into_iter();
+        whole.extend(open.map(|(start, first)| (start..self.reads.len(), first..next)));
+        let read = |letters: Range<usize>| {
+            let letters = self.reads[letters].chars();
+            letters
+                .filter(|letter| *letter <= CLOSE || letter.is_alphanumeric())
+                .collect()
+        };
+        let fields = whole.into_iter();
+        fields
+            .map(|(letters, marks)| (read(letters), marks))
+            .collect()
+    }
+
+    /// The data of each of some of its marks, as a save writes it.
+    fn data_of(&self, marks: Range<usize>) -> Vec<Option<Cow<'_, str>>> {
+        let marks = self.marks.get(marks).unwrap_or_default().iter();
+        marks
+            .map(|mark| mark.data.map(|data| line_feeds(data.text)))
+            .collect()
     }
 
     /// The codes of its fields and whether they hold data, those that do first.
@@ -169,7 +229,7 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
             },
             "t" | "delText" | "instrText" | "delInstrText" if !tag.end && !tag.empty => {
                 let next = tags.get(at + 1)?.range.start;
-                let text = unescaped(xml, tag.range.end..next).unwrap_or_default();
+                let text = text_in(&xml[tag.range.end..next]);
                 if name.ends_with("nstrText") {
                     let code = text.split_whitespace().collect::<String>();
                     all[paragraph].reads.push_str(&code);
@@ -207,6 +267,10 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
         }
         all[paragraph].reads.push(mark);
         all[paragraph].reads.push_str(&code);
+        // A save writes a simple field in one tag as two.
+        if mark == SIMPLE && tag.empty {
+            all[paragraph].reads.push(CLOSE);
+        }
         if mark != CLOSE {
             let data = data_in(xml, &tags, at);
             all[paragraph].marks.push(Mark {
@@ -271,7 +335,7 @@ pub(super) fn all_there(source: &str, written: &str) -> bool {
 /// its ID, which the save may have `assigned`, or without IDs its place among the `ordinals` of
 /// the written body, that `edited` does not name and that reads as before. The ones beside it
 /// must be the same too, whatever was typed there, as a paragraph that is joined or deleted may
-/// leave its ID to the next.
+/// leave its ID to the next. A field stays bare if it could be another one: see [`unsure`].
 /// `None` when a part cannot be read.
 pub(super) fn restore<'a>(
     source: &str,
@@ -329,17 +393,17 @@ pub(super) fn restore<'a>(
         }
     }
 
+    let as_before = |at: usize| {
+        stands[at]
+            .is_some_and(|to: usize| !edited(before[at].ordinal) && now[to].reads == was[at].reads)
+    };
+    let unsure = unsure(&was, as_before);
     let mut inserted: Vec<(&Mark<'_>, Data<'_>)> = Vec::new();
     let mut open = Vec::new();
     for (at, paragraph) in was.iter().enumerate() {
         if paragraph.data().next().is_none() {
             continue;
         }
-        let as_before = |at: usize| {
-            stands[at].is_some_and(|to: usize| {
-                !edited(before[at].ordinal) && now[to].reads == was[at].reads
-            })
-        };
         let same = stands[at].map(|at| &now[at]).filter(|now| {
             let mut beside = paragraph.beside.iter().zip(now.beside);
             as_before(at)
@@ -357,10 +421,18 @@ pub(super) fn restore<'a>(
             open.push(at);
             continue;
         };
-        for (was, now) in paragraph.marks.iter().zip(&same.marks) {
+        let mut bare = false;
+        for (nth, (was, now)) in paragraph.marks.iter().zip(&same.marks).enumerate() {
             if let Some(data) = was.data.filter(|_| now.data.is_none()) {
-                inserted.push((now, data));
+                if unsure.contains(&(at, nth)) {
+                    bare = true;
+                } else {
+                    inserted.push((now, data));
+                }
             }
+        }
+        if bare {
+            open.push(at);
         }
     }
     inserted.sort_unstable_by_key(|(mark, _)| mark.tag.start);
@@ -389,6 +461,41 @@ pub(super) fn restore<'a>(
     let lost = lost.collect();
     let xml = (!inserted.is_empty()).then(|| with_data(written, &inserted));
     Some(Restored { xml, lost })
+}
+
+/// The source paragraphs and marks of the fields that could be another one now, with other data.
+/// Text does not tell fields apart that read the same, and one may stand in the paragraph of
+/// another, which then reads as before. So it is only certain if all of them held the same data,
+/// or if every paragraph that held one stands `as_before`.
+fn unsure(was: &[Paragraph<'_>], as_before: impl Fn(usize) -> bool) -> HashSet<(usize, usize)> {
+    // The data of the first field that reads so, and whether another held other data.
+    let mut held = HashMap::new();
+    for paragraph in was {
+        for (reads, marks) in paragraph.outer_fields() {
+            let data = paragraph.data_of(marks);
+            let (first, mixed) = held.entry(reads).or_insert_with(|| (data.clone(), false));
+            *mixed |= *first != data;
+        }
+    }
+    held.retain(|_, (_, mixed)| *mixed);
+    if held.is_empty() {
+        return HashSet::new();
+    }
+    // Of those, the ones that stood in a paragraph which does not stand as before.
+    let mut moved = HashSet::new();
+    let of = |at: usize| was[at].outer_fields().into_iter();
+    for at in (0..was.len()).filter(|at| !was[*at].marks.is_empty() && !as_before(*at)) {
+        moved.extend(
+            of(at)
+                .map(|(reads, _)| reads)
+                .filter(|reads| held.contains_key(reads)),
+        );
+    }
+    let fields = (0..was.len()).flat_map(|at| of(at).map(move |(reads, marks)| (at, reads, marks)));
+    let fields = fields.filter(|(_, reads, _)| moved.contains(reads));
+    fields
+        .flat_map(|(at, _, marks)| marks.map(move |mark| (at, mark)))
+        .collect()
 }
 
 /// Which of the `open` source paragraphs lost data, and whether a field of theirs may stand bare.
@@ -499,8 +606,17 @@ fn lost(
     lost
 }
 
-/// `xml` with each data in its mark. A carriage return, which a reader takes for a line feed, is
-/// written as one: elsewhere than between tags it would keep the next save from patching the part.
+/// A data with line feeds for its carriage returns, as a reader takes them: elsewhere than between
+/// tags one would keep the next save from patching the part.
+fn line_feeds(data: &str) -> Cow<'_, str> {
+    if data.contains('\r') {
+        Cow::Owned(data.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(data)
+    }
+}
+
+/// `xml` with each data in its mark.
 fn with_data(xml: &str, inserted: &[(&Mark<'_>, Data<'_>)]) -> String {
     let more: usize = inserted.iter().map(|(_, data)| data.text.len() + 80).sum();
     let mut output = String::with_capacity(xml.len() + more);
@@ -523,7 +639,7 @@ fn with_data(xml: &str, inserted: &[(&Mark<'_>, Data<'_>)]) -> String {
             output.extend([" xml:space=\"", space, "\""]);
         }
         output.push('>');
-        output.push_str(&data.text.replace("\r\n", "\n").replace('\r', "\n"));
+        output.push_str(&line_feeds(data.text));
         output.extend(["</", prefix, "fldData>"]);
         if mark.empty {
             output.extend(["</", name, ">"]);
@@ -983,6 +1099,231 @@ mod tests {
         let source = part(&[(1, whole.clone()), (2, whole)]);
         let nameless = source.replace("w14:paraId", "w:rsidR");
         assert!(all_there(&source, &source) && !all_there(&nameless, &nameless));
+    }
+
+    #[test]
+    fn a_look_alike_with_other_data_that_left_a_line_near_it_leaves_a_line_bare() {
+        let (one, two) = (cite("(1)", "MTEx"), cite("(1)", "MjIy"));
+        let bare = cite("(1)", "");
+        // The second citation was deleted and the first one brought to its place by Enter and by
+        // joins that keep the ID of the second line: also over an empty line, and over one whose
+        // words were typed anew.
+        for (between, typed) in [
+            (None, None),
+            (Some(""), Some("")),
+            (Some("Old"), Some("New")),
+        ] {
+            let line = |words: Option<&str>| words.map(|words| (5, text(words)));
+            let lines = |first: String, words: Option<&str>, second: &str| {
+                let lines = [Some((1, first)), line(words), Some((2, second.to_owned()))];
+                let end = Some((3, text("End")));
+                part(&lines.into_iter().chain([end]).flatten().collect::<Vec<_>>())
+            };
+            let source = lines(text("One ") + &one, between, &two);
+            let edited: &[u32] = if between == typed { &[0] } else { &[0, 1] };
+            let written = lines(text("One "), typed, &bare);
+            let (xml, named) = saved(&source, &written, None, edited);
+            assert!(!xml.contains("MTEx") && !xml.contains("MjIy"), "{xml}");
+            assert!(
+                named.contains(&(if between.is_some() { 2 } else { 1 }, true)),
+                "{named:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_citation_gets_data_back_where_it_does_not_matter_which_it_is() {
+        let bare = cite("(1)", "");
+        let lines = |first: &str, second: &str| {
+            part(&[
+                (1, text("One ") + first),
+                (2, second.to_owned()),
+                (3, text("End")),
+            ])
+        };
+        // The first one is deleted: the other citation of the next line gets its data back.
+        let next = |data: [&str; 2]| cite("(1)", data[0]) + &cite("(2)", data[1]);
+        let source = lines(&cite("(1)", "MTEx"), &next(["MjIy", "MzMz"]));
+        let (xml, named) = saved(&source, &lines("", &next(["", ""])), None, &[0]);
+        let expected = lines("", &next(["", "MzMz"]));
+        assert_eq!((xml, named), (expected, vec![(0, false), (1, true)]));
+        // The same data with other line ends is no other data.
+        let source = lines(&cite("(1)", "MTEx\r\nMTEx"), &cite("(1)", "MTEx\nMTEx"));
+        let (xml, _) = saved(&source, &lines("", &bare), None, &[0]);
+        assert_eq!(xml, lines("", &cite("(1)", "MTEx\nMTEx")));
+        // An edited line that holds one may have given its own away for it.
+        let source = lines(&cite("(1)", "MTEx"), &cite("(1)", "MjIy"));
+        let (xml, named) = saved(&source, &lines(&bare, &bare), None, &[0]);
+        assert_eq!(
+            (xml, named),
+            (lines(&bare, &bare), vec![(0, true), (1, true)])
+        );
+        // The field that EndNote puts in each citation reads the same in all of them.
+        let endnote = |shown: &str, data: &str| {
+            let inner = mark("begin", data) + &code("ADDIN EN.CITE.DATA") + &mark("end", "");
+            let begin = mark("begin", data) + &code(CITE) + &inner;
+            begin + &mark("separate", "") + &text(shown) + &mark("end", "")
+        };
+        let source = lines(&endnote("(1)", "MTEx"), &endnote("(2)", "MjIy"));
+        let bare_ones = [endnote("(1)", ""), endnote("(2)", "")];
+        let (xml, named) = saved(&source, &lines(&bare_ones[0], &bare_ones[1]), None, &[0]);
+        let expected = lines(&bare_ones[0], &endnote("(2)", "MjIy"));
+        assert_eq!((xml, named), (expected, vec![(0, true)]));
+        // A line end in the text of one is a space after a save.
+        let doe = |space: &str, data: &str| cite(&format!("(Doe,{space}2020)"), data);
+        let source = lines(&doe("\n", "MTEx"), &doe(" ", "MjIy"));
+        let written = lines("", &doe(" ", ""));
+        assert_eq!(saved(&source, &written, None, &[0]).0, written);
+        // A save leaves out the comment in a text.
+        let source = lines(
+            &cite("(1)<!--x--><![CDATA[y]]>", "MTEx"),
+            &cite("(1)", "MjIy"),
+        );
+        let written = lines("", &bare);
+        assert_eq!(saved(&source, &written, None, &[0]).0, written);
+        // One in a field over several lines is a look-alike too.
+        let quote = mark("begin", "") + &code("QUOTE") + &mark("separate", "");
+        let quote = quote + &cite("(1)", "MTEx");
+        let written = lines("", &bare);
+        let source = lines(&quote, &cite("(1)", "MjIy"));
+        assert_eq!(saved(&source, &written, None, &[0]).0, written);
+        // It may be carried past any line, and only a line that held one matters.
+        let far = |first: &str, second: &str, words: &str| {
+            let cited = [(1, text("One ") + first), (2, text("Between"))];
+            let end = [(3, second.to_owned()), (4, text(words))];
+            part(&cited.into_iter().chain(end).collect::<Vec<_>>())
+        };
+        let cited = |words: &str| far(&cite("(1)", "MTEx"), &cite("(1)", "MjIy"), words);
+        let written = far("", &bare, "End");
+        assert_eq!(saved(&cited("End"), &written, None, &[0]).0, written);
+        let (xml, named) = saved(&cited("End"), &far(&bare, &bare, "New"), None, &[3]);
+        assert_eq!((xml, named), (cited("New"), vec![]));
+    }
+
+    /// Three lines of up to three citations that read the same, with one of two data, and words, in
+    /// every state that splits, joins and deletions in any row can bring them to. None gets the
+    /// data of another one, and all keep their own while the lines are those of the source.
+    #[test]
+    fn no_row_of_splits_and_joins_gives_a_citation_the_data_of_another() {
+        const MOST: usize = 3;
+        // All of them take minutes.
+        const EVERY: usize = 23;
+        // The data of citations, the last one in a field of its own, then words and a field that
+        // is one tag, which a save writes as two.
+        const ITEMS: [&str; 6] = ["MTEx", "MjIy", "MzMz", "one", "two", "XE"];
+        type State = Vec<(u32, Vec<usize>)>;
+        let is_word = |item: usize| item > 2;
+        // The source lines, each a row of items.
+        let mut rows = vec![Vec::new()];
+        for from in 0..2 {
+            let longer: Vec<Vec<usize>> = rows
+                .iter()
+                .filter(|row: &&Vec<usize>| row.len() == from)
+                .flat_map(|row| (0..ITEMS.len()).map(|item| [row.as_slice(), &[item]].concat()))
+                .collect();
+            rows.extend(longer);
+        }
+        let (mut documents, mut states) = (0_usize, 0_usize);
+        let (mut kept, mut bare) = (0_usize, 0_usize);
+        for nth in 0..rows.len().pow(3) {
+            let lines = [0, 1, 2].map(|line| &rows[nth / rows.len().pow(line) % rows.len()]);
+            let items: Vec<usize> = lines.into_iter().flatten().copied().collect();
+            let cited = items.iter().filter(|item| !is_word(**item)).count();
+            if items.len() > MOST || cited < 2 {
+                continue;
+            }
+            documents += 1;
+            if documents % EVERY != 0 {
+                continue;
+            }
+            let mut place = 0..;
+            let source: State = (1..)
+                .zip(lines.map(|line| place.by_ref().take(line.len()).collect()))
+                .collect();
+            let render = |lines: &State, data: bool| {
+                let item = |place: &usize| match items[*place] {
+                    5 if data => "<w:fldSimple w:instr=\"XE\"/>".to_owned(),
+                    5 => "<w:fldSimple w:instr=\"XE\"></w:fldSimple>".to_owned(),
+                    item if is_word(item) => text(ITEMS[item]),
+                    item => {
+                        let cite = cite("(1)", if data { ITEMS[item] } else { "" });
+                        let quote = mark("begin", "") + &code("QUOTE") + &mark("separate", "");
+                        if item == 2 {
+                            quote + &cite + &mark("end", "")
+                        } else {
+                            cite
+                        }
+                    }
+                };
+                let line =
+                    |(id, row): &(u32, Vec<usize>)| (*id, row.iter().map(item).collect::<String>());
+                part(&lines.iter().map(line).collect::<Vec<_>>())
+            };
+            let reads = |row: &Vec<usize>| -> Vec<Option<usize>> {
+                let word = |place: &usize| Some(items[*place]).filter(|item| is_word(*item));
+                row.iter().map(word).collect()
+            };
+            let before = render(&source, true);
+            let (mut seen, mut next) = (HashSet::from([source.clone()]), vec![source.clone()]);
+            while let Some(state) = next.pop() {
+                let edited: Vec<u32> = (0..3)
+                    .filter(|line| {
+                        let was = &source[*line as usize];
+                        let same = |now: &&(u32, Vec<usize>)| {
+                            now.0 == was.0 && reads(&now.1) == reads(&was.1)
+                        };
+                        !state.iter().any(|now| same(&now))
+                    })
+                    .collect();
+                let (xml, _) = saved(&before, &render(&state, false), None, &edited);
+                let mut fields = xml.split("fldCharType=\"begin\"").skip(1);
+                for place in state.iter().flat_map(|(_, row)| row) {
+                    if is_word(items[*place]) {
+                        continue;
+                    }
+                    let field = fields.nth(usize::from(items[*place] == 2));
+                    let field = field.expect("a field for each citation");
+                    let field = field.split("</w:r>").next().unwrap_or_default();
+                    let own = field.contains(ITEMS[items[*place]]);
+                    let stands = edited.is_empty() && state.len() == source.len();
+                    let none = !field.contains("fldData") && !stands;
+                    assert!(own || none, "{items:?} {source:?} {state:?}\n{xml}");
+                    kept += usize::from(own);
+                    bare += usize::from(none);
+                }
+                states += 1;
+                let mut reach = |mut state: State| {
+                    // A line that Enter made has an ID of its own, whichever it is.
+                    for (id, (own, _)) in (91..).zip(&mut state) {
+                        *own = if *own > 3 { id } else { *own };
+                    }
+                    if state.len() <= 4 && seen.insert(state.clone()) {
+                        next.push(state);
+                    }
+                };
+                for (at, (_, row)) in state.iter().enumerate() {
+                    for cut in 0..=row.len() {
+                        let mut split = state.clone();
+                        let rest = split[at].1.split_off(cut);
+                        split.insert(at + 1, (90, rest));
+                        reach(split);
+                    }
+                    for gone in 0..row.len() {
+                        let mut less = state.clone();
+                        less[at].1.remove(gone);
+                        reach(less);
+                    }
+                    for id in [at, at + 1].into_iter().filter(|_| at + 1 < state.len()) {
+                        let mut joined = state.clone();
+                        let (_, rest) = joined.remove(at + 1);
+                        joined[at].1.extend(rest);
+                        joined[at].0 = state[id].0;
+                        reach(joined);
+                    }
+                }
+            }
+        }
+        assert!(kept > 100 && states > 10_000, "{kept} {bare} of {states}");
     }
 
     #[test]

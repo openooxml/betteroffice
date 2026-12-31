@@ -47,7 +47,7 @@ export declare class PresencePeers {
 }
 
 // ---- collaboration/provider.d.ts ----
-import { type CollaborationErrorListener, type CollaborationProviderOptions, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusListener, type CollaborationTransport, type VsdxPresenceCursor, type VsdxPresenceListener, type VsdxPresencePeer } from './types';
+import { type CollaborationErrorListener, type CollaborationProviderOptions, type CollaborationReplica, type CollaborationStatus, type CollaborationStatusChange, type CollaborationStatusListener, type CollaborationTransport, type VsdxPresenceCursor, type VsdxPresenceListener, type VsdxPresencePeer } from './types';
 import type { AsyncDiagramSession } from '../session/protocol';
 type AsyncReplica = Pick<AsyncDiagramSession, 'clientId' | 'encodeStateVector' | 'encodeStateAsUpdate' | 'encodeDiff' | 'onUpdate' | 'onResync' | 'failure' | 'onFailure'> & {
     applyUpdate(update: Uint8Array): Promise<unknown>;
@@ -74,6 +74,8 @@ export declare class CollaborationProvider {
     private hasTransportSubscription;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
     private wantsConnection;
     private isOpen;
     private isDestroyed;
@@ -98,6 +100,7 @@ export declare class CollaborationProvider {
     constructor(replica: CollaborationReplica, transport: CollaborationTransport, options?: CollaborationProviderOptions);
     get status(): CollaborationStatus;
     get synced(): boolean;
+    get ended(): CollaborationStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly VsdxPresencePeer[];
     setCursor(cursor: VsdxPresenceCursor | null): void;
@@ -176,6 +179,8 @@ export type CollaborationStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface CollaborationStatusChange {
     status: CollaborationStatus;
     synced: boolean;
+    /** When sharing ends, call `connect()` for `retry` or reload the page for `reload`. */
+    ended?: 'retry' | 'reload';
 }
 export type CollaborationErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
 export declare class CollaborationError extends Error {

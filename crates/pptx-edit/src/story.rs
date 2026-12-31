@@ -928,7 +928,12 @@ impl DeckSession {
     fn story_source(&self, story_id: &str) -> EditResult<StorySource> {
         let owner = self.story_owners.owner(&self.doc.transact(), story_id)?;
         let slide_ids: Vec<_> = owner.into_iter().map(|(slide_id, _)| slide_id).collect();
-        let slide = crate::deck::snapshot_selected_slides(&self.doc, &self.package, &slide_ids)?;
+        let slide = crate::deck::snapshot_selected_slides(
+            &self.doc,
+            &self.package,
+            &slide_ids,
+            &mut Default::default(),
+        )?;
         Ok(StorySource {
             fields: crate::target::field_paragraphs(&self.package, &slide, story_id),
             slide,

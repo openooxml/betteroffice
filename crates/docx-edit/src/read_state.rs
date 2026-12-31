@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use yrs::{Any, Map, Out, ReadTxn, TextRef, Transact};
+use serde_json::Value;
+use yrs::{Any, Map, MapRef, Out, ReadTxn, TextRef, Transact};
 
 use crate::format::run_font_slot_flags;
+use crate::inline_content::{field_words, node_words, revision_text};
 use crate::op::{OpError, OpResult};
-use crate::ops::{ChunkKind, capture_pilcrow};
+use crate::ops::{Chunk, ChunkKind, capture_pilcrow};
 use crate::queries::TextView;
 use crate::{
     ChangeInfo, EditingDoc, KIND_KEY, ParagraphId, StoryId, StoryRange, map_string, story_ref,
@@ -15,6 +17,127 @@ use crate::{
 
 /// Preview cap for [`RevisionInfo::preview`], in Unicode scalar values.
 const PREVIEW_MAX_CHARS: usize = 80;
+
+/// What a list of changes says for a chunk in other words than those of the text.
+enum Words {
+    Control(Any),
+    Field,
+    /// A field whose links and simple fields stand before it.
+    Whole,
+    /// What stands at `index` of the result of the field at `owner`.
+    Part {
+        owner: u32,
+        index: i64,
+    },
+}
+
+/// The chunks a list of changes words itself, in order. What a field shows is read only for the
+/// changes that hold it.
+fn worded<'a, T: ReadTxn>(chunks: &'a [Chunk], txn: &T) -> Vec<(&'a Chunk, Words)> {
+    let mut worded = Vec::new();
+    let mut parts = BTreeMap::new();
+    for (at, chunk) in chunks.iter().enumerate() {
+        let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+            continue;
+        };
+        let words = match map_string(map, txn, KIND_KEY).as_deref() {
+            Some("sdt") => match map.get(txn, "content") {
+                Some(Out::Any(content)) => Words::Control(content),
+                _ => continue,
+            },
+            Some("field") => {
+                if let Some(id) = projection_id(map, txn) {
+                    let owner = chunk.start;
+                    for part in chunks[..at].iter().rev() {
+                        let mark = part.attrs.get("fieldResult");
+                        let of = projection_number(mark, "id");
+                        if matches!(part.kind, ChunkKind::Pilcrow(_))
+                            || of.is_some_and(|of| of != id)
+                        {
+                            break;
+                        }
+                        if let Some(index) = of.and(projection_number(mark, "index")) {
+                            parts.insert(part.start, (part, Words::Part { owner, index }));
+                        }
+                    }
+                    Words::Whole
+                } else {
+                    Words::Field
+                }
+            }
+            _ => continue,
+        };
+        worded.push((chunk, words));
+    }
+    if !parts.is_empty() {
+        for (chunk, words) in worded {
+            if !matches!(words, Words::Field) || !parts.contains_key(&chunk.start) {
+                parts.insert(chunk.start, (chunk, words));
+            }
+        }
+        return parts.into_values().collect();
+    }
+    worded
+}
+
+/// The mark that a field shares with the links and simple fields of its result that stand
+/// before it. The label of a contents line stands before its field in order as it is.
+fn projection_id<T: ReadTxn>(field: &MapRef, txn: &T) -> Option<i64> {
+    let Some(Out::Any(projection)) = field.get(txn, "resultProjection") else {
+        return None;
+    };
+    let label = map_string(field, txn, "spanningFieldProjection");
+    projection_number(Some(&projection), "id").filter(|_| label.as_deref() != Some("unlinkedToc"))
+}
+
+fn projection_number(mark: Option<&Any>, key: &str) -> Option<i64> {
+    match mark {
+        Some(Any::Map(mark)) => {
+            crate::bridge::any_number(mark.get(key)?).map(|number| number as i64)
+        }
+        _ => None,
+    }
+}
+
+/// The text a field shows, without the links and simple fields that stand before it.
+fn field_display<T: ReadTxn>(chunk: &Chunk, txn: &T) -> Option<Any> {
+    match &chunk.kind {
+        ChunkKind::Embed(Some(map)) => match map.get(txn, "displayText")? {
+            Out::Any(words) => Some(words),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What a field shows with its `parts` in their places in its result; what stands in its
+/// instruction has none.
+fn whole_words<T: ReadTxn>(
+    chunk: &Chunk,
+    parts: &[(i64, String)],
+    txn: &T,
+    depth: usize,
+) -> Option<Any> {
+    let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        return None;
+    };
+    let data = map_string(map, txn, "fieldData")?;
+    let model: Value = docx_parse::json::reparse_scanned_model(&data, depth).ok()?;
+    let result = ["/structuredResult/inline", "/fieldResult"]
+        .iter()
+        .find_map(|path| model.pointer(path)?.as_array())?;
+    let mut text = String::new();
+    for (index, node) in result.iter().enumerate() {
+        if matches!(node["type"].as_str(), Some("hyperlink" | "simpleField")) {
+            for (_, part) in parts.iter().filter(|(at, _)| *at == index as i64) {
+                text.push_str(part);
+            }
+        } else {
+            node_words(node, &mut text);
+        }
+    }
+    Some(Any::from(text))
+}
 
 /// One toggle mark aggregated over a range: active on every text unit
 /// ([`TriState::On`]), on none ([`TriState::Off`]), or on some ([`TriState::Mixed`]).
@@ -253,8 +376,9 @@ impl RevisionLists {
 pub struct RevisionInfo {
     pub story: StoryId,
     pub change: ChangeInfo,
-    /// The raw text under the change's range (deleted text included), capped
-    /// at `PREVIEW_MAX_CHARS` characters. Empty for paragraph-mark revisions.
+    /// The raw text under the change's range (deleted text included), with the
+    /// words each field shows, capped at `PREVIEW_MAX_CHARS` characters. Empty
+    /// for paragraph-mark revisions.
     pub preview: String,
 }
 
@@ -656,19 +780,7 @@ impl EditingDoc {
             let bounds = crate::op::para_bounds(&story, &txn);
             let chunks = self.chunk_snapshot(story_id, &story, &txn);
             let views = crate::queries::para_views(&txn, TextView::Raw, &chunks);
-            let controls: Vec<_> = chunks
-                .iter()
-                .filter_map(|chunk| {
-                    if let ChunkKind::Embed(Some(map)) = &chunk.kind
-                        && map_string(map, &txn, KIND_KEY).as_deref() == Some("sdt")
-                        && let Some(Out::Any(content)) = map.get(&txn, "content")
-                    {
-                        Some((chunk, content))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let worded = worded(&chunks, &txn);
             for (change, _) in changes {
                 let preview = if matches!(
                     change.kind,
@@ -691,18 +803,54 @@ impl EditingDoc {
                             end: to,
                         });
                     }
+                    let views = &views[views.partition_point(|para| para.pilcrow < from)
+                        ..views.partition_point(|para| para.raw_start < to)];
                     let mut full = String::new();
+                    let mut parts: Vec<(i64, String)> = Vec::new();
                     let mut start = from;
-                    let first = controls.partition_point(|(chunk, _)| chunk.end() <= from);
-                    for (chunk, content) in &controls[first..] {
-                        if chunk.start >= to {
+                    let first = worded.partition_point(|(chunk, _)| chunk.end() <= from);
+                    for (chunk, words) in &worded[first..] {
+                        if chunk.start >= to || full.len() > 4 * PREVIEW_MAX_CHARS {
                             break;
                         }
                         if start < chunk.start {
-                            for para in &views {
+                            for para in views {
                                 para.view_slice_of_raw(start, chunk.start, &mut full);
                             }
                         }
+                        let from = start.max(chunk.start);
+                        start = to.min(chunk.end());
+                        let content = match words {
+                            Words::Control(content) => content,
+                            Words::Field => {
+                                full.push_str(field_words(field_display(chunk, &txn).as_ref()));
+                                continue;
+                            }
+                            Words::Part { owner, index } => {
+                                let mut text = String::new();
+                                if let Some(words) = field_display(chunk, &txn) {
+                                    text.push_str(field_words(Some(&words)));
+                                } else {
+                                    for para in views {
+                                        para.view_slice_of_raw(from, start, &mut text);
+                                    }
+                                }
+                                if *owner < to {
+                                    parts.push((*index, text));
+                                } else {
+                                    full.push_str(&text);
+                                }
+                                continue;
+                            }
+                            Words::Whole => {
+                                let depth = self.package_depth.get();
+                                let words = whole_words(chunk, &parts, &txn, depth)
+                                    .or_else(|| field_display(chunk, &txn));
+                                parts.clear();
+                                full.push_str(field_words(words.as_ref()));
+                                continue;
+                            }
+                        };
                         let key = match change.kind {
                             crate::ChangeKind::Insertion => crate::INS,
                             crate::ChangeKind::RunPropertiesChanged => crate::format::RPR_CHANGE,
@@ -716,16 +864,10 @@ impl EditingDoc {
                             value => crate::queries::revision_parts(value)
                                 .is_some_and(|(id, ..)| id == change.revision_id),
                         });
-                        full.push_str(&crate::inline_content::revision_text(
-                            content,
-                            &change.revision_id,
-                            key,
-                            inherited,
-                        ));
-                        start = to.min(chunk.end());
+                        full.push_str(&revision_text(content, &change.revision_id, key, inherited));
                     }
                     if start < to {
-                        for para in &views {
+                        for para in views {
                             para.view_slice_of_raw(start, to, &mut full);
                         }
                     }
@@ -1426,6 +1568,163 @@ mod tests {
                     .saturating_sub(naive.start)
                     .min(naive.len())
             );
+        }
+    }
+
+    #[test]
+    fn a_field_in_a_tracked_change_is_listed_with_the_words_it_shows() {
+        let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let field = |code: &str, result: &str| {
+            let [begin, separate, end] = ["begin", "separate", "end"]
+                .map(|kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#));
+            format!(
+                r#"{begin}<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>{separate}{result}{end}"#
+            )
+        };
+        let control = |content: &str| {
+            format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>")
+        };
+        let simple = format!(
+            r#"<w:fldSimple w:instr=" REF Terms ">{}</w:fldSimple>"#,
+            run("Terms")
+        );
+        let link = field(r#"HYPERLINK \l "Terms""#, &run("Terms"));
+        let empty = field("REF Terms", "");
+        let words = "word ".repeat(20);
+        for (name, change, expected) in [
+            ("plain words", run("plain"), "plain"),
+            (
+                "link",
+                format!("{}{link}{}", run("see "), run(" now")),
+                "see Terms now",
+            ),
+            ("link alone", link.clone(), "Terms"),
+            ("simple field", simple.clone(), "Terms"),
+            ("two fields", format!("{link}{simple}"), "TermsTerms"),
+            (
+                "long result",
+                field("REF Terms", &run(&words)),
+                &words[..PREVIEW_MAX_CHARS],
+            ),
+            ("empty result", format!("{}{empty}", run("a")), "a\u{FFFC}"),
+            (
+                "only spaces",
+                field("FORMTEXT", &run("\u{2002}\u{2002}")),
+                "\u{FFFC}",
+            ),
+            (
+                "note",
+                format!(r#"{}<w:r><w:footnoteReference w:id="2"/></w:r>"#, run("a")),
+                "a\u{FFFC}",
+            ),
+            (
+                "line break",
+                format!("{}<w:r><w:br/></w:r>", run("a")),
+                "a\n",
+            ),
+            (
+                "control",
+                control(&format!("{}{simple}", run("see "))),
+                "see Terms",
+            ),
+            (
+                "control after a field",
+                format!("{link}{}", control(&run(" now"))),
+                "Terms now",
+            ),
+            (
+                "empty result in a control",
+                control(&format!("{}{empty}", run("a"))),
+                "a\u{FFFC}",
+            ),
+        ] {
+            for tag in ["ins", "del"] {
+                let change = if tag == "del" {
+                    change
+                        .replace("w:t>", "w:delText>")
+                        .replace("<w:t ", "<w:delText ")
+                        .replace("w:instrText", "w:delInstrText")
+                } else {
+                    change.clone()
+                };
+                let body = format!(
+                    r#"<w:p>{}<w:{tag} w:id="7" w:author="Ada" w:date="{DATE}">{change}</w:{tag}>{}</w:p>"#,
+                    run("Before "),
+                    run(" after")
+                );
+                let doc = EditingDoc::new(7);
+                let bytes = crate::seed::fixture::Package::new(&body).bytes();
+                docx_parse::xml::with_fields_in_changes(true, || {
+                    crate::seed_from_docx(&doc, &bytes).unwrap();
+                    let listed = doc.list_revisions().unwrap();
+                    let previews: Vec<_> =
+                        listed.iter().map(|listed| &listed.preview[..]).collect();
+                    assert_eq!(previews, [expected], "{name}, {tag}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_field_is_listed_with_its_result_in_order_and_without_its_instruction() {
+        let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let code = |text: &str| {
+            format!(r#"<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>"#)
+        };
+        let [begin, separate, end] = ["begin", "separate", "end"]
+            .map(|kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#));
+        let simple = |text: &str| {
+            format!(
+                r#"<w:fldSimple w:instr=" REF State ">{}</w:fldSimple>"#,
+                run(text)
+            )
+        };
+        let link = format!(
+            r#"<w:hyperlink w:anchor="Terms">{}</w:hyperlink>"#,
+            run("Terms")
+        );
+        for (name, instruction, result, expected) in [
+            (
+                "a field in the instruction",
+                format!(
+                    "{}{}{}",
+                    code(" IF "),
+                    simple("Draft"),
+                    code(r#" = "x" "a" "b" "#)
+                ),
+                run("Approved"),
+                "Approved",
+            ),
+            (
+                "a field between words",
+                code(" QUOTE "),
+                format!("{}{}{}", run("see "), simple("Draft"), run(" now")),
+                "see Draft now",
+            ),
+            (
+                "a link between words",
+                code(" QUOTE "),
+                format!("{}{link}{}", run("see "), run(" now")),
+                "see Terms now",
+            ),
+        ] {
+            let body = format!("<w:p>{begin}{instruction}{separate}{result}{end}</w:p>");
+            let doc = EditingDoc::new(7);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            let length = {
+                let txn = doc.yrs_doc().transact();
+                let story = story_ref(&txn, "body").unwrap();
+                para_bounds(&story, &txn)[0].pilcrow
+            };
+            doc.delete_range(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new("body", 0, length),
+            )
+            .unwrap();
+            let listed = doc.list_revisions().unwrap();
+            let previews: Vec<_> = listed.iter().map(|listed| &listed.preview[..]).collect();
+            assert_eq!(previews, [expected], "{name}");
         }
     }
 

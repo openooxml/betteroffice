@@ -744,7 +744,8 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
-    let defined_functions = LazyCell::new(|| DefinedFunctionNames::new(&wb.defined_names));
+    let defined_functions =
+        LazyCell::new(|| DefinedFunctionNames::for_locale(&wb.defined_names, None));
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
@@ -1673,7 +1674,7 @@ pub(crate) fn sheet_data_validations(
     let Some(sheet) = wb.sheets.get(index) else {
         return Ok(Vec::new());
     };
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(index as u32)));
     let edits = &sheet.data_validation_edits;
     let claimed = package
@@ -2770,7 +2771,7 @@ fn write_defined_names(w: &mut Writer<Vec<u8>>, wb: &Workbook) -> io::Result<()>
     if wb.defined_names.is_empty() {
         return Ok(());
     }
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     w.create_element("definedNames").write_inner_content(|w| {
         for defined in &wb.defined_names {
             write_defined_name(w, defined, names.visible_from(defined.local_sheet))?;
@@ -3014,7 +3015,7 @@ fn edited_defined_names(
     let template = root.capture_child(container)?;
     template.require_unwrapped_child("definedName")?;
     let sources = template.children_named("definedName").collect::<Vec<_>>();
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     if sources.len() != originals.len() {
         return Err(unsupported());
     }
@@ -3440,7 +3441,7 @@ fn worksheet_xml_with_namespace(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<Vec<u8>, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     doc(|writer| {
         let mut root = BytesStart::new("worksheet");
@@ -3887,7 +3888,7 @@ fn worksheet_xml_with_template(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     let facts = &source.cell_facts.source;
     if original.is_some_and(|original| {

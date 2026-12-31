@@ -144,10 +144,12 @@ import {
   type YrsToolbarSelection,
 } from './yrsToolbar';
 import {
+  currentYrsTableContext,
   currentYrsTableTarget,
   currentYrsSelectionRange,
   setYrsTableProperty,
   setYrsSelectionInCell,
+  toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
@@ -1420,6 +1422,14 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             session.setCellBorders(target.range, command.borders);
+          } else if (command.type === 'tableToggleHeaderRow') {
+            const target = currentYrsTableTarget(session);
+            const context = currentYrsTableContext(session);
+            if (!target || !context) return false;
+            session.setTableHeaderRows(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              toggledHeaderRows(context)
+            );
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;

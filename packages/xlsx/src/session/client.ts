@@ -2,7 +2,7 @@ import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fon
 import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
 import { markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
-import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import {
@@ -637,7 +637,7 @@ export async function createWorkbookSession(
     get failure() { return edits.failure ?? client.failure; },
     dispose: () => {
       if (peerSource) peerSource.disposed = true;
-      losePipes('Collaboration replica is retired');
+      losePipes(REPLICA_RETIRED);
       recovery?.dispose();
       return edits.dispose();
     },
@@ -695,7 +695,7 @@ export async function createWorkbookSession(
         endpoints.set(provider, { receive, lost });
         return {
           async post(ops) {
-            if (!endpoints.has(provider) || session.failure) throw new Error('Collaboration replica is retired');
+            if (!endpoints.has(provider) || session.failure) throw new Error(REPLICA_RETIRED);
             const payload = { provider, ops };
             if (applyRemotePipe) return applyRemotePipe(payload);
             const outcome = await edits.submit('collabPipe', { payload }, { lane: 'collab', fence: true }).ack;

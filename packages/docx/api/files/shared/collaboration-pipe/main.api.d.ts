@@ -1,7 +1,7 @@
 // @betteroffice/docx declaration shared/collaboration-pipe/main.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions } from './protocol';
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
+type Status = PipeStatusChange['status'];
 type TransportEvent = {
     type: 'open';
 } | {
@@ -58,6 +58,10 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     private nextListenerId;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
+    /** What helps once the worker gave this provider up while the document stays open. */
+    private lost;
     private peerList;
     private seq;
     /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -85,17 +89,15 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     constructor(channel: CollaborationPipeChannel<C, P>, transport: PipeHostTransport, options: PipedCollaborationOptions<E, P>);
     get status(): Status;
     get synced(): boolean;
+    get ended(): PipeStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly P[];
     setCursor(cursor: C | null, broadcast: boolean): void;
     onPeers(listener: (peers: readonly P[]) => void): () => void;
-    onStatus(listener: (change: {
-        status: Status;
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: E) => void): () => void;
     connect(): void;
-    disconnect(): void;
+    disconnect(ended?: 'retry'): void;
     destroy(): void;
     private transportError;
     /** Leaves the connection main holds: drops the subscription, disconnects, clears queued bytes and peers. */

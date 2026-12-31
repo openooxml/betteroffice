@@ -6,10 +6,12 @@ export {
   XlsxSnapshotBuilder,
   allocationFailure,
   decodeFontFace,
+  delocalizeFormula,
   displayListCellLimit,
   exportXlsxMarkdownJson,
   exportXlsxStructuredJson,
   install_panic_hook,
+  localizeFormula,
   renderXlsxMarkdownJson,
 } from './generated/xlsx_wasm.js';
 export type { InitInput } from './generated/xlsx_wasm.js';

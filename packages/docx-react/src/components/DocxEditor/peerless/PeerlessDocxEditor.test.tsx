@@ -762,7 +762,7 @@ async function reviewCardRenderFixture() {
 test('forty paint-only scroll frames keep real tracked change and comment card renders flat', async () => {
   const { h, view, counts, paint } = await reviewCardRenderFixture();
   const before = new Map(counts);
-  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-1']);
+  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-0']);
   for (let index = 0; index < 40; index++) {
     await paint();
     expect(counts).toEqual(before);
@@ -3111,7 +3111,7 @@ test('an engine that could not be loaded is not blamed on the file', async () =>
   expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
   expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
   expect(onError).toHaveBeenCalledTimes(1);
-  expect(onError.mock.calls[0]![0].message).toBe('Load failed');
+  expect(onError.mock.calls[0]![0]).toMatchObject({ message: 'Load failed', reason: 'engine-load-failed' });
   expect(onError.mock.calls[0]![0]).not.toHaveProperty('code');
 });
 

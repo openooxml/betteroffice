@@ -979,7 +979,8 @@ impl SourceMetadata {
     }
 
     /// The bottom side that its last row gives a merged cell, null for none: while the cell has the
-    /// borders and its table the cells they were opened with. After that its own borders count.
+    /// borders and its table the cells they were opened with. After that its own borders count. Its
+    /// diagonals are no part of that.
     pub(crate) fn merged_line(
         &self,
         story: &str,
@@ -987,7 +988,9 @@ impl SourceMetadata {
         shape: impl FnOnce() -> u32,
     ) -> Option<&Any> {
         let line = self.structure.merged_lines.get(story)?;
-        let unchanged = same_any(&line.borders, borders.unwrap_or(&Any::Null));
+        let borders = borders.unwrap_or(&Any::Null);
+        let unchanged =
+            has_sides_of(borders, &line.borders) && has_sides_of(&line.borders, borders);
         (unchanged && line.shape == shape()).then_some(&line.last)
     }
 
@@ -6796,6 +6799,7 @@ fn last_row_line(
         field(Some(last), "formatting"),
         style_context.borders,
         field(style_cell.as_ref(), "borders"),
+        truthy(field(field(Some(table), "formatting"), "bidi")),
         outer[0],
         outer[1],
         outer[2],
@@ -6822,6 +6826,20 @@ fn cell_at_column(row: &Value, start: usize) -> Option<&Value> {
     })
 }
 
+/// Whether the borders `a` have every side of the borders `b`, diagonals aside.
+fn has_sides_of(a: &Any, b: &Any) -> bool {
+    let Any::Map(sides) = b else {
+        return true;
+    };
+    sides
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "tl2br" | "tr2bl"))
+        .all(|(key, side)| match a {
+            Any::Map(a) => a.get(key).is_some_and(|a| same_any(a, side)),
+            _ => false,
+        })
+}
+
 pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
     let number = |value: &Any| match value {
         Any::Number(value) => Some(*value),
@@ -6838,16 +6856,40 @@ pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
     }
 }
 
+/// The sides with `start` and `end` read as `left` and `right` where the file names only those.
+/// A `bidi` table keeps them as they are.
+fn left_right_borders(borders: Option<&Value>, bidi: bool) -> Option<Cow<'_, Value>> {
+    let borders = borders?;
+    let given = |side: &str| field(Some(borders), side).is_some_and(|line| !line.is_null());
+    let names: Vec<_> = [("start", "left"), ("end", "right")]
+        .into_iter()
+        .filter(|(name, side)| !bidi && given(name) && !given(side))
+        .collect();
+    if names.is_empty() {
+        return Some(Cow::Borrowed(borders));
+    }
+    let mut sides = object(Some(borders))?.clone();
+    for (name, side) in names {
+        if let Some(line) = sides.remove(name) {
+            sides.insert(side.to_owned(), line);
+        }
+    }
+    Some(Cow::Owned(Value::Object(sides)))
+}
+
 fn cell_borders(
     formatting: Option<&Value>,
     table_borders: Option<&Value>,
     style_borders: Option<&Value>,
+    bidi: bool,
     first_row: bool,
     last_row: bool,
     first_column: bool,
     last_column: bool,
 ) -> Option<Value> {
-    let inherited = object(table_borders).map(|borders| {
+    let table_borders = left_right_borders(table_borders, bidi);
+    let own = left_right_borders(field(formatting, "borders"), bidi);
+    let inherited = object(table_borders.as_deref()).map(|borders| {
         Value::Object(
             border_side_sources(first_row, last_row, first_column, last_column)
                 .into_iter()
@@ -6856,7 +6898,7 @@ fn cell_borders(
         )
     });
     let inherited = merge_plain(inherited.as_ref(), style_borders);
-    merge_plain(inherited.as_ref(), field(formatting, "borders"))
+    merge_plain(inherited.as_ref(), own.as_deref())
 }
 
 pub(crate) fn synthesized_cell_width(
@@ -6954,6 +6996,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
             formatting,
             options.table_borders,
             field(options.style_cell, "borders"),
+            options.table_bidi,
             options.first_row,
             options.last_row,
             options.first_column,
@@ -7157,7 +7200,8 @@ fn table_cell_style_properties(
         if let Some(value) = field(properties, "shading") {
             shading = Some(value);
         }
-        if let Some(sides) = object(field(properties, "borders")) {
+        let sides = left_right_borders(field(properties, "borders"), !ltr);
+        if let Some(sides) = object(sides.as_deref()) {
             for ((edge, side), on_outer) in border_side_sources(top, bottom, left, right)
                 .into_iter()
                 .zip(outer)
@@ -10584,6 +10628,15 @@ mod tests {
                 let line = Some(if line == "single" { "solid" } else { line });
                 assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
                 let (editor, cell) = (EditCtx::local("", ""), crate::CellLoc::new("body", 0, 1, 1));
+                let crossed = crate::TableRange::cell(crate::CellLoc::new("body", 0, 0, 0));
+                let diagonal = Any::from_json(r#"{"style":"single","size":8}"#).unwrap();
+                doc.set_cell_borders(
+                    &editor,
+                    &crossed,
+                    &HashMap::from([("tl2br".to_owned(), diagonal)]),
+                )
+                .unwrap();
+                assert_eq!(bottom().as_deref(), line, "{table} {first} {last}");
                 doc.insert_row(&editor, &cell, true).unwrap();
                 assert_ne!(bottom().as_deref(), line, "{table} {first} {last}");
             }

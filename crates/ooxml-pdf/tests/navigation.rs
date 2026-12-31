@@ -765,7 +765,7 @@ fn displays_the_document_title_only_when_nonempty() -> TestResult {
 }
 
 #[test]
-fn writes_language_and_validates_nonempty_tags() -> TestResult {
+fn writes_language_tags_and_leaves_out_other_text() -> TestResult {
     for lang in [
         "en",
         "en-Latn-US-123",
@@ -790,6 +790,7 @@ fn writes_language_and_validates_nonempty_tags() -> TestResult {
         "---",
         "e-US",
         "en_US",
+        "x-none",
         "français",
         "has spaces",
         "abcdefghi",
@@ -799,13 +800,8 @@ fn writes_language_and_validates_nonempty_tags() -> TestResult {
             lang: Some(lang.into()),
             ..document(Vec::new())
         };
-        assert!(
-            matches!(
-                write(&doc, &WriteOptions::default()),
-                Err(PdfError::InvalidDocument(_))
-            ),
-            "{lang}"
-        );
+        let output = write(&doc, &WriteOptions::default())?;
+        assert!(!has(&output.bytes, "/Lang"), "{lang}");
     }
     Ok(())
 }

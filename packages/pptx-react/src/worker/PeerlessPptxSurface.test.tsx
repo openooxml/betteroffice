@@ -804,7 +804,7 @@ test('an engine that could not be loaded is not blamed on the file', async () =>
   const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
   await act(async () => { value.refuse(markEngineLoadError(new Error('Load failed'))); });
   await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
-  expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed' });
+  expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', reason: 'engine-load-failed' });
   const alert = view.getByTestId('pptx-error');
   expect(alert.dataset.failure).toBe('load');
   expect(alert.querySelector('strong')?.textContent).toBe("The editor couldn't load");

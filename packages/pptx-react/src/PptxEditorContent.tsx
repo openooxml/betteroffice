@@ -1,3 +1,4 @@
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
 import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '@betteroffice/shared/clipboard-picture';
 import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
@@ -2961,6 +2962,8 @@ export function PptxEditorContent({
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
+      {collaborationIdentity && collaborationPresence && <ConnectionEnded provider={collaborationPresence}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <input
         ref={pictureInputRef}
         type="file"

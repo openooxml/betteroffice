@@ -829,8 +829,8 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -861,8 +861,8 @@ test('table structure actions submit the worker table commands without a selecti
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -884,15 +884,46 @@ test('table structure actions submit the worker table commands without a selecti
   expect(await controller.commands.store.execute('tableAction', 'deleteRow')).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
 });
 
+test('the header row toggle covers the selected rows', async () => {
+  for (const [context, count] of [
+    [{}, 1],
+    [{ headerRows: 1 }, 0],
+    [{ selectedRows: { first: 0, last: 1 } }, 2],
+    [{ rowIndex: 1, headerRows: 1 }, 2],
+    [{ rowIndex: 1, headerRows: 2 }, 1],
+    [{ rowIndex: 1, headerRows: 1, selectedRows: { first: 0, last: 1 } }, 2],
+    [{ rowIndex: 1, headerRows: 2, selectedRows: { first: 0, last: 1 } }, 0],
+  ] as const) {
+    const { controller, submit } = tableFixture(context);
+    expect(await controller.commands.store.execute('tableAction', { type: 'toggleHeaderRow' })).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableHeaderRows', payload: { count } });
+  }
+});
+
+test('diagonal border actions draw a missing line and remove a drawn one', async () => {
+  const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
+  for (const drawn of [false, true]) {
+    const { controller, submit } = tableFixture({ cellDiagonals: { down: drawn, up: !drawn } });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalDown')).toMatchObject({ ok: true, status: 'executed' });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalUp')).toMatchObject({ ok: true, status: 'executed' });
+    expect((submit.mock.calls as unknown as Array<[unknown]>).map(([intent]) => intent)).toEqual([
+      { kind: 'setTableBorders', payload: { borders: { tl2br: drawn ? none : pen } } },
+      { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : none } } },
+    ]);
+  }
+});
+
 test('table border actions submit hybrid presets and pen state', async () => {
   const { controller, submit, viewStore } = tableFixture();
   const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
   const all = (border: typeof pen) => ({ top: border, bottom: border, left: border, right: border, insideH: border, insideV: border });
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
   const cases: Array<[unknown, unknown]> = [
     ['borderAll', { kind: 'setTableBorders', payload: { borders: all(pen) } }],
     ['borderOutside', { kind: 'setTableBorders', payload: { borders: { top: pen, bottom: pen, left: pen, right: pen } } }],
     ['borderInside', { kind: 'setTableBorders', payload: { borders: { insideH: pen, insideV: pen } } }],
-    ['borderNone', { kind: 'setTableBorders', payload: { borders: all({ style: 'none', size: 0, color: { rgb: '000000' } }) } }],
+    ['borderNone', { kind: 'setTableBorders', payload: { borders: { ...all(none), tl2br: none, tr2bl: none } } }],
     ['borderTop', { kind: 'setTableBorders', payload: { borders: { top: pen } } }],
     ['borderBottom', { kind: 'setTableBorders', payload: { borders: { bottom: pen } } }],
     ['borderLeft', { kind: 'setTableBorders', payload: { borders: { left: pen } } }],
@@ -937,12 +968,12 @@ test('table border actions submit hybrid presets and pen state', async () => {
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
 });
 
-test('worker route refuses the eight hybrid-unsupported table actions', async () => {
+test('worker route refuses the seven hybrid-unsupported table actions', async () => {
   const { controller, submit } = tableFixture();
   const actions = [
     { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
     { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
-    { type: 'rowHeight', height: 400, rule: 'exact' }, { type: 'toggleHeaderRow' },
+    { type: 'rowHeight', height: 400, rule: 'exact' },
     { type: 'distributeColumns' }, { type: 'autoFitContents' },
   ] as const;
   for (const action of actions) {

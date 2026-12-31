@@ -1,9 +1,11 @@
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
 import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { SectionProperties, TabStop } from '@betteroffice/docx/types/document';
 import type { TrackedChangesResult } from '@betteroffice/docx/layout/render';
-import { LocaleProvider } from '../../i18n';
+import { LocaleProvider, useTranslation } from '../../i18n';
+import type { CollaborationPresence } from '@betteroffice/docx/collaboration';
 import { cn } from '../../lib/utils';
 import { ErrorBoundary, ErrorProvider } from '../ErrorBoundary';
 import { HorizontalRuler } from '../ui/HorizontalRuler';
@@ -21,6 +23,13 @@ import { trackedChangeRevisionId } from './internals/trackedChangeCardId';
 import { Z_INDEX } from '../../styles/zIndex';
 import type { HeadingInfo } from '@betteroffice/docx/utils';
 import type { DockPlacement } from '../../plugins/PluginPanels';
+
+type Connection = { provider: CollaborationPresence; readOnly: boolean };
+
+function DocxConnectionEnded(props: Connection) {
+  const { t } = useTranslation();
+  return <ConnectionEnded {...props} t={t} reloadPage={t('errors.reloadPage')} />;
+}
 
 interface ScrollPageInfo {
   currentPage: number;
@@ -125,6 +134,7 @@ export function DocxEditorShell({
   onToggleOutline,
   scrollPageInfo,
   toolbar,
+  connection,
   renderDock,
   pagedArea,
   loadingIndicator,
@@ -163,6 +173,7 @@ export function DocxEditorShell({
   onToggleOutline: () => void;
   scrollPageInfo: ScrollPageInfo;
   toolbar: ReactNode;
+  connection?: Connection;
   /** Plugin panels for one dock; the viewport keeps the rest of the area. */
   renderDock?: (
     placement: DockPlacement,
@@ -206,6 +217,7 @@ export function DocxEditorShell({
                 }}
               >
                 {toolbar}
+                {connection && <DocxConnectionEnded {...connection} />}
 
                 <div
                   ref={dockAreaRef}

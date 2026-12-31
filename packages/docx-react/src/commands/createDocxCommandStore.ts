@@ -104,6 +104,8 @@ export interface DocxCommandBinding {
   chrome(): DocxChromeContext;
   /** Returns focus to the document after pointer activation. */
   focusEditor(): void;
+  /** Puts the caret at the next tracked change after a press decided one; absent where the editor stays. */
+  goOnReview?(): void;
 }
 
 export interface DocxChromeContext {
@@ -159,6 +161,7 @@ export interface DocxCommandController {
   chrome(): DocxChromeContext | null;
   subscribeChrome(listener: () => void): () => void;
   focusEditor(): void;
+  goOnReview(): void;
   /** Replaces the contributed commands and the toolbar order of their ids. */
   setPluginCommands(
     commands: readonly DocxPluginCommandBinding[],
@@ -622,6 +625,9 @@ export function createDocxCommandController(): DocxCommandController {
     },
     focusEditor() {
       binding?.focusEditor();
+    },
+    goOnReview() {
+      binding?.goOnReview?.();
     },
     setPluginCommands(commands, toolbar) {
       pluginCommands = new Map(commands.map((command) => [command.descriptor.id, command]));

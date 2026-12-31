@@ -103,7 +103,7 @@ import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectio
 import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { EditorLoadError } from '../../DocxEditorHelpers';
-import { isEngineLoadError, markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
+import { isEngineLoadError, markEngineLoadError, withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
 const reloadPage = () => globalThis.location?.reload();
@@ -611,7 +611,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [prepareSave]);
   const sourceGeneration = useMemo(() => ({}), [documentBuffer, parsedDocument, replaced ? replacement : null]);
   const [loaded, setLoaded] = useState<{ generation: object; source: Uint8Array } | null>(null);
-  const reportError = useCallback((error: Error, recoveryFailed?: boolean) => { workerCollaboration.retire(); controller.fail(error, recoveryFailed); errorHandler.current?.(error); }, [controller, workerCollaboration.retire]);
+  const reportError = useCallback((error: Error, recoveryFailed?: boolean) => { workerCollaboration.retire(); controller.fail(error, recoveryFailed); errorHandler.current?.(withEngineLoadReason(error)); }, [controller, workerCollaboration.retire]);
   const reportShellError = useCallback((error: Error) => { pluginHost.checkFocus(); reportError(error); }, [reportError, pluginHost]);
   const [previewJob, setPreviewJob] = useState<WorkerPreviewJob | null>(null);
   const onPreviewPresented = useCallback((frame: WorkerPreviewJob['frame']) => {
@@ -1602,6 +1602,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         onClose: () => navigation.setShowOutline(false), scrollLeft: navigation.pageInfo.scrollLeft }}
       onToggleOutline={() => navigation.setShowOutline(!navigation.showOutline)} scrollPageInfo={navigation.pageInfo}
       toolbar={<EditorChromeContext.Provider value={chromeConfig}>{chrome}</EditorChromeContext.Provider>}
+      connection={props.collaboration?.presence && { provider: props.collaboration.presence, readOnly: effectiveReadOnly }}
       renderDock={(placement, available) => <PluginDock host={pluginHost} placement={placement}
         activations={activations.filter((activation) => activation.plugin.panel?.placement === placement)} available={available} />}
       overlays={<>{contextMenu.element}<PluginOverlays host={pluginHost} activations={activations} target={host.current}
