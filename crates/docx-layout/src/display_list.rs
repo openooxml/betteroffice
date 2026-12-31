@@ -8383,13 +8383,7 @@ pub(crate) fn line_text_insets(
 }
 
 fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
-    let text = serde_json::to_string(value).ok()?;
-    let mut deserializer = serde_json::Deserializer::from_str(&text);
-    // The text comes from an in-memory value, so its depth is already bounded.
-    deserializer.disable_recursion_limit();
-    let shape = ShapeBlockIn::deserialize(&mut deserializer).ok()?;
-    deserializer.end().ok()?;
-    Some(shape)
+    Transcoder::default().convert(value).ok()
 }
 
 // Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
@@ -18922,7 +18916,7 @@ mod tests {
             shift_unbuilt_span(&mut page, None, &deltas),
             DisplayShift::Unchanged
         );
-        let layout: PageIn = serde_json::from_value(serde_json::json!({
+        let layout: PageIn = crate::transcode::transcode(&serde_json::json!({
             "size": {"width": 816, "height": 1056},
             "fragments": [{"kind": "paragraph", "blockId": "a"}]
         }))
