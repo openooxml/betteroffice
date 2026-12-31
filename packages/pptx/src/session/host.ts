@@ -190,7 +190,8 @@ export function createPresentationSessionHost(
       if (result.ok && result.applied) {
         version += 1;
         dirty = true;
-        host.emit('changed', { version, dirty });
+        host.emit('changed', { version, dirty,
+          ...(result.receipts.some(({ target, changed }) => changed && target.kind === 'deck') ? { size: metadata().size } : {}) });
       }
       return result;
     },

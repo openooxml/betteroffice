@@ -438,6 +438,11 @@ impl PptxDocument {
         self.inner.set_slide_notes_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setSlideSizeJson)]
+    pub fn set_slide_size_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_size_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = setSlideHiddenJson)]
     pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.set_slide_hidden_json(args).map_err(to_js)
@@ -471,6 +476,11 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = addPictureJson)]
     pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.add_picture_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = addTableJson)]
+    pub fn add_table_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.add_table_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = groupShapesJson)]

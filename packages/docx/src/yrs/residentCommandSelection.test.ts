@@ -906,6 +906,45 @@ test('d2a_click_on_deleted_page_then_typing_lands_at_clamped_caret', async () =>
   }
 }, TIMEOUT);
 
+/** A red and a blue text in a table cell with turned text, below a paragraph; by default on one line. */
+async function turnedCell(direction: string, [red, blue] = ['HHHH', 'HHHH'], height = 4000) {
+  await loadRustDisplayListQueryEngine();
+  const run = (color: string, text: string) => `<w:r><w:rPr><w:color w:val="${color}"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const arm = await openCommandEngine([], { bodyXml:
+    '<w:p><w:r><w:t>above</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1800"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="' + height + '" w:hRule="exact"/></w:trPr>' +
+    `<w:tc><w:tcPr><w:textDirection w:val="${direction}"/></w:tcPr><w:p>${run('FF0000', red!)}${run('0000FF', blue!)}</w:p></w:tc></w:tr></w:tbl><w:p/>`,
+  });
+  const { frame } = layout(arm, true);
+  expect(frame.pages[0]!.page.primitives.filter((primitive) => 'rotationDeg' in primitive && primitive.rotationDeg).length).toBeGreaterThan(1);
+  const story = arm.engine.geometryReader.storyIds().find((id) => id !== 'body')!;
+  const { paraId } = arm.engine.geometryReader.paragraphSpans(story)[0]!;
+  const from = (offset: number, navigation: DocxNavigationIntent) => {
+    arm.state.selection = { anchor: { story, paraId, offset }, focus: { story, paraId, offset } };
+    return runNavigation(arm, frame, navigation).selection.focus;
+  };
+  return { from, story };
+}
+
+for (const direction of ['btLr', 'tbRl']) {
+  test(`home and end take the whole turned line from between its runs (${direction})`, async () => {
+    const { from } = await turnedCell(direction);
+    const reached = (way: 'backward' | 'forward') => [1, 4, 6].map((offset) => from(offset, { unit: 'line', direction: way, extend: false }).offset);
+    expect({ home: reached('backward'), end: reached('forward') }).toEqual({ home: [0, 0, 0], end: [8, 8, 8] });
+  }, TIMEOUT);
+
+  test(`home and end at a wrap take the turned line the caret stands in (${direction})`, async () => {
+    const { from } = await turnedCell(direction, ['HHHH ', 'HHHHHHHH'], 1500);
+    const reached = (['backward', 'forward'] as const).map((way) => from(5, { unit: 'line', direction: way, extend: false }).offset);
+    expect(reached).toEqual([5, 13]);
+  }, TIMEOUT);
+
+  test(`page up leaves a turned line from its lower end (${direction})`, async () => {
+    const { from, story } = await turnedCell(direction);
+    const focus = from(direction === 'btLr' ? 0 : 8, { unit: 'page', direction: 'up', extend: false, goalX: 100, distance: 40 });
+    expect([focus.story, story === 'body']).toEqual(['body', false]);
+  }, TIMEOUT);
+}
+
 test('d2a_tracked_deleted_prefix_keeps_selection_typing_and_navigation_in_raw_offsets', async () => {
   const queries = spyOn(queryModule, 'createDisplayListQueries').mockReturnValue(fakeQueries({
     isReady: () => true, dispose: () => {},

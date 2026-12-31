@@ -185,6 +185,19 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_background(0, {"type": "solid"})
 
 
+def test_slide_size_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    before = (deck.width_emu, deck.height_emu)
+    assert deck.set_slide_size(9_144_000, 6_858_000) is True
+    assert deck.set_slide_size(9_144_000, 6_858_000) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert (reopened.width_emu, reopened.height_emu) == (9_144_000, 6_858_000)
+    assert deck.undo()
+    assert (deck.width_emu, deck.height_emu) == before
+    with pytest.raises(ValueError, match="914400 to 51206400"):
+        deck.set_slide_size(1, 6_858_000)
+
+
 def test_hidden_slide_round_trip(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     assert _read_slide(deck)["hidden"] is False
@@ -215,6 +228,26 @@ def test_picture_and_media_bytes(sample_bytes):
         deck.media_bytes("missing")
     with pytest.raises(bo.CollaborativeStateError, match="a picture needs image data"):
         deck.add_picture(0, b"", content_type="image/png", x=0, y=0, width=1, height=1)
+
+
+def test_add_table_saves_and_takes_row_edits(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    edit = deck.add_table(
+        0, 2, 2, x=0, y=0, width=4_000_000, height=1_000_000,
+        cells=[["Region", "Q1"], ["North"]], name="Parity table",
+    )
+    assert isinstance(edit, bo.ShapeEdit)
+    deck.insert_table_row(0, edit.shape_id, 1, "after", ["South"])
+    reopened = bo.Presentation.open(deck.save())
+    table = next(shape for shape in reopened[0].shapes if shape.name == "Parity table")
+    assert [story.text for story in table.stories] == ["Region", "Q1", "North", "", "South", ""]
+    applied = deck.apply_edits({"expectVersion": deck.version(), "steps": [{
+        "op": "addTable", "target": {"slideId": deck.slide_ids[0]},
+        "draft": {"rect": {"x": 0, "y": 0, "width": 900, "height": 900}, "rows": 1, "columns": 1},
+    }]})
+    assert applied["receipts"][0]["target"]["shapeId"] == deck[0].shapes[-1].id
+    with pytest.raises(bo.PptxError, match="1 to 75 rows"):
+        deck.add_table(0, 0, 1, x=0, y=0, width=900, height=900)
 
 
 @pytest.mark.parametrize("method,from_index,to_index", [
