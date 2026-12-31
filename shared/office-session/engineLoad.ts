@@ -28,5 +28,6 @@ export function isEngineLoadError(error: unknown): boolean {
 
 /** `error` for the host, with the `reason` when the engine could not be loaded; one it already has stays. */
 export function withEngineLoadReason<T extends Error>(error: T): T {
-  return isEngineLoadError(error) && !('reason' in error) ? Object.assign(error, { reason: ENGINE_LOAD_FAILED }) : error;
+  return isEngineLoadError(error) && !('reason' in error) && Object.isExtensible(error)
+    ? Object.assign(error, { reason: ENGINE_LOAD_FAILED }) : error;
 }

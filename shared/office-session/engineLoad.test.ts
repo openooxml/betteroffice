@@ -39,6 +39,8 @@ it('gives the error of a host the reason of a failed engine load and leaves ever
   const other = Object.assign(new Error('Editor failed'), { cause: new SessionFailure('crash', 'Session worker crashed') });
   expect(withEngineLoadReason(other)).not.toHaveProperty('reason');
   expect(withEngineLoadReason(Object.assign(new Error('Editor failed'), { cause, reason: 'own' })).reason).toBe('own');
+  const frozen = Object.freeze(Object.assign(new Error('Editor failed'), { cause }));
+  expect(withEngineLoadReason(frozen)).toBe(frozen);
 });
 
 it('marks what cannot carry a mark without throwing', () => {
