@@ -3653,6 +3653,7 @@ impl Workbook {
                 None,
                 self.active_sheet,
                 false,
+                &self.picture_plan(&prepared.model),
             )
         {
             if matches!(error, xlsx_parse::ParseError::UnsupportedEdit(_)) {

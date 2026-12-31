@@ -125,7 +125,8 @@ impl Workbook {
             ..
         } = outcome;
         let sheet_ref = after.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
-        let (viewport, width, height) = png_viewport(sheet_ref, geometry, options)?;
+        let pictures = self.sheet_pictures(sheet);
+        let (viewport, width, height) = png_viewport(sheet_ref, geometry, options, &pictures)?;
         let runs = |at: CellRef| {
             if written.contains(&(sheet, at)) {
                 None

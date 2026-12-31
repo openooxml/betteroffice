@@ -126,6 +126,13 @@ pub fn sheet_drawings_may_move(parts: &[(String, Vec<u8>)], sheet_path: &str) ->
 /// Any other child of the drawing (or a wrapper [`alternate_anchors`] cannot read) is markup that
 /// may name cells, so it makes the part unreadable rather than being left where it was.
 fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
+    unclaimed_except(bytes, |_| false)
+}
+
+pub(crate) fn unclaimed_except(
+    bytes: &[u8],
+    skip: impl Fn(usize) -> bool,
+) -> Result<Vec<UnclaimedAnchor>, ParseError> {
     let part = Part::decode(bytes)?;
     let root = part.tree()?;
     if !root.is(NS_SPREADSHEET_DRAWING, "wsDr") {
@@ -134,6 +141,7 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
         ));
     }
     let mut anchors = Vec::new();
+    let mut ordinal = 0;
     for child in root.child_elements() {
         let anchor = if child.is(NS_MARKUP_COMPATIBILITY, "AlternateContent") {
             alternate_anchors(child)?[0]
@@ -144,7 +152,8 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
                     child.local_name()
                 )));
             }
-            if holds_related_chart(child) {
+            ordinal += 1;
+            if holds_related_chart(child) || skip(ordinal - 1) {
                 continue;
             }
             child
@@ -383,13 +392,6 @@ pub(crate) fn verdict(
     } else {
         map.delete(shift.at, shift.count);
     }
-    let has_area = |anchor: ChartAnchor| {
-        let ChartAnchor::TwoCell { from, to, .. } = anchor else {
-            return false;
-        };
-        (to.row, to.row_off) > (from.row, from.row_off)
-            && (to.col, to.col_off) > (from.col, from.col_off)
-    };
     let mut verdict = Verdict::Still;
     for anchor in anchors {
         let Some(current) = followed(&anchor.geometry, axes) else {
@@ -412,6 +414,21 @@ pub(crate) fn verdict(
         }
     }
     verdict
+}
+
+fn has_area(anchor: ChartAnchor) -> bool {
+    let ChartAnchor::TwoCell { from, to, .. } = anchor else {
+        return false;
+    };
+    (to.row, to.row_off) > (from.row, from.row_off)
+        && (to.col, to.col_off) > (from.col, from.col_off)
+}
+
+/// Whether `shift` deletes, flattens or pushes off the grid a picture edited since the file was
+/// opened, which no longer follows its source corners.
+pub(crate) fn loses_edited(current: &ChartAnchor, shift: GridShift) -> bool {
+    refused(current, shift)
+        || shifted(current, shift).is_none_or(|moved| has_area(*current) && !has_area(moved))
 }
 
 fn refused(current: &ChartAnchor, shift: GridShift) -> bool {

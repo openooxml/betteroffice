@@ -100,6 +100,7 @@ pub fn compose_print_page_with_settings(
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     };
     if black_and_white {
@@ -225,6 +226,7 @@ pub fn compose_print_page_with_settings(
                 .extend(band.charts.into_iter().filter_map(|mut chart| {
                     chart.rect = translate_rect(chart.rect, clip);
                     chart.clip = clip_to_band(chart.clip, clip)?;
+                    chart.order = None;
                     Some(chart)
                 }));
         }
@@ -564,6 +566,7 @@ mod tests {
             grid: GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
             truncated: false,
         }
     }
@@ -831,6 +834,7 @@ mod tests {
             },
             movable: true,
             resizable: false,
+            order: None,
         };
         let link = HyperlinkRegion {
             top: 3,
