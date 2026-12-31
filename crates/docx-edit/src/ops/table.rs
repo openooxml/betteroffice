@@ -4444,6 +4444,41 @@ mod tests {
     }
 
     #[test]
+    fn a_range_over_rows_of_nested_tables_alone_is_shared_and_one_over_deleted_rows_is_not() {
+        let mark = |name: &str| format!(r#"<w:bookmark{name} w:id="4" w:name="m"/>"#);
+        let p = |text: &str, mark: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r>{mark}</w:p>");
+        let row = |inside: String| format!("<w:tr><w:tc><w:tcPr/>{inside}</w:tc></w:tr>");
+        let table = |rows: String| {
+            format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl>")
+        };
+        let opened = |rows: String| {
+            let body = format!("<w:p/>{}<w:p/>", table(rows));
+            let doc = EditingDoc::new(88);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc
+        };
+        let at = TableLocator::new("body", 0);
+        let nested = |text: &str, mark: &str| row(table(row(p(text, mark))));
+        let doc = opened(nested("B", &mark("Start")) + &nested("A", &mark("End")));
+        assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [0, 1]);
+        assert!(doc.reorder_rows(&direct(), &at, &[1, 0]).is_err());
+
+        let rows = [("B", ""), ("A", ""), ("X", "Start"), ("Y", "End")].map(|(text, name)| {
+            let mark = if name.is_empty() { String::new() } else { mark(name) };
+            row(p(text, &mark))
+        });
+        let doc = opened(rows.concat());
+        assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [2, 3]);
+        for _ in 0..2 {
+            doc.delete_row(&direct(), &TableRange::cell(cell(2, 0)))
+                .unwrap();
+        }
+        assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [0; 0]);
+        doc.reorder_rows(&direct(), &at, &[1, 0]).unwrap();
+    }
+
+    #[test]
     fn reorder_refuses_a_table_in_a_locked_control() {
         let row = |text: &str| {
             format!("<w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>")
