@@ -17,9 +17,13 @@ function open(value: Partial<DocxTableValue>) {
   const results: (DocxCommandResult | Promise<DocxCommandResult>)[] = [];
   const execute = mock(async (_id: string, _args: unknown) => results.shift() ?? ({ ok: true, status: 'executed' } as const));
   const focus = mock(() => {});
+  let admitted: Promise<void> | undefined;
   const controller = { subscribeShell: () => () => {}, getShellSnapshot: () => state, getSnapshot: () => state, ref: { focus },
     commands: { store: { getState: () => ({ enabled: true, value }) },
-      prepare: (id: string, target: string) => ({ execute: (args: unknown) => execute(`${id} at ${target}`, args) }) },
+      prepare: (id: string, target: string) => ({ execute: async (args: unknown, refuse?: () => DocxCommandResult | null) => {
+        await admitted;
+        return refuse?.() ?? execute(`${id} at ${target}`, args);
+      } }) },
   } as unknown as WorkerShellController;
   let show!: () => void;
   function Host() {
@@ -36,6 +40,7 @@ function open(value: Partial<DocxTableValue>) {
     answer: (result: DocxCommandResult | Promise<DocxCommandResult>) => results.push(result),
     show: () => act(() => show()),
     now: (next: Partial<DocxTableValue>) => { value = next; },
+    waitFor: (input: Promise<void>) => { admitted = input; },
     apply: async () => { await act(async () => { fireEvent.submit(dialog()!); }); return execute.mock.calls.at(-1)?.[1]; } };
 }
 
@@ -106,9 +111,13 @@ test('a dialog closed while its sort runs leaves the next one open', async () =>
 test('a column that somebody else adds or removes while the dialog is open stops the sort', async () => {
   const opened = { columnIndex: 1, columnCount: 3, headerRow: true };
   for (const changed of [{ ...opened, columnIndex: 2, columnCount: 4 }, { ...opened, columnCount: 4 }, { ...opened, columnCount: 2 }]) {
-    const { form, apply, now, execute, dialog } = open(opened);
-    now(changed);
+    const { form, apply, now, waitFor, execute, dialog } = open(opened);
+    // The column arrives while the sort waits for what was typed before it.
+    const typed = Promise.withResolvers<void>();
+    waitFor(typed.promise);
     await apply();
+    now(changed);
+    await act(async () => typed.resolve());
     expect(execute).not.toHaveBeenCalled();
     expect(form.getByRole('alert').textContent).toBe('The content this action was opened for changed before it could be applied.');
     now({ ...opened, headerRow: false });

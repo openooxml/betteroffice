@@ -12,11 +12,10 @@ const RANGES: [&str; 5] = [
     "moveToRange",
 ];
 
-/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold, that a range
-/// with an end in one of them covers beyond that row, from its first to its last; all of them
-/// when an end sits between two rows or in a row that is none of `rows`. A range around the whole
-/// table covers none, and a marker without a counterpart in `xml` is no range. `None` when `xml`
-/// cannot be scanned.
+/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold at any depth, that
+/// a range with an end in one of them covers beyond that row, from its first to its last; all of
+/// them when an end sits between two rows. A range around the whole table covers none, and a marker
+/// without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
 pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet<usize>> {
     let row_of: HashMap<u32, usize> = (rows.iter().enumerate())
         .flat_map(|(row, paragraphs)| paragraphs.iter().map(move |ordinal| (*ordinal, row)))
@@ -24,18 +23,15 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
     let mut ordinals = 0..;
     // The open `w:tbl` and `w:tr` elements, each as whether it is a row and where it starts.
     let mut open: Vec<(bool, usize)> = Vec::new();
-    let mut table = None;
-    let mut source_rows: HashMap<usize, usize> = HashMap::new();
+    let mut held = Vec::new();
     let mut starts: HashMap<(&str, String), Vec<Vec<(bool, usize)>>> = HashMap::new();
     let mut ranges = Vec::new();
     for tag in tags(xml)? {
         if tag.name == "w:p"
             && !tag.end
             && let Some(row) = ordinals.next().and_then(|ordinal| row_of.get(&ordinal))
-            && let [.., (false, tbl), (true, tr)] = open[..]
         {
-            table.get_or_insert(tbl);
-            source_rows.insert(tr, *row);
+            held.push((*row, open.clone()));
         }
         let name = tag.name.strip_prefix("w:").unwrap_or_default();
         if matches!(name, "tbl" | "tr") {
@@ -71,28 +67,30 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
             ranges.push([start, open.clone()]);
         }
     }
-    let between =
-        |at: &Vec<(bool, usize)>| table.is_some_and(|table| at.last() == Some(&(false, table)));
+    // The table of the rows is the innermost around the paragraphs of them all.
+    let around = held.iter().map(|(_, open)| &open[..]).reduce(|all, open| {
+        let same = all.iter().zip(open).take_while(|(a, b)| a == b).count();
+        &all[..same]
+    });
+    let depth = around.and_then(|around| around.iter().rposition(|(row, _)| !row));
+    let table = depth.zip(around).map(|(depth, around)| around[depth]);
+    let source_rows: HashMap<usize, usize> = (held.iter())
+        .filter_map(|(row, open)| Some((open.get(depth? + 1)?.1, *row)))
+        .collect();
+    let between = |at: &Vec<(bool, usize)>| table.is_some() && at.last() == table.as_ref();
     let mut spans = Vec::new();
     for ends in &ranges {
         if ends.iter().any(between) {
             return Some((0..rows.len()).collect());
         }
         let [start, end] = ends.each_ref().map(|at| {
-            let inside = table.and_then(|table| at.iter().position(|open| *open == (false, table)));
-            inside.map(|at_table| at[at_table + 1].1)
+            at.iter()
+                .find_map(|(_, element)| source_rows.get(element).copied())
         });
-        if start == end {
-            continue;
+        if start != end {
+            let (start, end) = (start.unwrap_or(0), end.unwrap_or(rows.len() - 1));
+            spans.push((start.min(end), start.max(end)));
         }
-        let row = |row: Option<usize>, outside| match row {
-            Some(row) => source_rows.get(&row).copied(),
-            None => Some(outside),
-        };
-        let (Some(start), Some(end)) = (row(start, 0), row(end, rows.len() - 1)) else {
-            return Some((0..rows.len()).collect());
-        };
-        spans.push((start.min(end), start.max(end)));
     }
     spans.sort_unstable();
     let mut shared = BTreeSet::new();
@@ -182,18 +180,41 @@ mod tests {
     }
 
     #[test]
-    fn a_range_with_an_end_in_an_unknown_row_covers_all_and_one_within_that_row_none() {
+    fn a_range_between_deleted_rows_covers_none_of_those_left() {
         let start = "<w:bookmarkStart w:id=\"1\"/>";
         let end = "<w:bookmarkEnd w:id=\"1\"/>";
-        let whole = format!("{start}{end}");
-        let known = [BTreeSet::new(), BTreeSet::new(), BTreeSet::from([2])];
-        let found = |rows: [&str; 3]| {
+        let left = [BTreeSet::from([0]), BTreeSet::from([1])];
+        let found = |rows: [&str; 4]| {
             let rows = rows.map(|p| format!("<w:tr><w:tc><w:p>{p}</w:p></w:tc></w:tr>"));
-            rows_sharing_ranges(&format!("<w:tbl>{}</w:tbl>", rows.concat()), &known).unwrap()
+            rows_sharing_ranges(&format!("<w:tbl>{}</w:tbl>", rows.concat()), &left).unwrap()
         };
-        assert_eq!(found([start, end, ""]), BTreeSet::from([0, 1, 2]));
-        assert_eq!(found(["", start, end]), BTreeSet::from([0, 1, 2]));
-        assert_eq!(found(["", &whole, ""]), BTreeSet::new());
+        assert_eq!(found(["", "", start, end]), BTreeSet::new());
+        assert_eq!(found([start, end, "", ""]), BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn a_range_over_rows_of_nested_tables_alone_is_shared() {
+        let nested = |p: &str| format!("<w:tbl><w:tr><w:tc><w:p>{p}</w:p></w:tc></w:tr></w:tbl>");
+        let row = |inside: &str| format!("<w:tr><w:tc>{}</w:tc></w:tr>", nested(inside));
+        let (start, end) = (
+            "<w:bookmarkStart w:id=\"1\"/>",
+            "<w:bookmarkEnd w:id=\"1\"/>",
+        );
+        let rows = [[0], [1], [2]].map(BTreeSet::from);
+        for (inside, shared) in [
+            ([start, end, ""], vec![0, 1]),
+            (["", start, end], vec![1, 2]),
+            ([&format!("{start}{end}"), "", ""], vec![]),
+        ] {
+            let table = format!("<w:tbl>{}</w:tbl>", inside.map(row).concat());
+            for xml in [
+                table.clone(),
+                format!("<w:tbl><w:tr><w:tc>{table}</w:tc></w:tr></w:tbl>"),
+            ] {
+                let found = rows_sharing_ranges(&xml, &rows).unwrap();
+                assert_eq!(found.into_iter().collect::<Vec<_>>(), shared, "{xml}");
+            }
+        }
     }
 
     #[test]

@@ -2413,16 +2413,19 @@ impl EditingDoc {
         let Some(xml) = xml() else {
             return BTreeSet::new();
         };
-        let held = self.seeded_ordinals_by_holder();
-        let rows: Vec<_> = (data.rows.iter())
-            .map(|row| {
-                (row.cells.iter())
-                    .filter_map(|cell| held.get(&cell.story))
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
+        let cells: HashMap<&str, usize> = (data.rows.iter().enumerate())
+            .flat_map(|(at, row)| row.cells.iter().map(move |cell| (cell.story.as_str(), at)))
             .collect();
+        let mut rows = vec![BTreeSet::new(); data.rows.len()];
+        for (story, ordinals) in self.seeded_ordinals_by_story() {
+            // The story of a content control or of a cell in the cell starts with the cell's.
+            let mut holders = std::iter::successors(Some(story.as_str()), |story| {
+                story.rsplit_once(':').map(|(outer, _)| outer)
+            });
+            if let Some(row) = holders.find_map(|story| cells.get(story)) {
+                rows[*row].extend(ordinals);
+            }
+        }
         docx_parse::row_ranges::rows_sharing_ranges(&xml, &rows).unwrap_or_default()
     }
 

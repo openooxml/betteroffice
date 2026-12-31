@@ -4935,25 +4935,14 @@ impl EditingDoc {
             .map_or_else(BTreeSet::new, |state| state.ordinals(&source).collect())
     }
 
-    /// [`Self::seeded_ordinals`] of every story, those of a block content control with the story
-    /// that holds it.
-    pub(crate) fn seeded_ordinals_by_holder(&self) -> HashMap<String, BTreeSet<u32>> {
-        let mut held: HashMap<String, BTreeSet<u32>> = HashMap::new();
+    /// [`Self::seeded_ordinals`] of every story.
+    pub(crate) fn seeded_ordinals_by_story(&self) -> HashMap<String, BTreeSet<u32>> {
         let Some(source) = self.source_index() else {
-            return held;
+            return HashMap::new();
         };
-        for (story, state) in source.seed_states() {
-            let mut holder = story.as_str();
-            while let Some((outer, _)) =
-                (holder.rsplit_once(':')).filter(|(_, last)| last.starts_with("sdt"))
-            {
-                holder = outer;
-            }
-            held.entry(holder.to_owned())
-                .or_default()
-                .extend(state.ordinals(&source));
-        }
-        held
+        (source.seed_states().iter())
+            .map(|(story, state)| (story.clone(), state.ordinals(&source).collect()))
+            .collect()
     }
 
     pub(crate) fn first_unseeded_story(&self) -> Option<String> {
