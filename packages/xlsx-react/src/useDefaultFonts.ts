@@ -8,7 +8,7 @@ import type { XlsxSessionPaint } from '../../../shared/office-session/xlsxSessio
 
 export const defaultFontPainterModule = { load: () => import('./defaultFonts') };
 
-type WorkerFonts = {
+export type WorkerFonts = {
   source: FontEnvironment['source'];
   prepared?: Awaited<ReturnType<typeof xlsxDefaultFontManager.prepare>>;
   painter: ReturnType<typeof createDefaultFontPainter>;
@@ -104,8 +104,8 @@ export async function editorExportFaces(
   if (backstop) return appFaces;
   const { exportFaces } = await defaultFontPainterModule.load();
   const reported = new Set<Error>();
-  const faces = await exportFaces(requests, decoder, reported, source);
-  faces.push(...appFaces);
+  const faces = await exportFaces(requests, decoder, reported, source, prepared);
+  faces.push(...appFaces.filter(({ family, bytes }) => !faces.some((face) => face.family === family && face.bytes === bytes)));
   if (faces.length) return faces;
   if (target && reported.size) {
     Object.defineProperty(target, Symbol.for('@betteroffice/xlsx/reportedFontCdnErrors'), { value: reported });

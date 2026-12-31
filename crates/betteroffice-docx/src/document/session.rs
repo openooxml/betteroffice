@@ -1005,8 +1005,25 @@ impl Document {
         session: &EditingDoc,
         read_back: Option<u32>,
     ) -> Result<Option<PreparedSave>> {
+        match self.prepare_session_save_by(session, read_back, true) {
+            // A line written for a like citation can stand in the way of another edit.
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+                if session.tells_like_fields() =>
+            {
+                self.prepare_session_save_by(session, read_back, false)
+            }
+            prepared => prepared,
+        }
+    }
+
+    fn prepare_session_save_by(
+        &self,
+        session: &EditingDoc,
+        read_back: Option<u32>,
+        like_fields: bool,
+    ) -> Result<Option<PreparedSave>> {
         let Some((mut request, kept)) = session
-            .save_docx_request_with_kept_markup(&SessionSaveOptions::default())
+            .save_docx_request_with_kept_markup(&SessionSaveOptions::default(), like_fields)
             .map_err(Error::SessionSave)?
         else {
             return Ok(None);

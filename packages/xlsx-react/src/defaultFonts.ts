@@ -74,6 +74,14 @@ function bundledFace(
   return inPacks(direct, packs) ? { face: direct, metric: false } : undefined;
 }
 
+type PreparedFonts = Awaited<ReturnType<typeof prepareFonts>>;
+
+/** The face an app supplies for a family in another style, where no bundled face has the very style. */
+function appStandIn(prepared: PreparedFonts | undefined, bundled: BundledFontFace | undefined, family: string, bold: boolean, italic: boolean) {
+  if (bundled && (bundled.weight >= 600) === bold && (bundled.style === 'italic') === italic) return undefined;
+  return prepared?.standInFor(family, bold, italic);
+}
+
 interface RemoteTask {
   done: Promise<{ success: boolean; partial: boolean }>;
   owners: Set<symbol>;
@@ -338,14 +346,15 @@ function registerFace(
 let nextFontRegistration = 0;
 
 async function prepareFonts(
-  { faces, source, loading }: FontWorkerOptions, decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal,
-  sessionPaint?: XlsxSessionPaint,
+  { faces, source, loading }: FontWorkerOptions, decoder: WorkbookSession['call']['decodeFontFace'] | null, signal: AbortSignal,
+  sessionPaint?: XlsxSessionPaint, onFaceError?: (error: Error) => void,
 ) {
   signal.throwIfAborted();
   const fontSet = document.fonts;
   const added = new Set<FontFace>();
   const owners = new Set([Symbol()]);
   const appFaces = new Map<string, { alias: string; face: XlsxFontFace }>();
+  const appFamilies = new Set(faces.map(({ family }) => normalizedFamily(family)));
   const prefix = `bo-xlsx-font-${++nextFontRegistration}`;
   const dispose = () => {
     owners.clear();
@@ -381,9 +390,20 @@ async function prepareFonts(
         }
       } catch (error) {
         signal.throwIfAborted();
-        throw new FontOptionsError('InvalidFontOptions', `Could not load font "${family}": ${error instanceof Error ? error.message : String(error)}`);
+        const failure = new FontOptionsError('InvalidFontOptions', `Could not load font "${family}": ${error instanceof Error ? error.message : String(error)}`);
+        if (!onFaceError) throw failure;
+        onFaceError(failure);
+        continue;
       }
-      const alias = await register(family, bytes, bold ? 700 : 400, italic ? 'italic' : 'normal');
+      let alias: string;
+      try {
+        alias = await register(family, bytes, bold ? 700 : 400, italic ? 'italic' : 'normal');
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!onFaceError) throw error;
+        onFaceError(error as Error);
+        continue;
+      }
       appFaces.set(key, { alias, face: { family, bold, italic, bytes: new Uint8Array(bytes) } });
     }
 
@@ -399,7 +419,7 @@ async function prepareFonts(
             const family = face.family === 'Selawik' ? face.metricCompatWith! : face.family;
             await provider.resolveFamily(family, face.weight === 700, face.style === 'italic')!();
           } else {
-            await packs.loadBundledFontBytes(face, { baseUrl }, { decoder, retain: true, strict: true });
+            await packs.loadBundledFontBytes(face, { baseUrl }, { decoder: decoder ?? undefined, retain: true, strict: true });
           }
         } catch (error) {
           signal.throwIfAborted();
@@ -422,6 +442,13 @@ async function prepareFonts(
   return {
     appFaceFor: (font: XlsxPngFont) => appFaces.get(workbookFaceKey(font.family, font.bold, font.italic))?.face,
     appFamilyFor: (family: string, bold: boolean, italic: boolean) => appFaces.get(workbookFaceKey(family, bold, italic))?.alias,
+    /** Whether the app supplies this family in any style, also when its face could not load. */
+    suppliesFamily: (family: string) => appFamilies.has(normalizedFamily(family)),
+    /** The app's own face for a style it does not supply: bold is dropped before italic, and the painter adds what is missing. */
+    standInFor(family: string, bold: boolean, italic: boolean) {
+      return appFaces.get(workbookFaceKey(family, bold, false)) ?? appFaces.get(workbookFaceKey(family, false, italic))
+        ?? appFaces.get(workbookFaceKey(family, false, false));
+    },
   };
 }
 
@@ -474,6 +501,8 @@ export function createDefaultFontPainter(
   const scopedFaces = new Set<FontFace>();
   const scopedController = selected && new AbortController();
   const resolved = new Map<string, { alias: string; loaded: boolean }>();
+  /** App faces that draw a style the app does not supply, by the requested face. */
+  const standIns = new Map<string, string>();
   const remoteRules = new Map<string, Promise<boolean>>();
   const scopedPrefix = selected && `bo-xlsx-source-${++nextFontRegistration}`;
   let nextAlias = 0;
@@ -517,7 +546,8 @@ export function createDefaultFontPainter(
   function familyFor(family: string, bold: boolean, italic: boolean) {
     const source = resolved.get(workbookFaceKey(family, bold, italic));
     return prepared?.appFamilyFor(family, bold, italic)
-      ?? (source?.loaded ? source.alias : undefined);
+      ?? (source?.loaded ? source.alias : undefined)
+      ?? standIns.get(workbookFaceKey(family, bold, italic));
   }
 
   async function registerSourceFace(
@@ -567,6 +597,12 @@ export function createDefaultFontPainter(
       return registration;
     }));
     return results.some(Boolean);
+  }
+
+  function useStandIn({ fontFamily, bold, italic }: FrameFontRequest, bundled?: BundledFontFace): boolean {
+    const face = appStandIn(prepared, bundled, fontFamily, bold, italic);
+    if (face) standIns.set(workbookFaceKey(fontFamily, bold, italic), face.alias);
+    return face !== undefined;
   }
 
   /** Registers the host's face under the cell's own family, ahead of bundled and remote faces. */
@@ -626,6 +662,7 @@ export function createDefaultFontPainter(
     try {
       if (!script && prepared?.appFamilyFor(fontFamily, bold, italic)) return true;
       if (!script && maxBytes === Infinity && options.loadFontFace && await loadHostFace(request, options.loadFontFace)) return true;
+      const supplied = !script && prepared?.suppliesFamily(fontFamily) === true;
       const loadRemote = async (fontSet: FontFaceSet, remoteFontProvider: RemoteFontProvider) => {
         if (script || remoteFontProvider === 'off' || maxBytes !== Infinity) return false;
         onRemote();
@@ -638,7 +675,9 @@ export function createDefaultFontPainter(
         if (disposed || !document.fonts || selected.kind === 'backstop') return false;
         const fontSet = document.fonts;
         adoptFontSet(fontSet);
-        if (selected.kind === 'google') return await loadRemote(fontSet, 'google');
+        if (selected.kind === 'google') {
+          return supplied ? useStandIn(request) : await loadRemote(fontSet, 'google');
+        }
         if (maxBytes !== Infinity) return false;
         const load = script ? selected.provider.resolveScriptFallback(script, bold, italic, fontFamily)
           : providerLoader(selected.provider, fontFamily, bold, italic);
@@ -658,10 +697,11 @@ export function createDefaultFontPainter(
       const { fonts, source } = await provider;
       if (disposed || typeof document === 'undefined' || !document.fonts) return false;
       adoptFontSet(document.fonts);
-      const remoteFontProvider = options.remoteFonts ?? getPageRemoteFontProvider() ?? 'bunny';
+      const remoteFontProvider = supplied ? 'off' : options.remoteFonts ?? getPageRemoteFontProvider() ?? 'bunny';
       const primary = script ? undefined : bundledFace(fonts, packs, fontFamily, bold, italic);
       const scriptFace = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily) : undefined;
       const bundled = inPacks(scriptFace, packs) ? scriptFace : primary?.face;
+      if (supplied && useStandIn(request, bundled)) return true;
       const registered = !bundled && !script && remoteFontProvider === 'off'
         ? facesOf(document.fonts, fontFamily.trim()) : undefined;
       // the editor's own substitute makes a family measure as installed, so it does not count.
@@ -957,8 +997,13 @@ function hasExportSubstitutes(registered: readonly FontFace[], styles: readonly 
  */
 export async function exportFaces(
   fonts: readonly XlsxPngFont[], decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
-  reported = new Set<Error>(), selected?: FontEnvironment['source'],
+  reported = new Set<Error>(), selected?: FontEnvironment['source'], prepared?: PreparedFonts,
 ): Promise<XlsxFontFace[]> {
+  const standInFace = ({ family, bold, italic }: XlsxPngFont, bundled?: BundledFontFace): XlsxFontFace | undefined => {
+    const face = appStandIn(prepared, bundled, family, bold, italic)?.face;
+    return face && { ...face, family };
+  };
+  if (selected?.kind === 'google') return fonts.flatMap((font) => standInFace(font) ?? []);
   if (fonts.length === 0 || (selected && selected.kind !== 'bundled' && selected.kind !== 'provider')) return [];
   const bundled = selected?.kind === 'provider' ? undefined : await xlsxDefaultFontManager.load();
   const baseUrl = selected?.kind === 'bundled' ? selected.baseUrl : undefined;
@@ -974,6 +1019,11 @@ export async function exportFaces(
     if (selected && genericFamily(family)) continue;
     const primary = bundled && bundledFace(bundled, packs, family, bold, italic);
     const face = primary?.face;
+    const standIn = selected?.kind === 'bundled' ? standInFace(font, face) : undefined;
+    if (standIn) {
+      faces.push(standIn);
+      continue;
+    }
     if (inThread && !selected && !face) unbundled.add(font);
     const load = selected?.kind === 'provider' ? providerLoader(selected.provider, family, bold, italic)
       : primary && source && ((!selected || primary.metric ? source.resolve(family, bold, italic) : undefined)
