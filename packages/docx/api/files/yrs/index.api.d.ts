@@ -1160,11 +1160,8 @@ export interface YrsSession extends CollaborationReplica {
     insertColumn(at: YrsCellLoc, side: 'left' | 'right'): YrsTableReceipt;
     /** Deletes every row covered by an explicit rectangular cell range. */
     deleteRow(range: YrsTableRange, suggesting?: YrsAuthor): YrsTableReceipt;
-    /**
-     * Deletes every column covered by an explicit rectangular cell range. While suggesting this applies directly,
-     * except that deleting every column is suggested like `deleteTable`.
-     */
-    deleteColumn(range: YrsTableRange, suggesting?: YrsAuthor): YrsTableReceipt;
+    /** Deletes every column covered by an explicit rectangular cell range. */
+    deleteColumn(range: YrsTableRange): YrsTableReceipt;
     /** Removes a complete table plus its reachable cell stories; while suggesting, marks every row deleted instead. */
     deleteTable(table: YrsTableLoc, suggesting?: YrsAuthor): YrsTableReceipt;
     /** Merges a rectangular range into its top-left cell. */

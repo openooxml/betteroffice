@@ -1155,15 +1155,10 @@ export function wrapSession(
           )
       );
     },
-    deleteColumn: (range, suggesting) => {
+    deleteColumn: (range) => {
       ensureUndo(range.anchor.story);
       return mutate(
-        () =>
-          markReceiptStories(
-            JSON.parse(
-              session.delete_column(JSON.stringify(range), suggesting?.name, suggesting?.date)
-            ) as YrsTableReceipt
-          )
+        () => markReceiptStories(JSON.parse(session.delete_column(JSON.stringify(range))) as YrsTableReceipt)
       );
     },
     deleteTable: (table, suggesting) => {

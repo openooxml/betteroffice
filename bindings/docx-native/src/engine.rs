@@ -2242,16 +2242,10 @@ impl EditSession {
     }
 
     #[napi(catch_unwind, js_name = "delete_column")]
-    pub fn delete_column(
-        &self,
-        env: Env,
-        range_json: String,
-        author_name: Option<String>,
-        author_date: Option<String>,
-    ) -> Result<String> {
+    pub fn delete_column(&self, env: Env, range_json: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
-            .delete_column(&range_json, author_name, author_date)
+            .delete_column(&range_json)
             .map_err(|error| map_error(env, error))
     }
 

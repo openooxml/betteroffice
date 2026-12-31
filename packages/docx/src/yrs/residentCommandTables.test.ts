@@ -602,7 +602,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
   }
   expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})))
     .toMatchObject({ status: 'refused', reason: 'invalid-selection' });
-  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FF0000', suggesting: { name: 'W', date: '2026-01-01' } })))
+  expect(execute(arm, tableCommand(arm, 'insertTableColumn', { side: 'right', suggesting: { name: 'W', date: '2026-01-01' } })))
     .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
@@ -745,160 +745,77 @@ test('suggesting_delete_table_row_stamps_a_revision_that_reject_restores', async
   expect(cellText(arm, cellStory(arm, 'C'))).toBe('C');
 }, TIMEOUT);
 
-for (const every of ['table', 'column'] as const) {
-  test(`suggesting_the_deletion_of_every_${every}_marks_the_rows_until_it_is_resolved`, async () => {
-    const suggesting = { name: 'Writer', date: '2026-01-01T00:00:00Z' };
-    const arm = await inCell('C');
-    const story = cellStory(arm, 'C');
-    const before = JSON.stringify(payload(arm));
-    const suggest = () => {
-      if (every === 'column') selectCells(arm, [1, 0], [1, 1]);
-      return execute(arm, tableCommand(arm, every === 'table' ? 'deleteTable' : 'deleteTableColumn', { suggesting }));
-    };
-    const resolve = (kind: 'acceptRevision' | 'rejectRevision') => execute(arm, tableCommand(arm, kind, {
-      revisionId: arm.engine.geometryReader.listRevisions()[0]!.revisionId, expectVersion: arm.engine.proposalEngine.version(),
-    })).status;
-    const applied = suggest();
-    expect(applied.status).toBe('applied');
-    expect(payload(arm)!.rows.map((row) => (row.trPr?.trDel as { author: string }).author)).toEqual(['Writer', 'Writer']);
-    expect(arm.engine.geometryReader.listRevisions().map(({ kind }) => kind)).toEqual(['tableDel']);
-    expect(validFocus(arm, applied).story).toBe(story);
-
-    expect(undo(arm).status).toBe('applied');
-    expect(JSON.stringify(payload(arm))).toBe(before);
-    expect(redo(arm).status).toBe('applied');
-    expect(resolve('rejectRevision')).toBe('applied');
-    expect(JSON.stringify(payload(arm))).toBe(before);
-    await inCellOn(arm, 'C');
-    expect(suggest().status).toBe('applied');
-    expect(resolve('acceptRevision')).toBe('applied');
-    expect(payload(arm)).toBeNull();
-    expect(undo(arm).status).toBe('applied');
-    expect(payload(arm)!.rows).toHaveLength(2);
-  }, TIMEOUT);
-}
-
-test('suggesting_changes_columns_and_merged_cells_directly_in_one_undo_step', async () => {
-  const suggesting = { name: 'Writer', date: '2026-01-01T00:00:00Z' };
-  const shape = (arm: Arm) => anchors(arm).map(({ row, column, rowspan, colspan }) => [row, column, rowspan, colspan]);
-  for (const [kind, extra] of [
-    ['insertTableColumn', { side: 'right' }],
-    ['deleteTableColumn', {}],
-    ['splitTableCell', { rows: 1, columns: 2 }],
-    ['mergeTableCells', {}],
-  ] as [string, Record<string, unknown>][]) {
-    const direct = await inCell();
-    const tracked = await inCell();
-    if (kind === 'mergeTableCells') for (const arm of [direct, tracked]) selectCells(arm, [0, 0], [0, 1]);
-    const before = shape(tracked);
-    expect(execute(direct, tableCommand(direct, kind, extra)).status).toBe('applied');
-    expect(execute(tracked, tableCommand(tracked, kind, { ...extra, suggesting })).status).toBe('applied');
-    expect(shape(tracked)).not.toEqual(before);
-    expect(shape(tracked)).toEqual(shape(direct));
-    expect(tracked.engine.geometryReader.listRevisions()).toEqual([]);
-    expect(undo(tracked).status).toBe('applied');
-    expect(shape(tracked)).toEqual(before);
-  }
-}, TIMEOUT);
-
 const ada = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
 const bob = { name: 'Bob', date: '2026-01-02T00:00:00Z' };
-const rowMarks = (arm: Arm) => payload(arm)!.rows.map((row) => (['trIns', 'trDel'] as const)
-  .map((key) => (row.trPr?.[key] as { author: string } | undefined)?.author ?? '-').join('/'));
-function pickCells(arm: Arm, from: [number, number], to: [number, number]): void {
-  const story = anchors(arm).find(({ row, column }) => row === from[0] && column === from[1])!.story;
-  const paraId = arm.engine.paragraphs(story)[0]!.paraId;
-  execute(arm, tableCommand(arm, 'select', { selection: selection(paraId, 0, 0, story) }));
-  selectCells(arm, from, to);
+const rowMarks = (arm: Arm) => payload(arm)!.rows.map((row) => (row.trPr?.trDel as { author: string } | undefined)?.author ?? null);
+function resolveBy(arm: Arm, author: string, kind: 'acceptRevision' | 'rejectRevision') {
+  return execute(arm, tableCommand(arm, kind, {
+    revisionId: arm.engine.geometryReader.listRevisions().find((revision) => revision.author === author)!.revisionId,
+    expectVersion: arm.engine.proposalEngine.version(),
+  })).status;
 }
-const suggestRow = (arm: Arm, kind: 'deleteTableRow' | 'insertTableRow') => execute(arm, tableCommand(arm, kind,
-  { ...(kind === 'insertTableRow' ? { side: 'below' } : {}), suggesting: bob })).status;
-const resolveBy = (arm: Arm, author: string, kind: 'acceptRevision' | 'rejectRevision') => execute(arm, tableCommand(arm, kind, {
-  revisionId: arm.engine.geometryReader.listRevisions().find((revision) => revision.author === author)!.revisionId,
-  expectVersion: arm.engine.proposalEngine.version(),
-})).status;
 
-for (const every of ['table', 'column'] as const) {
-  test(`suggesting_the_deletion_of_every_${every}_keeps_an_earlier_row_deletion`, async () => {
+test('suggesting_the_deletion_of_a_table_marks_the_rows_until_it_is_resolved', async () => {
+  const arm = await inCell('C');
+  const story = cellStory(arm, 'C');
+  const before = JSON.stringify(payload(arm));
+  const applied = execute(arm, tableCommand(arm, 'deleteTable', { suggesting: ada }));
+  expect(applied.status).toBe('applied');
+  expect(rowMarks(arm)).toEqual(['Ada', 'Ada']);
+  expect(arm.engine.geometryReader.listRevisions().map(({ kind }) => kind)).toEqual(['tableDel']);
+  expect(validFocus(arm, applied).story).toBe(story);
+
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(resolveBy(arm, 'Ada', 'rejectRevision')).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  await inCellOn(arm, 'C');
+  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: ada })).status).toBe('applied');
+  expect(resolveBy(arm, 'Ada', 'acceptRevision')).toBe('applied');
+  expect(payload(arm)).toBeNull();
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)!.rows).toHaveLength(2);
+}, TIMEOUT);
+
+for (const kind of ['deleteTable'] as const) {
+  test(`suggesting_${kind}_keeps_an_earlier_row_deletion`, async () => {
     const arm = await inCell('C');
-    expect(suggestRow(arm, 'deleteTableRow')).toBe('applied');
+    expect(execute(arm, tableCommand(arm, 'deleteTableRow', { suggesting: bob })).status).toBe('applied');
     const suggest = () => {
-      if (every === 'column') pickCells(arm, [0, 0], [0, 1]);
-      return execute(arm, tableCommand(arm, every === 'table' ? 'deleteTable' : 'deleteTableColumn', { suggesting: ada })).status;
+      selectCells(arm, [0, 0], [1, 0]);
+      return execute(arm, tableCommand(arm, kind, { suggesting: ada })).status;
     };
     expect(suggest()).toBe('applied');
-    expect(rowMarks(arm)).toEqual(['-/Ada', '-/Bob']);
-    expect(undo(arm).status).toBe('applied');
-    expect(rowMarks(arm)).toEqual(['-/-', '-/Bob']);
-    expect(redo(arm).status).toBe('applied');
+    expect(rowMarks(arm)).toEqual(['Ada', 'Bob']);
     const marked = JSON.stringify(payload(arm));
     expect(suggest()).toBe('noop');
     expect(JSON.stringify(payload(arm))).toBe(marked);
     expect(resolveBy(arm, 'Ada', 'rejectRevision')).toBe('applied');
-    expect(rowMarks(arm)).toEqual(['-/-', '-/Bob']);
+    expect(rowMarks(arm)).toEqual([null, 'Bob']);
     expect(resolveBy(arm, 'Bob', 'acceptRevision')).toBe('applied');
-    expect(rowMarks(arm)).toEqual(['-/-']);
+    expect(rowMarks(arm)).toEqual([null]);
   }, TIMEOUT);
 }
 
-test('suggesting_refuses_to_merge_cells_of_rows_with_different_pending_changes', async () => {
-  const merge = (arm: Arm) => execute(arm, tableCommand(arm, 'mergeTableCells', { suggesting: ada }));
-  for (const kind of ['deleteTableRow', 'insertTableRow'] as const) {
-    const arm = await inCell('C');
-    expect(suggestRow(arm, kind)).toBe('applied');
-    const before = JSON.stringify(payload(arm));
-    const last = payload(arm)!.rows.length - 1;
-    pickCells(arm, [last - 1, 0], [last, 0]);
-    expect(merge(arm)).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-    expect(JSON.stringify(payload(arm))).toBe(before);
-    pickCells(arm, [last, 0], [last, 1]);
-    expect(merge(arm).status).toBe('applied');
-  }
+const offset = (row: string) => `<w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>${row}</w:tr>`;
+const offsetBody = paragraph('Before') + table([], 4).replace('</w:tbl>', `${offset(cell('A') + cell('B'))}${offset(cell('C') + cell('D'))}</w:tbl>`) + paragraph('After');
 
-  const separate = await inCell('A');
-  for (const text of ['A', 'C']) {
-    await inCellOn(separate, text);
-    expect(suggestRow(separate, 'deleteTableRow')).toBe('applied');
-  }
-  pickCells(separate, [0, 0], [1, 0]);
-  expect(merge(separate)).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-
-  const shared = await inCell('A');
-  expect(execute(shared, tableCommand(shared, 'deleteTable', { suggesting: bob })).status).toBe('applied');
-  pickCells(shared, [0, 0], [1, 0]);
-  expect(merge(shared).status).toBe('applied');
-  expect(resolveBy(shared, 'Bob', 'acceptRevision')).toBe('applied');
-  expect(payload(shared)).toBeNull();
-}, TIMEOUT);
-
-test('suggesting_a_merge_reads_the_rows_an_existing_merged_cell_reaches', async () => {
-  const merged = paragraph('Before') + table([
-    cell('A', '<w:vMerge w:val="restart"/>') + cell('B', '<w:vMerge w:val="restart"/>') + cell('E'),
-    cell('', '<w:vMerge/>') + cell('', '<w:vMerge/>') + cell('F'),
-  ], 3) + paragraph('After');
-  const arm = await inCell('F', merged);
-  expect(suggestRow(arm, 'deleteTableRow')).toBe('applied');
-  pickCells(arm, [0, 1], [0, 2]);
-  expect(execute(arm, tableCommand(arm, 'mergeTableCells', { suggesting: ada })))
-    .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-  pickCells(arm, [0, 0], [0, 1]);
-  expect(execute(arm, tableCommand(arm, 'mergeTableCells', { suggesting: ada })).status).toBe('applied');
-}, TIMEOUT);
-
-test('suggesting_a_split_keeps_the_new_rows_under_the_pending_change_of_their_row', async () => {
-  for (const [kind, resolve, marks] of [
-    ['deleteTableRow', 'acceptRevision', '-/Bob'],
-    ['insertTableRow', 'rejectRevision', 'Bob/-'],
-  ] as const) {
-    const arm = await inCell('C');
-    expect(suggestRow(arm, kind)).toBe('applied');
-    const last = payload(arm)!.rows.length - 1;
-    pickCells(arm, [last, 0], [last, 0]);
-    expect(execute(arm, tableCommand(arm, 'splitTableCell', { rows: 2, columns: 1, suggesting: ada })).status).toBe('applied');
-    expect(rowMarks(arm).slice(last)).toEqual([marks, marks]);
-    expect(resolveBy(arm, 'Bob', resolve)).toBe('applied');
-    expect(rowMarks(arm)).toEqual(Array.from({ length: last }, () => '-/-'));
-    expect(anchors(arm).map((anchor) => cellText(arm, anchor.story!))).toEqual(['A', 'B', 'C', 'D'].slice(0, last * 2));
+test('suggesting_refuses_table_commands_that_record_no_revision', async () => {
+  for (const [bodyXml, first] of [[body, 0], [offsetBody, 1]] as const) {
+    const arm = await inCell('A', bodyXml);
+    const before = arm.engine.encodeState();
+    for (const [kind, extra] of [
+      ['insertTableColumn', { side: 'right' }], ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
+    ] as const) {
+      for (const last of [first, first + 1]) {
+        selectCells(arm, [0, first], [1, last]);
+        expect([kind, execute(arm, tableCommand(arm, kind, { ...extra, suggesting: ada }))])
+          .toMatchObject([kind, { status: 'refused', reason: 'unsupported-suggesting' }]);
+      }
+    }
+    expect(arm.engine.encodeState()).toEqual(before);
+    expect(['A', 'B', 'C', 'D'].map((text) => cellText(arm, cellStory(arm, text)))).toEqual(['A', 'B', 'C', 'D']);
   }
 }, TIMEOUT);
 
@@ -961,3 +878,18 @@ test('no table command changes a table whose content control locks its contents'
   execute(arm, tableCommand(arm, 'select', { selection: selection(arm.engine.paragraphs(story)[0]!.paraId, 0, 0, story) }));
   expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
 }, TIMEOUT * 3);
+
+for (const route of ['every row', 'the table', 'a selection across it'] as const) {
+  test(`suggesting_the_removal_of_${route.replaceAll(' ', '_')}_keeps_a_table_with_grid_offsets`, async () => {
+    const arm = await inCell('A', offsetBody);
+    const [start, end] = arm.engine.paragraphs('body').map(({ paraId }) => paraId);
+    selectCells(arm, [0, 1], [1, 2]);
+    const across = { anchor: { story: 'body', paraId: start, offset: 0 }, focus: { story: 'body', paraId: end, offset: 5 } };
+    const result = route === 'a selection across it'
+      ? execute(arm, tableCommand(arm, 'deleteBackward', { selection: across, suggesting: ada }))
+      : execute(arm, tableCommand(arm, route === 'every row' ? 'deleteTableRow' : 'deleteTable', { suggesting: ada }));
+    expect(result.status).toBe('applied');
+    expect(new Set(arm.engine.geometryReader.listRevisions().map(({ author }) => author))).toEqual(new Set(['Ada']));
+    expect(['A', 'B', 'C', 'D'].map((text) => cellText(arm, cellStory(arm, text)))).toEqual(['A', 'B', 'C', 'D']);
+  }, TIMEOUT);
+}

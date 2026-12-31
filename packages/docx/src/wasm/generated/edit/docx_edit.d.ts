@@ -303,10 +303,9 @@ export class EditSession {
     decode_font(bytes: Uint8Array): Uint8Array;
     /**
      * Deletes every column the [`TableRange`] `range_json` covers, along with
-     * the stories of the cells removed. A plain local edit even in suggesting
-     * mode, unless it covers every column: that is suggested as `delete_table`.
+     * the stories of the cells removed. Always a plain local edit.
      */
-    delete_column(range_json: string, author_name?: string | null, author_date?: string | null): string;
+    delete_column(range_json: string): string;
     /**
      * Deletes `[start, end)`. Because a range crossing a paragraph boundary
      * includes the boundary pilcrow, a plain delete also merges those
@@ -1994,7 +1993,7 @@ export interface InitOutput {
     readonly editsession_create_story: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_created_list_definitions_json: (a: number) => [number, number];
     readonly editsession_decode_font: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly editsession_delete_column: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly editsession_delete_column: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_delete_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_delete_row: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_delete_story: (a: number, b: number, c: number) => [number, number];

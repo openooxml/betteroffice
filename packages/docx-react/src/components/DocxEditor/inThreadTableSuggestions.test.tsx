@@ -23,41 +23,34 @@ beforeAll(async () => {
 afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-test('in-thread suggesting refuses to merge a row with a suggested one', async () => {
+async function openInTable() {
   const ref = createRef<DocxEditorRef>();
   render(<DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }} ref={ref} experimentalWorkerOpen={false} mode="suggesting" author="Ada"
     documentBuffer={orphanedCommentDocument({ multiRange: true })} />);
   await until(() => !!ref.current?.getEditorRef()?.getYrsSession() && ref.current.getComments().some(({ id }) => id === 0));
   const editor = ref.current!.getEditorRef()!;
-  const session = editor.getYrsSession()!;
-  await act(async () => {
-    expect(editor.scrollToCommentId(0)).toBe(true);
-    expect(editor.applyYrsCommand({ type: 'tableInsertRow', side: 'below' })).toBe(true);
-    expect(editor.applyYrsCommand({ type: 'tableSelect', target: 'table' })).toBe(true);
-    const before = JSON.stringify(session.tablePayload('body', 0));
-    expect(editor.applyYrsCommand({ type: 'tableMergeCells' })).toBe(false);
-    expect(JSON.stringify(session.tablePayload('body', 0))).toBe(before);
-  });
+  await act(async () => { expect(editor.scrollToCommentId(0)).toBe(true); });
+  return { editor, session: editor.getYrsSession()! };
+}
+
+test('in-thread suggesting marks the rows of a deleted table', async () => {
+  const { editor, session } = await openInTable();
+  await act(async () => { expect(editor.applyYrsCommand({ type: 'tableDelete' })).toBe(true); });
+  expect(session.listRevisions()).toMatchObject([{ kind: 'tableDel', author: 'Ada' }]);
+  expect(session.tablePayload('body', 0)?.rows).toHaveLength(1);
+  await act(async () => { expect(editor.undo()).toBe(true); });
+  expect(session.listRevisions()).toEqual([]);
 }, 20_000);
 
-for (const [name, commands] of [
-  ['the table', [{ type: 'tableDelete' }]],
-  ['every column', [{ type: 'tableSelect', target: 'table' }, { type: 'tableDeleteColumn' }]],
-] as const) {
-  test(`in-thread suggesting marks the rows when ${name} is deleted`, async () => {
-    const ref = createRef<DocxEditorRef>();
-    render(<DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }} ref={ref} experimentalWorkerOpen={false} mode="suggesting" author="Ada"
-      documentBuffer={orphanedCommentDocument({ multiRange: true })} />);
-    await until(() => !!ref.current?.getEditorRef()?.getYrsSession() && ref.current.getComments().some(({ id }) => id === 0));
-    const editor = ref.current!.getEditorRef()!;
-    const session = editor.getYrsSession()!;
-    await act(async () => {
-      expect(editor.scrollToCommentId(0)).toBe(true);
-      for (const command of commands) expect(editor.applyYrsCommand(command)).toBe(true);
-    });
-    expect(session.listRevisions()).toMatchObject([{ kind: 'tableDel', author: 'Ada' }]);
-    expect(session.tablePayload('body', 0)?.rows).toHaveLength(1);
-    await act(async () => { expect(editor.undo()).toBe(true); });
-    expect(session.listRevisions()).toEqual([]);
-  }, 20_000);
-}
+test('in-thread suggesting refuses table commands that record no revision', async () => {
+  const { editor, session } = await openInTable();
+  await act(async () => {
+    expect(editor.applyYrsCommand({ type: 'tableSelect', target: 'table' })).toBe(true);
+    const before = session.encodeState();
+    for (const command of [
+      { type: 'tableInsertColumn', side: 'right' }, { type: 'tableDeleteColumn' }, { type: 'tableMergeCells' },
+      { type: 'tableSplitCell', rows: 1, columns: 2 },
+    ] as const) expect(editor.applyYrsCommand(command)).toBe(false);
+    expect(session.encodeState()).toEqual(before);
+  });
+}, 20_000);

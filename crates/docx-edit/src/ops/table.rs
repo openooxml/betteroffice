@@ -2937,9 +2937,12 @@ impl EditingDoc {
     }
 
     /// Deletes every grid column touched by `range`. Colspans crossing the
-    /// deletion band shrink. Deleting all columns removes the whole table, or
-    /// suggests that while suggesting; other column deletions are never tracked.
+    /// deletion band shrink. Deleting all columns removes the whole table.
+    /// Refused while suggesting, as no mark could bring the removed cells back.
     pub fn delete_column(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
+        if ctx.is_suggesting() {
+            return Err(invalid("a column deletion cannot be suggested"));
+        }
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
@@ -2948,10 +2951,6 @@ impl EditingDoc {
         let rect = checked_rect(&data, range)?;
         let (_, columns) = anchors(&data)?;
         if rect.left == 0 && rect.right == columns {
-            if ctx.is_suggesting() {
-                let rows = rows_without_deletion(&data, 0..data.rows.len());
-                return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
-            }
             return delete_table_in_txn(
                 &mut txn,
                 &locator,
@@ -4733,16 +4732,12 @@ mod tests {
 
     #[test]
     fn suggested_table_deletion_marks_every_row_and_resolves_as_one_revision() {
-        let every_column = TableRange::new(cell(0, 0), cell(0, 1));
-        for (whole_table, accept) in [(true, true), (true, false), (false, true), (false, false)] {
+        for accept in [true, false] {
             let doc = seed_table();
             let before = table_value(&doc);
-            let deletion = if whole_table {
-                doc.delete_table(&suggesting(), &cell(0, 0).table())
-            } else {
-                doc.delete_column(&suggesting(), &every_column)
-            }
-            .unwrap();
+            let deletion = doc
+                .delete_table(&suggesting(), &cell(0, 0).table())
+                .unwrap();
             assert!(!deletion.deleted_table && deletion.deleted_story_ids.is_empty());
             assert_eq!(deletion.revision_ids.len(), 1);
             let (_, _, rows) = table_value(&doc);
@@ -4774,7 +4769,6 @@ mod tests {
 
     #[test]
     fn suggested_table_deletion_leaves_an_earlier_row_deletion_apart() {
-        let every_column = TableRange::new(cell(0, 0), cell(0, 1));
         let marks = |doc: &EditingDoc| -> Vec<Option<String>> {
             let (_, _, rows) = table_value(doc);
             let author = |row: &serde_json::Value| {
@@ -4784,85 +4778,90 @@ mod tests {
             rows.as_array().unwrap().iter().map(author).collect()
         };
         for earlier in ["Bob", "Ada"] {
-            for whole_table in [true, false] {
-                let suggest = |doc: &EditingDoc| {
-                    if whole_table {
-                        doc.delete_table(&suggesting(), &cell(0, 0).table())
-                    } else {
-                        doc.delete_column(&suggesting(), &every_column)
-                    }
+            let suggest = |doc: &EditingDoc| {
+                doc.delete_table(&suggesting(), &cell(0, 0).table())
                     .unwrap()
-                };
-                // Each step resolves the table's or the row's deletion; `None` is an unmarked row.
-                for (steps, expected) in [
-                    (
-                        [("table", false), ("row", true)],
-                        [vec![None, Some(earlier)], vec![None]],
-                    ),
-                    (
-                        [("table", false), ("row", false)],
-                        [vec![None, Some(earlier)], vec![None, None]],
-                    ),
-                    (
-                        [("row", false), ("table", false)],
-                        [vec![Some("Ada"), None], vec![None, None]],
-                    ),
-                    (
-                        [("row", false), ("table", true)],
-                        [vec![Some("Ada"), None], vec![None]],
-                    ),
-                    (
-                        [("row", true), ("table", false)],
-                        [vec![Some("Ada")], vec![None]],
-                    ),
-                    (
-                        [("table", true), ("row", false)],
-                        [vec![Some(earlier)], vec![None]],
-                    ),
-                    (
-                        [("table", true), ("row", true)],
-                        [vec![Some(earlier)], vec![]],
-                    ),
-                    (
-                        [("row", true), ("table", true)],
-                        [vec![Some("Ada")], vec![]],
-                    ),
-                ] {
-                    let doc = seed_table();
-                    let author = EditCtx::local(earlier, "2026-01-02T00:00:00Z").suggesting();
-                    let row = doc
-                        .delete_row(&author, &TableRange::cell(cell(1, 0)))
-                        .unwrap();
-                    let table = suggest(&doc);
-                    assert_eq!(marks(&doc), [Some("Ada".into()), Some(earlier.into())]);
-                    let before = table_value(&doc);
-                    assert!(suggest(&doc).revision_ids.is_empty());
-                    assert_eq!(table_value(&doc), before);
+            };
+            // Each step resolves the table's or the row's deletion; `None` is an unmarked row.
+            for (steps, expected) in [
+                (
+                    [("table", false), ("row", true)],
+                    [vec![None, Some(earlier)], vec![None]],
+                ),
+                (
+                    [("table", false), ("row", false)],
+                    [vec![None, Some(earlier)], vec![None, None]],
+                ),
+                (
+                    [("row", false), ("table", false)],
+                    [vec![Some("Ada"), None], vec![None, None]],
+                ),
+                (
+                    [("row", false), ("table", true)],
+                    [vec![Some("Ada"), None], vec![None]],
+                ),
+                (
+                    [("row", true), ("table", false)],
+                    [vec![Some("Ada")], vec![None]],
+                ),
+                (
+                    [("table", true), ("row", false)],
+                    [vec![Some(earlier)], vec![None]],
+                ),
+                (
+                    [("table", true), ("row", true)],
+                    [vec![Some(earlier)], vec![]],
+                ),
+                (
+                    [("row", true), ("table", true)],
+                    [vec![Some("Ada")], vec![]],
+                ),
+            ] {
+                let doc = seed_table();
+                let author = EditCtx::local(earlier, "2026-01-02T00:00:00Z").suggesting();
+                let row = doc
+                    .delete_row(&author, &TableRange::cell(cell(1, 0)))
+                    .unwrap();
+                let table = suggest(&doc);
+                assert_eq!(marks(&doc), [Some("Ada".into()), Some(earlier.into())]);
+                let before = table_value(&doc);
+                assert!(suggest(&doc).revision_ids.is_empty());
+                assert_eq!(table_value(&doc), before);
 
-                    for ((which, accept), expected) in steps.into_iter().zip(expected) {
-                        let receipt = if which == "row" { &row } else { &table };
-                        let target = crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
-                        if accept {
-                            doc.accept_change(&direct(), &target).unwrap();
-                        } else {
-                            doc.reject_change(&direct(), &target).unwrap();
-                        }
-                        if expected.is_empty() {
-                            let items = project_story(&doc, "body").unwrap();
-                            let is_table =
-                                |item: &CanonicalItem| matches!(item, CanonicalItem::Table { .. });
-                            assert!(!items.iter().any(is_table), "{steps:?}");
-                        } else {
-                            let expected: Vec<_> = expected
-                                .iter()
-                                .map(|mark| mark.map(str::to_owned))
-                                .collect();
-                            assert_eq!(marks(&doc), expected, "{steps:?}");
-                        }
+                for ((which, accept), expected) in steps.into_iter().zip(expected) {
+                    let receipt = if which == "row" { &row } else { &table };
+                    let target = crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
+                    if accept {
+                        doc.accept_change(&direct(), &target).unwrap();
+                    } else {
+                        doc.reject_change(&direct(), &target).unwrap();
+                    }
+                    if expected.is_empty() {
+                        let items = project_story(&doc, "body").unwrap();
+                        let is_table =
+                            |item: &CanonicalItem| matches!(item, CanonicalItem::Table { .. });
+                        assert!(!items.iter().any(is_table), "{steps:?}");
+                    } else {
+                        let expected: Vec<_> = expected
+                            .iter()
+                            .map(|mark| mark.map(str::to_owned))
+                            .collect();
+                        assert_eq!(marks(&doc), expected, "{steps:?}");
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn suggested_column_deletion_is_refused_without_a_change() {
+        let doc = seed_table();
+        let before = doc.encode_state_as_update_v1();
+        for last in [0, 1] {
+            let columns = TableRange::new(cell(0, 0), cell(1, last));
+            assert!(doc.delete_column(&suggesting(), &columns).is_err());
+        }
+        assert_eq!(doc.encode_state_as_update_v1(), before);
     }
 
     #[test]

@@ -963,8 +963,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
-    deleteColumn: (range, author) => applyCommandMutation(range.anchor.story, () => {
-      const receipt = JSON.parse(session.delete_column(JSON.stringify(range), author?.name, author?.date));
+    deleteColumn: (range) => applyCommandMutation(range.anchor.story, () => {
+      const receipt = JSON.parse(session.delete_column(JSON.stringify(range)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),

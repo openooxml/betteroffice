@@ -99,18 +99,12 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
-    pub fn delete_column(
-        &self,
-        range_json: &str,
-        author_name: Option<String>,
-        author_date: Option<String>,
-    ) -> EngineResult<String> {
+    pub fn delete_column(&self, range_json: &str) -> EngineResult<String> {
         let range: TableRange = serde_json::from_str(range_json).map_err(EngineError::message)?;
-        let ctx = edit_ctx(author_name, author_date)?;
         let receipt = self
             .engine
             .doc()
-            .delete_column(&ctx, &range)
+            .delete_column(&EditCtx::local("", ""), &range)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
