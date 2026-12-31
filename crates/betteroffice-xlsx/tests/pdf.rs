@@ -1,0 +1,456 @@
+#![cfg(feature = "pdf")]
+
+use std::collections::HashMap;
+use std::io::Read;
+
+use betteroffice_xlsx::{
+    CalculationOptions, Error, Op, PdfOptions, SheetId, Workbook, pdf_warning_kind_name,
+};
+use flate2::bufread::ZlibDecoder;
+
+fn book(settings: &str) -> Workbook {
+    let parts = [
+        (
+            "xl/workbook.xml".into(),
+            br#"<workbook><sheets>
+                <sheet name="Data" sheetId="1" r:id="r1"/>
+                <sheet name="Private" sheetId="2" state="veryHidden" r:id="r2"/>
+                <sheet name="Last" sheetId="3" r:id="r3"/>
+            </sheets><definedNames>
+                <definedName name="_xlnm.Print_Area" localSheetId="0">Data!$B$1:$B$3</definedName>
+                <definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$1:$1</definedName>
+            </definedNames></workbook>"#.to_vec(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".into(),
+            br#"<Relationships>
+                <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+                <Relationship Id="r3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+                <Relationship Id="r4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+            </Relationships>"#.to_vec(),
+        ),
+        (
+            "xl/styles.xml".into(),
+            br#"<styleSheet><cellXfs count="1"><xf/></cellXfs>
+                <dxfs count="1"><dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs>
+            </styleSheet>"#.to_vec(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml".into(),
+            format!(
+                r#"<worksheet><sheetData>
+                    <row r="1"><c r="A1"><v>9</v></c></row>
+                    <row r="2"><c r="B2" t="inlineStr"><is><t>LABEL</t></is></c></row>
+                    <row r="3"><c r="B3"><v>4</v></c></row>
+                    <row r="99"><c r="B99"><v>888</v></c></row>
+                </sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells>
+                <conditionalFormatting sqref="A1">
+                    <cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule>
+                </conditionalFormatting>
+                <hyperlinks><hyperlink ref="B2" r:id="url"/></hyperlinks>
+                {settings}
+                <headerFooter><oddHeader>&amp;C&amp;F/&amp;P/&amp;N</oddHeader><oddFooter>&amp;D/&amp;T</oddFooter></headerFooter>
+                <rowBreaks><brk id="2" man="1"/></rowBreaks></worksheet>"#
+            )
+            .into_bytes(),
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels".into(),
+            br#"<Relationships><Relationship Id="url" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.test/" TargetMode="External"/></Relationships>"#.to_vec(),
+        ),
+        (
+            "xl/worksheets/sheet2.xml".into(),
+            br#"<worksheet><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>"#.to_vec(),
+        ),
+        (
+            "xl/worksheets/sheet3.xml".into(),
+            format!(
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><v>3</v></c></row></sheetData>{settings}</worksheet>"#
+            )
+            .into_bytes(),
+        ),
+    ];
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+fn page_stream(bytes: &mut &[u8]) -> String {
+    let start = bytes.windows(8).position(|w| w == b"\nstream\n").unwrap();
+    let mut stream = &std::mem::take(bytes)[start + 8..];
+    let mut content = String::new();
+    ZlibDecoder::new(&mut stream)
+        .read_to_string(&mut content)
+        .unwrap();
+    *bytes = stream;
+    content
+}
+
+fn text(pdf: &str, content: &str) -> String {
+    let cmap: HashMap<_, _> = pdf
+        .lines()
+        .filter_map(|line| {
+            let (cid, unicode) = line.trim().strip_prefix('<')?.split_once("> <")?;
+            let value = u32::from_str_radix(unicode.strip_suffix('>')?, 16).ok()?;
+            Some((cid.to_ascii_uppercase(), char::from_u32(value)?))
+        })
+        .collect();
+    content
+        .lines()
+        .filter(|line| line.ends_with("] TJ"))
+        .flat_map(|line| line.split('<').skip(1))
+        .map(|code| cmap[&code[..4]])
+        .collect()
+}
+
+#[test]
+fn prints_merged_titles_colours_links_and_fields_as_extractable_text() {
+    let workbook = book(r#"<pageSetup paperSize="1" orientation="landscape"/>"#);
+    let options = PdfOptions::default()
+        .sheets([SheetId(0)])
+        .title("Sales")
+        .author("Sam")
+        .file_name("BOOK")
+        .date("DEC")
+        .time("NOON");
+    let export = workbook.export_pdf(&options).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(0), 0), (SheetId(0), 1)]);
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/MediaBox [0 0 792 612]").count(), 2);
+    assert!(pdf.contains("/Title (Sales)"));
+    assert!(pdf.contains("/Author (Sam)"));
+    assert!(pdf.contains("/URI (https://example.test/)"));
+    assert!(pdf.contains("/ToUnicode "));
+    let mut bytes = export.bytes.as_slice();
+    for page in 1..=2 {
+        let content = page_stream(&mut bytes);
+        assert!(content.contains("0 1 0 rg"));
+        let decoded = text(&pdf, &content);
+        assert!(decoded.contains('9'));
+        assert!(decoded.contains(&format!("BOOK/{page}/2")));
+        assert!(decoded.contains("DEC/NOON"));
+        assert_eq!(decoded.contains("LABEL"), page == 1);
+        assert!(!decoded.contains("888"));
+    }
+}
+
+#[test]
+fn moved_and_renamed_sheet_keeps_its_print_area_and_repeated_title() {
+    let mut workbook = book("");
+    workbook
+        .apply_ops(
+            vec![
+                Op::RenameSheet {
+                    sheet: SheetId(0),
+                    name: "Sales Data".into(),
+                },
+                Op::MoveSheet { from: 0, to: 2 },
+            ],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let options = PdfOptions::default().sheets([SheetId(2)]);
+    let export = workbook.export_pdf(&options).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(2), 0), (SheetId(2), 1)]);
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    let mut bytes = export.bytes.as_slice();
+    for _ in 0..2 {
+        let decoded = text(&pdf, &page_stream(&mut bytes));
+        assert!(decoded.contains('9'));
+        assert!(!decoded.contains("888"));
+    }
+}
+
+#[test]
+fn editing_the_print_area_replaces_the_source_name() {
+    let mut workbook = book("");
+    workbook
+        .apply_ops(
+            vec![Op::SetDefinedName {
+                name: "_xlnm.Print_Area".into(),
+                refers_to: "Data!$B$1:$B$2".into(),
+                scope: Some(SheetId(0)),
+                hidden: None,
+            }],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let options = PdfOptions::default().sheets([SheetId(0)]);
+    let export = workbook.export_pdf(&options).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(0), 0)]);
+}
+
+#[test]
+fn seventeen_large_photos_across_sheets_share_one_image_for_the_repeat() {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut model = xlsx_model::Workbook::default();
+    model.sheets.push(xlsx_model::Sheet::new("One"));
+    model.sheets.push(xlsx_model::Sheet::new("Two"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let pixels = vec![0; 2048 * 256];
+    for i in 0u8..17 {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2048, 2048);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::One);
+        encoder.set_palette(vec![i, 0, 0]);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        parts.push((format!("xl/media/photo{i}.png"), bytes));
+    }
+    for sheet in 1..=2 {
+        let name = format!("xl/worksheets/sheet{sheet}.xml");
+        let (_, xml) = parts.iter_mut().find(|(path, _)| *path == name).unwrap();
+        *xml = format!(
+            r#"<worksheet xmlns:r="{REL}"><sheetData/><drawing r:id="drawing"/></worksheet>"#
+        )
+        .into_bytes();
+        parts.push((
+            format!("xl/worksheets/_rels/sheet{sheet}.xml.rels"),
+            format!(
+                r#"<Relationships><Relationship Id="drawing" Type="{REL}/drawing" Target="../drawings/drawing{sheet}.xml"/></Relationships>"#
+            )
+            .into_bytes(),
+        ));
+        let mut drawing = format!(
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{REL}">"#
+        );
+        let mut rels = String::from("<Relationships>");
+        for row in 0..9 {
+            let i = (sheet - 1) * 8 + row;
+            drawing.push_str(&format!(
+                r#"<xdr:oneCellAnchor>
+                    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                    <xdr:ext cx="95250" cy="95250"/>
+                    <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{}" name="Photo{i}"/><xdr:cNvPicPr/></xdr:nvPicPr>
+                    <xdr:blipFill><a:blip r:embed="photo{i}"/></xdr:blipFill><xdr:spPr/></xdr:pic>
+                    <xdr:clientData/></xdr:oneCellAnchor>"#,
+                i + 1
+            ));
+            rels.push_str(&format!(
+                r#"<Relationship Id="photo{i}" Type="{REL}/image" Target="../media/photo{i}.png"/>"#
+            ));
+        }
+        drawing.push_str("</xdr:wsDr>");
+        rels.push_str("</Relationships>");
+        parts.push((
+            format!("xl/drawings/drawing{sheet}.xml"),
+            drawing.into_bytes(),
+        ));
+        parts.push((
+            format!("xl/drawings/_rels/drawing{sheet}.xml.rels"),
+            rels.into_bytes(),
+        ));
+    }
+    let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let export = workbook.export_pdf(&PdfOptions::default()).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(0), 0), (SheetId(1), 0)]);
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(pdf.matches("/Subtype /Image").count(), 17);
+    assert_eq!(pdf.matches("/Width 2048").count(), 17);
+}
+
+/// An empty sheet with drawings, and what they show: relationship, its type, path and bytes.
+fn drawing(anchors: &str, objects: &[(&str, &str, &str, &[u8])]) -> Workbook {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+    let mut model = xlsx_model::Workbook::default();
+    model.sheets.push(xlsx_model::Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let sheet = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/worksheets/sheet1.xml");
+    sheet.unwrap().1 =
+        format!(r#"<worksheet xmlns:r="{REL}"><sheetData/><drawing r:id="d"/></worksheet>"#)
+            .into_bytes();
+    let relationship = |id: &str, kind: &str, path: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="../{path}"/>"#)
+    };
+    let shown: String = objects
+        .iter()
+        .map(|(id, kind, path, _)| relationship(id, kind, path))
+        .collect();
+    let drawing = relationship("d", "drawing", "drawings/drawing1.xml");
+    for (path, xml) in [
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            format!("<Relationships>{drawing}</Relationships>"),
+        ),
+        (
+            "xl/drawings/drawing1.xml",
+            format!(
+                r#"<xdr:wsDr xmlns:xdr="{DML}/spreadsheetDrawing" xmlns:a="{DML}/main" xmlns:c="{DML}/chart" xmlns:r="{REL}">{anchors}</xdr:wsDr>"#
+            ),
+        ),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            format!("<Relationships>{shown}</Relationships>"),
+        ),
+    ] {
+        parts.push((path.into(), xml.into_bytes()));
+    }
+    for (_, _, path, bytes) in objects {
+        parts.push((format!("xl/{path}"), bytes.to_vec()));
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+fn corner(name: &str, col: u32, row: u32) -> String {
+    format!(
+        "<xdr:{name}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{name}>"
+    )
+}
+
+fn picture(row: u32, id: &str) -> String {
+    let from = corner("from", 0, row);
+    format!(
+        r#"<xdr:oneCellAnchor>{from}<xdr:ext cx="95250" cy="95250"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{}" name="{id}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{id}"/></xdr:blipFill><xdr:spPr/></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>"#,
+        row + 1
+    )
+}
+
+fn pixel() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut writer = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
+    writer.write_image_data(&[0]).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn moved_drawings_take_their_pages_along() {
+    let pages = |workbook: &Workbook| {
+        let export = workbook.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes).into_owned();
+        (
+            export.page_sources.len(),
+            pdf.matches("/Subtype /Image").count(),
+        )
+    };
+    let image = pixel();
+    let mut workbook = drawing(
+        &picture(0, "good"),
+        &[("good", "image", "media/good.png", &image)],
+    );
+    assert_eq!(pages(&workbook), (1, 1));
+    let rows = Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 60,
+    };
+    let options = CalculationOptions::default();
+    workbook.apply_ops(vec![rows], options).unwrap();
+    assert_eq!(pages(&workbook), (2, 1));
+
+    let (from, to) = (corner("from", 0, 100), corner("to", 4, 108));
+    let chart = format!(
+        r#"<xdr:twoCellAnchor>{from}{to}<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="chart"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"#
+    );
+    let space = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let mut workbook = drawing(&chart, &[("chart", "chart", "charts/chart1.xml", space)]);
+    assert_eq!(pages(&workbook), (3, 0));
+    let frame = workbook.model().sheets[0].charts[0].frame_id();
+    workbook
+        .move_chart(SheetId(0), &frame, 0.0, -1_900.0, options)
+        .unwrap();
+    assert_eq!(pages(&workbook), (1, 0));
+}
+
+#[test]
+fn pictures_that_cannot_be_read_leave_no_box() {
+    let image = pixel();
+    let objects: [(&str, &str, &str, &[u8]); 3] = [
+        ("cut", "image", "media/cut.png", b"\x89PNG\r\n\x1a\nbroken"),
+        ("jpeg", "image", "media/cut.jpg", b"\xff\xd8\xff\xe0broken"),
+        ("good", "image", "media/good.png", &image),
+    ];
+    let anchors = [picture(0, "cut"), picture(4, "jpeg"), picture(9, "good")];
+    let options = PdfOptions::default();
+    let export = drawing(&anchors.concat(), &objects)
+        .export_pdf(&options)
+        .unwrap();
+    let mut bytes = export.bytes.as_slice();
+    let streams: String = (0..2).map(|_| page_stream(&mut bytes)).collect();
+    assert_eq!(streams.matches(" Do\n").count(), 1);
+    assert!(!streams.contains("0.75 g"));
+    let kinds = export.warnings.iter();
+    let kinds = kinds.map(|warning| pdf_warning_kind_name(&warning.kind));
+    assert_eq!(kinds.filter(|name| *name == "image_undecodable").count(), 2);
+}
+
+#[test]
+fn text_without_a_size_is_left_out() {
+    let mut model = xlsx_model::Workbook::default();
+    let mut format = model.styles.cell_format(None);
+    format.font.size_pt = Some(0.0);
+    let none = model.styles.intern_cell_format(&format).unwrap();
+    let mut sheet = xlsx_model::Sheet::new("Data");
+    for (col, text, style) in [(0, "GONE", none), (1, "KEPT", None)] {
+        let cell = xlsx_model::Cell {
+            value: xlsx_model::CellValue::Text { value: text.into() },
+            style,
+            ..xlsx_model::Cell::default()
+        };
+        sheet.set_cell(xlsx_model::CellRef::new(0, col), cell);
+    }
+    model.sheets.push(sheet);
+    let workbook = Workbook::from_model(model).unwrap();
+    let export = workbook.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    let page = page_stream(&mut export.bytes.as_slice());
+    assert_eq!(text(&pdf, &page), "KEPT");
+}
+
+#[test]
+fn selection_uses_workbook_order_and_skips_hidden_sheets_by_default() {
+    let workbook = book("");
+    let options = PdfOptions::default();
+    let all = workbook.export_pdf(&options).unwrap();
+    let expected = [(SheetId(0), 0), (SheetId(0), 1), (SheetId(2), 0)];
+    assert_eq!(all.page_sources, expected);
+    let selected = options.sheets([SheetId(2), SheetId(1), SheetId(2)]);
+    let visible = workbook.export_pdf(&selected).unwrap();
+    assert_eq!(visible.page_sources, [(SheetId(2), 0)]);
+    let hidden = workbook.export_pdf(&selected.include_hidden(true)).unwrap();
+    assert_eq!(hidden.page_sources, [(SheetId(1), 0), (SheetId(2), 0)]);
+    for sheets in [vec![], vec![SheetId(1)], vec![SheetId(3)]] {
+        let selection = PdfOptions::default().sheets(sheets);
+        assert!(workbook.export_pdf(&selection).is_err());
+    }
+}
+
+#[test]
+fn warns_once_per_setting_on_the_first_sheet_page() {
+    let workbook = book(
+        r#"<printOptions headings="1"/><pageSetup blackAndWhite="1" draft="1" cellComments="atEnd" errors="blank"/>"#,
+    );
+    let pdf = workbook.export_pdf(&PdfOptions::default()).unwrap();
+    for name in [
+        "black_and_white_unsupported",
+        "draft_unsupported",
+        "headings_unsupported",
+        "cell_comments_unsupported",
+        "print_errors_unsupported",
+    ] {
+        let pages: Vec<_> = pdf
+            .warnings
+            .iter()
+            .filter(|warning| pdf_warning_kind_name(&warning.kind) == name)
+            .map(|warning| warning.page)
+            .collect();
+        assert_eq!(pages, [Some(0), Some(2)], "{name}");
+    }
+}
+
+#[test]
+fn page_and_byte_limits_refuse_the_whole_export() {
+    let workbook = book("");
+    let options = PdfOptions::default();
+    assert!(workbook.export_pdf(&options.clone().max_pages(2)).is_err());
+    let field = options.clone().file_name("X".repeat(32_768));
+    assert!(workbook.export_pdf(&field).is_err());
+    assert!(matches!(
+        workbook.export_pdf(&options.max_bytes(32)),
+        Err(Error::Pdf(message)) if message.contains("output limit")
+    ));
+}
