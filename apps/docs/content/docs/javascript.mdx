@@ -1579,7 +1579,9 @@ if (result.ok) {
 
 `changes` lists text edits and whole paragraphs. Each added or removed paragraph
 also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
-Moves and paragraph formatting changes appear as deletions and insertions.
+Moves and most paragraph formatting changes appear as deletions and insertions.
+When paragraphs are added or removed at the end of a group, a change to the
+preceding paragraph's properties has a `formatting-change` info diagnostic.
 The empty span points to the start of the next retained paragraph in the other file.
 At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
 Run formatting changes on shared text appear in `formatting-change` info

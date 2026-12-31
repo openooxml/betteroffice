@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use docx_parse::{XmlElement, XmlNode};
 
 use super::format::View;
-use super::xml::{Namespaces, canonical_skeleton, canonical_string, read_paragraph};
+use super::xml::{Namespaces, canonical_string, read_paragraph};
 use super::{package, xml};
 
 pub(super) fn matches(output: &[u8], original: &[u8], revised: &[u8], part: &str) -> bool {
@@ -14,7 +14,7 @@ pub(super) fn matches(output: &[u8], original: &[u8], revised: &[u8], part: &str
 
 struct Body<'a> {
     frame: String,
-    blocks: Vec<Cow<'a, XmlElement>>,
+    blocks: Vec<(Cow<'a, XmlElement>, bool)>,
     ns: Namespaces,
 }
 
@@ -26,7 +26,9 @@ fn matches_view(output: &[u8], input: &[u8], part: &str, view: View) -> Option<b
     if a.frame != b.frame || a.blocks.len() != b.blocks.len() {
         return Some(false);
     }
-    for (block, target) in a.blocks.into_iter().zip(b.blocks) {
+    for ((block, left_space), (target, right_space)) in a.blocks.into_iter().zip(b.blocks) {
+        a.ns.preserve_space = left_space;
+        b.ns.preserve_space = right_space;
         let (x, y) = (block.as_ref(), target.as_ref());
         let same = match (is_paragraph(&mut a.ns, x), is_paragraph(&mut b.ns, y)) {
             (true, true) => {
@@ -80,20 +82,15 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
         .find(|(_, element)| ns.w_local(element) == Some("body"))?;
     ns.enter(body);
     let physical = docx_parse::story_block_elements(body);
-    let holes = physical
-        .iter()
-        .map(|(path, _)| {
-            std::iter::once(index as u32)
-                .chain(path.iter().copied())
-                .collect()
-        })
-        .collect();
-    let skeleton = canonical_skeleton(root, &mut Namespaces::default(), &holes);
+    let (skeleton, spaces) = xml::body_skeleton(root, index, &physical);
+    if spaces.len() != physical.len() {
+        return None;
+    }
     let mut pieces = skeleton.split("<#block/>");
     let mut frame = pieces.next()?.to_owned();
     let mut blocks = Vec::new();
     let mut pending = None;
-    for (_, block) in physical {
+    for ((_, block), space) in physical.into_iter().zip(spaces) {
         let paragraph = is_paragraph(&mut ns, block);
         if !paragraph && pending.is_some() {
             return None;
@@ -127,10 +124,14 @@ fn body(root: &mut XmlElement, view: View) -> Option<Body<'_>> {
                     .map_or(0, |i| i + 1);
                 kept.to_mut().children.splice(at..at, runs);
             }
-            blocks.push(kept);
+            blocks.push((kept, space));
             frame.push_str("<#block/>");
         }
-        frame.push_str(pieces.next()?);
+        let piece = pieces.next()?;
+        if !piece.is_empty() && pending.as_ref().is_some_and(|runs| !runs.is_empty()) {
+            return None;
+        }
+        frame.push_str(piece);
     }
     if pending.is_some() || pieces.next().is_some() {
         return None;

@@ -533,8 +533,13 @@ describe('compareDocx', () => {
         [[0, 0], 8, 8], [[0, 2], 5, 5], [[0, 2], 5, 5],
       ]);
       expect(result.diagnostics.map(d => d.code)).toEqual([
-        'formatting-change', ...Array(3).fill(`paragraph-${kind}`),
+        'formatting-change', 'formatting-change', ...Array(3).fill(`paragraph-${kind}`),
       ]);
+      expect(result.diagnostics[0]).toMatchObject({
+        severity: 'info',
+        message: 'paragraph properties changed',
+        locations: [{ input: 'original', path: [0, 0] }, { input: 'revised', path: [0, 0] }],
+      });
       const body = parseXml(decode(parts(result.docx)['word/document.xml']!)).children[0]!;
       const marks = body.children.filter(node => isW(node, 'p')).map(node =>
         node.children.some(child => isW(child, 'pPr') && descendants(child, added ? 'ins' : 'del').length > 0)

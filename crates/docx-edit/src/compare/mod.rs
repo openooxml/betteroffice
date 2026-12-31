@@ -10,7 +10,7 @@ mod text;
 mod verify;
 mod xml;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -617,20 +617,23 @@ fn read_body(
         }
     }
     let blocks = docx_parse::story_block_elements(body);
-    let mut holes = HashSet::with_capacity(blocks.len());
+    let (rest, spaces) = xml::body_skeleton(root, body_index, &blocks);
+    if spaces.len() != blocks.len() {
+        return Err(unavailable(diagnostics, "the body frame is incomplete"));
+    }
     let mut result = Body {
         view,
         others: Vec::new(),
         segments: vec![Vec::new()],
         paragraphs: Vec::new(),
         blocks: blocks.len(),
-        rest: String::new(),
+        rest,
     };
     for (block, (relative, element)) in blocks.iter().enumerate() {
         let path: Vec<u32> = std::iter::once(body_index as u32)
             .chain(relative.iter().copied())
             .collect();
-        holes.insert(path.clone());
+        ns.preserve_space = spaces[block];
         if ns.w_local(element) == Some("p") {
             let Some(&session) = sessions.get(&block) else {
                 return Err(unavailable(
@@ -675,7 +678,6 @@ fn read_body(
     }
     ns.leave(body_mark);
     ns.leave(root_mark);
-    result.rest = xml::canonical_skeleton(root, &mut Namespaces::default(), &holes);
     Ok(result)
 }
 
@@ -698,15 +700,15 @@ enum Whole {
 }
 
 impl BodyParagraph {
-    fn can_track_whole(&self) -> bool {
+    fn can_track_whole(&self, kind: Whole) -> bool {
+        let blocker = match kind {
+            Whole::Insertion => self.source.blocker.as_ref(),
+            Whole::Deletion => self.source.edit_blocker(),
+        };
         !self.source.section
             && self.formats.is_some()
             && self.source.text == self.text
-            && self
-                .source
-                .blocker
-                .as_ref()
-                .is_none_or(|blocker| blocker.code == CompareDiagnosticCode::UnsupportedFormatting)
+            && blocker.is_none_or(|b| b.code == CompareDiagnosticCode::UnsupportedFormatting)
     }
 }
 
@@ -718,6 +720,19 @@ struct PairDiff {
     appended: bool,
     hunks: Vec<text::Hunk>,
     formatting: Vec<text::Hunk>,
+}
+
+fn same_unpreserved_spaces(original: &[u32], revised: &[u32], equal: &[text::Hunk]) -> bool {
+    let mut spaces = original.iter().zip(revised).peekable();
+    for span in equal {
+        while let Some((&old, &new)) = spaces.next_if(|&(old, _)| *old < span.original.end) {
+            if old < span.original.start || new != span.revised.start + (old - span.original.start)
+            {
+                return false;
+            }
+        }
+    }
+    original.len() == revised.len() && spaces.next().is_none()
 }
 
 /// Everything inspection established: the inputs and the supported text differences.
@@ -750,8 +765,19 @@ fn inspect_pair(
     };
     let (original, revised) = (inputs.original, inputs.revised);
     let both = || vec![original.at(&o.path), revised.at(&r.path)];
+    let unsupported = |diagnostics: &mut Diagnostics, message| {
+        diagnostics.block(CompareDiagnosticCode::UnsupportedContent, message, both())?;
+        Ok(None)
+    };
+    if o.source.cdata != r.source.cdata {
+        return unsupported(diagnostics, "a paragraph containing CDATA changed");
+    }
+    let spaces = (&o.source.unpreserved, &r.source.unpreserved);
+    let space_change = "outer whitespace in a text element is preserved differently";
     let unpaired = |diagnostics: &mut Diagnostics, code, message: String, locations| {
-        let replace = !last && o.can_track_whole() && r.can_track_whole();
+        let replace = !last
+            && o.can_track_whole(Whole::Deletion)
+            && r.can_track_whole(Whole::Insertion);
         if !replace || !inputs.compose {
             diagnostics.needs_composer |= replace && inputs.same_frame;
             diagnostics.block(code, message, locations)?;
@@ -760,12 +786,17 @@ fn inspect_pair(
     };
     let same_properties = mark.is_some() || o.source.ppr == r.source.ppr;
     if o.text == r.text {
+        if spaces.0 != spaces.1 {
+            return unsupported(diagnostics, space_change);
+        }
         if !same_properties || !o.source.same_runs(&r.source) {
             let (code, message) = o.source.difference(&r.source);
             if code == CompareDiagnosticCode::FormattingChange
                 && same_properties
                 && [o, r].iter().all(|p| {
-                    p.source.blocker.is_none() && p.source.text == p.text && p.formats.is_some()
+                    p.source.edit_blocker().is_none()
+                        && p.source.text == p.text
+                        && p.formats.is_some()
                 })
                 && o.source.units.len() == r.source.units.len()
                 && o.source
@@ -800,7 +831,7 @@ fn inspect_pair(
         );
     }
     for (package, paragraph) in [(original, o), (revised, r)] {
-        if let Some(blocker) = &paragraph.source.blocker {
+        if let Some(blocker) = paragraph.source.edit_blocker() {
             return unpaired(
                 diagnostics,
                 blocker.code,
@@ -839,6 +870,9 @@ fn inspect_pair(
         budget,
     )
     .map_err(|exhausted| diagnostics.budget(exhausted, limits))?;
+    if !same_unpreserved_spaces(spaces.0, spaces.1, &diff.equal) {
+        return unsupported(diagnostics, space_change);
+    }
     let mut retained = diff.equal;
     for hunk in &diff.hunks {
         let original_text = text::slice(&o.text, hunk.original.clone());
@@ -1032,8 +1066,8 @@ fn inspect_gap(
         } as u32;
         for &index in gap {
             let paragraph = &body.paragraphs[index];
-            if !paragraph.can_track_whole() {
-                let (code, message) = match &paragraph.source.blocker {
+            if !paragraph.can_track_whole(whole) {
+                let (code, message) = match paragraph.source.edit_blocker() {
                     Some(blocker) => (blocker.code, blocker.message.as_str()),
                     None if paragraph.source.section => (
                         CompareDiagnosticCode::FormattingChange,
@@ -1104,8 +1138,8 @@ fn trailing_mark(
         return None;
     }
     (old[*a.last()?].source.ppr == new[*b.last()?].source.ppr
-        && a[i..].iter().all(|&k| old[k].can_track_whole())
-        && b[j..].iter().all(|&k| new[k].can_track_whole()))
+        && a[i..].iter().all(|&k| old[k].can_track_whole(Whole::Deletion))
+        && b[j..].iter().all(|&k| new[k].can_track_whole(Whole::Insertion)))
     .then_some(kind)
 }
 

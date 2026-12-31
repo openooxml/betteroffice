@@ -294,7 +294,7 @@ impl Writer<'_> {
         paragraph: &mut verify::ChangedParagraph,
         raw: &str,
         (left, ns): (&XmlElement, &Namespaces),
-        (right, revised_ns): (&XmlElement, &Namespaces),
+        (mut copied, revised_ns): (Option<XmlElement>, &Namespaces),
     ) -> Option<String> {
         let kind = paragraph.mark?;
         let mut local = ns.clone();
@@ -308,12 +308,9 @@ impl Writer<'_> {
         } else {
             None
         };
-        let mut copied;
         let serialized;
         let properties = if kind == Whole::Insertion {
-            copied = right.child("w", "pPr").cloned();
             if let Some(ppr) = &mut copied {
-                xml::strip_bookkeeping(ppr, &mut revised_ns.clone());
                 bind(ppr, revised_ns, &local);
                 serialized = ppr.to_xml();
                 Some((&*ppr, serialized.as_str()))
@@ -582,12 +579,14 @@ fn write(
     let source = std::str::from_utf8(original).ok()?;
     let a = package::parse(original, part)?;
     let b = package::parse(revised, part)?;
-    let before = xml::BodyIndex::new(a.root()?, source)?;
+    let root = a.root()?;
+    let before = xml::BodyIndex::new(root, source)?;
     let after = xml::BodyIndex::new(b.root()?, std::str::from_utf8(revised).ok()?)?;
+    let namespaces = std::cell::OnceCell::new();
     let mut writer = Writer {
         options,
         blank: package::parse(b"<w:rPr/>", part)?.roots.pop()?,
-        id: xml::highest_id(a.root()?, &mut Namespaces::default()),
+        id: xml::highest_id(root, &mut Namespaces::default()),
         ids: Vec::new(),
         output: String::with_capacity(source.len()),
     };
@@ -595,11 +594,37 @@ fn write(
     for (pair, paragraph) in inspection.pairs.iter().zip(&mut expected.paragraphs) {
         let path = &inspection.original_body.paragraphs[pair.original].path;
         let target = &inspection.revised_body.paragraphs[pair.revised].path;
+        let copy = |element: &XmlElement, ns: &Namespaces, diagnostics: &mut Diagnostics| {
+            let mut copied = element.clone();
+            let allowed = namespaces.get_or_init(|| xml::CopyNamespaces::original(root));
+            if let Err(name) = allowed.strip_bookkeeping(&mut copied, ns) {
+                let _ = diagnostics.block(
+                    CompareDiagnosticCode::UnsupportedContent,
+                    format!("the namespace of {name} cannot be copied into the original"),
+                    vec![inspection.revised.at(target)],
+                );
+                return None;
+            }
+            Some(copied)
+        };
         let span = before.span(source, path)?;
         let start = if pair.appended { span.end } else { span.start };
         writer.output.push_str(source.get(cursor..start)?);
         cursor = start;
         let written = if let Some(whole) = pair.whole {
+            let (left, ns) = before.element(path)?;
+            match whole {
+                Whole::Deletion => {
+                    writer.whole(whole, &source[span.clone()], left, ns, paragraph)?;
+                    cursor = span.end;
+                }
+                Whole::Insertion => {
+                    let (right, revised_ns) = after.element(target)?;
+                    let mut inserted = copy(right, &revised_ns, diagnostics)?;
+                    bind(&mut inserted, &revised_ns, &ns);
+                    writer.whole(whole, &inserted.to_xml(), &inserted, ns, paragraph)?;
+                }
+            }
             let (code, message) = match whole {
                 Whole::Deletion => (
                     CompareDiagnosticCode::ParagraphDeletion,
@@ -622,20 +647,6 @@ fn write(
                     ],
                 )
                 .ok()?;
-            let (left, ns) = before.element(path)?;
-            match whole {
-                Whole::Deletion => {
-                    writer.whole(whole, &source[span.clone()], left, ns, paragraph)?;
-                    cursor = span.end;
-                }
-                Whole::Insertion => {
-                    let (right, mut revised_ns) = after.element(target)?;
-                    let mut inserted = right.clone();
-                    xml::strip_bookkeeping(&mut inserted, &mut revised_ns);
-                    bind(&mut inserted, &revised_ns, &ns);
-                    writer.whole(whole, &inserted.to_xml(), &inserted, ns, paragraph)?;
-                }
-            }
             Some(())
         } else {
             let raw = &source[span.clone()];
@@ -645,8 +656,26 @@ fn write(
             let marked;
             let parsed;
             let (raw, left) = if pair.mark.is_some() {
+                let copied = match (pair.mark, right.child("w", "pPr")) {
+                    (Some(Whole::Insertion), Some(ppr)) => {
+                        Some(copy(ppr, &right_runs.ns, diagnostics)?)
+                    }
+                    _ => None,
+                };
+                if inspection.original_body.paragraphs[pair.original].source.ppr
+                    != inspection.revised_body.paragraphs[pair.revised].source.ppr
+                {
+                    diagnostics
+                        .push(
+                            CompareDiagnosticCode::FormattingChange,
+                            Severity::Info,
+                            "paragraph properties changed".into(),
+                            vec![inspection.original.at(path), inspection.revised.at(target)],
+                        )
+                        .ok()?;
+                }
                 marked =
-                    writer.marked_pair(paragraph, raw, (left, &ns), (right, &right_runs.ns))?;
+                    writer.marked_pair(paragraph, raw, (left, &ns), (copied, &right_runs.ns))?;
                 parsed = package::parse(marked.as_bytes(), part)?;
                 (marked.as_str(), parsed.root()?)
             } else {

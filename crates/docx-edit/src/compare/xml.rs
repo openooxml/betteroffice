@@ -4,16 +4,16 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use docx_parse::namespaces::{MC, R, W, W14, W15};
 use docx_parse::{XmlElement, XmlNode, element_span};
 
 use super::CompareDiagnosticCode;
 use crate::target::AtomKind;
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
-const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const R_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const W16: &str = "http://schemas.microsoft.com/office/word/2018/wordml";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
-const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// Elements that record tracked changes, wherever they appear.
 const REVISION_ELEMENTS: [&str; 24] = [
@@ -47,6 +47,7 @@ const REVISION_ELEMENTS: [&str; 24] = [
 #[derive(Clone, Default)]
 pub(crate) struct Namespaces {
     bindings: Vec<(String, String)>,
+    pub(super) preserve_space: bool,
 }
 
 pub(super) fn child_spans(xml: &str, count: usize) -> Option<Vec<Range<usize>>> {
@@ -126,20 +127,23 @@ impl<'a> BodyIndex<'a> {
 }
 
 impl Namespaces {
-    pub fn enter(&mut self, element: &XmlElement) -> usize {
-        let mark = self.bindings.len();
+    pub fn enter(&mut self, element: &XmlElement) -> (usize, bool) {
+        let mark = (self.bindings.len(), self.preserve_space);
         for (name, value) in &element.attributes {
             if name == "xmlns" {
                 self.bindings.push((String::new(), value.clone()));
             } else if let Some(prefix) = name.strip_prefix("xmlns:") {
                 self.bindings.push((prefix.to_owned(), value.clone()));
+            } else if name == "xml:space" {
+                self.preserve_space = value == "preserve";
             }
         }
         mark
     }
 
-    pub fn leave(&mut self, mark: usize) {
-        self.bindings.truncate(mark);
+    pub fn leave(&mut self, mark: (usize, bool)) {
+        self.bindings.truncate(mark.0);
+        self.preserve_space = mark.1;
     }
 
     pub(super) fn uri(&self, prefix: &str) -> Option<&str> {
@@ -182,18 +186,98 @@ fn is_bookkeeping_attribute(uri: Option<&str>, local: &str, element_w: Option<&s
     }
 }
 
-pub(super) fn strip_bookkeeping(element: &mut XmlElement, ns: &mut Namespaces) {
-    let mark = ns.enter(element);
-    element.attributes.retain(|key, _| {
-        let (uri, local) = ns.resolve(key, true);
-        !is_bookkeeping_attribute(uri, local, None)
-    });
-    for node in &mut element.children {
-        if let XmlNode::Element(child) = node {
-            strip_bookkeeping(child, ns);
+fn core_namespace(uri: Option<&str>) -> bool {
+    matches!(uri, Some(W | W_STRICT | R | R_STRICT | XML))
+}
+
+#[derive(Default)]
+pub(super) struct CopyNamespaces(HashSet<&'static str>);
+
+impl CopyNamespaces {
+    pub fn original(root: &XmlElement) -> Self {
+        let mut allowed = Self::default();
+        let mut ns = Namespaces::default();
+        allowed.collect(root, &mut ns, true);
+        allowed
+    }
+
+    fn record(&mut self, uri: Option<&str>) {
+        if let Some(known) = [W14, W15, W16].into_iter().find(|&s| Some(s) == uri) {
+            self.0.insert(known);
         }
     }
-    ns.leave(mark);
+
+    fn collect(&mut self, element: &XmlElement, ns: &mut Namespaces, root: bool) {
+        let mark = ns.enter(element);
+        self.record(ns.resolve(&element.name, false).0);
+        for (key, value) in &element.attributes {
+            let name = ns.resolve(key, true);
+            self.record(name.0);
+            if root && name == (Some(MC), "Ignorable") {
+                for prefix in value.split_ascii_whitespace() {
+                    self.record(ns.uri(prefix));
+                }
+            }
+        }
+        for child in element.child_elements() {
+            self.collect(child, ns, false);
+        }
+        ns.leave(mark);
+    }
+
+    fn allows(&self, uri: Option<&str>) -> bool {
+        core_namespace(uri) || uri.is_some_and(|s| self.0.contains(s))
+    }
+
+    pub fn strip_bookkeeping(
+        &self,
+        element: &mut XmlElement,
+        ns: &Namespaces,
+    ) -> Result<(), String> {
+        self.clean(element, &mut ns.clone(), true)
+    }
+
+    fn clean(
+        &self,
+        element: &mut XmlElement,
+        ns: &mut Namespaces,
+        outer: bool,
+    ) -> Result<(), String> {
+        let mark = ns.enter(element);
+        if !self.allows(ns.resolve(&element.name, false).0) {
+            return Err(element.name.clone());
+        }
+        let local = ns.w_local(element);
+        let paragraph = outer && local == Some("p");
+        let strip = outer && matches!(local, Some("p" | "r"));
+        let mut unsupported = None;
+        element.attributes.retain(|key, _| {
+            if key == "xmlns" || key.starts_with("xmlns:") {
+                return true;
+            }
+            let (uri, local) = ns.resolve(key, true);
+            if is_bookkeeping_attribute(uri, local, None) {
+                return false;
+            }
+            if self.allows(uri) {
+                return true;
+            }
+            if !strip {
+                unsupported = Some(key.clone());
+            }
+            false
+        });
+        if let Some(key) = unsupported {
+            return Err(key);
+        }
+        for node in &mut element.children {
+            if let XmlNode::Element(child) = node {
+                self.clean(child, ns, paragraph)?;
+            }
+        }
+        ns.leave(mark);
+        Ok(())
+    }
 }
 
 pub(super) fn is_bookkeeping_element(local: Option<&str>) -> bool {
@@ -202,6 +286,21 @@ pub(super) fn is_bookkeeping_element(local: Option<&str>) -> bool {
 
 fn is_text_element(local: Option<&str>) -> bool {
     matches!(local, Some("t" | "delText" | "instrText" | "delInstrText"))
+}
+
+fn has_cdata(element: &XmlElement, ns: &mut Namespaces) -> bool {
+    let mark = ns.enter(element);
+    let found = element.children.iter().any(|node| match node {
+        XmlNode::CData(_) => is_text_element(ns.w_local(element)),
+        XmlNode::Element(child) => has_cdata(child, ns),
+        XmlNode::Text(_) => false,
+    });
+    ns.leave(mark);
+    found
+}
+
+fn blank(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\r' | '\n')
 }
 
 fn escape(text: &str, out: &mut String) {
@@ -220,6 +319,7 @@ fn escape(text: &str, out: &mut String) {
 struct Holes<'a> {
     paths: &'a HashSet<Vec<u32>>,
     path: Vec<u32>,
+    spaces: &'a mut Vec<bool>,
 }
 
 /// Appends a canonical form of `element`: names by namespace, attributes sorted, and namespace
@@ -235,14 +335,30 @@ pub(crate) fn canonical_string(element: &XmlElement, ns: &mut Namespaces) -> Str
     out
 }
 
-/// [`canonical`] with each descendant at an element-child path in `holes` written as
-/// `<#block/>`.
-pub(crate) fn canonical_skeleton(
+/// The body frame and each block's inherited `xml:space`.
+pub(super) fn body_skeleton(
+    root: &XmlElement,
+    index: usize,
+    blocks: &[(Vec<u32>, &XmlElement)],
+) -> (String, Vec<bool>) {
+    let holes = blocks
+        .iter()
+        .map(|(path, _)| {
+            std::iter::once(index as u32)
+                .chain(path.iter().copied())
+                .collect()
+        })
+        .collect();
+    canonical_skeleton(root, &mut Namespaces::default(), &holes)
+}
+
+fn canonical_skeleton(
     element: &XmlElement,
     ns: &mut Namespaces,
     holes: &HashSet<Vec<u32>>,
-) -> String {
+) -> (String, Vec<bool>) {
     let mut out = String::new();
+    let mut spaces = Vec::with_capacity(holes.len());
     write_canonical(
         element,
         ns,
@@ -250,9 +366,10 @@ pub(crate) fn canonical_skeleton(
         &mut Some(Holes {
             paths: holes,
             path: Vec::new(),
+            spaces: &mut spaces,
         }),
     );
-    out
+    (out, spaces)
 }
 
 fn write_canonical(
@@ -292,6 +409,12 @@ fn write_canonical(
             })
         })
         .collect();
+    if local.as_deref() == Some("t") && ns.preserve_space {
+        let text = run_text(element);
+        if text.starts_with(blank) || text.ends_with(blank) {
+            attributes.push((format!("{{{XML}}}space"), "preserve"));
+        }
+    }
     attributes.sort();
     for (key, value) in attributes {
         out.push(' ');
@@ -306,11 +429,13 @@ fn write_canonical(
     for child in &element.children {
         match child {
             XmlNode::Element(child) => {
-                let hole = holes.as_mut().is_some_and(|holes| {
+                if let Some(holes) = holes.as_mut() {
                     holes.path.push(index);
-                    holes.paths.contains(&holes.path)
-                });
-                if hole {
+                }
+                if let Some(holes) = holes.as_mut()
+                    && holes.paths.contains(&holes.path)
+                {
+                    holes.spaces.push(ns.preserve_space);
                     out.push_str("<#block/>");
                 } else {
                     write_canonical(child, ns, out, holes);
@@ -400,23 +525,32 @@ pub(crate) struct Blocker {
 pub(crate) struct SourceParagraph {
     pub ppr: String,
     pub items: Vec<Item>,
+    pub cdata: Option<String>,
+    pub unpreserved: Vec<u32>,
     /// The projected text units, as the batch projection counts them.
     pub text: String,
     pub units: Vec<Unit>,
     pub para_id: Option<String>,
     /// The first content the comparison cannot edit, if any.
     pub blocker: Option<Blocker>,
+    extension_attribute: Option<Blocker>,
     pub section: bool,
 }
 
 impl SourceParagraph {
+    pub fn edit_blocker(&self) -> Option<&Blocker> {
+        self.extension_attribute.as_ref().or(self.blocker.as_ref())
+    }
+
     /// Whether the two paragraphs have the same properties and content, run boundaries aside.
     pub fn same_content(&self, other: &Self) -> bool {
         self.ppr == other.ppr && self.same_runs(other)
     }
 
     pub fn same_runs(&self, other: &Self) -> bool {
-        merged(&self.items) == merged(&other.items)
+        self.cdata == other.cdata
+            && self.unpreserved == other.unpreserved
+            && merged(&self.items) == merged(&other.items)
     }
 
     /// Classifies how two paragraphs with equal projected text differ.
@@ -638,14 +772,21 @@ pub(crate) fn read_paragraph(
     ns: &mut Namespaces,
     native_save: bool,
 ) -> SourceParagraph {
+    let cdata = has_cdata(element, ns).then(|| canonical_string(element, ns));
     let mark = ns.enter(element);
     let mut paragraph = SourceParagraph {
         ppr: String::new(),
         items: Vec::new(),
+        unpreserved: Vec::new(),
         text: String::new(),
         units: Vec::new(),
         para_id: None,
-        blocker: None,
+        extension_attribute: None,
+        blocker: cdata.as_ref().map(|_| Blocker {
+            code: CompareDiagnosticCode::UnsupportedContent,
+            message: "the paragraph contains CDATA in a text element".into(),
+        }),
+        cdata,
         section: false,
     };
     let block = |paragraph: &mut SourceParagraph, code, message: String| {
@@ -700,10 +841,15 @@ fn read_run(
         }
         let (uri, local) = ns.resolve(key, true);
         if !is_bookkeeping_attribute(uri, local, Some("r")) && paragraph.blocker.is_none() {
-            paragraph.blocker = Some(Blocker {
+            let blocker = Blocker {
                 code: CompareDiagnosticCode::UnsupportedContent,
                 message: format!("a run carries attribute {key}"),
-            });
+            };
+            if core_namespace(uri) {
+                paragraph.blocker = Some(blocker);
+            } else {
+                paragraph.extension_attribute.get_or_insert(blocker);
+            }
         }
     }
     for child in run.child_elements() {
@@ -728,7 +874,12 @@ fn read_run(
             Some("rPr") => {}
             Some("t") => {
                 let text = run_text(child);
-                for ch in text.chars() {
+                let first = text.len() - text.trim_start_matches(blank).len();
+                let end = text.trim_end_matches(blank).len();
+                for (index, ch) in text.char_indices() {
+                    if !ns.preserve_space && (index < first || index >= end) {
+                        paragraph.unpreserved.push(paragraph.units.len() as u32);
+                    }
                     for _ in 0..ch.len_utf16() {
                         paragraph.units.push(Unit {
                             rpr: Rc::clone(&rpr),
@@ -812,11 +963,11 @@ fn line_break(element: &XmlElement, ns: &Namespaces) -> bool {
     })
 }
 
-/// A `w:t`'s text as the parser reads it: line feeds and carriage returns become spaces.
+/// Text including CDATA, with line endings normalized to spaces.
 pub(crate) fn run_text(element: &XmlElement) -> String {
     let mut raw = String::new();
     for child in &element.children {
-        if let XmlNode::Text(text) = child {
+        if let XmlNode::Text(text) | XmlNode::CData(text) = child {
             raw.push_str(text);
         }
     }
@@ -930,7 +1081,7 @@ mod tests {
     fn skeletons_keep_wrappers_and_mark_blocks() {
         let wrapped = |element: &str| {
             parse(&format!(
-                r#"<w:body {NS}><w:customXml w:element="{element}"><w:p/></w:customXml><w:p/></w:body>"#
+                r#"<w:body {NS}><w:customXml w:element="{element}" xml:space="preserve"><w:p/></w:customXml><w:p/></w:body>"#
             ))
         };
         let holes = HashSet::from([vec![0, 0], vec![1]]);
@@ -939,7 +1090,9 @@ mod tests {
         };
         assert_eq!(skeleton(&wrapped("a")), skeleton(&wrapped("a")));
         assert_ne!(skeleton(&wrapped("a")), skeleton(&wrapped("b")));
-        assert_eq!(skeleton(&wrapped("a")).matches("<#block/>").count(), 2);
+        let (frame, spaces) = skeleton(&wrapped("a"));
+        assert_eq!(frame.matches("<#block/>").count(), 2);
+        assert_eq!(spaces, [true, false]);
         assert!(is_revision("cellIns") && !is_revision("p"));
     }
 }
