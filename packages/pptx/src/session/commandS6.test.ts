@@ -722,3 +722,47 @@ test('worker selects, moves, and resizes horizontal and vertical lines created v
     expect(findByName('Proposed Vertical')).toMatchObject({ x: 7_250_000, y: 1_250_000, width: 0, height: 2_500_000 });
   } finally { await session.dispose(); }
 });
+
+test('undo and redo ask for the fonts of the slides they changed', async () => {
+  const session = await open(await deck(['alpha', 'beta', 'gamma', 'delta']));
+  const asked = spyOn(wasm, 'presentationRequestedFontFaces');
+  try {
+    const { slideId, shapeId } = session.story;
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const send = async (kind: string, payload: object = {}) => {
+      asked.mockClear();
+      ack = await session.command(ack, ++seq, { kind, payload: { ...input, ...payload } });
+      expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+      return [...new Set(asked.mock.calls.map(([, slide]) => slide))];
+    };
+    await send('invoke', { method: 'removeShape', args: [slideId, shapeId] });
+    for (const kind of ['undo', 'redo', 'undo']) expect(await send(kind)).toEqual([slideId]);
+  } finally { asked.mockRestore(); await session.dispose(); }
+});
+
+test('undo and redo ask for the fonts of the whole deck when slides came, went or moved, or all of them changed', async () => {
+  const session = await open(await deck(['alpha', 'beta', 'gamma']));
+  const asked = spyOn(wasm, 'presentationRequestedFontFaces');
+  const handle = session.handle();
+  const step = handle.historyStep;
+  try {
+    const { slideId, shapeId } = session.story;
+    const slides = handle.snapshot().slides.map(({ id }) => id);
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const send = async (kind: string, payload: object = {}) => {
+      asked.mockClear();
+      ack = await session.command(ack, ++seq, { kind, payload: { ...input, ...payload } });
+      expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+      return asked.mock.calls.map(([, slide]) => slide);
+    };
+    for (const [method, args] of [['moveSlide', [slideId, 2]], ['deleteSlide', [slides[1]]]] as const) {
+      await send('invoke', { method, args });
+      for (const kind of ['undo', 'redo', 'undo']) expect(await send(kind)).toContain(undefined);
+    }
+    await send('invoke', { method: 'removeShape', args: [slideId, shapeId] });
+    handle.historyStep = (direction) => ({ ...step.call(handle, direction), changedSlideIds: slides });
+    for (const kind of ['undo', 'redo']) expect(await send(kind)).toEqual([undefined]);
+  } finally { handle.historyStep = step; asked.mockRestore(); await session.dispose(); }
+});
