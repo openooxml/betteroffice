@@ -126,8 +126,7 @@ export function fontProvider(
     },
     resolveLastResort(family, bold, italic, office) {
       const { face, onlyIfPrimaryFails } = resolveLastResortChoice(family, bold, italic, office);
-      if (onlyIfPrimaryFails) return load(face, { onlyIfPrimaryFails });
-      return load(face, drawsNamedFamily(family, bold, italic) ? { ownFamily: true } : undefined);
+      return load(face, onlyIfPrimaryFails ? { onlyIfPrimaryFails } : { ownFamily: drawsNamedFamily(family, bold, italic) });
     },
   };
 }

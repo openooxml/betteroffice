@@ -244,7 +244,7 @@ test('the last resort of a name that leads to a bundled family is marked, for ev
   expect(marked).toBeGreaterThan(300);
   expect(provider.resolveLastResort('Verdana', false, false, 'word').ownFamily).toBe(true);
   for (const family of ['Garden', 'Garden Light', 'Garden Black', 'Menlo', 'Wingdings', 'Calibri', 'Arial']) {
-    expect(provider.resolveLastResort(family, false, false, 'word').ownFamily, family).toBeUndefined();
+    expect(provider.resolveLastResort(family, false, false, 'word').ownFamily, family).not.toBe(true);
   }
   expect(provider.resolveLastResort('Arial Light', false, false, 'word')).not.toBe(provider.resolveLastResort('Garden', false, false, 'word'));
 });

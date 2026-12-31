@@ -778,9 +778,7 @@ function heavyVariantOf(family: string, italic: boolean): BundledFontFace | unde
  * @internal
  */
 export function drawsNamedFamily(family: string, bold: boolean, italic: boolean): boolean {
-  return resolveMetricCompatFace(family, bold, italic) === undefined &&
-    ((lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic)) !== undefined ||
-      resolveWidthMatchedSubstitute(family) !== undefined);
+  return !!(lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic) ?? resolveWidthMatchedSubstitute(family));
 }
 
 const EMULATED_SYMBOL_FAMILIES = new Set(['wingdings', 'wingdings 2', 'wingdings 3', 'webdings']);
