@@ -254,13 +254,23 @@ fn digest(shape: &Shape) -> String {
 }
 
 /// The XML a shape changed here is saved as, or `None` when it was not changed here or was
-/// changed in another way since.
+/// changed in another way since. It is not in `drawing_xml`: an earlier version takes that for a
+/// diagram and cannot save a shared document with it.
 pub(super) fn kept_source(shape: &Shape) -> Option<&str> {
-    let kept = shape.drawing_model.as_ref()?.get("shapeSource")?.as_str()?;
-    shape
-        .drawing_xml
-        .as_deref()
+    let model = shape.drawing_model.as_ref()?;
+    let kept = model.get("shapeSource")?.as_str()?;
+    model
+        .get("shapeXml")?
+        .as_str()
         .filter(|_| kept == digest(shape))
+}
+
+/// The XML of its own drawing that a stored shape holds.
+#[doc(hidden)]
+pub fn stored_drawing_xml(shape: &Value) -> Option<&str> {
+    ["/drawingRunXml", "/drawingXml", "/drawingModel/shapeXml"]
+        .into_iter()
+        .find_map(|key| shape.pointer(key)?.as_str())
 }
 
 /// [`kept_source`] for a shape that is still JSON.
@@ -461,12 +471,12 @@ pub fn change_shape(
         copy(&["outline", "strokePaint"]);
     }
     if kept.is_some() {
-        result["drawingXml"] = json!(drawing.xml);
         let changed = serde_json::from_value(result.clone()).map_err(unreadable)?;
-        result["drawingModel"] = json!({"shapeSource": digest(&changed)});
-        result
-            .as_object_mut()
-            .map(|shape| shape.remove("drawingRunXml"));
+        result["drawingModel"] =
+            json!({"shapeSource": digest(&changed), "shapeXml": drawing.xml});
+        let shape = result.as_object_mut().expect("a shape is an object");
+        shape.remove("drawingXml");
+        shape.remove("drawingRunXml");
     }
     Ok(Some(result))
 }
@@ -1848,7 +1858,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let shape: Shape = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(write(&shape), shape.drawing_xml.clone().unwrap());
+        assert!(shape.drawing_xml.is_none());
+        assert_eq!(write(&shape), kept_shape_source(&value).unwrap());
 
         let mut retyped = value;
         retyped["textBody"] = text("Retyped");

@@ -154,11 +154,7 @@ fn seeded_smart_art(unit: &UnitV1, depth: usize) -> bool {
             .get("shapeJson")
             .and_then(Value::as_str)
             .and_then(|json| crate::json::reparse_scanned_model::<Value>(json, depth).ok())
-            .is_some_and(|shape| {
-                ["drawingXml", "drawingRunXml"]
-                    .iter()
-                    .any(|key| shape.get(key).and_then(Value::as_str).is_some())
-            }),
+            .is_some_and(|shape| shape_edit::stored_drawing_xml(&shape).is_some()),
         "opaqueDrawing" => payload
             .get("xml")
             .and_then(Value::as_str)
@@ -209,14 +205,7 @@ pub(super) fn bind(
             .and_then(Value::as_str)
             .and_then(|json| crate::json::reparse_scanned_model::<Value>(json, depth).ok());
         let xml = match atom_kind.as_str() {
-            "shape" => shape
-                .as_ref()
-                .and_then(|shape| {
-                    shape
-                        .get("drawingRunXml")
-                        .or_else(|| shape.get("drawingXml"))
-                })
-                .and_then(Value::as_str),
+            "shape" => shape.as_ref().and_then(shape_edit::stored_drawing_xml),
             "opaqueDrawing" => payload.get("xml").and_then(Value::as_str),
             _ => None,
         };

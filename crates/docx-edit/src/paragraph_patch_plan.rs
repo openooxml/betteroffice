@@ -713,9 +713,7 @@ fn preserved_drawing(kind: &str, payload: &Attrs, depth: usize) -> bool {
             .and_then(Value::as_str)
             .and_then(|json| docx_parse::json::reparse_scanned_model::<Value>(json, depth).ok())
             .is_some_and(|shape| {
-                ["drawingXml", "drawingRunXml"]
-                    .iter()
-                    .any(|key| shape.get(key).and_then(Value::as_str).is_some())
+                docx_parse::serializer::shape_edit::stored_drawing_xml(&shape).is_some()
             }),
         "opaqueDrawing" => payload
             .get("xml")
