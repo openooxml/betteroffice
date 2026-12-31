@@ -1389,6 +1389,23 @@ fn a_host_keeps_a_grouping_and_other_edits_in_one_undo_step() {
 }
 
 #[test]
+fn a_grouping_that_joins_a_step_of_the_host_is_noted_in_it() {
+    let session = open(&deck());
+    session.set_undo_capture_mode(UndoCaptureMode::Manual);
+    let slide = slide_id(&session, 0);
+    let gamma = ids(&shapes(&session), &["Gamma"]).remove(0);
+    session.move_shape(&ctx(), &slide, &gamma, 7, 7).unwrap();
+    let made = group(&session, &["Alpha", "Beta"]);
+    let picture = ids(&shapes(&session), &["Picture"]).remove(0);
+    let target = json!({ "slideId": slide });
+    let step = json!({ "op": "groupShapes", "target": target, "shapeIds": [made, picture] });
+    untracked(&session, step);
+    let before = session.snapshot().unwrap();
+    assert!(!session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+}
+
+#[test]
 fn a_group_put_into_another_outside_the_history_stays_there() {
     let session = open(&deck());
     let made = group(&session, &["Alpha", "Beta"]);
