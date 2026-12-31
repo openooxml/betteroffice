@@ -153,6 +153,35 @@ fn a_selected_shape_reads_only_its_slide() {
 }
 
 #[test]
+fn saving_after_enter_writes_the_seed_again_only_when_a_letter_of_it_is_gone() {
+    let source = include_bytes!("fixtures/deck-schema-v2.1-edits.pptx");
+    let context = EditCtx::local("fixture");
+    let session = DeckSession::open(source, 44514).unwrap();
+    let story = session.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
+        .id
+        .clone();
+    session.delete_text(&context, &story, 0, 1).unwrap();
+    session.insert_paragraph_break(&context, &story, 4).unwrap();
+    // A restored session no longer holds the deleted letter.
+    let update = session.encode_state_as_update_v1();
+    let restored = DeckSession::open_from_update_with_source(&update, source, 44515).unwrap();
+    for (session, written_again) in [(session, false), (restored, true)] {
+        test_counters::take();
+        let saved = session.save().unwrap();
+        assert_eq!(test_counters::take().replayed_reads > 0, written_again);
+        let parts = ooxml_opc::unzip_parts(&saved).unwrap();
+        let (_, slide) = parts
+            .iter()
+            .find(|(path, _)| path == DEFAULTS_SLIDE)
+            .unwrap();
+        let slide = std::str::from_utf8(slide).unwrap();
+        let line = slide.split("<a:p>").nth(1).unwrap();
+        assert!(line.contains("<a:t>lpha</a:t>"), "{line}");
+        assert!(line.contains(r#"lang="en-US""#), "{line}");
+    }
+}
+
+#[test]
 fn splitting_and_joining_a_paragraph_reads_only_its_slide() {
     let context = EditCtx::local("fixture");
     let session = DeckSession::open(&strikethrough::deck(), 44512).unwrap();
