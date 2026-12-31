@@ -171,6 +171,107 @@ fn changing_a_latin_segments_font_keeps_its_east_asian_face_while_bolding_chines
 }
 
 #[test]
+fn accepting_a_proposal_that_changes_only_the_east_asian_face_applies_it() {
+    let session = DeckSession::open(&deck(&slide(CHINESE_AND_HELLO)), 7125).unwrap();
+    let before = session.snapshot().unwrap();
+    let story = &before.slides[0].shapes[0].text_stories[0].id;
+    let propose = || {
+        let request = serde_json::from_value(serde_json::json!({
+            "agentId": "agent",
+            "edits": [{
+                "type": "formatText",
+                "storyId": story,
+                "start": 0,
+                "end": 2,
+                "patch": { "fontFamily": "Arial" }
+            }]
+        }))
+        .unwrap();
+        session.propose(request).unwrap().id
+    };
+    let chinese = || {
+        let saved = slide_xml(&session.save().unwrap());
+        runs(&saved)[0].to_owned()
+    };
+    let original = chinese();
+    assert!(
+        original.contains(r#"<a:ea typeface="SimSun"/>"#),
+        "{original}"
+    );
+
+    assert!(session.accept_proposal(&propose(), false).unwrap().applied);
+    assert_eq!(session.snapshot().unwrap(), before);
+    let changed = chinese();
+    assert!(changed.contains(r#"<a:ea typeface="Arial"/>"#), "{changed}");
+
+    assert!(!session.accept_proposal(&propose(), false).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(chinese(), original);
+}
+
+#[test]
+fn accepting_an_east_asian_face_for_linked_text_applies_it_and_keeps_the_link() {
+    let linked = CHINESE_AND_HELLO.replacen(
+        r#"<a:ea typeface="SimSun"/>"#,
+        r#"<a:ea typeface="SimSun"/><a:hlinkClick r:id="link"/>"#,
+        1,
+    );
+    let mut parts = ooxml_opc::unzip_parts(&deck(&slide(&linked))).unwrap();
+    parts.push((
+        "ppt/slides/_rels/slide1.xml.rels".to_owned(),
+        format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="{REL}/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#).into_bytes(),
+    ));
+    let session = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 7126).unwrap();
+    let before = session.snapshot().unwrap();
+    let story = &before.slides[0].shapes[0].text_stories[0].id;
+    let links = || session.slide_links(&before.slides[0]).unwrap();
+    let original_links = links();
+    let spans = original_links.paragraph(story, 0).unwrap().spans();
+    assert_eq!(
+        spans
+            .iter()
+            .map(|(_, link)| link.is_some())
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    let chinese = || {
+        let saved = slide_xml(&session.save().unwrap());
+        runs(&saved)[0].to_owned()
+    };
+    let original = chinese();
+    let accept = || {
+        let request = serde_json::from_value(serde_json::json!({
+            "agentId": "agent",
+            "edits": [{
+                "type": "formatText",
+                "storyId": story,
+                "start": 0,
+                "end": 2,
+                "patch": { "fontFamily": "Arial" }
+            }]
+        }))
+        .unwrap();
+        let id = session.propose(request).unwrap().id;
+        session.accept_proposal(&id, false).unwrap().applied
+    };
+
+    assert!(accept());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(links(), original_links);
+    let changed = chinese();
+    assert!(changed.contains(r#"<a:ea typeface="Arial"/>"#), "{changed}");
+    assert!(
+        changed.contains(r#"<a:hlinkClick r:id="link"/>"#),
+        "{changed}"
+    );
+
+    assert!(!accept());
+    assert!(session.undo());
+    assert_eq!(chinese(), original);
+    assert_eq!(links(), original_links);
+}
+
+#[test]
 fn deleting_a_leading_duplicate_character_writes_no_new_east_asian_face() {
     let paragraphs = concat!(
         r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中</a:t></a:r>"#,
@@ -338,6 +439,7 @@ fn clearing_the_latin_font_in_a_new_text_box_leaves_no_east_asian_face() {
                     font_family: Some("Arial".to_owned()),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },

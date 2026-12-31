@@ -1,4 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import type { SubmitOptions } from '../../../../shared/office-session/commands/types';
+import type { DocxCommandKind, DocxCommandPayload } from './residentCommandProtocol';
 import {
   closeCommandEngines, command, execute, expectCaret, openCommandEngine, selection, snapshot, storyRange, texts, TIMEOUT,
   type CommandArm,
@@ -11,6 +13,31 @@ const WRITER = { name: 'Writer', date: '2026-11-17T00:00:00Z' };
 function step(arm: CommandArm, text: string, replaceBefore?: string, extra: Record<string, unknown> = {}) {
   return execute(arm, command(arm, 'insertText', { text, ...(replaceBefore === undefined ? {} : { replaceBefore }), ...extra }));
 }
+
+test('plain paste places the worker caret after the retained UTF-16 units', async () => {
+  const arm = await openCommandEngine(['Seed text']);
+  const paraId = arm.engine.paragraphs('body')[0]!.paraId;
+  const pasted = execute(arm, command(arm, 'replaceSelection', {
+    text: 'A\f😀', selection: selection(paraId, 0, 4),
+  }));
+  expectCaret(pasted, { story: 'body', paraId, offset: 3 });
+  expect(texts(arm)).toEqual(['A😀 text']);
+}, TIMEOUT);
+
+test('typed text and replacement ranges exclude dropped characters', async () => {
+  const arm = await openCommandEngine(['abc']);
+  const paraId = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(step(arm, 'a\u000B').status).toBe('refused');
+  expect(step(arm, '\f\uFFFF').status).toBe('noop');
+  expectCaret(step(arm, 'A\u0001😀\f'), { story: 'body', paraId, offset: 3 });
+  expectCaret(step(arm, 'B\uFFFE', 'A\u0001😀\f'), { story: 'body', paraId, offset: 1 });
+  expect(texts(arm)).toEqual(['Babc']);
+  const removed = execute(arm, command(arm, 'replaceSelection', {
+    text: '\u0008\u001F', selection: selection(paraId, 0, 1),
+  }));
+  expectCaret(removed, { story: 'body', paraId, offset: 0 });
+  expect(texts(arm)).toEqual(['abc']);
+}, TIMEOUT);
 
 test('composition_steps_replace_the_text_before_the_caret_and_keep_stored_marks', async () => {
   const arm = await openCommandEngine(['abc']);
@@ -74,6 +101,43 @@ test('composition_step_is_refused_without_writing_when_other_text_is_before_the_
   expect(snapshot(arm)).toEqual(before);
   expect(step(arm, '가', 'ab').status).toBe('applied');
   expect(texts(arm)).toEqual(['가c']);
+}, TIMEOUT);
+
+const symbolBody = '<w:p w14:paraId="00000001"><w:r><w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:p>';
+
+test('replaceSelection preserves a source symbol and lands after it', async () => {
+  const arm = await openCommandEngine([], { bodyXml: symbolBody });
+  const paraId = arm.state.selection!.focus.paraId;
+  const result = execute(arm, command(arm, 'replaceSelection', { text: 'A\u0001B', selection: selection(paraId, 0, 3) }));
+  expect(texts(arm)).toEqual(['A\u0001B']);
+  expectCaret(result, { story: 'body', paraId, offset: 3 });
+}, TIMEOUT);
+
+test('known_limit insertText deletes a source symbol when replacing it with itself', async () => {
+  const arm = await openCommandEngine([], { bodyXml: symbolBody });
+  const paraId = arm.state.selection!.focus.paraId;
+  expect(texts(arm)).toEqual(['A\u0001B']);
+  execute(arm, command(arm, 'select', { selection: selection(paraId, 2) }));
+  const result = step(arm, '\u0001', '\u0001');
+  expect(result.status).toBe('applied');
+  expect(texts(arm)).toEqual(['AB']);
+  expectCaret(result, { story: 'body', paraId, offset: 1 });
+}, TIMEOUT);
+
+test('replaceBefore matches the exact text supplied', async () => {
+  const arm = await openCommandEngine(['ab']);
+  const id = arm.state.selection!.focus.paraId;
+  execute(arm, command(arm, 'select', { selection: selection(id, 1) }));
+  expect(step(arm, 'x', '\u0001a')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(step(arm, 'x', '\u0001', { selection: selection(id, 1, 2) }))
+    .toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(step(arm, 'a').status).toBe('applied');
+  const before = snapshot(arm);
+  expect(step(arm, 'x', '\u0001a')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(snapshot(arm)).toEqual(before);
+  expect(step(arm, 'a\u0001').status).toBe('applied');
+  expect(step(arm, 'b', 'a\u0001').status).toBe('applied');
+  expect(texts(arm)).toEqual(['aabb']);
 }, TIMEOUT);
 
 test('composition_step_payloads_are_validated', async () => {
@@ -294,6 +358,81 @@ test('cancelling_a_composition_over_a_selection_gives_the_selection_back_with_it
   expect(texts(arm)).toEqual(['abc def']);
 }, TIMEOUT);
 
+async function commandAdmission(arm: CommandArm, workerSelection: ReturnType<typeof selection> | null) {
+  const { admitIntent, admitInputIntents, createInputAdmission } = await import(
+    new URL('../../../docx-react/src/components/DocxEditor/peerless/inputAdmission.ts', import.meta.url).href
+  );
+  const admission = createInputAdmission({
+    session: {
+      state: {}, flush: async () => {},
+      submit(kind: DocxCommandKind, payload: DocxCommandPayload, options: SubmitOptions<unknown>) {
+        const { after, inputTime, lastInputTime } = options;
+        expect(after?.seq).toBe(arm.seq || undefined);
+        const intent = command(arm, kind, payload, { afterSeq: after?.seq, inputTime, lastInputTime });
+        const result = execute(arm, intent, after && arm.state.selection);
+        expect(['applied', 'noop']).toContain(result.status);
+        return { id: arm.seq, seq: arm.seq, ack: Promise.resolve(result) };
+      },
+    },
+    viewStore: { getSnapshot: () => ({ workerSelection }), setProvisionalCaret() {} },
+    echoPainter: { disable() {}, preview() {} },
+  });
+  return { admission, admitIntent, admitInputIntents };
+}
+
+test('IME cancellation preserves a queued selection and filtered paste has its own undo step', async () => {
+  const { normalizeInputEvent } = await import(
+    new URL('../../../docx-react/src/components/DocxEditor/peerless/inputEvents.ts', import.meta.url).href
+  );
+  for (const [source, text] of [['ime', ''], ['ime', 'a'], ['paste', '\f'], ['paste', '\f\nnext']] as const) {
+    const arm = await openCommandEngine(['abc def']);
+    const id = arm.state.selection!.focus.paraId;
+    const { admission, admitIntent, admitInputIntents } = await commandAdmission(arm, null);
+    try {
+      admitIntent(admission, { kind: 'insertText', payload: { text: 'Z' } }, { inputTime: 10 });
+      const selected = selection(id, 5, 8);
+      admitIntent(admission, { kind: 'select', payload: { selection: selected } }, { inputTime: 50 });
+      if (source === 'ime') {
+        const { slot, target } = admission.reserveComposition(100);
+        expect(target.kind).toBe('predecessor');
+        admission.composeText(slot, text, 110);
+        expect(admission.settleComposition(slot, { text: '\u0001', target }, 150).status).toBe('ignored');
+        expect(arm.state.selection).toMatchObject(selected);
+      } else {
+        const event = { source, text, eventId: 1, inputTime: 100 };
+        const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
+        const { intents, fence } = normalizeInputEvent(event, state);
+        admitInputIntents(admission, intents, { source, inputTime: event.inputTime, fence });
+        await admission.getSnapshot().tail.ack;
+        expect(texts(arm)).toEqual(text.includes('\n') ? ['Zabc ', 'next'] : ['Zabc ']);
+        expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
+      }
+      expect(texts(arm)).toEqual(['Zabc def']);
+      expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
+      expect(texts(arm)).toEqual(['abc def']);
+    } finally { admission.dispose(); }
+  }
+}, TIMEOUT);
+
+test('a forbidden-only IME commit keeps the selection and peer text while suggesting', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc def.']);
+  const selected = selection(id, 4, 7);
+  const { admission } = await commandAdmission(arm, selected);
+  try {
+    admission.setSuggesting(WRITER.name);
+    const { slot, target } = admission.reserveComposition(100);
+    admission.composeText(slot, 'a', 110);
+    expect(texts(arm)).toEqual(['abc defa.']);
+    sync(peer, arm);
+    peer.engine.insertText({ story: 'body', paraId: id, offset: 9 }, 'X');
+    sync(arm, peer);
+    const final = admission.settleComposition(slot, { text: '\u0001', target }, 710);
+    expect(await final.removal.ack).toMatchObject({ status: 'applied', selection: selected });
+    expect(texts(arm)).toEqual(['abc def.X']);
+    expect(arm.engine.geometryReader.listRevisions()).toHaveLength(0);
+  } finally { admission.dispose(); }
+}, TIMEOUT);
+
 test('typing_after_an_empty_preedit_still_replaces_the_original_selection', async () => {
   const arm = await openCommandEngine(['abc def']);
   const id = arm.engine.paragraphs('body')[0]!.paraId;
@@ -320,6 +459,58 @@ test('redo_cannot_reapply_a_cancelled_preedit_over_a_selection', async () => {
   expect(texts(arm)).toEqual(['abc def']);
   expect(execute(arm, command(arm, 'redo', {})).status).toBe('applied');
   expect(texts(arm)).toEqual(['Zabc def']);
+}, TIMEOUT);
+
+for (const [language, first, converted] of [
+  ['Korean', 'ㄱ', undefined],
+  ['Japanese', 'かんじ', '漢字'],
+  ['Chinese', 'nihao', '你好'],
+] as const) {
+  test(`redo_of_earlier_typing_cannot_revive_cancelled_${language}_composition`, async () => {
+    const arm = await openCommandEngine(['abc def']);
+    const id = arm.state.selection!.focus.paraId;
+    const selected = selection(id, 5, 8);
+    timed(arm, 'insertText', { text: 'Z', selection: selection(id, 0) }, 10);
+    expect(texts(arm)).toEqual(['Zabc def']);
+    timed(arm, 'replaceSelection', { text: first, selection: selected }, 100);
+    expect(texts(arm)).toEqual([`Zabc ${first}`]);
+    if (converted) {
+      timed(arm, 'insertText', { text: converted, replaceBefore: first }, 100, 150);
+      expect(texts(arm)).toEqual([`Zabc ${converted}`]);
+    }
+    const cancel = timed(arm, 'insertText', { text: '', replaceBefore: converted ?? first }, 100, 200);
+    expect(cancel).toMatchObject({ status: 'applied', selection: selected, editState: { canRedo: false } });
+    expect(texts(arm)).toEqual(['Zabc def']);
+    expect(execute(arm, command(arm, 'undo', {}))).toMatchObject({ status: 'applied', editState: { canRedo: true } });
+    expect(texts(arm)).toEqual(['abc def']);
+    expect(execute(arm, command(arm, 'redo', {}))).toMatchObject({ status: 'applied', editState: { canRedo: false } });
+    expect(texts(arm)).toEqual(['Zabc def']);
+    expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+    expect(texts(arm)).toEqual(['Zabc def']);
+  }, TIMEOUT);
+}
+
+test('redo_stops_after_the_committed_composition_before_a_cancellation', async () => {
+  const arm = await openCommandEngine(['abc def']);
+  const id = arm.state.selection!.focus.paraId;
+  timed(arm, 'insertText', { text: 'Z', selection: selection(id, 0) }, 10);
+  timed(arm, 'replaceSelection', { text: 'ㄱ', selection: selection(id, 5, 8) }, 100);
+  timed(arm, 'insertText', { text: '가', replaceBefore: 'ㄱ' }, 100, 200);
+  timed(arm, 'replaceSelection', { text: 'ㄴ', selection: selection(id, 5, 6) }, 300);
+  expect(texts(arm)).toEqual(['Zabc ㄴ']);
+  expect(timed(arm, 'insertText', { text: '', replaceBefore: 'ㄴ' }, 300, 400).status).toBe('applied');
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+  expect(texts(arm)).toEqual(['Zabc 가']);
+  execute(arm, command(arm, 'undo', {}));
+  expect(texts(arm)).toEqual(['Zabc def']);
+  execute(arm, command(arm, 'undo', {}));
+  expect(texts(arm)).toEqual(['abc def']);
+  expect(execute(arm, command(arm, 'redo', {})).editState?.canRedo).toBe(true);
+  expect(texts(arm)).toEqual(['Zabc def']);
+  expect(execute(arm, command(arm, 'redo', {})).editState?.canRedo).toBe(false);
+  expect(texts(arm)).toEqual(['Zabc 가']);
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+  expect(texts(arm)).toEqual(['Zabc 가']);
 }, TIMEOUT);
 
 test('a_composition_over_a_selection_is_one_undo_step_apart_from_the_typing_before_it', async () => {

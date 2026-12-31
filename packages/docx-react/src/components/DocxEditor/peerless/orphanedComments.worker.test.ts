@@ -32,12 +32,12 @@ const waitFor = async (condition: () => boolean) => {
   expect(condition()).toBe(true);
 };
 
-async function open(controlled = false, collaboration = false, listed = true) {
+async function open({ controlled = false, collaboration = false, listed = true, multiRange = false } = {}) {
   const id = ++clientId;
   const worker = startWorker(id);
   const client = new DocxSourceWorkerClient(worker);
   try {
-    const source = new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true }));
+    const source = new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true, multiRange }));
     const opened = await client.openSource({ bytes: source, ...(collaboration ? { collaboration: { clientId: id } } : {}) });
     const comments = opened.document.package.document.comments!;
     expect(comments.find(comment => comment.id === 1)?.parentId).toBe(0);
@@ -67,6 +67,7 @@ async function open(controlled = false, collaboration = false, listed = true) {
     const events: unknown[] = [];
     const errors: Error[] = [];
     const reads: boolean[] = [];
+    const lists: Comment[][] = [];
     let hostComments = controlled ? comments : undefined;
     const intercept = { liveness: undefined as ((version: string) => string | Promise<string>) | undefined,
       target: undefined as (() => Promise<void>) | undefined };
@@ -90,7 +91,8 @@ async function open(controlled = false, collaboration = false, listed = true) {
       onCommentResolve: (comment: Comment) => events.push(['resolve', comment.id, comment.done]),
       onCommentsChange: (next: Comment[]) => {
         events.push(['change', ids(next)]);
-        if (controlled) {
+        lists.push(next);
+        if (controlled && hostComments) {
           hostComments = next;
           controller.update({ ...options, hostComments });
         }
@@ -107,10 +109,14 @@ async function open(controlled = false, collaboration = false, listed = true) {
       expect((await controller.submit({ kind: 'select', payload: { selection: { anchor, focus } } })).ok).toBe(true);
     };
     return {
-      controller, engine, comments, events, errors, reads, intercept, viewStore, body, cell, select,
+      controller, commands, engine, comments, events, errors, reads, lists, intercept, viewStore, body, cell, select,
       async deleteAnchor() {
         await select(cell);
         expect(await controller.submit({ kind: 'deleteTable', payload: {} })).toEqual({ ok: true, status: 'executed' });
+      },
+      release() {
+        hostComments = undefined;
+        controller.update({ ...options, hostComments });
       },
       async history(kind: 'undo' | 'redo') {
         expect(await controller.submit({ kind, payload: {} })).toEqual({ ok: true, status: 'executed' });
@@ -140,6 +146,70 @@ async function open(controlled = false, collaboration = false, listed = true) {
     throw error;
   }
 }
+
+test('worker keeps the body range and delists the two-cell comment across delete, undo and redo', async () => {
+  const editor = await open({ multiRange: true });
+  const { engine, controller, comments, events } = editor;
+  try {
+    const cells = engine.geometryReader.storyIds().filter(story => story.startsWith('body:')).sort();
+    expect(cells).toHaveLength(2);
+    expect(engine.resolveComment('0').map(a => a.story).sort()).toEqual(cells);
+    const anchors = engine.resolveComment('3');
+    expect(anchors).toHaveLength(2);
+    expect(anchors.every(a => a.end > a.start)).toBe(true);
+    expect(anchors).toContainEqual({ story: 'body', start: 0, end: 'Head seed tail'.length });
+    expect(anchors.some(a => cells.includes(a.story))).toBe(true);
+    expect(ids(controller.ref.getComments())).toEqual(ids(comments));
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+    expect(() => engine.resolveComment('3')).toThrow();
+    await editor.history('undo');
+    await editor.waitForEvents(3);
+    expect(events[2]).toEqual(['change', ids(comments)]);
+    expect(ids(controller.ref.getComments())).toEqual(ids(comments));
+    expect(engine.resolveComment('3')).toEqual(anchors);
+    await editor.history('redo');
+    await editor.waitForEvents(5);
+    expect(events.slice(3)).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('worker keeps a comment when one range is in a tracked deletion', async () => {
+  const editor = await open({ multiRange: true });
+  const { body, controller, engine, reads } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    const selection = { anchor: body, focus: { ...body, offset: 'Head seed tail'.length } };
+    expect(await controller.submit({ kind: 'deleteBackward', payload: {
+      selection, suggesting: { name: 'Ada', date: '2026-01-01T00:00:00Z' },
+    } })).toEqual({ ok: true, status: 'executed' });
+    await waitFor(() => reads.length >= 2);
+    expect(engine.geometryReader.listRevisions()).toMatchObject([{ kind: 'deletion', story: 'body', preview: 'Head seed tail' }]);
+    expect(ids(controller.ref.getComments())).toEqual(ids(editor.comments));
+    expect(editor.events).toEqual([]);
+    expect(editor.errors).toEqual([]);
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(editor.events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('worker keeps the body range after a peer deletes the table', async () => {
+  const editor = await open({ collaboration: true, multiRange: true });
+  const peer = await createYrsSession({ clientId: ++clientId });
+  try {
+    peer.loadState(editor.engine.encodeState());
+    peer.deleteTable({ story: 'body', tableIndex: 0 });
+    await editor.merge(peer);
+    await editor.waitForEvents(2);
+    expect(editor.events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(editor.controller.ref.getComments())).toEqual([3]);
+  } finally { peer.destroy(); await editor.dispose(); }
+}, 20_000);
 
 test('worker delists and restores a whole thread without changing review or save', async () => {
   const editor = await open();
@@ -175,7 +245,7 @@ test('worker delists and restores a whole thread without changing review or save
 }, 20_000);
 
 test('controlled comments keep their list and save behavior through anchor edits and comment commands', async () => {
-  const editor = await open(true);
+  const editor = await open({ controlled: true });
   const { controller, comments, events, errors, reads } = editor;
   const expected = ids(comments);
   const remaining = expected.filter(id => id !== 3);
@@ -240,7 +310,7 @@ test('worker waits for the composer and leaves quick undo, selection changes and
 }, 20_000);
 
 test('worker prunes a thread after remote deletion and respects explicit deletion before remote undo', async () => {
-  const editor = await open(false, true);
+  const editor = await open({ collaboration: true });
   const peer = await createYrsSession({ clientId: ++clientId });
   try {
     peer.loadState(editor.engine.encodeState());
@@ -260,8 +330,145 @@ test('worker prunes a thread after remote deletion and respects explicit deletio
   } finally { peer.destroy(); await editor.dispose(); }
 }, 20_000);
 
+/** Lets a second person edit the document, and waits until the page has the edit but not yet a new list of comments. */
+async function editElsewhere(editor: Awaited<ReturnType<typeof open>>, edit: (peer: Awaited<ReturnType<typeof createYrsSession>>) => void) {
+  const peer = await createYrsSession({ clientId: ++clientId });
+  try {
+    const { version } = editor.viewStore.getSnapshot();
+    peer.loadState(editor.engine.encodeState());
+    edit(peer);
+    await editor.merge(peer);
+    await waitFor(() => editor.viewStore.getSnapshot().version > version);
+  } finally { peer.destroy(); }
+}
+const otherWords = [{ type: 'paragraph', formatting: {}, content: [{ type: 'run', formatting: {}, content: [{ type: 'text', text: 'Somebody else' }] }] }];
+
+test.each(['delete', 'resolve'] as const)('a press to %s a comment that somebody has just changed is about the new version', async kind => {
+  const editor = await open({ collaboration: true });
+  const { controller, engine, events, reads } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    const before = engine.listComments().length;
+    await editElsewhere(editor, peer => peer.updateComment('0', { body: otherWords }));
+    expect(await controller.comment({ kind, id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(engine.listComments()).toHaveLength(before);
+    expect(events).toEqual([]);
+    expect(controller.displayComments().find(({ id }) => id === 0)!.content).toMatchObject(otherWords);
+    expect(await controller.comment({ kind, id: 0 })).toEqual({ ok: true, status: 'executed' });
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('typing by somebody else stops no press on a comment, and a quiet document reads no list for one', async () => {
+  for (const typed of [true, false]) {
+    const editor = await open({ collaboration: true });
+    const { controller, body, reads } = editor;
+    try {
+      await waitFor(() => reads.length === 1);
+      if (typed) await editElsewhere(editor, peer => peer.insertText(body, 'x'));
+      expect({ typed, ...await controller.comment({ kind: 'resolve', id: 0 }) }).toEqual({ typed, ok: true, status: 'executed' });
+      expect({ typed, reads: reads.length }).toEqual({ typed, reads: typed ? 2 : 1 });
+    } finally { await editor.dispose(); }
+  }
+}, 20_000);
+
+test('a thread whose first comment somebody changes while its replies go keeps it, and an app gets the comments as they stand', async () => {
+  const editor = await open({ collaboration: true });
+  const { controller, engine, reads, lists, intercept } = editor;
+  let targets = 0;
+  try {
+    await waitFor(() => reads.length === 1);
+    intercept.target = async () => { if (++targets === 2) await editElsewhere(editor, peer => peer.updateComment('0', { body: otherWords })); };
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(engine.listComments().map(({ id }) => id)).not.toContain('1');
+    expect(lists).toHaveLength(1);
+    expect(lists[0]!.find(({ id }) => id === 0)!.content).toMatchObject(otherWords);
+    expect(lists[0]!).toEqual(controller.ref.getComments());
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('an answer that undo brings back from the keyboard is on the page before its thread is decided', async () => {
+  const editor = await open();
+  const { controller, commands, engine, reads, viewStore } = editor;
+  const held = () => engine.listComments().map(({ id }) => id);
+  try {
+    await waitFor(() => reads.length === 1);
+    expect(await controller.comment({ kind: 'delete', id: 1 })).toEqual({ ok: true, status: 'executed' });
+    expect(held()).not.toContain('1');
+    const { version } = viewStore.getSnapshot();
+    expect(commands.submit({ kind: 'undo', payload: {} })).toMatchObject({ status: 'submitted' });
+    await waitFor(() => viewStore.getSnapshot().version > version);
+    expect(held()).toContain('1');
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(ids(controller.displayComments())).toContain(1);
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
+    expect(held()).toEqual(['2', '3']);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('a comment somebody changed meanwhile stays, though another one is decided in the same go', async () => {
+  const editor = await open({ collaboration: true });
+  const { controller, engine, reads } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    await editElsewhere(editor, peer => peer.updateComment('2', { body: otherWords }));
+    const [first, second] = await Promise.all([controller.comment({ kind: 'resolve', id: 0 }), controller.comment({ kind: 'delete', id: 2 })]);
+    expect(first).toEqual({ ok: true, status: 'executed' });
+    expect(second).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(engine.listComments().map(({ id }) => id)).toContain('2');
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('words the page showed before are new again when somebody goes back to them', async () => {
+  const editor = await open({ collaboration: true });
+  const { controller, engine, reads } = editor;
+  const write = (body: unknown) => editElsewhere(editor, peer => peer.updateComment('0', { body }));
+  try {
+    await waitFor(() => reads.length === 1);
+    const { body } = engine.listComments().find(({ id }) => id === '0')!;
+    await write(otherWords);
+    await waitFor(() => reads.length > 1);
+    await waitFor(() => JSON.stringify(controller.displayComments()).includes('Somebody else'));
+    await write(body);
+    expect(await controller.comment({ kind: 'resolve', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(await controller.comment({ kind: 'resolve', id: 0 })).toEqual({ ok: true, status: 'executed' });
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('a thread to which an undo just brought an answer back goes whole or not at all', async () => {
+  const editor = await open();
+  const { controller, commands, engine, reads, viewStore } = editor;
+  const held = () => engine.listComments().map(({ id }) => id).sort();
+  try {
+    await waitFor(() => reads.length === 1);
+    expect(await controller.comment({ kind: 'reply', id: 0, text: 'More' })).toEqual({ ok: true, status: 'executed' });
+    const before = held();
+    expect(await controller.comment({ kind: 'delete', id: 1 })).toEqual({ ok: true, status: 'executed' });
+    const { version } = viewStore.getSnapshot();
+    expect(commands.submit({ kind: 'undo', payload: {} })).toMatchObject({ status: 'submitted' });
+    await waitFor(() => viewStore.getSnapshot().version > version);
+    expect(held()).toEqual(before);
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(held()).toEqual(before);
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
+    expect(held()).toEqual(['2', '3']);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('an app that stops holding the comments itself decides no comment somebody has just changed', async () => {
+  const editor = await open({ controlled: true, collaboration: true });
+  const { controller, engine } = editor;
+  try {
+    await controller.query({ kind: 'reviewSnapshot' });
+    editor.release();
+    await editElsewhere(editor, peer => peer.updateComment('0', { body: otherWords }));
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(engine.listComments().map(({ id }) => id).sort()).toEqual(['0', '1', '2', '3']);
+    expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
+  } finally { await editor.dispose(); }
+}, 20_000);
+
 test('comments first learned from a review snapshot lose and regain their place with their anchor', async () => {
-  const editor = await open(false, true, false);
+  const editor = await open({ collaboration: true, listed: false });
   const { controller, comments, events, reads } = editor;
   try {
     expect(controller.ref.getComments()).toEqual([]);

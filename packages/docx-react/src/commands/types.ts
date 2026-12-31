@@ -40,6 +40,10 @@ export type DocxTableAction =
   | 'borderBottom'
   | 'borderLeft'
   | 'borderRight'
+  /** Draws or removes the line from the top left to the bottom right corner. */
+  | 'borderDiagonalDown'
+  /** Draws or removes the line from the bottom left to the top right corner. */
+  | 'borderDiagonalUp'
   | { type: 'cellFillColor'; color: string | null }
   | { type: 'borderColor'; color: string }
   | { type: 'borderWidth'; size: number }
@@ -58,7 +62,11 @@ export type DocxTableAction =
   | { type: 'cellTextDirection'; direction: string | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
+  | { type: 'rowCantSplit'; cantSplit: boolean }
+  | { type: 'distributeRows' }
   | { type: 'toggleHeaderRow' }
+  /** Width in twips of the selected columns. */
+  | { type: 'columnWidth'; width: number }
   | { type: 'distributeColumns' }
   | { type: 'autoFitContents' }
   | {
@@ -99,6 +107,14 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Height in twips of the selected rows; `auto` follows their content. Left out when it differs among them. */
+  rowHeight?: 'auto' | { atLeast: number } | { exact: number };
+  /** Whether the selected rows stay on one page. Left out when it differs among them. */
+  rowCantSplit?: boolean;
+  /** Width in twips of the selected columns. Left out when it differs among them. */
+  columnWidth?: number;
+  /** The diagonals the cell holding the caret draws, when the editor can change them. */
+  cellDiagonals?: { down: boolean; up: boolean };
 };
 
 /**
@@ -138,6 +154,10 @@ export interface DocxCommandArgs {
   insertImage: null;
   insertTable: { rows: number; columns: number };
   insertPageBreak: null;
+  /** Adds an empty footnote after the selection and puts the caret in it. */
+  insertFootnote: null;
+  /** Removes the footnote the caret is in, or whose number the caret touches. */
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;
@@ -223,6 +243,8 @@ export interface DocxCommandValues {
   insertImage: null;
   insertTable: null;
   insertPageBreak: null;
+  insertFootnote: null;
+  deleteFootnote: null;
   insertSectionBreakNextPage: null;
   insertSectionBreakContinuous: null;
   insertTOC: null;

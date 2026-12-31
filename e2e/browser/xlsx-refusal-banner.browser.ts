@@ -57,7 +57,7 @@ test('a row insert a chart cannot follow is refused with a banner naming the cha
   await selectCell(page, 1, 0);
   await insertRowsAbove(page);
   await expect(page.getByTestId('xlsx-input-refusal'))
-    .toHaveText("This edit can't be applied: a chart uses cells it would move. The workbook is unchanged.");
+    .toHaveText("This edit can't be applied: a chart, picture or shape uses cells it would move. The workbook is unchanged.");
   await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('North');
   const after = await saved(page, info, 'refused');
   expect([after.cells.A2?.value, after.cells.A4?.value, after.cells.A5?.value ?? '']).toEqual(['North', 'South', '']);

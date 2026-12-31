@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NATIVE_FORMATS } from './native-bindings.mjs';
+import { workspaceEntries } from './published-packages.mjs';
 import { explicitWorkspaceRanges, restoreWorkspaceRanges } from './workspace-ranges.mjs';
 
 const roots: string[] = [];
@@ -122,15 +124,19 @@ test('restores ranges while preserving four-space and tab indentation', () => {
   expect(readFileSync(c, 'utf8')).toBe(tabs);
 });
 
-test('records the explicit font pack ranges in docx-native', () => {
+test('published packages use only shorthand workspace ranges in dependencies and optionalDependencies', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const recorded = explicitWorkspaceRanges(root);
-  for (const name of ['@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin']) {
-    expect(recorded).toContainEqual({
-      manifest: 'bindings/docx-native/package.json',
-      section: 'dependencies',
-      name,
-      range: '^0'
-    });
+  const nativeNames = new Set(NATIVE_FORMATS.map((format) => `@betteroffice/${format}-native`));
+
+  for (const { directory, manifest } of workspaceEntries()) {
+    if (!manifest.name || (manifest.private && !nativeNames.has(manifest.name))) continue;
+    const file = relative(root, join(directory, 'package.json'));
+
+    for (const section of ['dependencies', 'optionalDependencies']) {
+      for (const [name, range] of Object.entries(manifest[section] ?? {})) {
+        if (typeof range !== 'string' || !range.startsWith('workspace:')) continue;
+        expect(['workspace:^', 'workspace:~', 'workspace:*'], `${file} ${section} ${name}`).toContain(range);
+      }
+    }
   }
 });

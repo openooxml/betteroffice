@@ -16,7 +16,7 @@ async function open(page: Page, arm: string, body: string, host?: string, back =
   if (host) await page.addStyleTag({ content: `body { color: ${host}; }` });
   await page.locator('input[type=file]').last().setInputFiles({ name: 'caret.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
   const surface = page.locator('.canvas-page, .paged-editor__page').first();
-  await expect(surface.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   if (host) await page.evaluate((color) => { (document.querySelector('.oox-root')!.parentElement as HTMLElement).style.color = color; }, host);
   if (dark) await page.evaluate(() => { for (const root of document.querySelectorAll('.oox-root')) root.classList.add('dark'); });
   await surface.click({ position: { x: 140, y: 100 } });

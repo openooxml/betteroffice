@@ -28,6 +28,7 @@ export declare class PptxDocument {
   rejectProposalJson(args: string): string
   get clientId(): number
   snapshotJson(): string
+  changeSnapshotJson(slideId?: string | undefined | null): string
   sessionMetadataJson(): string
   documentVersion(): string
   readContentJson(request: string): string
@@ -36,7 +37,7 @@ export declare class PptxDocument {
   validateEditsJson(request: string): string
   applyEditsJson(request: string): string
   exportStructuredJson(options: string): string
-  exportMarkdownJson(options: string): string
+  exportMarkdownJson(options: string, markdownOptions?: string | undefined | null): string
   searchTextJson(args: string): string
   storyJson(args: string): string
   storyFormattingJson(args: string): string
@@ -50,6 +51,7 @@ export declare class PptxDocument {
   encodeDiff(remoteStateVector: Uint8Array): Uint8Array
   setCollaborative(): void
   applyUpdateJson(update: Uint8Array): string
+  applyUpdates(updates: Uint8Array, lengths: Uint32Array): void
   startUpdateObservation(): void
   clearUpdateObservation(): void
   drainUpdateEvent(): Uint8Array
@@ -79,12 +81,15 @@ export declare class PptxDocument {
   deleteSlideJson(args: string): string
   setSlideLayoutJson(args: string): string
   setSlideNotesJson(args: string): string
+  setSlideHiddenJson(args: string): string
   moveSlideJson(args: string): string
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string
   addShapeJson(args: string): string
   addLineJson(args: string): string
   addPictureJson(args: string): string
+  groupShapesJson(args: string): string
+  ungroupShapesJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string
   sendShapeToBackJson(args: string): string
@@ -97,6 +102,7 @@ export declare class PptxDocument {
   setShapeFillJson(args: string): string
   setShapeStrokeJson(args: string): string
   setShapeAdjustJson(args: string): string
+  setShapeRotationJson(args: string): string
   undoCaptureMode(): string
   setUndoCaptureMode(mode: string): void
   addUndoBoundary(): void
@@ -120,6 +126,7 @@ export declare class PptxRenderer {
   exportSlideJson(document: PptxDocument, slideIndex: number): string
   /** Internal: registers the faces one slide needs from the installed font packs. */
   registerDefaultFonts(document: PptxDocument, slideIndex: number): void
+  exportPdf(document: PptxDocument, optionsJson: string): PdfExportReport
   renderPngTarget(document: PptxDocument, targetJson: string, optionsJson: string): Uint8Array
   layoutSlideProfiledJson(document: PptxDocument, slideIndex: number): string
   hitTestJson(x: number, y: number): string
@@ -154,7 +161,7 @@ export declare function decodeTiffPng(data: Uint8Array): Uint8Array
 
 export declare function engineVersion(): string
 
-export declare function exportPptxMarkdownJson(data: Uint8Array, options: string): string
+export declare function exportPptxMarkdownJson(data: Uint8Array, options: string, markdownOptions?: string | undefined | null): string
 
 export declare function exportPptxStructuredJson(data: Uint8Array, options: string): string
 
@@ -166,6 +173,17 @@ export declare function fontPackDiagnosticsJson(): string
 export declare function parsePptxJson(data: Uint8Array): string
 
 export declare function parsePptxJsonWithoutMedia(data: Uint8Array): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 export declare function rendererVersion(): string
 

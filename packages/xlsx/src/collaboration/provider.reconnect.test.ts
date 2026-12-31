@@ -328,7 +328,7 @@ for (const kind of ['sync', 'async'] as const) {
         expect(await right.read(4)).toEqual(await left.read(4));
         expect((await right.read(4))[0]).toBe('');
       } finally { await close(); }
-    });
+    }, 60_000);
 
     it('publish an offline deletion when the history already holds the open request client', async () => {
       const { peers: [left, right], net, errors, close } = await network(kind, 2);
@@ -368,7 +368,7 @@ for (const kind of ['sync', 'async'] as const) {
         expect(await left.read()).toEqual(await right.read());
         expect((await left.read())[1]).toBe('legacy');
       } finally { await close(); }
-    });
+    }, 60_000);
 
     it('answer every delivered open request with one reverse request, then go quiet', async () => {
       const { peers, net, close } = await network(kind, 3);

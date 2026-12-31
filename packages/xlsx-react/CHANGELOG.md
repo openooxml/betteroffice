@@ -1,5 +1,241 @@
 # @betteroffice/xlsx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- 4407a07: In the default Excel editor, pressing Ctrl+S while the content of an open cell still loads no longer loses a digit typed meanwhile, or leaves the workbook unable to edit and save.
+- 1dd03ba: A click from a cell you are typing in, into a field or on a button of your own page, now leaves the keyboard there. Before, the sheet took it back and the next text replaced the cell.
+- 1dd03ba: In the default Excel editor, Korean typed into an empty cell on Linux arrives, and taking back composed text leaves the cell open instead of closing it and losing the keyboard.
+- 1dd03ba: In the default Excel editor, clicking another cell or a header while text is still being composed with an input method keeps that text and moves on, instead of losing it to what is typed next.
+- 1dd03ba: A failed save by key, button or command no longer ends the workbook session: the changes stay and the next save can work. `onError` receives the error, also one your `onSave` throws. An engine crash still ends the session.
+- 1dd03ba: After saving while a cell is still being typed, the keyboard stays in the sheet: what you type next arrives.
+- d28eb8a: Pasted text keeps its quotation marks: a formula such as `=IF(A1>0,"yes","no")` works after pasting, and lines such as `5" nail` stay in their own cells.
+- 1dd03ba: Printing after a command the editor refused no longer ends the workbook session with "Reopen the workbook to keep editing". If the sheet cannot be drawn for printing, the editor says so and the workbook stays open.
+- 1dd03ba: The default Excel editor can be typed into inside a shadow root, for example in a web component, and its shortcuts work there.
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [a5105d9]
+- Updated dependencies [26599e8]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [32602b1]
+- Updated dependencies [26599e8]
+- Updated dependencies [9890ed8]
+- Updated dependencies [26599e8]
+- Updated dependencies [092d63e]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [26599e8]
+- Updated dependencies [7f2cc82]
+- Updated dependencies [d28eb8a]
+- Updated dependencies [26599e8]
+- Updated dependencies [983d7f0]
+- Updated dependencies [93148ed]
+- Updated dependencies [26599e8]
+  - @betteroffice/xlsx@0.8.1
+  - @betteroffice/xlsx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
+## 0.8.0
+
+### Minor Changes
+
+- fe9f7d6: **Breaking:** `XlsxEditOperation` and `XlsxEditStep` gain `addTable`, so handle the new `op` in exhaustive switches.
+- 88ffcf3: The async `XlsxEditor` accepts an optional `formatLocale` for decimal and grouping separators in the grid, formula bar and typed numbers. The default remains `en-US`.
+- df98ebd: `XlsxEditor` now uses the optional `formatLocale` for displaying and entering dates as well as numbers. The default remains en-US. With another region, typed dates follow its order, whatever the cell's format.
+
+### Patch Changes
+
+- 13b9063: The default editor now explains when the browser blocks clipboard access during a keyboard copy, cut or paste.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 13b9063: Paste into cells with Ctrl/Cmd+V without a browser prompt in the default editor.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- 13b9063: Formulas copied in the sheet move their references when pasted in Firefox too.
+- 13b9063: Within a workbook, negative numbers now stay numeric after copy and paste in both editors and after cut and paste in the default editor. Previously, they arrived as text and `SUM` skipped them.
+- df98ebd: In the async `XlsxEditor`, F2 and the formula bar show a date, not its serial number, when typing it back gives the same value.
+- df98ebd: Cells with the built-in minutes, seconds and tenths format show `30:12.5`, as Excel does.
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+- 2a5c8b6: In the default editor, text typed in a protected cell is dropped with a message and no longer blocks saving. What you type next is kept.
+- df98ebd: Dates typed with `/` into cells that show a weekday and the month before the day, like `Sunday, February 1, 2026`, are read month first: `2/1/2026` is stored as 1 February, not 2 January, and `31/1/2026` stays text.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [802541a]
+- Updated dependencies [7a143e5]
+- Updated dependencies [fe9f7d6]
+- Updated dependencies [7365f66]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3cf7f8f]
+- Updated dependencies [725d7d1]
+- Updated dependencies [0a022fa]
+- Updated dependencies [3a6aae5]
+- Updated dependencies [df98ebd]
+- Updated dependencies [df98ebd]
+- Updated dependencies [dabf378]
+- Updated dependencies [ce80d6b]
+- Updated dependencies [9b5d2fa]
+- Updated dependencies [b504e82]
+- Updated dependencies [00d0e63]
+- Updated dependencies [13b9063]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [dabf378]
+- Updated dependencies [f7d94ea]
+- Updated dependencies [88ffcf3]
+- Updated dependencies [4aea5ac]
+- Updated dependencies [426c1e0]
+- Updated dependencies [a147b43]
+- Updated dependencies [df98ebd]
+- Updated dependencies [3f3c020]
+- Updated dependencies [fb4fc9b]
+- Updated dependencies [df98ebd]
+- Updated dependencies [9aaa8f1]
+- Updated dependencies [44b0d79]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [056a637]
+- Updated dependencies [2a35bca]
+- Updated dependencies [df98ebd]
+- Updated dependencies [13b9063]
+  - @betteroffice/xlsx@0.8.0
+  - @betteroffice/fonts@0.6.1
+  - @betteroffice/xlsx-i18n@0.8.0
+
+## 0.7.1
+
+### Patch Changes
+
+- 2ae021c: With a filter on, deleting rows or clearing a selection no longer touches the rows the filter hides.
+- Updated dependencies [1f9e08c]
+  - @betteroffice/xlsx@0.7.1
+  - @betteroffice/xlsx-i18n@0.7.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 053aec2: Adds `autosave`, which saves through the editor's own save path after a quiet period, plus `onSaveState` for host chrome and errors, and exports the `AutosaveState`, `AutosaveInfo` and `AutosavePolicy` types. Off by default; `autosave={false}` pauses.
+- ba183f0: The PowerPoint and Excel editors accept `fontFamilies`, which sets the font menu's families, and `loadFontFace` (with its `FontFaceRequest` type), which supplies a missing face before bundled or remote faces. Both are optional; without them the editors behave as before.
+- cbaf954: Adds `calculationStatus()` and `setCalculationContext()` to the async spreadsheet editor. Pin the clock and random seed for later edits by passing a context, or clear it by passing `null`.
+- d47ba01: Adds `readConditionalFormats()` and `readDefinedNames()` to the async spreadsheet editor by default. Both read after pending input commits.
+- 3462abe: Adds version-checked layout edits to `applyEdits` and `validateEdits` for row and column dimensions and visibility, freeze panes, merges, and AutoFilter. In-thread PNG exports honor `defaultFonts`.
+- 9d885f2: Adds `mediaBytes(path)` to the async spreadsheet editor API. It returns the original picture bytes or `undefined` if the picture is missing.
+- aea84ac: Adds `recalculate()` to the async spreadsheet editor. Call it to recalculate the workbook after pending edits and return the calculation status.
+- be32ebc: Adds opt-in `save({ warnings: true })` to return workbook bytes and save warnings.
+
+  **Breaking:** `XlsxAsyncEditorApi` implementations must overload `save({ warnings: true })` to return `Promise<SaveResult>` and add `calculationStatus`, `setCalculationContext`, `recalculate`, `mediaBytes`, `readProposals`, `readConditionalFormats`, `readDefinedNames` and `readSheetLayout`.
+
+- fa0b02d: `readCells` returns each cell’s editable `input` when you opt in with `include: ["input"]`. Rust code constructing `CellRead` or `ReadRequest` with struct literals must set the new `input` or `include` field, respectively.
+
+  **Breaking:** In `betteroffice-xlsx`, add `include: vec![]` to `ReadRequest` and `input: None` to `CellRead` literals.
+
+- d6256d7: Adds `readProposals()` to the async spreadsheet editor API by default. It returns the workbook version and pending proposals with a `stale` flag after pending input commits.
+- c80600a: Add `readSheetLayout` to the async XLSX editor API: column widths and row heights for A1 spans, read after pending input commits. Hidden tracks report the size unhiding restores; at most 100,000 entries.
+- f06f91d: Sheet entries from the async `readCells` now carry `frozen` row and column counts and the `autoFilter` range, matching `sheetInfo()`. Rust `SheetEntry` literals must set `frozen` and `auto_filter`.
+
+  **Breaking:** In `betteroffice-xlsx`, add the `frozen` counts and `auto_filter` range to `SheetEntry` literals.
+
+- bcca256: `XlsxEditor` accepts `fontSource`, `fontLoading`, and `fonts` on the worker route. `defaultFonts`, `remoteFonts`, and `loadFontFace` are deprecated aliases. Hosts without a bundler must map `@betteroffice/fonts/options` in their import map.
+
+### Patch Changes
+
+- 9954840: Docs and sheets autosave report `saved` only after `onSave` received the bytes. If `onSave` is absent when a save finishes, the state stays `dirty` and autosave saves again once `onSave` is passed.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- 5686608: Clarifies that the deprecated `legacySyncApi` and `experimentalWorkerOpen` props stay available through 0.x and are planned for removal in 1.0.0. The same timeline applies to deprecated XLSX and DOCX font options, including string `weight` values in DOCX `fonts`.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- 380de70: Sheets autosave now waits while a cell or formula-bar edit or an input-method composition is open, so an unfinished entry is never saved and Escape still reverts it. It saves once the edit is committed or cancelled.
+- d7d8413: Spreadsheet PNG exports in the browser now include supported worksheet pictures.
+- 53cdc7b: Worker spreadsheet editor: a typed cell no longer fails with an expired dependency after many later commands, because the page stops naming a dependency it has already seen applied.
+- 5b63a31: The worker editor paints only PNG and JPEG worksheet pictures by default. A workbook session gains `mediaBytes(assetId)` to read a worksheet picture's image part.
+- 8e56391: `fontSource.bundled.baseUrl` loads versioned packs and reports missing files through `onError` during preload or on-demand painting.
+- a91e6f2: Typing after clicking a row or column header in the spreadsheet editor now edits the active cell. Closing a header's context menu with Escape or a menu choice returns the keyboard to the grid.
+- 800fe52: A command session's edit state marks hidden and very hidden sheets with `hidden: true`, and the worker editor shows no tab for them, as Excel does. An active hidden sheet keeps its tab.
+- 91df531: `createT`, `deepMerge` and `TFunction` are now available from `@betteroffice/xlsx-i18n/runtime` without loading locale data and remain available from the package root. The XLSX editor now uses the runtime entry.
+- 8680a1c: `insertRows`, `insertColumns`, `deleteRows`, `deleteColumns`, `insertSheet`, `deleteSheet`, `renameSheet`, and `moveSheet` now work when the editor runs without a worker.
+- e452fb5: Uses the page-wide remote font provider as the default for `remoteFonts`. An explicit `remoteFonts` prop takes precedence.
+
+  **Breaking:** `setRemoteFontProvider` now sets the default for spreadsheet editors and viewers too, so pass `remoteFonts` explicitly to keep their previous provider.
+
+- 8ff9f36: With `remoteFonts="off"`, spreadsheet editors and the viewer can draw missing families with a bundled last resort face. Only in-thread PNG exports can supply this face, when the sheet also uses a bundled family and every requested style of the missing family matches.
+- 8c5d22c: Worksheets without panes open at their saved scroll position. The worker editor keeps that position available on sparse sheets and when switching tabs before a sheet finishes loading.
+- 3bafc1a: The spreadsheet editor uses bundled fallbacks for missing glyphs in scripts such as Hebrew, Thai and Devanagari, with immediate retries after an editor closes mid-load. PNG exports also load script fallbacks for characters introduced by number formats.
+- 48a267a: Text typed into a cell is no longer lost when a formatting, merge or Delete command sent just before it is refused, for example bold on a whole column.
+- f4d528f: In the worker editor, text typed into a cell under a worksheet picture draws under the picture, as the next frame draws it.
+- b12c844: On the worker route, Undo and Redo command states now refresh once queued input drains behind a host read, so Undo no longer stays enabled when the engine has nothing left to undo.
+- Updated dependencies [f790982]
+- Updated dependencies [87ce177]
+- Updated dependencies [7b2aee7]
+- Updated dependencies [3a284a9]
+- Updated dependencies [305d381]
+- Updated dependencies [926fbd3]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [1581e2a]
+- Updated dependencies [9a9dc4b]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+- Updated dependencies [352eda1]
+- Updated dependencies [d35415e]
+- Updated dependencies [cbaf954]
+- Updated dependencies [d47ba01]
+- Updated dependencies [1581e2a]
+- Updated dependencies [75837e8]
+- Updated dependencies [3462abe]
+- Updated dependencies [aea84ac]
+- Updated dependencies [7f036d7]
+- Updated dependencies [d7d8413]
+- Updated dependencies [e92a4b2]
+- Updated dependencies [287ef07]
+- Updated dependencies [ae9c605]
+- Updated dependencies [9972a86]
+- Updated dependencies [5b63a31]
+- Updated dependencies [aef80c8]
+- Updated dependencies [8e56391]
+- Updated dependencies [800fe52]
+- Updated dependencies [d4a0e7a]
+- Updated dependencies [91df531]
+- Updated dependencies [2258d36]
+- Updated dependencies [5abf26b]
+- Updated dependencies [0ea1f19]
+- Updated dependencies [185d71f]
+- Updated dependencies [8e80c3d]
+- Updated dependencies [8e97b12]
+- Updated dependencies [6cda493]
+- Updated dependencies [372e1e3]
+- Updated dependencies [fa0b02d]
+- Updated dependencies [c80600a]
+- Updated dependencies [faf7f58]
+- Updated dependencies [8c5d22c]
+- Updated dependencies [46362d1]
+- Updated dependencies [3bafc1a]
+- Updated dependencies [f06f91d]
+- Updated dependencies [1581e2a]
+- Updated dependencies [948544f]
+- Updated dependencies [1581e2a]
+- Updated dependencies [1581e2a]
+- Updated dependencies [d28d5c9]
+  - @betteroffice/xlsx@0.7.0
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/xlsx-i18n@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

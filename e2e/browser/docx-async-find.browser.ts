@@ -53,11 +53,11 @@ async function open(page: Page, paragraphs: Paragraph[], savedFile?: string) {
     buffer: await fixture(paragraphs),
   });
   await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');
-  const canvas = page.locator('[data-docx-worker-editor] .canvas-page canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-index]').first();
   await expect(canvas).toBeVisible();
   await expectRendered(page, paragraphs.map(paragraph => paragraph.runs.join('')));
   await expect(page.locator('.notice')).toHaveCount(0);
-  await canvas.click({ position: { x: 150, y: 150 } });
+  await page.locator('[data-docx-worker-editor] .canvas-page').first().click({ position: { x: 150, y: 150 } });
   await expect(documentInput(page)).toBeEditable();
   await documentInput(page).press('ControlOrMeta+Home');
 }
@@ -133,7 +133,7 @@ async function expectCurrentOnPage(page: Page, pageIndex: number) {
   await expect(currentHighlight(page)).toBeInViewport();
   await expect.poll(async () => {
     const highlight = await currentHighlight(page).boundingBox();
-    const canvas = await page.locator(`[data-docx-worker-editor] .canvas-page[data-page-index="${pageIndex}"] canvas`).boundingBox();
+    const canvas = await page.locator(`[data-docx-worker-editor] canvas[data-page-index="${pageIndex}"]`).boundingBox();
     return !!highlight && !!canvas && highlight.x >= canvas.x && highlight.y >= canvas.y &&
       highlight.x + highlight.width <= canvas.x + canvas.width &&
       highlight.y + highlight.height <= canvas.y + canvas.height;

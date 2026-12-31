@@ -212,3 +212,65 @@ test('MCP discovers comments and replies and resolves by id', async () => {
     } finally { reopened.close(); }
   } finally { await client.close(); await server.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('MCP office_propose types into an empty table-cell paragraph by its outline ref, accepted as a tracked insertion', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'docx-fill-mcp-'));
+  const server = await createOfficeMcpServer({ root });
+  const client = new Client({ name: 'docx-fill', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const output = await client.callTool({ name, arguments: args });
+    expect(output.isError, JSON.stringify(output.structuredContent)).not.toBe(true);
+    return output.structuredContent as Record<string, any>;
+  };
+  try {
+    await writeFile(join(root, 'form.docx'), await tableFixture([`${tableCell('Supplier name')}<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p/></w:tc>`]));
+    const schema = JSON.stringify((await client.listTools()).tools.find(item => item.name === 'office_propose')?.inputSchema);
+    expect(schema).toContain('"paragraph"');
+    expect(schema).toContain('"revision"');
+
+    const { document } = await call('office_open', { path: 'form.docx' });
+    const cell = (await call('office_outline', { document, limit: 100 })).items.find((item: any) => item.table && item.length === 0);
+    const proposal = await call('office_propose', { document, author: 'Form filler', edits: [{ paragraph: cell.ref, revision: cell.revision, newText: 'Acme Pty Ltd' }] });
+    expect((await call('office_review', { document, proposal: proposal.id })).changes).toMatchObject([{ ref: cell.ref, oldText: '', newText: 'Acme Pty Ltd' }]);
+    await call('office_accept', { document, proposal: proposal.id, tracked: true, date: '2026-12-17' });
+    await call('office_export', { document, path: 'filled.docx' });
+
+    const xml = await (await JSZip.loadAsync(await readFile(join(root, 'filled.docx')))).file('word/document.xml')!.async('string');
+    const insertions = xml.match(/<w:ins\b[^>]*>[\s\S]*?<\/w:ins>/g) ?? [];
+    expect(insertions).toHaveLength(1);
+    expect(insertions[0]).toContain('<w:t>Acme Pty Ltd</w:t>');
+    expect(xml.match(/<w:tc>(?:(?!<\/w:tc>)[\s\S])*Acme Pty Ltd[\s\S]*?<\/w:tc>/)![0].match(/<w:p\b/g)).toHaveLength(1);
+  } finally { await client.close(); await server.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('stdio stdout carries only JSON-RPC while a table-cell edit accepted as tracked changes is exported', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'docx-stdout-mcp-'));
+  const client = new Client({ name: 'docx-stdout-test', version: '1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(import.meta.dir, '../src/cli.ts'), '--root', root], stderr: 'pipe', env: cliEnv() });
+  let stderr = '';
+  transport.stderr?.on('data', chunk => { stderr += String(chunk); });
+  const transportErrors: string[] = [];
+  client.onerror = error => { transportErrors.push(error.message); };
+  try {
+    await writeFile(join(root, 'report.docx'), await editFixture());
+    await client.connect(transport);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const output = await client.callTool({ name, arguments: args });
+      expect(output.isError, JSON.stringify(output.structuredContent)).not.toBe(true);
+      return output.structuredContent as Record<string, any>;
+    };
+    const { document } = await call('office_open', { path: 'report.docx' });
+    const [hit] = (await call('office_grep', { document, query: '1.0M' })).matches;
+    const proposal = await call('office_propose', { document, author: 'MCP', edits: [{ match: hit.match, newText: '1.2M' }] });
+    await call('office_accept', { document, proposal: proposal.id, tracked: true, date: '2026-12-17' });
+    await call('office_export', { document, path: 'saved.docx' });
+    expect(transportErrors).toEqual([]);
+    expect(unexpectedStderr(stderr).replace(/^DOCX_MINIMAL_PATCH replace counts .*\n/gm, '')).toBe('');
+  } finally {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);

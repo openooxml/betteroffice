@@ -7,7 +7,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 export const backstop = 'betteroffice-base-latin';
 
 export function cargoTree(manifest, ...args) {
-  return spawnSync('cargo', ['tree', '--locked', '--manifest-path', manifest, '--target', 'all', ...args], {
+  if (!args.includes('--target')) args.push('--target', 'all');
+  return spawnSync('cargo', ['tree', '--locked', '--manifest-path', manifest, ...args], {
     cwd: root,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -32,4 +33,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     assertNoBackstop('bindings/Cargo.toml', binding);
     console.log(`${binding}: no ${backstop}`);
   }
+
+  const preflight = cargoTree(
+    'Cargo.toml', '-p', 'betteroffice-ooxml-font-preflight', '--target', 'wasm32-unknown-unknown',
+    '--no-default-features', '--features', 'wasm,docx', '-e', 'normal', '--prefix', 'none',
+  );
+  assert.equal(preflight.status, 0, `cargo tree failed for DOCX font preflight:\n${preflight.stderr}`);
+  assert.match(preflight.stdout, /^quick-xml /m, 'DOCX font preflight no longer resolves quick-xml');
+  for (const crate of ['betteroffice-docx-parse', 'encoding_rs']) {
+    assert.ok(!preflight.stdout.includes(`${crate} v`), `DOCX font preflight wasm links ${crate}`);
+  }
+  console.log('DOCX font preflight wasm: no docx-parse, no encoding_rs');
 }

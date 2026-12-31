@@ -6,6 +6,7 @@ use super::args::{
     parse_para_attr_delta, text_receipt_json, writable_story,
 };
 use super::{EditSessionCore, EngineError, EngineResult};
+use crate::ops::text::edit_text;
 use crate::{FormatPolicy, MergeDirection, ParaAttrDelta, ParaSelector, Position, StoryRange};
 
 /// `{reason: count}` for the paragraphs a formatting edit kept unchanged.
@@ -34,6 +35,7 @@ impl EditSessionCore {
             writable_story(self.engine.doc(), story)?;
             let at = loc_index(self.engine.doc(), story, para_id, offset)?;
             let ctx = edit_ctx(author_name, author_date)?;
+            let text = &*edit_text(text);
             let doc = self.engine.doc();
             let before = doc.committed_epoch();
             let indexed = doc
@@ -90,6 +92,10 @@ impl EditSessionCore {
             writable_story(self.engine.doc(), story)?;
             let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
             let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+            let range = StoryRange::new(story, start, end);
+            let text = text
+                .as_deref()
+                .map(|text| self.engine.doc().replacement_text(&range, text));
             if !self
                 .engine
                 .takes_resident_text_edit(story, start_para, end_para, text.as_deref())
@@ -122,7 +128,7 @@ impl EditSessionCore {
             }
             let receipt = self
                 .engine
-                .edit_resident_text(StoryRange::new(story, start, end), text.as_deref(), true)
+                .edit_resident_text(range, text.as_deref(), true)
                 .map_err(EngineError::message)?;
             self.resident_text_edit
                 .replace(Some((story.to_owned(), self.engine.doc_epoch())));
@@ -152,6 +158,8 @@ impl EditSessionCore {
             writable_story(self.engine.doc(), story)?;
             let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
             let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+            let range = StoryRange::new(story, start, end);
+            let text = &*self.engine.doc().replacement_text(&range, text);
             let Some(marks) = parse_inline_format_delta(delta_json)
                 .ok()
                 .and_then(|delta| crate::format::CaretMarks::new(&delta))
@@ -166,12 +174,7 @@ impl EditSessionCore {
             }
             let receipt = self
                 .engine
-                .edit_resident_text_marked(
-                    StoryRange::new(story, start, end),
-                    Some(text),
-                    true,
-                    Some(&marks),
-                )
+                .edit_resident_text_marked(range, Some(text), true, Some(&marks))
                 .map_err(EngineError::message)?;
             self.resident_text_edit
                 .replace(Some((story.to_owned(), self.engine.doc_epoch())));

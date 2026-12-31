@@ -297,6 +297,27 @@ pub(super) fn run_properties(
     )?)
 }
 
+pub(super) fn turn_off_twin(source: &str, child: &'static str, inherited: bool) -> Option<String> {
+    let xml = property_xml(source).ok()?;
+    if let Some(at) = xml.child(0, child).ok()? {
+        let node = &xml.nodes[at];
+        if !node.children.is_empty() {
+            return None;
+        }
+        if !node.attributes.is_empty() {
+            let value = node.attr(source, "w:val")?;
+            if node.attributes.len() != 1 || crate::xml::parse_on_off(&value) != Some(true) {
+                return None;
+            }
+        }
+    } else if !inherited {
+        return None;
+    }
+    let mut change = Change::default();
+    change.attributes.insert("w:val", Some("0".to_owned()));
+    write_child(source, "rPr", child, &change).ok()
+}
+
 pub(super) fn paragraph_properties(
     source: &str,
     deltas: &[AttrDeltaV1],
@@ -1110,6 +1131,11 @@ fn rank(parent: &str, child: &str) -> Option<usize> {
     table.iter().position(|name| *name == child)
 }
 
+/// The place of `child` in the schema's order of paragraph properties.
+pub(in crate::serializer) fn paragraph_rank(child: &str) -> Option<usize> {
+    rank("pPr", child)
+}
+
 fn boolean(child: &str) -> bool {
     matches!(
         child,
@@ -1246,7 +1272,7 @@ fn write_child(
         } else {
             writer.start_element(qualified);
             let mut attributes: Vec<_> = change.attributes.iter().collect();
-            attributes.sort_by_key(|(attr, _)| attribute_rank(child, attr));
+            crate::sort::sort_by_key(&mut attributes, &|(attr, _)| attribute_rank(child, attr));
             for (attr, value) in attributes {
                 if let Some(value) = value {
                     writer.attribute(attr, value);
@@ -1516,7 +1542,7 @@ fn patch_attributes(
 ) -> Result<String, Failure> {
     let mut edits = Vec::new();
     let mut ordered: Vec<_> = changes.iter().collect();
-    ordered.sort_by_key(|(name, _)| attribute_rank(&node.local, name));
+    crate::sort::sort_by_key(&mut ordered, &|(name, _)| attribute_rank(&node.local, name));
     for (name, value) in ordered {
         let matching: Vec<_> = node
             .attributes

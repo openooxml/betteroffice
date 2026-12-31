@@ -5,7 +5,8 @@ use serde::de::{Error as _, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ChartAnchor, ColId, ColStyle, ConditionalFormatting,
-    DefinedName, DifferentialFormat, FreezePane, Hyperlink, RowId, SheetChart, SheetId, Table,
+    DataValidationEdit, DataValidationRule, DefinedName, DifferentialFormat, FreezePane, Hyperlink,
+    RowId, SheetChart, SheetId, Table,
 };
 
 use crate::formatting::{CapturedFormat, NumberFormatMutation, StylePatch};
@@ -281,6 +282,23 @@ define_ops! {
             sheet: SheetId,
             formats: Vec<ConditionalFormatting>,
         },
+        /// Puts `rule` on `range`, taking those cells from the rules they had.
+        AddDataValidation => "addDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+            rule: DataValidationRule,
+        },
+        /// Leaves the cells of `range` without a rule.
+        RemoveDataValidation => "removeDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+        },
+        #[doc(hidden)]
+        SetDataValidations => "setDataValidations" {
+            sheet: SheetId,
+            from: u32,
+            edits: Vec<DataValidationEdit>,
+        },
         #[doc(hidden)]
         RestoreColStyles => "restoreColStyles" {
             sheet: SheetId,
@@ -413,6 +431,24 @@ define_ops! {
         #[doc(hidden)]
         SetTables => "setTables" {
             tables: Vec<Table>,
+        },
+        /// Makes a table of `range`, header and totals rows included. Columns take their names
+        /// from the header cells; `style` names a built-in style.
+        AddTable => "addTable" {
+            sheet: SheetId,
+            range: CellRange,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            style: Option<String>,
+            header_row: bool,
+            totals_row: bool,
+        },
+        /// Puts `table` at `index`, or removes the one called `name`.
+        #[doc(hidden)]
+        RestoreTable => "restoreTable" {
+            name: String,
+            index: usize,
+            table: Option<Table>,
         },
         #[doc(hidden)]
         RestoreTableColumn => "restoreTableColumn" {

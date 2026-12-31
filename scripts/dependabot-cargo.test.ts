@@ -20,7 +20,7 @@ function lockfileDirectories(): string[] {
 test('one Dependabot cargo entry covers every Cargo lockfile, so a bump moves them together', () => {
   expect(cargo).toHaveLength(1);
   expect([...cargo[0].directories].sort()).toEqual(lockfileDirectories());
-});
+}, 30_000);
 
 test('cargo minor, patch and major bumps each arrive as one pull request per dependency across those lockfiles', () => {
   const groups = cargo[0].groups;

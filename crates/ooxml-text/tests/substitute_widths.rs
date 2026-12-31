@@ -423,7 +423,7 @@ fn lucida_bright_preserves_its_static_advance_ratio() {
 #[test]
 fn width_tables_without_vertical_entries_keep_all_base_vertical_metrics() {
     let (mut store, base) = store_with_font();
-    for family in ["Book Antiqua", "Corbel", "Helvetica Neue"] {
+    for family in ["Corbel", "Helvetica Neue"] {
         assert!(ooxml_text::word_fonts::requested_line_metrics(family).is_none());
         let view = store.register_named_substitute(base, family).unwrap();
         assert_ne!(view, base, "{family}");
@@ -434,6 +434,75 @@ fn width_tables_without_vertical_entries_keep_all_base_vertical_metrics() {
             .abs()
                 < 1e-3
         );
+    }
+}
+
+fn styled_store(bold: bool, italic: bool) -> (FontStore, FontId) {
+    let mut bytes = LIBERATION_SANS.to_vec();
+    let os2 = table_offset(&bytes, b"OS/2");
+    let selection: u16 = match (bold, italic) {
+        (false, false) => 0x40,
+        (true, false) => 0x20,
+        (false, true) => 0x01,
+        (true, true) => 0x21,
+    };
+    bytes[os2 + 62..os2 + 64].copy_from_slice(&selection.to_be_bytes());
+    let mut store = FontStore::new();
+    let base = store.register(bytes).unwrap();
+    (store, base)
+}
+
+fn line_height_em(store: &FontStore, font: FontId) -> f32 {
+    single_line_box(store.metrics(font).unwrap(), 32.0, &CompatFlags::default()).height() / 32.0
+}
+
+#[test]
+fn book_antiqua_measures_lines_with_its_own_vertical_metrics_in_every_style() {
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut store, base) = styled_store(bold, italic);
+        assert!((line_height_em(&store, base) - 1.150).abs() < 1e-3);
+        let view = store
+            .register_named_substitute(base, "Book Antiqua")
+            .unwrap();
+        let height = line_height_em(&store, view);
+        assert!(
+            (height - 1.205).abs() < 1e-3,
+            "bold {bold} italic {italic}: {height}"
+        );
+        let metrics = store.metrics(view).unwrap();
+        assert_eq!(metrics.os2_win_ascent, metrics.hhea_ascender as u16);
+        assert_eq!(metrics.os2_win_descent, -metrics.hhea_descender as u16);
+        let table = family_metrics("book antiqua", bold, italic).unwrap();
+        let text = "AVATAR minimum";
+        let advance = |ch| family_advance(table, ch).unwrap();
+        let expected = text.chars().map(advance).sum::<f32>() * 32.0;
+        assert!((shaped_width(&store, view, text, 32.0) - expected).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn other_families_keep_their_line_metrics_beside_book_antiqua() {
+    let cases = [
+        ("Century Gothic", 2440.0 / 2048.0),
+        ("Arial Narrow", 2319.0 / 2048.0),
+        ("Book Antiqua Pro", 2355.0 / 2048.0),
+    ];
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (family, expected) in cases {
+            let (mut store, base) = styled_store(bold, italic);
+            let view = store.register_named_substitute(base, family).unwrap();
+            let reference = match ooxml_text::word_fonts::requested_line_metrics(family) {
+                Some(requested) => store.register_substitute(base, requested).unwrap(),
+                None => base,
+            };
+            assert_eq!(
+                store.metrics(view).unwrap(),
+                store.metrics(reference).unwrap(),
+                "{family} bold {bold} italic {italic}"
+            );
+            let height = line_height_em(&store, view);
+            assert!((height - expected).abs() < 1e-4, "{family}: {height}");
+        }
     }
 }
 

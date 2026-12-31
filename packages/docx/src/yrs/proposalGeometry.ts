@@ -422,9 +422,9 @@ export function resolveAnchorTarget(
     if (target.kind === 'revision' && !revisions.length) {
       return anchorFailure('missing-target', 'The revision no longer exists');
     }
-    const ranges = revisions.map(({ story, range }) => ({
-      start: { story, ...range.start },
-      end: { story, ...range.end },
+    const ranges = revisions.map(({ range: { story, start, end } }) => ({
+      start: { story, ...start },
+      end: { story, ...end },
     }));
     if (
       ranges.some(({ start }) =>

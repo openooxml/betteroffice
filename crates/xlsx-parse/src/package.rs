@@ -5,18 +5,19 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_paths,
+    row_position, unescape_name, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
-    PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_part_name,
-    resolve_part_path, text_attribute, utf8_bom_len, xml_err,
+    PartNames, attr, collect_text, find_entry, find_exact, find_part, in_own_case, local_name,
+    next_event, own_part_name, reader, resolve_part_name, resolve_part_path, text_attribute,
+    utf8_bom_len, xml_err,
 };
 use crate::{MAX_DEPTH, ParseError};
 
@@ -46,6 +47,8 @@ pub struct PreservedPackage {
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
+    /// The table whose part [`crate::table_names_cells`]; read on first use.
+    pub(crate) cell_formula_table: Arc<OnceLock<Option<usize>>>,
     /// Whether a shared string or an inline string of a source sheet carried
     /// formatted runs.
     pub(crate) holds_text_runs: bool,
@@ -99,8 +102,8 @@ impl PreservedPackage {
                 .and_then(Relationship::target)
                 .map(|target| resolve_part_path("xl", target))
                 .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1));
-            let bytes =
-                find_part(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+            let (own, bytes) =
+                find_entry(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
                 .map(str::to_owned);
@@ -108,7 +111,7 @@ impl PreservedPackage {
             let mut facts = cell_facts.next().unwrap_or_default();
             template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
-                path,
+                path: in_own_case(own, path),
                 relationship_id: entry.relationship_id,
                 relationship_type,
                 sheet_id: entry.sheet_id.unwrap_or((index + 1) as u32),
@@ -147,12 +150,12 @@ impl PreservedPackage {
             .filter(|relationship| relationship.has_type("calcChain"))
             .filter_map(|relationship| {
                 relationship.target().map(|target| PartReference {
-                    path: resolve_part_path("xl", target),
+                    path: own_part_name(&parts, resolve_part_path("xl", target)),
                     relationship_id: relationship.id().map(str::to_owned),
                 })
             })
             .collect::<Vec<_>>();
-        if calc_chains.is_empty() && find_part(&parts, "xl/calcChain.xml").is_some() {
+        if calc_chains.is_empty() && find_exact(&parts, "xl/calcChain.xml").is_some() {
             calc_chains.push(PartReference {
                 path: "xl/calcChain.xml".to_owned(),
                 relationship_id: None,
@@ -212,6 +215,7 @@ impl PreservedPackage {
             drawing_anchors: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
+            cell_formula_table: Arc::new(OnceLock::new()),
             holds_text_runs,
         })
     }
@@ -245,6 +249,16 @@ impl PreservedPackage {
         }
         let rows = read_custom_rows(self.part_bytes(&sheet.path)?).ok()?;
         Some((family, rows))
+    }
+
+    /// The part the workbook relates to as the metadata of its cells.
+    pub(crate) fn cell_metadata(&self) -> Option<&[u8]> {
+        let target = self
+            .workbook_relationships
+            .iter()
+            .find(|relationship| relationship.has_type("sheetMetadata"))?
+            .target()?;
+        self.part_bytes(&resolve_part_path("xl", target))
     }
 
     /// Returns retained bytes for a package part.
@@ -373,6 +387,32 @@ impl PreservedPackage {
         axes: &[Option<crate::SheetAxes>],
     ) -> Result<bool, ParseError> {
         crate::write::annotations_follow(wb, self, origins, axes)
+    }
+
+    /// The data validations a save writes on `wb`'s sheet at `index`: the ones this package
+    /// keeps, moved with the edits since it was read, under the session's own.
+    #[doc(hidden)]
+    pub fn data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<crate::SheetDataValidation>, ParseError> {
+        crate::write::sheet_data_validations(wb, index, Some(self), origins, axes)
+    }
+
+    /// Those of [`Self::data_validations`] that no edit of the session has touched, each with its
+    /// number in the sheet's part.
+    #[doc(hidden)]
+    pub fn file_data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<(u32, crate::SheetDataValidation)>, ParseError> {
+        crate::write::file_data_validations(wb, index, self, origins, axes)
     }
 
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
@@ -847,11 +887,10 @@ fn contains_formula_in(
     affected: impl Fn(&str) -> bool,
 ) -> Result<bool, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut ancestor_depth = None;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start)
                 if ancestor_depth.is_none() && ancestor == Some(start.local_name().as_ref()) =>
             {
@@ -873,7 +912,7 @@ fn contains_formula_in(
                 if (ancestor.is_none() || ancestor_depth.is_some())
                     && elements.contains(&start.local_name().as_ref()) =>
             {
-                let formula = collect_text(&mut xml, &mut buffer, &mut depth)?;
+                let formula = collect_text(&mut xml, &mut depth)?;
                 if affected(&formula) {
                     return Ok(true);
                 }
@@ -889,10 +928,9 @@ fn comment_move_unsupported(
     affected: impl Fn(CellRef) -> bool,
 ) -> Result<bool, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start)
                 if matches!(
                     local_name(&start).as_slice(),
@@ -917,10 +955,9 @@ fn comment_move_unsupported(
 /// The first worksheet element that refuses a fill, named as its feature.
 fn source_fill_blocker(bytes: &[u8], exact: bool) -> Result<Option<&'static str>, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start) => match local_name(&start).as_slice() {
                 b"dataValidations" | b"dataValidation" => return Ok(Some("data validations")),
                 b"extLst" | b"AlternateContent" => return Ok(Some("conditional formats")),
@@ -974,7 +1011,7 @@ impl PreservedSheet {
     }
 }
 
-const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
+pub(crate) const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
 const DRAWING: &[&str] = &[
     "http://schemas.openxmlformats.org/drawingml/2006/main",
     "http://purl.oclc.org/ooxml/drawingml/main",
@@ -1041,9 +1078,9 @@ fn single_print_child<'a>(
 
 fn print_normal_family(package: &PreservedPackage) -> Option<&'static str> {
     let rels = package.part_bytes("xl/_rels/workbook.xml.rels");
-    let [_, styles_path, theme_path] = workbook_style_and_string_paths(rels).ok()?;
-    let styles = package.part_bytes(&styles_path);
-    let theme = package.part_bytes(&theme_path);
+    let [_, styles, theme] = workbook_style_and_string_parts(rels)
+        .ok()?
+        .map(|part| part.find(&package.parts));
     for (suffix, part) in [("/styles", styles), ("/theme", theme)] {
         if package
             .workbook_relationships
@@ -1122,6 +1159,7 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     reader.config_mut().expand_empty_elements = true;
     let mut depth = 0_usize;
     let mut in_sheet_data = false;
+    let mut previous = None;
     loop {
         match reader.read_event().map_err(xml_err)? {
             Event::Start(e) => {
@@ -1132,13 +1170,15 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
                     && in_sheet_data
                     && e.local_name().as_ref() == b"row"
                     && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0)
-                    && attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok())
                 {
-                    let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
-                    if has_custom_height(&reader, &e)? {
-                        rows.insert(row);
-                    } else {
-                        rows.remove(&row);
+                    let row = row_position(&e, previous)?;
+                    previous = Some(row);
+                    if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+                        if has_custom_height(&reader, &e)? {
+                            rows.insert(row);
+                        } else {
+                            rows.remove(&row);
+                        }
                     }
                 }
                 depth += 1;
@@ -1427,7 +1467,7 @@ impl XmlTemplate {
                     break;
                 }
                 Event::Eof => return Err(ParseError::Malformed("missing template root".into())),
-                event => writer.write_event(event.into_owned()).map_err(xml_err)?,
+                event => writer.write_event(event).map_err(xml_err)?,
             }
         }
         template.prefix = writer.into_inner();
@@ -1918,7 +1958,7 @@ impl XmlTemplate {
                         String::from_utf8_lossy(element.name().as_ref())
                     );
                     element.set_name(name.as_bytes());
-                    Event::Start(element.into_owned())
+                    Event::Start(element)
                 }
                 Event::Empty(mut element) if !element.name().as_ref().contains(&b':') => {
                     let name = format!(
@@ -1926,7 +1966,7 @@ impl XmlTemplate {
                         String::from_utf8_lossy(element.name().as_ref())
                     );
                     element.set_name(name.as_bytes());
-                    Event::Empty(element.into_owned())
+                    Event::Empty(element)
                 }
                 Event::End(element) if !element.name().as_ref().contains(&b':') => {
                     let name = format!(
@@ -1936,7 +1976,7 @@ impl XmlTemplate {
                     Event::End(BytesEnd::new(name))
                 }
                 Event::Eof => break,
-                event => event.into_owned(),
+                event => event,
             };
             writer.write_event(event).map_err(xml_err)?;
         }
@@ -2075,6 +2115,17 @@ fn is_bound_namespace(namespace: &&str) -> bool {
     !namespace.starts_with('\0')
 }
 
+fn bind_root(element: &mut BytesStart<'_>, namespace: &str) -> Result<(), ParseError> {
+    if element
+        .try_get_attribute("xmlns")
+        .map_err(xml_err)?
+        .is_none()
+    {
+        element.push_attribute(("xmlns", namespace));
+    }
+    Ok(())
+}
+
 fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, ParseError> {
     let mut reader = Reader::from_reader(fragment);
     let mut writer = Writer::new(Vec::new());
@@ -2083,23 +2134,23 @@ fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, P
         let event = match reader.read_event().map_err(xml_err)? {
             Event::Start(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
                 depth += 1;
-                Event::Start(element.into_owned())
+                Event::Start(element)
             }
             Event::Empty(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
-                Event::Empty(element.into_owned())
+                Event::Empty(element)
             }
             Event::End(element) => {
                 depth = depth.saturating_sub(1);
-                Event::End(element.into_owned())
+                Event::End(element)
             }
             Event::Eof => break,
-            event => event.into_owned(),
+            event => event,
         };
         writer.write_event(event).map_err(xml_err)?;
     }
@@ -2148,11 +2199,10 @@ pub(crate) fn relationship_part_path(part_path: &str) -> String {
 
 pub(crate) fn parse_relationships(data: &[u8]) -> Result<Vec<Relationship>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut relationships = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) if local_name(&element) == b"Relationship" => {
                 relationships.push(Relationship {
                     attributes: attributes(&element)?,
@@ -2167,11 +2217,10 @@ pub(crate) fn parse_relationships(data: &[u8]) -> Result<Vec<Relationship>, Pars
 
 fn parse_content_types(data: &[u8]) -> Result<Vec<ContentTypeEntry>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut entries = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) => {
                 let name = local_name(&element);
                 if matches!(name.as_slice(), b"Default" | b"Override") {
@@ -2210,19 +2259,27 @@ pub(crate) struct PartContentType {
 }
 
 struct SheetEntry {
+    name: Option<String>,
     relationship_id: Option<String>,
     sheet_id: Option<u32>,
     attributes: Vec<XmlAttribute>,
 }
 
+/// The names of the sheets `workbook_xml` lists, in the order of its source sheets.
+#[doc(hidden)]
+pub fn source_sheet_names(workbook_xml: &[u8]) -> Vec<String> {
+    let entries = parse_sheet_entries(workbook_xml).unwrap_or_default();
+    let names = entries.into_iter().map(|entry| entry.name);
+    names.map(Option::unwrap_or_default).collect()
+}
+
 fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut sheets_depth = None;
     let mut entries = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) if local_name(&element) == b"sheets" && depth == 2 => {
                 sheets_depth = Some(depth);
             }
@@ -2231,6 +2288,7 @@ fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
                     && sheets_depth.is_some_and(|sheets| depth == sheets + 1) =>
             {
                 entries.push(SheetEntry {
+                    name: attr(&element, b"name")?,
                     relationship_id: attr(&element, b"id")?,
                     sheet_id: attr(&element, b"sheetId")?.and_then(|id| id.parse().ok()),
                     attributes: attributes(&element)?,
@@ -2270,16 +2328,15 @@ fn part_reference(
         .iter()
         .find(|relationship| relationship.has_type(relationship_type))
         && let Some(target) = relationship.target()
+        && let path = resolve_part_path("xl", target)
+        && let Some((own, _)) = find_entry(parts, &path)
     {
-        let path = resolve_part_path("xl", target);
-        if find_part(parts, &path).is_some() {
-            return Some(PartReference {
-                path,
-                relationship_id: relationship.id().map(str::to_owned),
-            });
-        }
+        return Some(PartReference {
+            path: in_own_case(own, path),
+            relationship_id: relationship.id().map(str::to_owned),
+        });
     }
-    find_part(parts, fallback).map(|_| PartReference {
+    find_exact(parts, fallback).map(|_| PartReference {
         path: fallback.to_owned(),
         relationship_id: None,
     })

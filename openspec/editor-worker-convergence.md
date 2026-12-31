@@ -120,7 +120,7 @@ DOCX already runs the worker half of this contract behind `experimentalWorkerOpe
 2. **PPTX.** The worker session behind an experimental opt-in, with the engine fixes, the async replica, the provider and the async API; then its flip.
 3. **XLSX.** Glyph-run shaping, pane surfaces, the incremental recalculation classes, the `open`/`finishCalculation` split, charts, save and accessibility from `readCells`, behind an experimental opt-in; then its flip.
 
-Each flip deletes that format's main-thread path and removes the synchronous members deprecated one release earlier. It is a breaking release for that editor, marked in its changesets. Headless handles do not change. VSDX is then evaluated on the same contract.
+Each flip deletes that format's main-thread path and removes its deprecated synchronous members. The flips are planned for 1.0.0; until then those members stay available through 0.x. It is a breaking release for that editor, marked in its changesets. Headless handles do not change. VSDX is then evaluated on the same contract.
 
 ## Phase gate
 

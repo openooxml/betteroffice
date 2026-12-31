@@ -1,5 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import { parseWopiConfig } from "./config";
 import { closeDocument, finishClose, saveDocument } from "./documentActions";
+import { PostMessageBridge } from "./postMessage";
 import type { SaveBarrier } from "../../src/relay/sequence";
 
 test.each(["resync", "drain"])("provider %s shares the input flush deadline and never captures after timeout", async (stage) => {
@@ -287,11 +289,30 @@ test("host save options preserve editing and still perform an ordered save", asy
   expect(termination).toEqual([false]);
 });
 
-test("close selects UI_Close only when requested and otherwise navigates the top window", () => {
+test("Close with only PostMessageOrigin sends one UI_Close to that origin after saving and closing", async () => {
+  const h = setup();
+  const config = parseWopiConfig({ sessionHandle: "h", format: "docx", postMessageOrigin: "https://cloud.example.com" });
+  const bridge = new PostMessageBridge({
+    parent: { postMessage(message, origin) { h.calls.push(`${JSON.parse(message).MessageId} ${origin}`); } },
+    addEventListener() {}, removeEventListener() {},
+  }, config.postMessageOrigin, {
+    onSave() {}, onClose() {}, onBlurFocus() {}, onGrabFocus() {}, onGetViews: () => [],
+  });
+  await closeDocument(h.editor, h.api, h.closeOptions, () => {
+    finishClose(config, bridge, { top: null }, () => { h.calls.push("closed"); });
+  });
+  expect(h.calls).toEqual(["flush", "sequence", "save", "close", "UI_Close https://cloud.example.com"]);
+});
+
+test("close respects ClosePostMessage and otherwise prefers CloseUrl", () => {
   const calls: string[] = [];
   const win = { top: { location: { href: "" } } };
   const bridge = { enabled: true, uiClose() { calls.push("UI_Close"); } };
   const closed = () => { calls.push("closed"); };
+  const host = { sessionHandle: "h", format: "docx", postMessageOrigin: "https://cloud.example.com" };
+  finishClose(parseWopiConfig({ ...host, closeUrl: "https://host.example/default" }), bridge, win, closed);
+  expect(win.top.location.href).toBe("https://host.example/default");
+  expect(calls).toEqual([]);
   finishClose({ closePostMessage: false, closeUrl: "https://host.example/close" }, bridge, win, closed);
   expect(win.top.location.href).toBe("https://host.example/close");
   expect(calls).toEqual([]);
@@ -300,6 +321,11 @@ test("close selects UI_Close only when requested and otherwise navigates the top
   expect(win.top.location.href).toBe("https://host.example/close");
   finishClose({ closePostMessage: true, closeUrl: "" }, { ...bridge, enabled: false }, win, closed);
   expect(calls).toEqual(["UI_Close", "closed"]);
+  finishClose(parseWopiConfig({ ...host, closePostMessage: false }), bridge, win, closed);
+  expect(calls).toEqual(["UI_Close", "closed", "closed"]);
+  finishClose(parseWopiConfig({ ...host, closePostMessage: null }), bridge, win, closed);
+  finishClose(parseWopiConfig({ ...host, closePostMessage: "true" }), bridge, win, closed);
+  expect(calls).toEqual(["UI_Close", "closed", "closed", "closed", "closed"]);
 });
 
 test("a failed close request leaves the host open", async () => {

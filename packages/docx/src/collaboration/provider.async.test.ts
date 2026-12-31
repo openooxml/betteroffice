@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { createAsyncCollaborationReplica } from './asyncReplica';
+import { roomFullError } from '../../../../shared/collaboration-errors';
+import { createCollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
+import { attachCollaborationPipe, createAsyncCollaborationReplica } from './asyncReplica';
 import { MAX_AWARENESS_TRACKED_PEERS } from './awareness';
-import { CollaborationProvider } from './provider';
+import { CollaborationProvider, providerArrival, providerLeave } from './provider';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -11,9 +13,9 @@ import {
   encodeSyncStep2,
   encodeUpdate,
 } from './protocol';
+import { CollaborationError } from './types';
 import type {
   AsyncCollaborationReplica,
-  CollaborationError,
   CollaborationPeer,
   CollaborationProviderOptions,
   CollaborationStatusChange,
@@ -182,6 +184,72 @@ function announcePeer(transport: FakeTransport): void {
 }
 
 describe('CollaborationProvider async replicas', () => {
+  for (const [source, code, ended, frame] of [
+    ['worker', 'protocol', 'reload', Uint8Array.of(0xff)],
+    ['initial sync', 'backpressure', 'reload', encodeUpdate(Uint8Array.of(1))],
+    ['transport', 'transport', 'retry', undefined],
+    ['full room', 'transport', 'reload', undefined],
+  ] as const) {
+    it(`keeps both providers in sync when the pipe ends after a close (${source})`, async () => {
+      let worker!: CollaborationProvider;
+      const host = createCollaborationPipeHost({
+        clientId: 1,
+        read: { encodeStateVector: () => Uint8Array.of(0), encodeStateAsUpdate: () => Uint8Array.of(0, 0) },
+        onUpdate: () => () => {},
+        merge: () => ({ applied: null }),
+        createProvider(replica, transport, options) {
+          worker = new CollaborationProvider(replica, transport, options);
+          return worker;
+        },
+        arrive: providerArrival,
+        leave: providerLeave,
+        transportError: (error) => new CollaborationError(error.code, error.message),
+      });
+      const adapter = createAsyncCollaborationReplica(new FakeAsyncReplica());
+      attachCollaborationPipe(adapter, { open: (receive) => ({
+        async post(ops) {
+          host.run({ provider: 1, ops });
+          for (const batch of host.drain()?.batches ?? []) receive(batch.out);
+        },
+        close: () => host.dispose(),
+      }) });
+      const transport = new FakeTransport();
+      const provider = new CollaborationProvider(adapter, transport, { maxSyncBytes: 1 });
+      const events: Array<CollaborationStatusChange | string> = [];
+      provider.onStatus((change) => events.push(change));
+      provider.onError((error) => events.push(error.code));
+      try {
+        provider.connect();
+        transport.emit({ type: 'open' });
+        await settle();
+        if (frame) transport.receive(frame);
+        transport.emit({ type: 'close' });
+        expect(provider.ended).toBeUndefined();
+        if (!frame) {
+          transport.emit({ type: 'error', error: source === 'full room' ? roomFullError() : new Error('offline') });
+        }
+        await settle();
+        expect(provider.ended).toBe(ended);
+        expect(worker.ended).toBe(ended);
+        provider.connect();
+        expect(provider.ended).toBeUndefined();
+        await settle();
+        expect(worker.ended).toBeUndefined();
+        provider.disconnect();
+        await settle();
+        expect(events).toStrictEqual([
+          { status: 'connecting', synced: false },
+          { status: 'connected', synced: false },
+          { status: 'disconnected', synced: false },
+          { status: 'disconnected', synced: false, ended },
+          code,
+          { status: 'connecting', synced: false },
+          { status: 'disconnected', synced: false },
+        ]);
+      } finally { provider.destroy(); await settle(); }
+    });
+  }
+
   it('sends the resolved vector before querying and broadcasting awareness', async () => {
     const value = setup({ user: { name: 'Calm Otter' } });
     value.provider.connect();

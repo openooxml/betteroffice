@@ -16,6 +16,7 @@ export interface WorkerEditorApiProbe {
     execute(id: 'proposalsPanel', args: { open: boolean } | null): Promise<CommandResult>;
     execute(id: 'proposalAccept' | 'proposalReject', args: { proposalId: string }): Promise<CommandResult>;
     execute(id: 'merge', args: { value: 'all' | 'unmerge' }): Promise<CommandResult>;
+    execute(id: 'save', args: null): Promise<CommandResult>;
   };
   proposeChanges?(request: { agentId: string; note?: string | null; edits: ProposalEdit[] }):
     Promise<{ ok: true; proposal: Proposal } | Extract<CommandResult, { ok: false }>>;
@@ -49,6 +50,8 @@ export interface WorkerEditorProbe {
   generation(index?: number): number;
   readyCount(): number;
   saves: number[][];
+  saveStates: string[];
+  restoreOnSave(): void;
   setReadOnly(value: boolean, toolbar?: boolean): void;
   readOnlyEditRefusal(): string;
   savedInputs(): Promise<string[]>;

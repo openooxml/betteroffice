@@ -14,30 +14,34 @@ pub use edit::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use ooxml_drawingml::chart::{
-    ChartSpace, ChartUserShape, ChartXml, parse_chart_space, parse_chart_user_shapes,
+    ChartSpace, ChartUserShape, ChartXml, ShapeFormula, ShapeFormulaItem, parse_chart_space,
+    parse_chart_user_shapes,
 };
 use ooxml_drawingml::{
     ColorTransform, ColorValue, Theme as DrawingTheme, parse_color_value,
     resolve_color_value_alpha, resolve_color_value_to_hex_with_theme,
     resolve_color_value_to_rgba_hex,
 };
+use ooxml_text::math::MathItem;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::numfmt::{builtin_format_code, format_value};
 use xlsx_model::sheet_qualifier::is_path_qualifier;
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{FormatCode, Theme};
 use xlsx_model::{
-    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, CellRef, CellValue, ChartAnchor, ChartRef,
-    ChartRefKind, ErrorValue, SheetChart,
+    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, CellRange, CellRef, CellValue, ChartAnchor,
+    ChartRef, ChartRefKind, ErrorValue, SheetChart,
 };
 
-use crate::package::PartContentType;
+use crate::axis::SheetAxes;
+use crate::package::{PartContentType, PreservedPackage};
 use crate::tree::{Edit, Element, Part, Replacement, names_are_resolvable, parse_tree};
 use crate::xml::{
-    PartNames, find_part, format_code_text, resolve_part_name, resolve_part_path,
-    xstring_attribute_value,
+    PartNames, find_entry, find_part, format_code_text, in_own_case, resolve_part_name,
+    resolve_part_path, xstring_attribute_value,
 };
 use crate::{MAX_CHART_ANCHORS, MAX_CHART_REFS, MAX_DEPTH, ParseError};
 
@@ -50,7 +54,7 @@ pub(crate) const NS_PACKAGE_RELATIONSHIPS: &str =
 /// classic `c:chartSpace`.
 const NS_CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 /// `cx:chartSpace`, whose reference syntax and caches are their own vocabulary.
-const NS_CHART_EX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+pub(crate) const NS_CHART_EX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 /// The 2012 chart extensions, whose `f` and `sqref` hold more references: a
 /// data label range, the full range behind a filtered series.
 const NS_CHART_2012: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
@@ -232,6 +236,9 @@ pub fn edited_chart_space(
 ) -> Option<ChartSpace> {
     let references = chart_references(part).ok()?;
     let plan = ChartRefreshPlan::new(part);
+    if plan.sites.iter().any(|site| site.display_cache.is_some()) {
+        return plan.chart_space(&plan.refresh(workbook, owner), part, theme);
+    }
     let refreshed = plan
         .save_refresh(workbook, workbook)
         .edited(true)
@@ -246,6 +253,8 @@ pub fn edited_chart_space(
 pub struct ChartRefreshPlan {
     source: Option<Part>,
     sites: Vec<RefSite>,
+    /// whether the part stored the points of its own file's cells, asked once.
+    came_in_current: OnceLock<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -265,7 +274,7 @@ impl ChartRefreshPlan {
             if !root.is(NS_CHART, "chartSpace") || unsupported_reference_form(&root, 0) {
                 return None;
             }
-            let sites = ref_sites(&root).ok()?;
+            let sites = collect_ref_sites(&root, !has_authored_cache(&root)).ok()?;
             if sites.len() > MAX_PROJECTED_REFERENCES {
                 return None;
             }
@@ -275,34 +284,79 @@ impl ChartRefreshPlan {
             Some((source, sites)) => Self {
                 source: Some(source),
                 sites,
+                came_in_current: OnceLock::new(),
             },
             None => Self {
                 source: None,
                 sites: Vec::new(),
+                came_in_current: OnceLock::new(),
             },
         }
     }
 
+    #[doc(hidden)]
+    pub fn references_moved(&self, refs: &[ChartRef]) -> bool {
+        self.sites.len() == refs.len()
+            && self
+                .sites
+                .iter()
+                .zip(refs)
+                .any(|(site, reference)| site.formula != reference.formula)
+    }
+
     pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
+        self.refresh_with_file(self, workbook, owner, || None)
+    }
+
+    /// The caches to draw in place of the stored ones. `opened` is the plan of the chart's part in
+    /// the file, and `file` is asked only for a chart with a cache that cannot be rebuilt on its
+    /// own, see [`Self::updated_with_gaps`].
+    #[doc(hidden)]
+    pub fn refresh_with_file<'a>(
+        &self,
+        opened: &Self,
+        workbook: &'a xlsx_model::Workbook,
+        owner: &str,
+        file: impl FnOnce() -> Option<ChartFile<'a>>,
+    ) -> ChartRefresh {
         let mut rebuild = CacheRebuild::displayed();
+        let mut gapped = false;
         let mut declined = std::collections::HashSet::new();
         let mut edits = Vec::new();
+        let mut projected_bytes = self.source.as_ref().map_or(0, |source| source.text().len());
         for site in &self.sites {
-            let Some(cache) = &site.cache else {
+            let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
             };
-            let refreshed = cache
-                .span
-                .clone()
-                .zip(regenerated_cache(cache, &site.formula, workbook, owner, &mut rebuild).ok());
+            let rebuilt = regenerated_cache(cache, &site.formula, workbook, owner, &mut rebuild);
+            gapped |= rebuilt.is_err() && cache.can_be_rebuilt();
+            let refreshed = cache.span.clone().zip(rebuilt.ok());
             match refreshed {
                 Some((span, markup)) => {
+                    let markup = if site.display_cache.is_some() {
+                        let tag = format!("{}{}", cache.prefix, cache.local);
+                        projected_bytes += markup.len() + 2 * tag.len() + 5;
+                        if projected_bytes > crate::MAX_TREE_BYTES {
+                            return ChartRefresh(Vec::new());
+                        }
+                        format!("<{tag}>{markup}</{tag}>")
+                    } else {
+                        markup
+                    };
                     edits.push((site.series, (span, markup)));
                 }
                 None => {
                     declined.extend(site.series);
                 }
             }
+        }
+        // a chart that moved stores its cells anew, so it cannot tell whether one was edited
+        if gapped
+            && !(std::ptr::eq(self, opened) && self.shows_stored_points(workbook, owner))
+            && let Some(updated) =
+                file().and_then(|file| self.updated_with_gaps(opened, workbook, owner, file))
+        {
+            return ChartRefresh(updated);
         }
         // A renderer pairs a series' values with its categories slot by slot, so
         // refreshing one of them while the other keeps authored values would draw a
@@ -315,6 +369,182 @@ impl ChartRefreshPlan {
             .collect::<Vec<_>>();
         edits.sort_by_key(|(span, _)| span.start);
         ChartRefresh(edits)
+    }
+
+    /// Whether all ranges together stay within what one drawing may read.
+    fn fits_projection(&self) -> bool {
+        let cells = self
+            .sites
+            .iter()
+            .filter_map(|site| reference_shape(&site.formula))
+            .map(|(rows, cols)| u64::from(rows) * u64::from(cols))
+            .sum::<u64>();
+        cells <= crate::MAX_PROJECTED_CACHE_POINTS as u64
+    }
+
+    /// Whether the cells give what the chart stores, number formats included, so that an update
+    /// would change nothing. Asked before the file, which a workbook may have to read again. A
+    /// chart too large to update needs no look at the file either.
+    fn shows_stored_points(&self, workbook: &xlsx_model::Workbook, owner: &str) -> bool {
+        let draws_cells = self.sites.iter().any(|site| site.display_cache.is_some());
+        !self.fits_projection() || !draws_cells && self.stores_points_of(workbook, owner, true)
+    }
+
+    /// Whether the caches store the points of these cells, none missing and none left over, and
+    /// if `exact` their number formats too.
+    fn stores_points_of(&self, workbook: &xlsx_model::Workbook, owner: &str, exact: bool) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        let limit = crate::MAX_PROJECTED_CACHE_POINTS;
+        let shape = ReferenceShape::OneDimensional;
+        self.sites.iter().all(|site| {
+            let Some(cache) = &site.cache else {
+                return true;
+            };
+            let Ok(cells) = reference_inputs(&site.formula, workbook, owner, limit, shape) else {
+                return true;
+            };
+            let Some(stored) = cache.stored_points(source.text()) else {
+                return false;
+            };
+            cells.iter().enumerate().all(|(index, (value, code))| {
+                let stored = stored.get(&index);
+                let text = stored.map(|(text, _)| text.as_str());
+                let format = stored.and_then(|(_, format)| format.as_deref());
+                cache.is_stored(value, code, text, workbook.date_system)
+                    && (!exact || cache.has_format(value, code, format))
+            }) && stored.keys().all(|index| *index < cells.len())
+        })
+    }
+
+    /// Whether the chart stored the points of the file's own cells when it was opened. One that
+    /// came in with others does not say where its values belong, so it is never updated.
+    fn came_in_current(
+        &self,
+        workbook: &xlsx_model::Workbook,
+        owner: &str,
+        (package, origins, _): ChartFile<'_>,
+    ) -> bool {
+        let sheets = &workbook.sheets;
+        let index = sheets.iter().position(|sheet| sheet.name == owner);
+        let origin = index.and_then(|index| *origins.get(index)?);
+        let original = &package.original_workbook;
+        let Some(sheet) = origin.and_then(|origin| original.sheets.get(origin)) else {
+            return false;
+        };
+        let current =
+            || self.fits_projection() && self.stores_points_of(original, &sheet.name, false);
+        if self.owner_dependent() {
+            return current();
+        }
+        *self.came_in_current.get_or_init(current)
+    }
+
+    /// The caches of an edited chart with a gap between its points, for the screen and the save
+    /// alike. Labels are drawn once for all series and stand beside the values by their place, so
+    /// every range is rebuilt from its cells or none is. `None` for a chart without a gap or an
+    /// edit, for one with a range that cannot be read or rebuilt, and for one that did not store
+    /// the points of its cells when it was opened.
+    fn updated_with_gaps<'a>(
+        &self,
+        opened: &Self,
+        workbook: &'a xlsx_model::Workbook,
+        owner: &str,
+        file: ChartFile<'a>,
+    ) -> Option<Vec<(Range<usize>, String)>> {
+        if !self.fits_projection() {
+            return None;
+        }
+        let source = self.source.as_ref()?.text();
+        let mut bytes = crate::MAX_TREE_BYTES.checked_sub(source.len())?;
+        let (mut edited, mut gapped) = (false, false);
+        let mut rebuilt = Vec::new();
+        for site in &self.sites {
+            let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
+                continue;
+            };
+            let cells = chart_cells(&site.formula, workbook, owner, file).ok()??;
+            let gives_point = |cell: &ChartCell<'_>| cache.gives_point(cell.value);
+            let last = cells.iter().rposition(gives_point);
+            gapped |= last.is_some_and(|last| !cells[..last].iter().all(gives_point));
+            let changed = cells.iter().any(ChartCell::is_edited);
+            edited |= changed;
+            let emptied = cells.iter().all(|cell| *cell.value == CellValue::Empty);
+            // a cache of numbers has no place for a word among the labels
+            let worded = site.kind == ChartRefKind::Categories
+                && cells
+                    .iter()
+                    .any(|cell| *cell.value != CellValue::Empty && !gives_point(cell));
+            if !cache.can_be_rebuilt()
+                || (emptied && cache.authored_points > 0)
+                || worded
+                || (changed && cells.iter().any(|cell| cell.uncalculated))
+            {
+                return None;
+            }
+            let longest = |cell: &ChartCell<'_>| {
+                let text = match cell.value {
+                    CellValue::Text { value } => value.len(),
+                    _ => cell.format.len(),
+                };
+                text.saturating_mul(7).saturating_add(64)
+            };
+            // one by one, since their sum may not fit the 32 bits of a browser
+            let mut costs = cells.iter().map(longest);
+            bytes = costs.try_fold(bytes, usize::checked_sub)?;
+            rebuilt.push((cache, cells, site.display_cache.is_some()));
+        }
+        if !edited || !gapped || !opened.came_in_current(workbook, owner, file) {
+            return None;
+        }
+        let mut edits = rebuilt
+            .into_iter()
+            .map(|(cache, cells, inserted)| {
+                let format = cells.iter().find_map(|cell| {
+                    let (_, before) = cell.before?;
+                    (cell.format != before && matches!(cell.value, CellValue::Number { .. }))
+                        .then_some(cell.format)
+                });
+                let inputs = cells
+                    .iter()
+                    .map(|cell| (cell.value.clone(), cell.format))
+                    .collect::<Vec<_>>();
+                let fidelity = CacheFidelity::Persisted;
+                let markup =
+                    regenerated_cache_inputs(cache, &inputs, workbook, fidelity, format, false)
+                        .ok()?;
+                let tag = format!("{}{}", cache.prefix, cache.local);
+                let markup = if inserted {
+                    format!("<{tag}>{markup}</{tag}>")
+                } else {
+                    markup
+                };
+                Some((cache.span.clone()?, markup))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        edits.sort_by_key(|(span, _)| span.start);
+        Some(edits)
+    }
+
+    /// The part a save writes for an edited chart with a gap, as [`Self::refresh`] draws it. A
+    /// chart that stores no caches gets none.
+    pub(crate) fn saved_with_gaps(
+        &self,
+        opened: &Self,
+        workbook: &xlsx_model::Workbook,
+        owner: &str,
+        file: ChartFile<'_>,
+    ) -> Option<Vec<u8>> {
+        if self.sites.iter().any(|site| site.display_cache.is_some()) {
+            return None;
+        }
+        let edits = self
+            .updated_with_gaps(opened, workbook, owner, file)?
+            .into_iter()
+            .map(|(span, markup)| (span, Replacement::Markup(markup)))
+            .collect::<Vec<_>>();
+        self.source.as_ref()?.splice(&edits).ok()
     }
 
     pub(crate) fn save_refresh<'a>(
@@ -361,6 +591,76 @@ impl ChartRefreshPlan {
         }
         chart_space(part, theme)
     }
+}
+
+/// The package a chart was read from, and where each of its sheets, rows and columns is now.
+pub(crate) type ChartFile<'a> = (
+    &'a PreservedPackage,
+    &'a [Option<usize>],
+    &'a [Option<SheetAxes>],
+);
+
+/// A cell a chart reads, beside the same cell in the file.
+struct ChartCell<'a> {
+    value: &'a CellValue,
+    format: &'a str,
+    /// whether it holds a formula nothing has calculated yet.
+    uncalculated: bool,
+    /// its value and format in the file, `None` for a cell put in since.
+    before: Option<(&'a CellValue, &'a str)>,
+}
+
+impl ChartCell<'_> {
+    fn is_edited(&self) -> bool {
+        match self.before {
+            Some((before, _)) => self.value != before,
+            None => *self.value != CellValue::Empty,
+        }
+    }
+}
+
+/// The cells of one reference. `None` where the record of a sheet's rows and columns is lost.
+fn chart_cells<'a>(
+    formula: &str,
+    workbook: &'a xlsx_model::Workbook,
+    owner: &str,
+    (package, origins, axes): ChartFile<'a>,
+) -> Result<Option<Vec<ChartCell<'a>>>, ParseError> {
+    let original = &package.original_workbook;
+    let read = |workbook: &'a xlsx_model::Workbook, sheet: &'a xlsx_model::Sheet, at| {
+        let value = sheet.cell(at).map_or(&CellValue::Empty, |cell| &cell.value);
+        (value, format_at(workbook, sheet, at))
+    };
+    let mut source = None;
+    let mut recorded = true;
+    let limit = crate::MAX_PROJECTED_CACHE_POINTS;
+    let shape = ReferenceShape::OneDimensional;
+    let cells = resolve_reference_with(formula, workbook, owner, limit, shape, |sheet, at| {
+        let (before, axes) = *source.get_or_insert_with(|| {
+            let sheets = &workbook.sheets;
+            let index = sheets.iter().position(|other| std::ptr::eq(other, sheet));
+            let origin = index.and_then(|index| origins.get(index).copied().flatten());
+            (
+                origin.and_then(|origin| original.sheets.get(origin)),
+                index.and_then(|index| axes.get(index)?.as_ref()),
+            )
+        });
+        recorded &= before.is_none() || axes.is_some();
+        let before = before.zip(axes).and_then(|(before, axes)| {
+            let row = axes.rows.source(at.row)?;
+            let at = CellRef::new(row, axes.cols.source(at.col)?);
+            Some(read(original, before, at))
+        });
+        let (value, format) = read(workbook, sheet, at);
+        let formula = sheet.cell(at).is_some_and(|cell| cell.formula.is_some());
+        ChartCell {
+            value,
+            format,
+            uncalculated: formula && *value == CellValue::Empty,
+            before,
+        }
+    })?;
+    Ok(recorded.then_some(cells))
 }
 
 type CacheInputs<'a> = Vec<(CellValue, &'a str)>;
@@ -556,22 +856,37 @@ fn names_a_foreign_vocabulary(part: &[u8]) -> bool {
 
 /// A chart element with the workbook theme bound to it, so scheme colors
 /// resolve against this workbook rather than the Office defaults.
-struct ChartNode<'a> {
+pub(crate) struct ChartNode<'a> {
     element: &'a Element,
     theme: &'a DrawingTheme,
+    /// The part `element` is read from, for an element read as markup.
+    source: Option<&'a Part>,
     children: Vec<ChartNode<'a>>,
 }
 
 impl<'a> ChartNode<'a> {
     fn new(element: &'a Element, theme: &'a DrawingTheme) -> Self {
+        Self::within(element, theme, None)
+    }
+
+    pub(crate) fn within(
+        element: &'a Element,
+        theme: &'a DrawingTheme,
+        source: Option<&'a Part>,
+    ) -> Self {
         Self {
             element,
             theme,
+            source,
             children: element
                 .child_elements()
-                .map(|child| ChartNode::new(child, theme))
+                .map(|child| ChartNode::within(child, theme, source))
                 .collect(),
         }
+    }
+
+    pub(crate) fn element(&self) -> &'a Element {
+        self.element
     }
 
     /// An `a:srgbClr`, `a:schemeClr`, `a:sysClr` or `a:prstClr` with its
@@ -631,6 +946,46 @@ impl ChartXml for ChartNode<'_> {
             resolve_color_value_to_hex_with_theme(Some(&color), Some(self.theme))
         }
     }
+
+    fn formula(&self, size_pt: f64) -> Option<ShapeFormula> {
+        let math = self.element.child_elements().next()?;
+        let markup = self.source?.element_markup(math).ok()?;
+        let layout = ooxml_text::math::layout_omml(&markup, size_pt as f32, true)?;
+        Some(ShapeFormula {
+            width: layout.width.into(),
+            ascent: layout.ascent.into(),
+            depth: layout.depth.into(),
+            items: layout
+                .items
+                .into_iter()
+                .map(|item| match item {
+                    MathItem::Glyph {
+                        text,
+                        x,
+                        y,
+                        size,
+                        width,
+                        italic,
+                        bold,
+                    } => ShapeFormulaItem::Text {
+                        text,
+                        x: x.into(),
+                        y: y.into(),
+                        size: size.into(),
+                        width: width.into(),
+                        italic,
+                        bold,
+                    },
+                    MathItem::Rule { x, y, w, h } => ShapeFormulaItem::Rule {
+                        x: x.into(),
+                        y: y.into(),
+                        w: w.into(),
+                        h: h.into(),
+                    },
+                })
+                .collect(),
+        })
+    }
 }
 
 fn preset_color(name: &str) -> Option<&'static str> {
@@ -658,7 +1013,7 @@ fn scheme_slot(slot: &str) -> &str {
     }
 }
 
-fn drawing_theme(theme: &Theme) -> DrawingTheme {
+pub(crate) fn drawing_theme(theme: &Theme) -> DrawingTheme {
     const SLOTS: [&str; 12] = [
         "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
         "accent6", "hlink", "folHlink",
@@ -723,10 +1078,11 @@ pub(crate) fn parse_sheet_charts(
                 declined.push(drawing_path.clone());
                 continue;
             };
-            let Some(chart_xml) = find_part(parts, &part) else {
+            let Some((own, chart_xml)) = find_entry(parts, &part) else {
                 declined.push(part);
                 continue;
             };
+            let part = in_own_case(own, part);
             let Ok(root) = parse_tree(chart_xml) else {
                 declined.push(part);
                 continue;
@@ -767,8 +1123,8 @@ pub(crate) fn sheet_drawings<'a>(
     };
     let mut drawings: Vec<(String, &[u8])> = Vec::new();
     for path in sheet_drawing_paths(rels, sheet_path)? {
-        if let Some(bytes) = find_part(parts, &path) {
-            drawings.push((path, bytes));
+        if let Some((path, bytes)) = find_entry(parts, &path) {
+            drawings.push((path.to_owned(), bytes));
         }
     }
     Ok(drawings)
@@ -943,6 +1299,8 @@ fn attribute_number(element: &Element, name: &str) -> Result<i64, ParseError> {
 struct CacheSite {
     /// `numCache`, `strCache` or `multiLvlStrCache`.
     local: String,
+    /// Whether to discard non-numeric points. Formula-only categories may hold text.
+    numeric: bool,
     /// the authored prefix, so regenerated markup keeps the part's binding.
     prefix: String,
     span: Option<Range<usize>>,
@@ -957,6 +1315,81 @@ struct CacheSite {
     /// the points the file was authored with, so a rebuild that would empty a
     /// populated cache can be recognized and declined.
     authored_points: usize,
+    /// the stored points by their index, read on first use.
+    stored: OnceLock<Option<StoredPoints>>,
+}
+
+/// The text of each stored point, and its number format where it has one of its own.
+type StoredPoints = HashMap<usize, (String, Option<String>)>;
+
+impl CacheSite {
+    fn can_be_rebuilt(&self) -> bool {
+        self.local != "multiLvlStrCache" && !self.unmodelled_content
+    }
+
+    /// The stored points by their index, from the part's `text`.
+    fn stored_points(&self, text: &str) -> Option<&StoredPoints> {
+        let read = || {
+            let content = text.get(self.span.clone()?)?;
+            let name = format!("{}{}", self.prefix, self.local);
+            let namespace = match self.prefix.strip_suffix(':') {
+                Some(prefix) => format!("xmlns:{prefix}"),
+                None => "xmlns".to_owned(),
+            };
+            let cache = format!(r#"<{name} {namespace}="{NS_CHART}">{content}</{name}>"#);
+            let cache = parse_tree(cache.as_bytes()).ok()?;
+            let points = cache
+                .child_elements()
+                .filter(|child| child.is(NS_CHART, "pt"));
+            points
+                .map(|point| {
+                    let index = point.attribute(None, "idx")?.parse().ok()?;
+                    let value = crate::read::unescape_name(&point.child("v")?.text_content());
+                    let format = point.attribute(None, "formatCode");
+                    Some((index, (value, format.map(crate::read::unescape_name))))
+                })
+                .collect()
+        };
+        self.stored.get_or_init(read).as_ref()
+    }
+
+    /// Whether a number is stored with the format of its cell, `own` being that of its point.
+    fn has_format(&self, value: &CellValue, code: &str, own: Option<&str>) -> bool {
+        let format = own.or(self.format_code.as_deref()).unwrap_or("General");
+        !self.numeric || !matches!(value, CellValue::Number { .. }) || format == code
+    }
+
+    /// Whether `stored` is the point of a cell with this value, or neither has one.
+    fn is_stored(
+        &self,
+        value: &CellValue,
+        code: &str,
+        stored: Option<&str>,
+        dates: xlsx_model::DateSystem,
+    ) -> bool {
+        let fidelity = CacheFidelity::Persisted;
+        let point = cache_point(value, self.numeric, fidelity, code, dates);
+        match (point, stored, value) {
+            (None, None, _) => true,
+            (Some(_), Some(stored), CellValue::Number { value })
+                if self.numeric && stored.trim().parse() == Ok(*value) =>
+            {
+                true
+            }
+            (Some(point), Some(stored), _) => point == stored,
+            (None, Some(stored), CellValue::Error { value }) => stored == value.as_str(),
+            _ => false,
+        }
+    }
+
+    /// Whether a cache holds a point for a cell with this value.
+    fn gives_point(&self, value: &CellValue) -> bool {
+        match value {
+            CellValue::Empty => false,
+            CellValue::Number { .. } => true,
+            _ => !self.numeric,
+        }
+    }
 }
 
 /// One `c:f` found in a chart part: what it references and where its content
@@ -966,6 +1399,9 @@ struct RefSite {
     formula: String,
     span: Option<Range<usize>>,
     cache: Option<CacheSite>,
+    /// A formula without saved points can still be drawn from local cells.
+    /// Keep the insertion site separate so no writer sees an authored cache.
+    display_cache: Option<Box<CacheSite>>,
     /// the `c:ser` this reference sits in, by document order. a series is the
     /// unit a renderer pairs values and categories within, so it is the unit a
     /// projection has to accept or decline whole.
@@ -1001,12 +1437,30 @@ pub(crate) fn extension_formula_reference(
 }
 
 fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
+    collect_ref_sites(root, false)
+}
+
+fn has_authored_cache(element: &Element) -> bool {
+    let local = element.local_name();
+    local.ends_with("Cache")
+        || local.ends_with("Lit")
+        || element.child_elements().any(has_authored_cache)
+}
+
+fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {
     let mut sites = Vec::new();
     let mut series = Series {
         current: None,
         next: 0,
     };
-    walk_refs(root, ChartRefKind::Other, &mut series, 0, &mut sites)?;
+    walk_refs(
+        root,
+        ChartRefKind::Other,
+        &mut series,
+        generate,
+        0,
+        &mut sites,
+    )?;
     Ok(sites)
 }
 
@@ -1020,6 +1474,7 @@ fn walk_refs(
     element: &Element,
     inherited: ChartRefKind,
     series: &mut Series,
+    generate: bool,
     depth: usize,
     out: &mut Vec<RefSite>,
 ) -> Result<(), ParseError> {
@@ -1036,6 +1491,7 @@ fn walk_refs(
             formula: element.text_content().trim().to_owned(),
             span: element.splice_target(),
             cache: None,
+            display_cache: None,
             series: series.current,
         });
         return Ok(());
@@ -1045,9 +1501,28 @@ fn walk_refs(
         series.current = Some(series.next);
         series.next += 1;
     }
+    let series_path = generate
+        && element.namespace() == Some(NS_CHART)
+        && match (depth, element.local_name()) {
+            (0, "chartSpace") | (1, "chart") | (2, "plotArea") | (4, "ser") => true,
+            (3, plot) => plot.ends_with("Chart"),
+            _ => false,
+        };
+    let slot = generate
+        && depth == 5
+        && matches!(
+            element.local_name(),
+            "tx" | "cat" | "val" | "xVal" | "yVal" | "bubbleSize"
+        )
+        && element.namespace() == Some(NS_CHART);
     let before = out.len();
     for child in element.child_elements() {
-        walk_refs(child, kind, series, depth + 1, out)?;
+        let start = out.len();
+        walk_refs(child, kind, series, series_path, depth + 1, out)?;
+        if slot && out.len() == start + 1 {
+            out[start].display_cache =
+                display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
+        }
     }
     series.current = enclosing;
     if out.len() == before + 1
@@ -1063,6 +1538,38 @@ fn walk_refs(
 
 const FORMULA_LOCAL: &str = "f";
 
+/// Insert points only into a plain series reference containing just a formula.
+/// Some producers use numRef for category labels even when the cells hold text.
+fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
+    let mut children = reference.child_elements();
+    if !children.next()?.is(NS_CHART, FORMULA_LOCAL) || children.next().is_some() {
+        return None;
+    }
+    let local = if reference.is(NS_CHART, "numRef") {
+        "numCache"
+    } else if reference.is(NS_CHART, "strRef") {
+        "strCache"
+    } else {
+        return None;
+    };
+    let end = reference.splice_target()?.end;
+    Some(CacheSite {
+        local: local.to_owned(),
+        numeric: local == "numCache" && !category,
+        prefix: reference
+            .name
+            .rsplit_once(':')
+            .map(|(prefix, _)| format!("{prefix}:"))
+            .unwrap_or_default(),
+        span: Some(end..end),
+        format_code: None,
+        unmodelled_content: false,
+        point_formats: false,
+        authored_points: 0,
+        stored: OnceLock::new(),
+    })
+}
+
 fn cache_site(reference: &Element) -> Option<CacheSite> {
     let cache = reference.child_elements().find(|child| {
         child.namespace() == Some(NS_CHART)
@@ -1073,6 +1580,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
     })?;
     Some(CacheSite {
         local: cache.local_name().to_owned(),
+        numeric: cache.local_name() == "numCache",
         prefix: cache
             .name
             .rsplit_once(':')
@@ -1090,6 +1598,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
             .child_elements()
             .filter(|child| child.is(NS_CHART, "pt"))
             .count(),
+        stored: OnceLock::new(),
     })
 }
 
@@ -1353,7 +1862,7 @@ fn regenerated_cache_inputs(
             "chart cache content cannot be regenerated".into(),
         ));
     }
-    let numeric = cache.local == "numCache";
+    let numeric = cache.numeric;
     // A populated cache over cells the grid reads as empty — including a
     // reference that names none at all, such as `#REF!` — is the file speaking
     // for data the workbook does not hold; emptying the chart would be a worse
@@ -1498,22 +2007,87 @@ fn reference_inputs<'a>(
     shape: ReferenceShape,
 ) -> Result<CacheInputs<'a>, ParseError> {
     resolve_reference_with(formula, workbook, owner, limit, shape, |sheet, at| {
-        let code = match workbook
-            .styles
-            .resolved_format(sheet.effective_style(at))
-            .number_format
-        {
-            FormatCode::Custom(code) => code,
-            FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
-        };
         (
             sheet
                 .cell(at)
                 .map(|cell| cell.value.clone())
                 .unwrap_or_default(),
-            code,
+            format_at(workbook, sheet, at),
         )
     })
+}
+
+/// The values of the cells `formula` names, row by row. `formula` is the text of the source file:
+/// one area, looked up where the edits in `axes`, one entry for each sheet, moved it, or a
+/// defined name for one. `owner` is the sheet an unqualified area is on, and `sheet_named` gives
+/// the place a sheet of that file has now. Empty when the cells were deleted.
+pub fn reference_values(
+    formula: &str,
+    workbook: &xlsx_model::Workbook,
+    owner: xlsx_model::SheetId,
+    axes: &[Option<crate::axis::SheetAxes>],
+    sheet_named: impl Fn(&str) -> Option<usize>,
+) -> Option<Vec<CellValue>> {
+    let formula = formula.trim();
+    let owner_name = &workbook.sheet(owner)?.name;
+    let moved;
+    let formula = if let Some(defined) = workbook.defined_name(owner, formula) {
+        defined.formula.as_str()
+    } else {
+        let (name, area) = split_qualifier(formula)?;
+        let (start, end) = parse_area(area)?;
+        let index = match &name {
+            Some(name) => sheet_named(name)?,
+            None => owner.0 as usize,
+        };
+        let name = &workbook.sheets.get(index)?.name;
+        let range = match axes.get(index).and_then(Option::as_ref) {
+            Some(axes) => {
+                let hull = |axis: &crate::axis::AxisMap, first: u32, last: u32| {
+                    let ranges = axis.current_ranges(first..last + 1);
+                    let first = ranges.iter().map(|range| range.start).min()?;
+                    let last = ranges.iter().map(|range| range.end).max()? - 1;
+                    Some((first, last))
+                };
+                let (Some((top, bottom)), Some((left, right))) = (
+                    hull(&axes.rows, start.row, end.row),
+                    hull(&axes.cols, start.col, end.col),
+                ) else {
+                    return Some(Vec::new());
+                };
+                CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right))
+            }
+            None => CellRange::new(start, end),
+        };
+        moved = format!("'{}'!{}", name.replace('\'', "''"), range.to_a1());
+        moved.as_str()
+    };
+    resolve_reference_with(
+        formula,
+        workbook,
+        owner_name,
+        MAX_CACHE_POINTS as usize,
+        ReferenceShape::Rectangular,
+        |sheet, at| {
+            sheet
+                .cell(at)
+                .map(|cell| cell.value.clone())
+                .unwrap_or_default()
+        },
+    )
+    .ok()
+}
+
+fn format_at<'a>(
+    workbook: &'a xlsx_model::Workbook,
+    sheet: &xlsx_model::Sheet,
+    at: CellRef,
+) -> &'a str {
+    let style = sheet.effective_style(at);
+    match workbook.styles.resolved_format(style).number_format {
+        FormatCode::Custom(code) => code,
+        FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
+    }
 }
 
 fn resolve_reference_with<'a, T>(
@@ -2361,14 +2935,17 @@ mod tests {
                         color: Some("#D9D9D9".to_owned()),
                         ..ChartTextProperties::default()
                     },
+                    formula: None,
                 },
                 ChartShapeRun {
                     text: "\n".to_owned(),
                     style: base.clone(),
+                    formula: None,
                 },
                 ChartShapeRun {
                     text: "end".to_owned(),
                     style: base,
+                    formula: None,
                 },
             ]
         );

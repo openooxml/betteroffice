@@ -62,7 +62,8 @@
 //! - **Line height** follows `spacing.lineRule` (`exact` / `atLeast` /
 //!   `auto`) and `lineUnit` (`multiplier` / `px`), defaulting to single
 //!   spacing. An empty paragraph floors at 1.15 × the font size under the
-//!   `auto` and `atLeast` rules.
+//!   `auto` and `atLeast` rules, except a run-less paragraph in single-spaced
+//!   Vijaya with no document grid.
 //! - **`totalHeight`** sums line heights and float skips, plus
 //!   `spacing.before` and `spacing.after`.
 //!
@@ -340,6 +341,14 @@ pub fn measure_paragraph(
     measure_paragraph_typed(store, &input.as_request())
 }
 
+struct ParagraphContext<'a> {
+    runs: &'a [RunIn],
+    in_table_cell: bool,
+    has_list_marker: bool,
+    snap_pitch_px: Option<f32>,
+    all_runs_snap: bool,
+}
+
 /// Typed boundary: a borrowed [`MeasureRequest`] in, a [`ParagraphExtentOut`]
 /// out — no JSON round trip on either side. Semantics are identical to
 /// [`measure_paragraph_json`]; an `Err` starting with `"UNSUPPORTED"` means
@@ -392,17 +401,18 @@ pub fn measure_paragraph_typed(
     // Snap-to-grid (§17.6.5 rule 4): the host gates the pitch to an
     // activating grid type; the paragraph opts out with `w:snapToGrid`.
     // An invalid pitch silently disables snapping rather than refusing the
-    // paragraph. Run-level opt-outs are resolved per line in the filler,
-    // which additionally snaps only `auto`-ruled lines (pinned
-    // `exact`/`atLeast` heights never snap).
+    // paragraph.
     let snap_pitch_px = attrs
         .and_then(|a| a.doc_grid_pitch_px)
         .filter(|pitch| pitch.is_finite() && *pitch > 0.0 && *pitch <= 100_000.0)
         .filter(|_| attrs.and_then(|a| a.snap_to_grid) != Some(false));
-    let run_snaps: Vec<bool> = runs
-        .iter()
-        .map(|run| run.snap_to_grid != Some(false))
-        .collect();
+    let context = ParagraphContext {
+        runs,
+        in_table_cell: request.in_table_cell,
+        has_list_marker: attrs.and_then(list_marker::visible_marker).is_some(),
+        snap_pitch_px,
+        all_runs_snap: runs.iter().all(|run| run.snap_to_grid != Some(false)),
+    };
     let with_inline_marker = |mut extent: ParagraphExtentOut| {
         if let Some(line) = extent.lines.first_mut() {
             line.inline_list_marker =
@@ -431,10 +441,15 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            (font, size_pt),
+            (
+                font,
+                size_pt,
+                empty_line_skips_floor(family)
+                    && attrs.is_none_or(|a| a.doc_grid_pitch_px.is_none()),
+            ),
             spacing,
             &request.compat,
-            snap_pitch_px,
+            &context,
             (zones, paragraph_y_offset),
             marker_ascent(),
         )
@@ -457,10 +472,10 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            (font, size_pt),
+            (font, size_pt, false),
             spacing,
             &request.compat,
-            snap_pitch_px,
+            &context,
             (zones, paragraph_y_offset),
             marker_ascent(),
         )
@@ -497,14 +512,12 @@ pub fn measure_paragraph_typed(
         justify: attrs.and_then(|attrs| attrs.alignment.as_deref()) == Some("justify"),
         store,
         prepared: &prepared,
-        runs: &request.block.runs,
+        context: &context,
         spacing,
         body_width,
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
-        has_list_marker: insets.has_list_marker,
-        in_table_cell: request.in_table_cell,
         marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
@@ -518,8 +531,6 @@ pub fn measure_paragraph_typed(
         zones,
         paragraph_y_offset,
         authoritative_shaping: request.authoritative_shaping,
-        snap_pitch_px,
-        run_snaps: &run_snaps,
     })?;
     if let Some(line) = extent.lines.first_mut() {
         if insets.marker_tab_overrun > 0.0 {
@@ -538,7 +549,6 @@ struct LineInsets {
     first_line_offset: f32,
     inline_list_marker: Option<InlineListMarker<f32>>,
     marker_tab_overrun: f32,
-    has_list_marker: bool,
 }
 
 fn line_insets(
@@ -551,12 +561,7 @@ fn line_insets(
     let hanging = indent.and_then(|i| i.hanging).unwrap_or(0.0);
     let inline_list_marker =
         list_marker::measure_inline_list_marker(store, request, max_width, false)?;
-    let has_list_marker = attrs.is_some_and(|a| {
-        !a.list_marker_hidden
-            && a.list_marker
-                .as_ref()
-                .is_some_and(|marker| !marker.is_empty())
-    });
+    let has_list_marker = attrs.and_then(list_marker::visible_marker).is_some();
     let marker_tab_overrun = match attrs {
         Some(a) if has_list_marker && hanging > 0.0 => {
             list_marker::list_marker_tab_overrun(store, request, a)?
@@ -574,7 +579,6 @@ fn line_insets(
         first_line_offset,
         inline_list_marker,
         marker_tab_overrun,
-        has_list_marker,
     })
 }
 
@@ -659,6 +663,12 @@ fn is_whitespace_only(run: &RunIn) -> bool {
         None => true,
         Some(t) => t.chars().all(|c| c == '\u{00a0}' || c.is_whitespace()),
     }
+}
+
+/// Families whose run-less paragraphs, single-spaced with no document grid,
+/// Word sets at the height of a text line even below the empty-line floor.
+fn empty_line_skips_floor(family: &str) -> bool {
+    family.trim().eq_ignore_ascii_case("vijaya")
 }
 
 /// Head of the regular (`|0|0`) chain for `family` — the metrics source for

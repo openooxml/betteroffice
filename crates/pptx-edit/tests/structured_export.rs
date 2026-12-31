@@ -9,10 +9,13 @@ use std::rc::Rc;
 use pptx_edit::structured::{
     AnchorScope, ExportDiagnosticCode, ExportFailureCode, ExportList, ExportObjectKind,
     ExportRunKind, ExportShape, ExportShapeKind, ExportSlide, PptxAnchor, PptxExportOptions,
-    PptxMarkdownOptions, PptxStructuredContent, export_pptx_markdown, export_pptx_structured,
-    render_pptx_markdown,
+    PptxMarkdownOptions, PptxStructuredContent, export_pptx_markdown,
+    export_pptx_markdown_with_options, export_pptx_structured, render_pptx_markdown,
 };
-use pptx_edit::{DeckSession, EditCtx, EditRequest, ReadRequest, ShapeDraft, ShapeRect, TextStyle};
+use pptx_edit::{
+    DeckSession, EditCtx, EditRequest, ReadRequest, ShapeDraft, ShapeRect, TextParagraphDraft,
+    TextRunDraft, TextStyle,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -506,11 +509,13 @@ fn paragraph_texts(shape: &ExportShape) -> Vec<String> {
                 .runs
                 .iter()
                 .map(|run| match &run.content {
-                    ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
+                    ExportRunKind::Text { text, .. } | ExportRunKind::Field { text, .. } => {
                         text.clone()
                     }
                     ExportRunKind::LineBreak => "\n".to_owned(),
-                    ExportRunKind::Unsupported { .. } => String::new(),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        String::new()
+                    }
                 })
                 .collect()
         })
@@ -731,6 +736,7 @@ fn runs_carry_links_fields_breaks_and_unsupported_inlines() {
         .collect();
     let text = |text: &str| ExportRunKind::Text {
         text: text.to_owned(),
+        display_text: None,
     };
     assert_eq!(
         kinds,
@@ -744,7 +750,8 @@ fn runs_carry_links_fields_breaks_and_unsupported_inlines() {
             (
                 &ExportRunKind::Field {
                     field_type: Some("slidenum".to_owned()),
-                    text: "1".to_owned()
+                    text: "1".to_owned(),
+                    display_text: None,
                 },
                 None,
                 (10, 11)
@@ -787,6 +794,7 @@ fn text_anchors_are_batch_targets() {
         .collect();
     let text = |text: &str| ExportRunKind::Text {
         text: text.to_owned(),
+        display_text: None,
     };
     assert_eq!(texts, [&text("Docs"), &text(" site ")]);
 }
@@ -826,11 +834,13 @@ fn text_anchors_agree_with_batch_reads() {
                 let slice =
                     String::from_utf16(&units[range.start as usize..range.end as usize]).unwrap();
                 match &run.content {
-                    ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
+                    ExportRunKind::Text { text, .. } | ExportRunKind::Field { text, .. } => {
                         assert_eq!(&slice, text)
                     }
                     ExportRunKind::LineBreak => assert_eq!(slice, "\n"),
-                    ExportRunKind::Unsupported { .. } => assert!(slice.is_empty()),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        assert!(slice.is_empty())
+                    }
                 }
             }
             checked += 1;
@@ -894,7 +904,7 @@ fn tables_keep_merges_and_read_current_cell_text() {
     assert_eq!(edited.paragraphs[0].runs.len(), 1);
     assert!(matches!(
         &edited.paragraphs[0].runs[0].content,
-        ExportRunKind::Text { text } if text == "Edited A <b>"
+        ExportRunKind::Text { text, .. } if text == "Edited A <b>"
     ));
     assert_eq!(table.rows[1].cells[0].id, "s0.h8.r1c0");
 
@@ -1131,6 +1141,7 @@ fn session_exports_read_the_current_deck_and_change_nothing() {
                 },
                 text: "Fresh text".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -1197,6 +1208,7 @@ fn session_exports_read_the_current_deck_and_change_nothing() {
         },
         text: String::new(),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: None,
     };
@@ -1264,6 +1276,29 @@ fn limits_stop_at_whole_records_and_bad_options_refuse() {
 }
 
 #[test]
+fn markdown_includes_notes_and_comments_when_only_the_json_exceeds_the_limit() {
+    let deck = fixture();
+    let mut options = options(json!({"includeNotes": true, "includeComments": true}));
+    let full = export_pptx_markdown(&deck, &options).unwrap();
+    options.max_bytes = Some(full.markdown.len() as u32);
+    let structured = export_pptx_structured(&deck, &options).unwrap();
+    assert!(structured.truncated);
+    assert!(serde_json::to_vec(&structured).unwrap().len() <= full.markdown.len());
+
+    let session = DeckSession::open(&deck, 7).unwrap();
+    let live = session.export_markdown(&options).unwrap().unwrap().content;
+    assert!(!live.truncated);
+    assert!(live.markdown.contains("> Talk track"));
+    assert!(live.markdown.contains("Check numbers"));
+    assert_eq!(
+        live.markdown.matches("<!-- pptx-export:").count(),
+        live.anchors.len()
+    );
+    assert_eq!(live, full);
+    assert_eq!(export_pptx_markdown(&deck, &options).unwrap(), full);
+}
+
+#[test]
 fn markdown_renders_slides_lists_tables_and_markers_escaped() {
     let deck = fixture();
     let markdown = export_pptx_markdown(
@@ -1311,6 +1346,7 @@ fn markdown_renders_slides_lists_tables_and_markers_escaped() {
         &content,
         &PptxMarkdownOptions {
             max_bytes: Some(1_024),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1320,6 +1356,61 @@ fn markdown_renders_slides_lists_tables_and_markers_escaped() {
         short.markdown.matches("<!-- pptx-export:").count(),
         short.anchors.len()
     );
+}
+
+#[test]
+fn omitting_block_markers_preserves_content_and_list_restarts() {
+    let one = numbered("romanUcPeriod", None, "One");
+    let child = numbered("arabicPeriod", None, "Child");
+    let child = child.replace("<a:pPr>", r#"<a:pPr lvl="1">"#);
+    let deck = fixture_with(&[
+        ("ppt/slides/slide1.xml", &one, &format!("{one}{child}")),
+        ("ppt/slides/slide1.xml", "romanUcPeriod", "arabicPeriod"),
+        ("ppt/slides/slide1.xml", "circleNumDbPlain", "arabicParenR"),
+        ("ppt/slides/slide3.xml", r#" rowSpan="3""#, ""),
+        ("ppt/slides/slide3.xml", r#" vMerge="1""#, ""),
+    ]);
+    let options = options(json!({"includeNotes": true, "includeComments": true}));
+    let mut markdown = PptxMarkdownOptions {
+        block_markers: Some(true),
+        ..Default::default()
+    };
+    let marked = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+    assert_eq!(marked, export_pptx_markdown(&deck, &options).unwrap());
+    let mut expected = marked
+        .markdown
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("<!-- pptx-export:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    for anchor in &marked.anchors {
+        expected = expected.replace(&format!("<!-- {} -->", anchor.marker), "");
+    }
+    expected = expected
+        .replace("1. One\n", "1) One\n")
+        .replace("2. Two\n1) Odd", "2) Two\n1. Odd");
+
+    markdown.block_markers = Some(false);
+    let plain = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+    assert_eq!(plain.markdown, expected);
+    assert!(plain.anchors.is_empty());
+    assert_eq!(plain.diagnostics, marked.diagnostics);
+    assert_eq!(plain.truncated, marked.truncated);
+    for text in [
+        "### **Quarterly review**\n\n- First point\n    - Sub point",
+        "5. Five\n1) One\n    1. Child\n2) Two\n1. Odd\n",
+        "<!-- pptx-unsupported: a14:m -->",
+        "<table>\n<tr>",
+        "| Tall | a |\n| --- | --- |",
+        "![Company logo]()",
+        "**Notes**\n\n> Talk track",
+        "**Comments**\n\n- **Ada**",
+    ] {
+        assert!(plain.markdown.contains(text), "{text}");
+    }
+    let snapshot = export_pptx_structured(&deck, &options).unwrap();
+    assert_eq!(render_pptx_markdown(&snapshot, &markdown).unwrap(), plain);
 }
 
 #[test]
@@ -1348,7 +1439,8 @@ fn the_renderer_validates_what_it_is_given() {
         render_pptx_markdown(
             &content,
             &PptxMarkdownOptions {
-                max_bytes: Some(10)
+                max_bytes: Some(10),
+                ..Default::default()
             }
         )
         .unwrap_err()
@@ -1486,6 +1578,7 @@ fn limits_are_checked_before_slides_and_stories_are_read() {
         },
         text: "x".repeat(2_000_000),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: None,
     };
@@ -1591,7 +1684,7 @@ fn the_renderer_refuses_content_that_breaks_its_contract() {
             }
         }),
         Box::new(|content| {
-            if let ExportRunKind::Text { text } = &mut title(content).runs[0].content {
+            if let ExportRunKind::Text { text, .. } = &mut title(content).runs[0].content {
                 text.push('!');
             }
         }),
@@ -1773,6 +1866,115 @@ fn fixture_with(changes: &[(&str, &str, &str)]) -> Vec<u8> {
         *bytes = xml.replace(from, to).into_bytes();
     }
     ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn symbol_fonts_follow_the_text_cascade_even_without_marks() {
+    let slide = "ppt/slides/slide1.xml";
+    let deck = fixture_with(&[
+        (
+            "ppt/slideLayouts/slideLayout1.xml",
+            &run("Layout title prompt"),
+            r#"<a:pPr><a:defRPr><a:latin typeface="Symbol"/></a:defRPr></a:pPr>"#,
+        ),
+        (
+            slide,
+            &run("Quarterly review"),
+            r#"<a:r><a:rPr><a:latin typeface="+mj-lt"/></a:rPr><a:t>Q </a:t></a:r>
+            <a:r><a:t>a&#xF061;</a:t></a:r>"#,
+        ),
+        (
+            "ppt/slideMasters/slideMaster1.xml",
+            r#"<a:buChar char="•"/>"#,
+            r#"<a:buChar char="•"/><a:defRPr b="1"><a:latin typeface="Wingdings 2"/></a:defRPr>"#,
+        ),
+        (slide, &run("First point"), &run("P")),
+        (
+            "ppt/slides/slide3.xml",
+            &format!("<a:lstStyle/><a:p>{}</a:p>", run("Last slide")),
+            r#"<a:lstStyle><a:lvl1pPr><a:defRPr><a:latin typeface="Webdings"/></a:defRPr>
+            </a:lvl1pPr></a:lstStyle><a:p><a:r><a:t>a</a:t></a:r></a:p>"#,
+        ),
+        (
+            slide,
+            r#"<a:rPr lang="en-US"/><a:t>1</a:t></a:fld>"#,
+            r#"<a:rPr><a:latin typeface="Symbol"/><a:sym typeface="Wingdings"/></a:rPr>
+            <a:t>a&#xF061;</a:t></a:fld>"#,
+        ),
+    ]);
+    for formatting in [true, false] {
+        let opts = options(json!({"includeFormatting": formatting}));
+        let content = export_pptx_structured(&deck, &opts).unwrap();
+        for (name, stored, shown) in [
+            ("Title", "Q a\u{f061}", "Q αα"),
+            ("Body", "P", "✓"),
+            ("Plain", "a", "✔"),
+        ] {
+            let runs = &shape(&content, name).stories[0].paragraphs[0].runs;
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].marks.is_some(), formatting);
+            let run = json!(runs[0]);
+            assert_eq!(run["text"], stored);
+            assert_eq!(run["displayText"], shown);
+        }
+        let field = json!(shape(&content, "Linked").stories[0].paragraphs[0].runs[2]);
+        assert_eq!(field["kind"], "field");
+        assert_eq!(field["text"], "a\u{f061}");
+        assert_eq!(field["displayText"], "α♋");
+        let md = export_pptx_markdown(&deck, &opts).unwrap();
+        let restored = serde_json::from_value(json!(content)).unwrap();
+        assert_eq!(
+            md,
+            render_pptx_markdown(&restored, &Default::default()).unwrap()
+        );
+        let title = if formatting {
+            "### **Q αα**"
+        } else {
+            "### Q αα"
+        };
+        assert!(md.markdown.contains(title));
+        assert!(md.markdown.contains("- ✓"));
+        assert!(md.markdown.contains("page α♋"));
+    }
+}
+
+#[test]
+fn joined_symbols_keep_stored_ranges_and_run_local_faces_require_matching_text() {
+    let paragraphs = r#"<a:p><a:r><a:t>L</a:t></a:r>
+        <a:r><a:rPr><a:latin typeface="Wingdings"/></a:rPr><a:t>ü&#xF0FC;!</a:t></a:r>
+        <a:r><a:t>R</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:sym typeface="Wingdings"/></a:rPr>
+        <a:t>a&#xF0E0;</a:t></a:r><a:r><a:rPr><a:latin typeface="Arial"/></a:rPr>
+        <a:t>ü&#xF0E0;</a:t></a:r></a:p>"#;
+    let bytes = read_facts_deck(&text_shape(2, "Symbols", "", paragraphs), "");
+    let session = DeckSession::open(&bytes, 91).unwrap();
+    let read = session
+        .export_structured(&Default::default())
+        .unwrap()
+        .unwrap();
+    let paragraphs = &shape(&read.content, "Symbols").stories[0].paragraphs;
+    let first = &paragraphs[0].runs;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].anchor, paragraphs[0].anchor);
+    let first = json!(first[0]);
+    assert_eq!(first["anchor"]["end"], 5);
+    assert_eq!(first["text"], "Lü\u{f0fc}!R");
+    assert_eq!(first["displayText"], "L✓✓\u{1f589}R");
+    let arrow = &paragraphs[1].runs[0];
+    assert_eq!(json!(arrow)["displayText"], "a→ü\u{f0e0}");
+    let md = render_pptx_markdown(&read.content, &Default::default()).unwrap();
+    assert!(md.markdown.contains("L✓✓\u{1f589}R") && md.markdown.contains("a→ü"));
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": read.version,
+        "steps": [{"op": "replaceText", "target": arrow.anchor,
+                   "expect": {"text": "a\u{f0e0}ü\u{f0e0}"}, "text": "\u{f0fc}"}],
+    }))
+    .unwrap();
+    assert!(session.apply_edits(&request).unwrap().unwrap().applied);
+    let edited = session_export(&session, json!({}));
+    let run = json!(shape(&edited, "Symbols").stories[0].paragraphs[1].runs[0]);
+    assert_eq!(run["text"], "\u{f0fc}");
+    assert!(run.get("displayText").is_none());
 }
 
 #[test]
@@ -1970,6 +2172,63 @@ fn read_content_effective_lists_match_export() {
         .zip(&find(&exported.slides[0].shapes, "Bullet").unwrap().stories[0].paragraphs)
     {
         assert_eq!(paragraph.list, expected.list);
+    }
+}
+
+#[test]
+fn list_markers_stay_with_their_lines_until_turned_off() {
+    let shape = placeholder_shape(
+        2,
+        "Lines",
+        r#"<p:ph type="body" idx="1"/>"#,
+        &format!(
+            r#"<a:p><a:pPr><a:buNone/></a:pPr>{}</a:p><a:p><a:pPr><a:buChar char="-"/></a:pPr>{}</a:p>"#,
+            run("plain"),
+            run("point")
+        ),
+    );
+    let session = DeckSession::open(&read_facts_deck(&shape, ""), 904).unwrap();
+    let story = session.snapshot().unwrap().slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "Lines")
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone();
+    session
+        .insert_paragraph_break(&EditCtx::local("test"), &story, 0)
+        .unwrap();
+    for listed in [[false, false, true], [false; 3]] {
+        if !listed[2] {
+            let drafts = [("", None), ("plain", None), ("point", Some(false))];
+            let drafts = drafts.map(|(text, bullet)| TextParagraphDraft {
+                alignment: None,
+                bullet,
+                runs: vec![TextRunDraft {
+                    text: text.to_owned(),
+                    style: TextStyle::default(),
+                }],
+            });
+            session
+                .set_story_paragraphs(&EditCtx::local("test"), &story, &drafts)
+                .unwrap();
+        }
+        let read = session
+            .read_content(&ReadRequest::default())
+            .unwrap()
+            .unwrap();
+        let read = read
+            .stories
+            .iter()
+            .find(|read| read.story_id == story)
+            .unwrap();
+        let exported = session_export(&session, json!({}));
+        let exported = &find(&exported.slides[0].shapes, "Lines").unwrap().stories[0];
+        let lists = read.paragraphs.iter().map(|paragraph| &paragraph.list);
+        assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
+        let lists = exported.paragraphs.iter().map(|paragraph| &paragraph.list);
+        assert_eq!(lists.map(Option::is_some).collect::<Vec<_>>(), listed);
     }
 }
 

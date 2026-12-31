@@ -1,5 +1,436 @@
 # @betteroffice/rust-crates
 
+## 0.8.1
+
+### Patch Changes
+
+- d2a0bfd: Text formatted as capitals in DOCX documents is drawn in the same font as the rest of the page. On computers without the document's font, such as Calibri, its letters no longer run into each other. Text set to no outline no longer gets one.
+- 67bc0a0: A field whose code runs over several paragraphs, such as an IF field, keeps that code when another edit makes the save write the whole document text again.
+- 098ceb6: The first bold or italic text in a DOCX file no longer throws the line out of place while its font loads. Text typed with bold or italic already on now loads that font too.
+- 451a8d0: Typing in a paragraph, above all one with tracked changes, no longer drops settings the editor does not know, such as hanging punctuation, East Asian line breaking and the height of letters in a line. The second half after Enter still goes without them.
+- 2e3a28b: Deleting the end of a line ahead of a suggested or struck page or column break leaves the line as it is, as ahead of any other break. It no longer stops the editor.
+- c7d8208: Text typed at the start of a paragraph behind a table, a page or column break or a content control takes the formatting of that paragraph.
+- 0bb29d8: In shared documents, accepting or rejecting a suggestion while somebody still writes in it no longer turns the rest of the document into part of that suggestion. What was written meanwhile, and the piece behind it, can stay suggested until somebody decides it.
+- 67bc0a0: Text typed behind a table or content control that ends the document is saved there, no longer inside its last cell or inside the control.
+- cb6652d: Typing before a shape, text box or chart in a DOCX document no longer draws all pages again when a program asks for all of them. After typing in a hidden paragraph, a click on an earlier page lands in the right place.
+- 7116b2a: In a shared DOCX document, undo and redo work while a comment has arrived before its text.
+- c4e48f7: A suggested deletion of table rows keeps the mark of a person who suggested deleting one of them earlier. Before, the later suggestion replaced it.
+- a5105d9: Text with mixed formatting in one cell looks the same again when deleting it is undone. Before, the bold or colored parts came back plain on the page.
+- 5b95838: A placeholder with its own shape style is drawn with that style's fill, outline and effects, even where the slide master sets none. White titles on a colored box no longer disappear.
+- 7ace6c3: Editing a title that is too long for its box shrinks it to 90 % at most, as PowerPoint does. Before, it could shrink to 25 % with tighter lines.
+- 7b430cd: Undoing a move or resize that somebody else made to the same shape at the same moment no longer stops the editor or cuts everybody in the shared presentation off from each other.
+- 26599e8: Formulas that Google Sheets exports as `IFERROR(__xludf.DUMMYFUNCTION("..."), value)` give that value, as in Excel, when it is a number, a text or a logical. Formulas that read such a cell recalculate after an edit instead of keeping their old value.
+- 26599e8: `MATCH`, `VLOOKUP` and `HLOOKUP` with a blank lookup value look for the number 0, as Excel does. Before, they also stopped at `FALSE` and at an empty text.
+- 26599e8: `MMULT`, `SERIESSUM` and `INDEX` read a whole array constant like `{1,2;3,4}` when the call is the whole formula of an ordinary cell and its other arguments are numbers or cells. `INDEX` needs a row and a column if the constant has several of both.
+- 32602b1: CONVERT reads `pica` as 1/6 inch, as Excel does. `Pica` stays 1/72 inch, and its other name, `Picapt`, works too.
+- 26599e8: `FLOOR` with a step of 0 is `#DIV/0!`, as in Excel. Before, it was 0. `FLOOR(0,0)` stays 0.
+- 9890ed8: `SUBTOTAL` 101 to 111 and `AGGREGATE` with options 1, 3, 5 and 7 leave out hidden rows, as Excel does. `SUBTOTAL` 1 to 11 leaves out rows the sheet's own filter hides. Rows hidden by a table's filter still count there.
+- 26599e8: `INDEX` over a single row or column takes 0 or nothing for the other index, so `INDEX(B3:D3,,2)` gives the second value. Before, it was `#REF!`. A negative index gives `#VALUE!`, as in Excel.
+- 092d63e: Inserting or deleting rows and columns, and moving a range, keep an argument left out of a formula: OFFSET(A1,,2) no longer turns into OFFSET(A2,"",2), which shows #VALUE!.
+- 26599e8: `*` and `?` work as wildcards, with `~` to look for the character itself, in `MATCH`, `VLOOKUP` and `HLOOKUP` with exact matching, in `XMATCH` with match mode 2, and in `SEARCH`. `VLOOKUP` gives `#VALUE!` for a text of more than 255 characters, as Excel does.
+- 26599e8: `SUMIF`, `SUMIFS`, `AVERAGEIF`, `AVERAGEIFS`, `MAXIFS` and `MINIFS` pass on an error in a cell that matches, as Excel does. A criterion such as `"#N/A"` or `"<>#N/A"` picks or skips that error; `COUNTIF` counts it.
+- 26599e8: `MMULT` gives `#VALUE!` for a cell that is blank or holds a text or a logical value, as in Excel. Before, an array formula read it as a number. `SERIESSUM` refuses a logical value, and 0 to the power of 0 in it is `#NUM!`.
+- 7f2cc82: Formulas that name a defined name of their own workbook as `[0]!Name` are now calculated and follow an edit, instead of keeping the saved result.
+- 26599e8: `ROW`, `COLUMN`, `ROWS` and `COLUMNS` over a defined name that calculates its place, such as `INDEX(Data!$A$1:$A$5,Data!$B$1)`, now follow a change to the cells that place depends on.
+- 983d7f0: `ROUNDUP`, `ROUNDDOWN`, `TRUNC`, `FLOOR`, `CEILING` and, in rare cases, `CEILING.MATH`, `FLOOR.MATH`, `CEILING.PRECISE`, `FLOOR.PRECISE` and `ISO.CEILING` no longer change amounts that need no rounding. Before, `ROUNDDOWN(19.99,2)` was 19.98 and `ROUNDUP(1.1,2)` was 1.11.
+- 93148ed: Saving keeps a dynamic array formula dynamic when its result changes or its references move. An error value the editor does not calculate, such as `#FIELD!`, stays an error when its cell is formatted or rows and columns are inserted or deleted.
+- 26599e8: `0^0` and `POWER(0,0)` are now `#NUM!`, as in Excel. Before, they were 1. A negative power that is too large, such as `0^-1` or `0.1^-400`, is `#DIV/0!` instead of `#NUM!`.
+
+## 0.8.0
+
+### Minor Changes
+
+- 6c06b4f: **Breaking:** In `betteroffice-drawingml`, `PlotGroup` and `ChartPlotGroup` (re-exported by `betteroffice-docx-parse` and `betteroffice-pptx-parse`) gain `pie_tilt`. Add `pie_tilt: None` when you build one by literal.
+- 6c06b4f: 3D pie charts are drawn tilted with their depth instead of flat. In `@betteroffice/docx`, `ChartPlotGroup` gains the optional `pieTilt`.
+- 87bfdb9: DOCX list markers now render the Chinese counting, legal and ideograph number formats as Word does.
+- 45d6567: `compareDocx` and `compare_docx` accept differences in zoom, some web-page settings and properties like title and author when no field, bound control or imported content in either file could display one. Word counts and last-save details usually do not block comparison.
+- e135df2: `compareDocx` and `compare_docx` now track supported run formatting changes on shared body text by default. The `changes` list contains only text edits and can be empty, with formatting changes reported in `formatting-change` diagnostics.
+- 2466ae0: When a Transitional DOCX `w:styles` part omits `w:pPrDefault`, paragraphs can now inherit Word's defaults of 8 pt after each paragraph and approximately 1.16 line spacing. An empty `w:pPrDefault` still leaves spacing unchanged.
+- 31dd46e: Empty paragraphs with extra line spacing can now stay at the bottom of the page in single-column DOCX sections when the document has no footnotes or endnotes.
+- fe9f7d6: **Breaking:** In `betteroffice-docx-edit` (re-exported by `betteroffice-docx`), `InlineKind` of the structured export gains `Equation { latex, text, display }`. Add an arm for it where you match without a wildcard.
+- 2ccfa45: Filling an inline plain text control with a single line of ordinary text can now keep the rest of its paragraph as it was; paragraphs with more complex content are still rewritten. Rust code constructing `ParagraphPatchV1` by literal must now set `control_text`.
+- fe9f7d6: **Breaking:** In `betteroffice-docx-layout` (re-exported by `betteroffice-docx`), `LayoutOptions` gains a hidden field. End struct literals in `..Default::default()`.
+- 9c88e71: Contents page numbers can be updated through `DocxEditorRef.refreshPageNumbers()` and the right-click menu, as one undoable edit. A linked contents line holds its number as one unit. Edited contents lines keep their page references when saved, and comments ending behind a one-line contents save correctly.
+- 2a35bca: Add `blockMarkers`, on by default, to Word Markdown exports in a new last argument `markdownOptions` (Rust: `export_markdown_with_options`, `export_docx_markdown_with_options`; Python: `block_markers`); `false` omits numbered comments and leaves `anchors` empty. Rust literals listing every field of `MarkdownOptions` or `PageMarkdownOptions` must add `block_markers`.
+- a262733: Exports of a DOCX hold equations as LaTeX by default: the structured JSON as items of the new kind `equation` with `latex`, `text` and `display`, the Markdown between dollar signs. They were `unsupported` items with their letters run together.
+- fe9f7d6: **Breaking:** Struct literals need new fields. `betteroffice-docx-layout`: `PlacedTable` `cell_paths: Vec::new()`, `ImageRun` `deleted_math: false`; `LineBreakRun`, `ShapeBlock`, `ChartBlock` `is_deletion: false`. `betteroffice-docx-parse` `Chart` and `betteroffice-drawingml` `ChartSpace` (also in `betteroffice-pptx-parse`): `omitted_series: 0`, `omitted_points: 0`.
+- 87f0d7c: `Document.read_pages` in Python and `Document::read_pages` in Rust read the text, tables, pictures and chart values that stand on each page of a DOCX, without drawing it. Text inserted with tracked changes now shows inside a text box.
+- 3c41901: Tables now use the cell margins set for individual rows. A cell's own margins still come first, and the largest top margin in a row still applies to the whole row. Rust code constructing `TableRowFormatting` by literal must now set `cell_margins` (or use `..Default::default()`).
+- 4deee75: DOCX files keep both changes when a table row is a tracked insertion and a tracked deletion at once; the new `TableRow.structuralDeletion` holds the deletion (Rust `TableRow` literals must set `structural_deletion`). The React editor's `onSave` also receives `structureDropped` for saves in the document worker.
+- fe9f7d6: **Breaking:** In `betteroffice-docx-edit` (re-exported by `betteroffice-docx`), `ControlValue` gains the variant `Checkbox { checked }`, so a `match` without a wildcard needs a new arm.
+- 91c173f: A `setCheckbox` edit step ticks or clears a checkbox content control, and the content-control inventory reports a checkbox's value as `{ kind: "checkbox", checked }` instead of its glyph as text.
+- fe9f7d6: **Breaking:** In `betteroffice-docx-edit` (re-exported by `betteroffice-docx`), `InlineKind::Text` of the structured export gains `display_text`. Add `display_text: None` when you build it and `..` when you match its fields.
+- af001f3: DOCX exports read text set in Symbol, Wingdings and Webdings fonts as the characters a reader sees. Markdown writes those characters. The structured export adds them as `displayText` where they differ from the stored text.
+- 3642030: **Breaking:** In `betteroffice-docx-layout`, `GlyphRunPrimitive` gains `synthetic_italic: bool`, so set `synthetic_italic: false` in struct literals or add `..` in patterns.
+- 3642030: Italic text in DOCX files now appears slanted even when the fallback font has only an upright style. Character spacing stays the same.
+- af001f3: Direct DOCX Markdown export now includes text from text boxes and shapes as block quotes by default. Empty headings now produce only their marker comment.
+- 05ff174: **Breaking:** `LineDraft` in the PowerPoint crates has the new public fields `from_side`, `to_side`, `detour` and `adjust_values`. Struct literals can end in `..LineDraft::default()`, which draws the same line as before.
+- 05ff174: `addLine` and Python `add_line` can route a bent connector between box sides with `fromSide` and `toSide`, an optional `detour`, and `adjustValues` for its bends. The slide canvas also paints the parts of a shape that lie outside its frame, such as a callout's tail.
+- fe9f7d6: **Breaking:** In `betteroffice-pptx-parse`, `RunProperties` (re-exported by `betteroffice-pptx`) gains `hyperlink_text_color` and `underline_no_fill`, and `ShapePatch` gains a hidden field for link colours. End struct literals of both in `..Default::default()`.
+- 8a77280: Slide text links now use the theme’s link colour and an underline by default. PowerPoint keeps your chosen colour where the saved link matches the on-screen target. Newly stored collaboration documents require this version or later; saved files open in any version.
+- b5e0137: Add `blockMarkers`, on by default, to PowerPoint Markdown exports in a new last argument `markdownOptions` (Rust: `export_markdown_with_options`, `export_pptx_markdown_with_options`; Python: `block_markers`); `false` omits numbered comments and leaves `anchors` empty. Rust literals listing every field of `PptxMarkdownOptions` must add `block_markers`.
+- fe9f7d6: **Breaking:** In `betteroffice-pptx-edit` (re-exported by `betteroffice-pptx`), `ExportRunKind` gains `Equation { latex, text, display }`, which needs an arm where you match without a wildcard. `Text` and `Field` gain `display_text`: `None` when you build them, `..` when you match their fields.
+- 2a35bca: Exports of a PPTX hold equations as LaTeX by default: the structured JSON as runs of the new kind `equation` with `latex`, `text` and `display`, the Markdown between dollar signs. They were `unsupported` runs without their content.
+- b5e0137: PowerPoint Markdown exports now count the returned Markdown text toward `maxBytes` (`max_bytes` in Python and Rust). A table that does not fit ends after its last complete row or is left out if fewer than two rows fit.
+- 467dc13: **Breaking:** New public fields in the PowerPoint crates: `text_anchor` on `ShapeDraft`, `ShapeSnapshot` and `ShapeAdd`, and `text`, `style` and `text_anchor` on `PresetShapeDraft`. Set them to `None` in struct literals to keep the previous result.
+- 467dc13: `addShape` and Python `add_shape` can create a preset shape with `text` and its style. A vertical `textAnchor` (`'t'`, `'ctr'` or `'b'`) can be set on added shapes and text boxes, and shape snapshots report it.
+- 1b57f74: **Breaking:** `ShapePatch` in the PowerPoint parser has the new public field `rotation_deg`, and the `EditStep` and `ProposalEdit` enums have the new variant `SetShapeRotation`.
+- 1b57f74: `setShapeRotation` and Python `set_shape_rotation` turn a shape, picture or group around its center to an angle in clockwise degrees. Edit batches and proposals accept it too. Tables and charts cannot be rotated.
+- fe9f7d6: **Breaking:** In `betteroffice-pptx-parse`, `SourceShape` gains a hidden field for symbol fonts. End struct literals in `..Default::default()`.
+- 2a35bca: PowerPoint Markdown exports now show text in symbol fonts as the characters a reader sees. Structured text and field runs include `displayText` (`display_text` in Rust) when the displayed characters differ from the stored `text`.
+- fe9f7d6: **Breaking:** In `betteroffice-xlsx-ops`, add a wildcard arm to exhaustive `Op` matches (also exported by `betteroffice-xlsx`) for the new `AddTable`, and an `OpError::InvalidTable` arm to exhaustive `OpError` matches.
+- 7365f66: `applyEdits` takes an `addTable` step that turns a range into an Excel table with a header row, optional totals row and built-in style. Breaking: the Rust `Table` struct gains a `created` field.
+- 0a022fa: Conditional color scales with two or three colors are painted, unless a stop reads a formula. A scale that an inserted or deleted row or column moves is hidden until the edit is undone.
+- fe9f7d6: **Breaking:** In `betteroffice-xlsx-calc`, `functions::datetime::parse_entry_date` takes a new last argument, `dates`. Pass `None` for the previous result.
+- dabf378: Add `blockMarkers`, on by default, to the Markdown options of Excel exports (`block_markers` in Rust and in Python's `render_xlsx_markdown`); `false` omits the numbered comments and leaves `anchors` empty. Rust literals listing every field of `XlsxMarkdownOptions` must add `block_markers`.
+- dabf378: Excel Markdown exports now share grid positions and bytes across sheets by default and keep whole rows. The smaller supplied `maxBytes` limits the UTF-8 bytes of the returned Markdown.
+- 2a35bca: Excel exports now show text in symbol fonts as the characters a reader sees, in `displayText` and in Markdown. Edit guards accept both those characters and the stored formatted text.
+
+### Patch Changes
+
+- 84ce9c3: In Rust, `EditingDoc::save_docx` can now save when your only edit inserts plain text at the start or middle of a one-run paragraph with one bookmark around it or collapsed at its start, or deletes all its text.
+- 774d1af: The DOCX editor shows the caret on the empty line after a line break that ends a paragraph. A click there puts the caret on that line instead of at the start of the paragraph, and Arrow Down leaves the line.
+- 05c8c57: DOCX tables now match Word's contextual spacing at cell edges across previews, editing and collaboration. Inserted and pasted tables follow the destination document's settings immediately.
+- 383413b: Replacing a table cell's only paragraph with simply formatted text keeps untouched content like text boxes, if nothing else in the body changed. Excluded: tables inside fields; bodies with comments, tracked changes, notes, equations, content controls, merged cells, nested tables. Rust: `SplicedPart`, `S13SplicedPart` gain `replaced`.
+- 394ea06: A DOCX collaboration state or state vector from a library version with a different starting state is now refused with a clear error; before, applying such a state could silently lose edits.
+- 97c7a3d: The end of a contents line is behind its whole page number again, not on the next line. Saving a long contents is faster. A heading edited after a page number update saves natively, and a new link address keeps the number a field.
+- caa5c52: DOCX page margins, page size, columns and line-number distance written as a decimal number of twips are now read the way Word reads them instead of falling back to the default.
+- 280a33c: Justified Chinese and Japanese body text now keeps the same character spacing when the document specifies a different font size for complex scripts.
+- 69acf3f: Justified Chinese and Japanese body text without spaces can now reach the right margin with evenly spaced characters. Rust and Python exports keep the previous spacing after edits.
+- f0db1eb: DOCX frame delta encoding assembles the header, records, string table and data section into one buffer instead of prepending and copying the data twice.
+- 4b0397f: Primitive ids in the docx frame delta are hashed from borrowed pieces instead of formatting and cloning a fresh key string for every primitive.
+- e55a36f: Filling an empty DOCX table cell by paragraph ID or index now changes only that paragraph in the saved file when its text inherits formatting from a style or the document defaults.
+- 27a5024: After you type into an empty paragraph, its language, complex script formatting and hyperlinks now match what appears when you reopen the saved file.
+- c301cf8: A DOCX line that carries an invisible note reference (for example one with number format none) now keeps the same height each time the document opens, when one of the fonts it can fall back to is available.
+- 793c55e: A bar in a DOCX equation that states no position is now drawn below its term, as Word draws it. It was drawn above.
+- 4f2b54b: DOCX files remain readable after edits that bring two closing brackets and a greater-than sign together in text.
+- b209a7b: Turning off inherited bold or italic before typing in an empty paragraph now also affects complex scripts when the paragraph mark carries that formatting or names a character style that does.
+- 7f84e0b: Turning off inherited bold or italic before typing in an empty paragraph now also turns it off for complex scripts when saved.
+- 21d8e81: Exports of long Word files stop loading the document at `maxBlocks`, so an export that ends there takes less time and memory. A file that failed only because of content after the limit now usually exports its start.
+- 935f099: Saving the first footnote or endnote of a document also writes what Word needs to show it: the link to the notes, the separator lines and the note styles.
+- 50924a8: Floating pictures anchored in a paragraph that spans columns now appear only once per page.
+- e8e56db: Typed, pasted and replacement text in DOCX loses characters XML cannot hold, such as form feeds; they may stay if replaced text has some. A vertical tab still splits a paste or is refused. DOCX agent edits and CLI `replace` refuse U+FFFE and U+FFFF.
+- af001f3: Markdown exported from DOCX now shows checkbox states and selected drop-down entries by default when form fields or checkbox controls have no text. Rendering an already exported structure still leaves them empty.
+- 1466455: DOCX headers and footers now use their own line spacing without snapping to the section’s line grid.
+- 2f0d7b3: DOCX headers and footers now retain standalone positional tabs that align text and page numbers when you edit and save them.
+- f5cb90a: Fixed-layout tables without a column grid now take their column widths from their cells' widths when every row agrees exactly.
+- af3bfce: Text in new table rows, columns and tables in an opened DOCX file now has the document's text size and paragraph spacing from the start, and it stays the same after saving and reopening.
+- ae71966: Justified Chinese and Japanese body text keeps its even spacing on pages the editor reuses after large edits.
+- f40f837: Justified Latin text in documents saved for Word 2010 or earlier compatibility no longer squeezes word spacing when a line contains a currency symbol such as €, so those lines break where Word breaks them.
+- f04c70f: On native targets, the Rust crate's editing session (`EditingDoc::save_docx`) can now save a single text insertion in a paragraph that also holds an inline picture or a plain text control, instead of refusing it.
+- 6c3c9ec: Removing a paragraph break you suggested now preserves tracked insertions and deletions on the next paragraph break.
+- 2a15f64: The docx line resolver no longer re-encodes a whole run to UTF-16 per clipped line when a line cuts through a surrogate pair; it decodes only the clipped window from the run's index.
+- 3652e85: In DOCX sections with a line grid, line heights and page breaks for plain body text with “At least” or automatic line spacing now more closely match Word.
+- 6b1fc96: When saving a native edit session with many edited paragraphs, the check for tracked formatting changes on paragraph marks takes less time.
+- 1ccb994: In the Rust `betteroffice-docx` crate, `Document` now refuses a batch edit, accept or reject in a paragraph whose paragraph mark (¶) carries a tracked formatting change, and `EditingDoc::save_docx` returns an error after such an edit. Edits that remove the paragraph mark are still allowed.
+- b91fc31: In a Markdown export of a DOCX, `maxBytes` now counts the Markdown text returned instead of the larger structured JSON behind it, which only has to stay within 64 MiB.
+- 601deed: Markdown exported from DOCX leaves out text hidden in Word and says so in a note. An open document prints it again once changed. The structured export still marks it as hidden, and rendering an exported structure still prints it.
+- 2a35bca: Word Markdown exports show a list that starts below the first level, or skips a level, as a list instead of code. Lists in text boxes stay as they are.
+- 03e51ab: Merging table cells adds no blank lines for empty ones, splitting restores the original column widths, and a row deleted after a merge stays deleted in the saved file. Borders can no longer be dragged from inside a merged cell.
+- 31dd46e: DOCX files without a styles part now use Word's default spacing of 8 pt after each paragraph and 1.16 line spacing.
+- f68e7f0: Word opens the saved DOCX file again after you edit a paragraph that text was moved out of with tracked changes. Editing such a paragraph also repairs it in a file that was already saved that way.
+- f8030cb: Tracked changes with negative `w:id` values now keep their ids when a document is opened and saved, so each change can still be accepted or rejected on its own.
+- 0becbc6: Long DOCX documents with many footnotes or endnotes update their layout faster after an edit.
+- 0766599: A long DOCX whose text changes its formatting often opens faster, also when it is exported straight from the file. The stored document stays byte for byte the same.
+- edf9028: A click in the empty space where two separate tables, or two parts of one table, overlap now goes to the one on top.
+- 1eab35f: DOCX paragraphs containing only a page break, with more content after them, no longer add a blank page when a single line fits but extra automatic line spacing or space before the break does not.
+- d2747bc: betteroffice-docx-edit: tracked paragraph splits and joins are now saved under the Word ids given in `SessionSaveOptions::revision_ids`.
+- 0766599: An editor given a parsed DOCX now lays out text boxes with the document's paragraph and character styles: font, size, color, alignment and spacing. Before, only formatting set directly on the text counted there. People connected while a document opens get these styles too.
+- 2f0d7b3: Adding a picture to a document whose content types name the image extension in capitals no longer writes a second entry for the same extension.
+- d742167: Deleting a plain paragraph between a simple table and another plain paragraph keeps untouched content such as text boxes, if nothing else in the body changed. Excluded: tables inside fields; bodies with comments, tracked changes, notes, vertically merged cells, nested tables or content controls.
+- 225e00b: Saving no longer fails when a non-ASCII character immediately follows `rId` in a relationship ID stored in UTF-8.
+- 9957b3c: Saved DOCX files keep run properties first in runs that start after a rendered page break, so Word reads their formatting.
+- 6bdfc0a: You can now replace paragraph text after typing into an empty hyperlink.
+- aee6ff3: Saving typed text or formatting in a DOCX run with very large properties takes far less memory.
+- 96a3701: An empty paragraph that ends a section and holds a page break of its own now keeps its page when it follows another page break, as in Word.
+- 49bcc34: When you edit text next to content such as a positional tab in the last paragraph of a section, the saved file now keeps the section’s revision history, paper code, and other details.
+- bb3c7d1: DOCX saves with `SessionSaveOptions.source_paragraphs` now return an error when a selected paragraph would lose a range boundary, such as the start or end of a permission range. The default save keeps permission ranges.
+- 935e50c: A selected paragraph save keeps permission range markers that enclose the paragraph's content. Other placements still return an error.
+- 6c3c9ec: betteroffice-docx-edit: tracked changes keep their Word IDs across saves and checkpoints within a session. IDs you ask for still apply to that save only and are not given to another change.
+- b430dd5: In single-column documents whose text has no footnotes or endnotes, a table row that may split can now start on the next page when the space left is below its minimum height and the whole row fits there.
+- d0eaebf: Word pictures stored as an SVG with a PNG copy keep the SVG when they are saved.
+- 61a5f4d: Tab stops added, moved or removed with the ruler are now saved in paragraphs that have a style or other formatting. Before, the saved file kept the old stops. With several paragraphs selected, each keeps its other stops.
+- 36b23bd: Clicks in the empty space of a table cell now stay in that cell, even when the next column or row has a closer text cursor.
+- b91fc31: When a DOCX export reaches `maxBlocks` or `maxBytes` inside a top-level table, it now returns the complete rows that fit instead of leaving the whole table out. `truncated` is set as before.
+- e135df2: Inserting rows, deleting columns and splitting cells now keep table cells aligned when rows skip columns at either end.
+- f0e4371: An empty table cell that hides its end-of-cell mark no longer reserves a line of text, so spacer rows take only their cell margins and row heights, as in Word.
+- 4acebfb: In the default DOCX editor, paragraph formatting and lists apply to all selected table cells, except in content-locked controls and tables where a row starts after the first column. List items keep their level when a list changes kind, where the new list allows it.
+- 03336c7: Word files with very many `&` or `{` characters now open in a time that grows with their length. When saving, a chart inside another drawing keeps its own placement.
+- 0d38d21: Replacing the text of a paragraph whose mark carries a tracked formatting change is refused, and so is a first text box edit that would drop such a change from the document body.
+- 1ccb994: Text typed into an empty table cell without direct run formatting now saves when its paragraph inherits run formatting from styles or document defaults.
+- 1ccb994: Typing into an empty paragraph whose style sets bold or italic no longer writes a complex-script bold or italic off.
+- e135df2: Typing in a paragraph that holds only a page break now keeps the break in many more documents. A break directly before a table can still get lost.
+- c7bd513: Saving DOCX edits keeps the comment marks of paragraphs nobody edited, even when the comment is missing or its ID has leading zeros. Such a paragraph no longer blocks saving an edit elsewhere.
+- ebdc24a: `SaveReport.structure_dropped` now names the structure and text effects lost when a DOCX save writes the whole document from the model, including those in paragraphs you did not edit. Before, it was `None` there.
+- cb1b5f0: Justified, distributed, centered and right-aligned DOCX text now ignores a single trailing space when aligning left-to-right lines that wrap or end at a manual break. The space stays selectable without extending text decorations.
+- 9f3b177: VSDX diagrams render faster when shapes inherit many ShapeSheet rows.
+- 439482c: Identifying the fonts used on slides with several tables is faster.
+- 98f8688: Justified lines count spaces from the borrowed text instead of cloning every text segment first.
+- a18e167: Shape-cache inserts go through the entry API, hashing the key once instead of twice per insert.
+- 05000e6: Without Aptos Narrow installed, its text is drawn with a narrow font in Word documents, most pictures of sheets and the WOPI app; the sheet editor needs `remoteFonts: 'off'`. In those documents and pictures, signs the narrow font lacks still come from Liberation Sans.
+- 71ccc23: The `betteroffice-fonts` crate now requires `brotli-decompressor` 6.4.2 for its `woff2` feature.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 2929668: Shaping cache probes borrow the run text, features, language and context instead of allocating an owned key on every lookup.
+- e40d305: xlsx-parse and ooxml-opc now borrow XML events straight from the input slice
+  instead of copying every event into an owned one, removing a per-event
+  allocation on the parse and sanitize paths.
+- 102981d: Reading a package now sizes each part's first buffer from its declared size, capped at the part's compressed bytes, so stored parts are read in one allocation and deflated parts regrow fewer times.
+- 3bb9cd0: Laying out DOCX text does less work per character. Output is unchanged.
+- c4ff0ef: Adjusting an arc, block arc, chord or pie keeps its start and end angles. Before, every angle above 1.67 degrees was cut down to that.
+- bf92408: Deleting an animated shape or group now removes its animations from the saved PowerPoint file. The other animations keep playing in the same order, as in PowerPoint.
+- c489126: Deleting a shape now detaches its connectors in the saved presentation. The lines stay in place and keep their connections to other shapes.
+- b5e0137: PPTX structured and Markdown exports now preserve text around equations by default and flag each unsupported equation without repeating text from PowerPoint's fallback.
+- b5e0137: PowerPoint Markdown exports show a list that starts below the first level, or skips a level, as a list instead of code. Without block markers, the bullets of two text boxes stay apart.
+- e5eae0f: Equations, ink drawings and tables that a file holds twice now also move and resize in PowerPoint when you move or resize them here, and an outline you put on an equation shows there too.
+- e5eae0f: After you insert a picture in a presentation, repeated automatic saves no longer slow down typing.
+- e5eae0f: Accepting a proposal that sets the font of Chinese, Japanese or Korean text now also applies it when the text's Latin font already has that name, and the proposal shows the slide as changed.
+- a030770: Slides with nested clipped content such as tables and charts render to images faster.
+- b9f725a: Presentations reopened from a stored update with the same client ID keep every shape, table cell and comment when they are edited again, and still open afterwards.
+- ef3735e: In boxes with one or four rounded corners, text keeps clear of the corners when the file specifies their size and follows the corner size when you change it.
+- c389727: Saving a presentation no longer fails after you change the order of shapes on a slide with an equation or an ink drawing, or of the shapes next to one.
+- 07a9605: Save every adjustment of a new or adjusted preset shape. PowerPoint refused decks with an added hexagon or star, or with one changed adjustment on an arrow, callout or similar shape. Stars and hexagons from PowerPoint files can now be adjusted.
+- fd355bc: SmartArt labels are placed where PowerPoint puts them. In the worker editor, a click on SmartArt selects the graphic as one object, which can be moved, and a click on artwork from the slide layout or master clears the selection.
+- f8249bc: Inside a word drawn in a stand-in font, a letter may narrow to half its width before it is left to overlap the next one, and a `1`, dot, comma, colon, bar or quote is usually no longer stretched.
+- e5eae0f: Typing in a presentation stays fast after you insert a picture.
+- 85350da: Internal support for the unpublished Rust agents crate, which can now try edits, go back to a checkpoint and compare two decks. Comparing two workbooks is not in yet, and the documented API is unchanged.
+- 5db4f61: VSDX pages render faster, especially those with many connectors.
+- 7a143e5: XLOOKUP over ranges honours its match mode (next smaller, next larger, wildcard) and its search mode (last match first), and gives #N/A when nothing is found and the fourth argument is left out. Ranges of different shape give #VALUE!.
+- df98ebd: Typed amounts with both brackets and a sign after the dollar sign, such as "($-5)", stay text instead of becoming the positive number 5.
+- 3cf7f8f: Recalculating workbooks with many formulas is faster.
+- 725d7d1: Reading cells on a chart sheet returns empty cells instead of an error.
+- 3a6aae5: The fill colour of a new conditional formatting rule is saved as the background colour, the form Excel itself writes.
+- df98ebd: In the async `XlsxEditor`, F2 and the formula bar show a date, not its serial number, when typing it back gives the same value.
+- df98ebd: Cells with the built-in minutes, seconds and tenths format show `30:12.5`, as Excel does.
+- dabf378: Before any edits or recalculation, structured XLSX export now reports `formulaResult` as `"missing"` instead of `"unverified"` for formulas with an empty numeric `<v>` and emits the `formula-result-missing` diagnostic.
+- ce80d6b: Large workbooks recalculate faster after edits to cells that feed many formulas.
+- 9b5d2fa: Excel charts with no cached or literal data now draw series from local worksheet ranges. Saving leaves these charts free of generated points.
+- b504e82: `VALUE`, arithmetic and numeric function arguments now read amounts such as "+1,234.56" stored as text. Functions such as `ROUND`, `YEAR` and `DAYS` no longer interpret amounts such as "1,001.50" as dates.
+- 00d0e63: Workbooks whose cells store ISO 8601 dates (`t="d"`) open: dates and times become numbers, unreadable ones text. Saving other edits keeps these dates.
+- dabf378: The Markdown export of a workbook shows the formula, as inline code, in a cell whose formula has no stored or calculated result, instead of an empty cell. A formula whose result is empty text still gives an empty cell.
+- f7d94ea: Deleting the first or last rows or columns of a merged range now keeps the remaining cells merged when at least two cells remain.
+- e529c3a: Fix a crash when exporting a sheet with text in a very large merged range to PNG.
+- 88ffcf3: The async `XlsxEditor` accepts an optional `formatLocale` for decimal and grouping separators in the grid, formula bar and typed numbers. The default remains `en-US`.
+- 4aea5ac: Fix workbooks that lost all their text when saved after an edit because the file spells a part name, such as `xl/SharedStrings.xml`, with other capitals than the places that refer to it.
+- 426c1e0: Cells with phonetic (furigana) text now read as their base text in formulas, lookups, search and the grid; the phonetic runs are kept on save. A collaborative snapshot of such a workbook from an earlier version is refused with an error; reopen the file.
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+- df98ebd: `XlsxEditor` now uses the optional `formatLocale` for displaying and entering dates as well as numbers. The default remains en-US. With another region, typed dates follow its order, whatever the cell's format.
+- 3f3c020: Sheets with styled rows or columns render faster.
+- fb4fc9b: Sheets with long labels next to formatted numbers draw and scroll faster.
+- df98ebd: The first fill colour added to a workbook without fills is stored after the `none` and `gray125` entries, as Excel writes them.
+- 9aaa8f1: Workbooks whose rows carry no number, as some exporters write them, open with every row in its place. Before, each of them was read as the first row, so cells or heights could replace each other.
+- 44b0d79: Merged worksheet cells stay painted with their own fill, borders and text when their top-left cell scrolls out of view, also in frozen rows and columns. A conditional format on that cell shows again once it is back in view.
+- 056a637: Edits that change many cells recalculate faster when many formulas read the same large range.
+- 056a637: Editing a cell that thousands of formulas filling several cells depend on recalculates faster.
+- 056a637: Recalculating a sheet where thousands of formulas each read a range filled by many other formulas takes less time and much less memory.
+- df98ebd: Dates typed with `/` into cells that show a weekday and the month before the day, like `Sunday, February 1, 2026`, are read month first: `2/1/2026` is stored as 1 February, not 2 January, and `31/1/2026` stays text.
+- 13b9063: Removing the active sheet through `applyOps` now activates the next visible sheet, as `applyEdits` does, and undo makes the removed sheet active again. Removing a sheet, or redoing the removal, no longer activates a hidden sheet while a visible one exists.
+
+## 0.7.1
+
+### Patch Changes
+
+- cdb2836: Reduces the download size of the DOCX editor for the web.
+- 24e6d1e: DOCX files with missing headers or footers now render. By default, affected sections inherit the matching header or footer from earlier sections when available.
+- 4628104: An empty paragraph without borders or a page break before it that only ends a single-column, next-page section no longer adds pages before a single-column section that starts on an odd page.
+- 61c25f4: Saving an edited DOCX paragraph keeps ruby runs and Office compatibility (`AlternateContent`) content that sit directly in the paragraph. Native session save returns its existing error for such paragraphs instead of dropping that content.
+- b41759c: DOCX files with many repeated header or footer references in consecutive sections open faster.
+- 27f70e2: An empty single-spaced Vijaya paragraph in a section without a document grid is now as tall as a line of Vijaya text, as in Word.
+- b7352a5: Reduces the download size of the code that checks which fonts a DOCX document needs.
+- ce0323e: PPTX diagrams that contain themselves no longer crash: the repeated diagram, or one nested more than 128 deep, draws as a placeholder.
+- ea42a71: Resolving masters and validating VSDX files no longer crashes on circular group references or very long group chains.
+- 1f9e08c: Charts now follow their data after row and column insertions, deletions, and sheet renames.
+
+## 0.7.0
+
+### Minor Changes
+
+- befd3b0: Adds `Document::open_collaborative`, `encode_state_vector_v1`, `encode_state_as_update_v1`, `encode_diff_v1` and `apply_update_v1`, so a native DOCX `Document` collaborates over Yrs. A rejected update leaves the document unchanged.
+- 9037a88: `Document` adds `version`, `validate_edits`, `apply_edits`, `accept_change` and `reject_change`, saved through the native session save. A suggesting `EditCtx` on `replace_paragraph_text_with` now records tracked changes instead of returning `Error::SuggestingEditUnsupported`.
+- 0a2962e: `EditingDoc::save_docx` now writes the tracked insertions and deletions a session suggests in body paragraphs, and accepted or rejected changes, instead of refusing them. Edits to paragraphs that still carry tracked changes from the source document stay refused.
+- 65eb130: Adds `EditingDoc::save_docx`, which saves a DOCX editing session natively, keeping untouched parts and paragraphs as their source bytes. Edits it cannot write yet return `SessionSaveError::Unsupported`.
+- 1630cd7: Adds `betteroffice_docx::compare_docx`, which compares two DOCX files into tracked changes natively and returns a `CompareResult` with the redlined bytes, changes and diagnostics. `SessionSaveOptions` gains `seed`, `revision_ids` and `source_paragraphs`.
+- 1581e2a: **Breaking:** In `betteroffice-ooxml-text`, add `in_table_cell` to `MeasureRequest` and `baseline_depth` to `RunIn` literals, and in `betteroffice-docx-layout`, add `baseline_depth` and `inline_math` to `ImageRun` literals.
+- c03b83e: Renders Office Math (OMML) equations in DOCX documents with stacked fractions, scripts, radicals, stretched delimiters, large operators, and matrices instead of flattening them to plain text. Enabled by default.
+- 3893c4a: The DOCX PDF adapter moves into docx-layout behind a pdf feature (PdfPainter), so engines other than the facade can export PDF; the facade's export_pdf is unchanged and produces identical files.
+- 1581e2a: **Breaking:** In `betteroffice-fonts`, add a `Codec::Woff2` arm to exhaustive matches on `Codec` even when the `woff2` feature is disabled.
+- bfaa2b6: The document and presentation engines (WebAssembly and native) and the Python packages decode standard WOFF2 faces. In Rust, `betteroffice-fonts` gains `Codec::Woff2`, so exhaustive matches on `Codec` need the new variant; decoding it needs the opt-in `woff2` feature.
+- bbc06f2: `betteroffice-ooxml-pdf` now writes text: embedded subset TrueType and whole CFF fonts with ToUnicode maps and ActualText, so exported text can be searched and copied. Font embedding follows each face's fsType permissions.
+- dd88639: `betteroffice-ooxml-pdf` now writes images: valid JPEGs pass through unchanged, other rasters are compressed with an alpha soft mask, repeated images are stored once, and undecodable or oversized images become a grey placeholder with a warning.
+- 87a32de: Adds the opt-in `betteroffice-ooxml-pdf` crate for deterministic PDF output with paths, clips, transforms, solid paint with alpha, transparency groups, and output size and memory budgets. Text, images, links, and gradients will follow.
+- 30ddbf5: PPTX `render_slide` and `render_proposal` now fall back to a built-in face when no fonts are registered, and `font_substitutions` lists stand-ins, with bundled ones as `MetricCompatible`. `render_slide_with_fonts` with `FontPolicy::Strict` restores the error.
+- 1581e2a: **Breaking:** In `betteroffice-pptx-edit`, add `dash`, `head_end` and `tail_end` to `ShapeStroke` literals and a match arm for `ProposalEdit::AddLine`, and in `betteroffice-pptx-render`, add `dash_style` to `Stroke` literals.
+- ca8b6c1: Adds opt-in `addLine` (and `addLine` proposal edits) for native connector lines, extends `ShapeStroke` with optional `dash`, `headEnd`, and `tailEnd` properties, and renders OOXML preset dash styles and line ends in canvas and PNG output. Existing strokes keep their defaults.
+- 1581e2a: **Breaking:** In `betteroffice-drawingml`, add `pattern` to `ShapeFill` literals, using `None` for fills without a pattern.
+- 2a7580d: Single-path shapes with a light upward, light downward or wide upward diagonal pattern fill in two resolved opaque colours now draw the hatch, through the new `PatternFill` type and `ShapeFill.pattern` field; equal colours draw solid. Other shapes and slide backgrounds keep their previous rendering.
+- 1581e2a: **Breaking:** In `betteroffice-pptx-render`, set the new `Primitive::TextBox` fields `placeholder_type` and `placeholder_prompt` to `None` for ordinary text boxes and use `..` in patterns that ignore them.
+- 6a3e2d8: Adds opt-in `instantiatePlaceholders` to `insertSlide`, exposes `layouts` as `PresentationSlideLayoutSummary` in the worker command open result, and adds `placeholderType` to `TextBoxPrimitive`. In `PptxEditor`, inserting a slide now instantiates layout placeholders by default; untouched ones follow their layout and show its prompt or a localized guide.
+- 1581e2a: **Breaking:** In `betteroffice-pptx-edit`, add `autofit` and `text_insets` to `ShapeDraft` and `ShapeSnapshot` literals, and in `betteroffice-pptx-parse`, add `autofit`, `inset_left`, `inset_right`, `inset_top`, `inset_bottom`, `connector`, `rotation_deg`, `flip_h`, `flip_v` and `placeholder` to `ShapeAdd` literals.
+- fd324a2: Adds optional `autofit` (`'normal'` | `'none'`) and `textInsets` (EMU margins) to PPTX `ShapeDraft` and `ShapeSnapshot`. Opt-in; defaults are unchanged.
+- 06b54f7: Adds opt-in `placeholders` to Python `Presentation.insert_slide` and `Presentation::insert_slide_with_placeholders` to the Rust facade, creating the layout's title, subtitle and body placeholders as empty text shapes on the new slide. Off by default.
+- 1581e2a: **Breaking:** In `betteroffice-pptx-render` (re-exported by `betteroffice-pptx`), add `runs` to `FontSubstitution` literals, the count of text runs drawn with the stand-in font.
+- 1581e2a: **Breaking:** In `betteroffice-docx`, `betteroffice-xlsx` and `betteroffice-pptx`, use `..Default::default()` in `RenderOptions` literals for font fallback or set `fonts: FontPolicy::Strict` to keep the previous missing-font errors.
+
+  **Breaking:** Add `substitutions` to `RenderedPage` (DOCX) and `RenderedPng` (XLSX and PPTX) literals.
+
+- 28096a0: PNG renders that used to fail on a missing font now draw a fallback and list it in `substitutions`; `RenderOptions { fonts: FontPolicy::Strict }` restores the error. Adds `fonts_used()` on `Document`, `Presentation` and `Workbook`.
+- d35415e: `validateEdits` and `applyEdits` accept `applyFormat`. The step copies a source range's formatting onto a target range and tiles it to fill the target.
+- 75837e8: Adds conditional-format and defined-name steps to `applyEdits` and `validateEdits`. The `addConditionalFormat` receipt includes the committed `ruleId`, which can be passed to `removeConditionalFormat`.
+- 3462abe: Adds version-checked layout edits to `applyEdits` and `validateEdits` for row and column dimensions and visibility, freeze panes, merges, and AutoFilter. In-thread PNG exports honor `defaultFonts`.
+- 7f036d7: `validateEdits` and `applyEdits` accept row, column, and sheet structure steps by default, one per request, and `addSheet` returns `sheetId`. Steps without a target were added, so code reading `step.target` must narrow on `op` first. The experimental `changed` event gains optional `sheets` and `activeSheet`.
+- 9972a86: `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell for the top-left entry of a matrix. Formulas shift by the paste offset and retain carried formula text.
+- aef80c8: `validateEdits` and `applyEdits` accept `fillRange`, which tiles values, formulas and styles down or right from a source range on the same sheet.
+- 0ea1f19: `validateEdits` and `applyEdits` accept `moveRange` as a single undoable step that moves cells within one sheet and updates formula references across the workbook.
+- d0b1d51: `Workbook` adds `preview_proposal`, which reports each changed cell's input and value before and after a pending proposal, and `render_proposal`, which renders a sheet with the proposal applied. Neither changes the workbook.
+- fa0b02d: `readCells` returns each cell’s editable `input` when you opt in with `include: ["input"]`. Rust code constructing `CellRead` or `ReadRequest` with struct literals must set the new `input` or `include` field, respectively.
+
+  **Breaking:** In `betteroffice-xlsx`, add `include: vec![]` to `ReadRequest` and `input: None` to `CellRead` literals.
+
+- c80600a: Add `readSheetLayout` to the async XLSX editor API: column widths and row heights for A1 spans, read after pending input commits. Hidden tracks report the size unhiding restores; at most 100,000 entries.
+- f06f91d: Sheet entries from the async `readCells` now carry `frozen` row and column counts and the `autoFilter` range, matching `sheetInfo()`. Rust `SheetEntry` literals must set `frozen` and `auto_filter`.
+
+  **Breaking:** In `betteroffice-xlsx`, add the `frozen` counts and `auto_filter` range to `SheetEntry` literals.
+
+### Patch Changes
+
+- f711c55: `insert_paragraphs` in `docx_edit` now supports opt-in `runs` with `bold`, `italic`, or `underline`, including when copying anchor formatting or continuing a list.
+- ac216da: DOCX edit batches can insert body paragraphs of plain text with an explicit numbered paragraph style, numbered as the style defines. Agent batches and other numbered inserts still refuse as before.
+- f790982: Charts whose categories are cached as `c:multiLvlStrCache`, as pptxgenjs writes every category axis, now show their category names instead of 1, 2, 3.
+- 87ce177: A chart with no title of its own no longer shows its value axis title again as the chart title.
+- 0069752: Accepting a proposed replacement now keeps the formatting and runs of the words the change did not touch, in the tracked markup and in the saved document.
+- 948999f: Book Antiqua text now takes its own line height, so documents set in it break pages closer to Word.
+- 45e96dc: Bullets inserted without an explicit marker now render the symbol from their numbering definition, or a visible default bullet when no definition is available.
+- bee9d4d: Typing in a table cell of a document with one section no longer lays out the whole document again on most keystrokes. Documents with section breaks keep the full layout for cell edits.
+- 3a1ad43: Backspace, deleting selected text and IME composition inside a table cell no longer rebuild the cell location cache on every keystroke. The cache now changes only when tables, cells, embeds or paragraph marks may have changed.
+- 212e046: Floating text boxes that do not wrap text now sit at their own position inside table cells that fit on one page, as in Word, instead of over the start of the cell's text.
+- 138dfdc: Keep the closing section properties of a document, empty or with elements the editor does not model, when an edit writes the whole body.
+- ed8d50f: A comment with several ranges stays listed while any of its ranges survives; `onCommentDelete` fires only after the last range is gone.
+- 811b6e3: Picking a font for selected Arabic or other complex-script text now changes the font that text draws and saves in, not only the toolbar.
+- d046643: Typing in a long document with pictures in continuous sections is faster: a keystroke reuses the frames its pictures settled in, once an unframed check confirms them, instead of searching for those frames again.
+- 8118d9a: Deleting or typing over text now keeps a content control that is locked against deletion, as Word does.
+- 0af4409: Opens, lays out, and saves DOCX files with up to 64 combined levels of tables, block content controls, and text boxes. Deeper documents report `nestingDepth` without disabling the editing session.
+- 6b66a7b: The text of a hyperlink without fields inside a tracked deletion is shown as deleted text and kept when its paragraph is edited and saved.
+- 1581e2a: **Breaking:** In `betteroffice-docx-layout` and `betteroffice-docx-edit`, pass six arguments to `echo_glyph_set_json` by adding `language` before `alphabet` (after it on `wasm::EditSession`) and `known` last, and add `auto_space_off` to `EchoRunFacts` literals in `betteroffice-docx-layout`.
+- 149c353: The worker editor's typing echo now also draws Hangul and lines that mix fonts, in the body and in table cells, before the worker frame arrives, wherever it can match the engine's pixels. On by default.
+- 43b15ea: Opening a DOCX with `betteroffice-docx-edit` uses less memory by avoiding a duplicate copy of the parsed document.
+- bda0473: Internal groundwork in `betteroffice-docx-edit`: a native projection of the edit session with a parity harness. Nothing calls it yet, so opening, editing and saving documents is unchanged.
+- 0d2d58e: Internal groundwork: `betteroffice-docx-edit` gains a hidden native section edit plan for the DOCX save. No save calls it yet, so saved documents and every public API are unchanged.
+- f73a825: DOCX lines set in a font that is not available now take that font's exact line height from its substitute, so document grid rows match Word more closely.
+- 9f63ade: `betteroffice-docx` can export a document to PDF with `Document::export_pdf`, behind the opt-in cargo feature `pdf`. The PDF is painted from the same layout as `render_png` and returns typed warnings for anything it drops or approximates.
+- 1656bef: A field whose code spans several paragraphs now keeps its code, code paragraphs and result when another part of the document is edited and saved, also in documents without paragraph ids.
+- c9a261c: Editing next to text-wrapped floating objects in DOCX lays out faster, because layout after the edit stops once the following text is unchanged. Section grid changes beside such objects are respected.
+- 94e792d: Reduces repeated work when updating selections, page objects, headers and footers while typing in long DOCX documents.
+- a5ce4b6: DOCX lines in a section with a line grid are now centred in their grid rows, as Word places them, instead of sitting at the top of the snapped height. Line heights and page breaks are unchanged.
+- 68d522e: DOCX lines that only slightly exceed a document grid row now take two rows, matching Word more closely.
+- f7ef232: A DOCX header paragraph with top or bottom borders now counts the border space and width toward the header's height, so a tall header pushes the body down as far as Word does.
+- 4a44ebb: DOCX text in the HG Pop fonts now takes Yu Gothic's line height, which Word uses when those fonts are missing.
+- a86f55f: New links take the document's existing Hyperlink character style. A link inserted at a bare caret uses the URL as its text, with the caret after it. A link whose underline is turned off keeps that when saved.
+- 46434b2: Text composed with an input method is now typed into the document as it is composed, in the document's font, instead of drawn in an overlay. `insertText` takes an optional `replaceBefore`, the text to replace right before a collapsed caret.
+- 7155bfd: DOCX sections without a title page no longer display or reserve space for first-page headers and footers inherited from earlier sections.
+- 1e67cb2: Adds `insertPageBreakAfter` to `validateEdits` and `applyEdits`, reusing the target paragraph when it has no inline content. The native Rust package refuses the step because it cannot save an inserted page break.
+- ed1cf7f: A table inserted with a table style, such as by `insert_table`, now renders that style's borders and cell shading right away, as it does after saving and reopening.
+- a4afeff: Applies DOCX legal numbering (`w:isLgl`) to all referenced levels in a list marker so upper non-decimal levels render as Arabic numerals.
+- 58aca69: In DOCX, a visible text list marker with greater ascent than the line content can lower the first baseline with automatic line spacing, and table cell heights now reflect the contextual paragraph spacing used for placement in more cases.
+- 3099ee3: A table inserted live with a table style now shows the style's text formatting, such as a bold header row, colors and alignment, right away, as it appears after saving and reopening. Saved documents are unchanged.
+- 2423021: A tracked deletion over a locked content control no longer reports a revision id that the document does not contain.
+- 99a3e9b: Saving after an edit now keeps cell and table margins written as `w:start` and `w:end`, so cells keep their padding, including in right-to-left tables.
+- b483b39: DOCX tracked changes keep their existing appearance in both the default and Word looks.
+- 9cd8351: `repackDocx` and Rust `Document::save` return the original package for an unchanged model when the save leaves its core properties, content types and relationships as they were. `repackDocxWithWarnings` names the parts rewritten after a model edit.
+- 5e930ba: Adds `exportPdf` to the native DOCX session, exporting selected laid-out pages as a PDF with warnings and embedded pictures.
+- 5695456: Adds internal groundwork for native DOCX saves. No user-visible changes.
+- ea9805e: Displays cached values from nested DOCX fields in document text.
+- 370925b: Typing in a document with many footnotes is faster: pages whose footnotes only follow their references along no longer redraw their footnote area, and keep their link back to each reference up to date.
+- 5da49cf: Typing in a document with many footnotes or endnotes is faster: a key no longer measures every note again, only the notes whose text, number or width it changes.
+- 1ccddd8: Typing in a document with footnotes is faster: the passes that make room for the notes on each page now continue from the previous keystroke's passes instead of laying out the whole document again each time.
+- 2647383: A paragraph that names its paragraph style and turns numbering off with its own `numId` of zero no longer takes the left or first-line indent that style defines, matching Word's layout.
+- 44ff013: Accepting proposed edits through the agents tools reads only the paragraph each edit changes, which makes accepting edits in long DOCX documents several times faster.
+- c14ee76: Keystrokes in long documents rebuild fewer page indexes for selection and paragraph geometry: pages whose text did not change, or only moved after the edit, keep their range index and caret stops between frames.
+- 6f36d31: Reconciles twip and character-unit paragraph indents across DOCX style layers so overriding one unit clears or zeroes the inherited twin.
+- 6b1affd: Changing the style of a paragraph with numbering explicitly turned off now keeps its left, first-line and hanging indents consistent with Word and with the reopened document.
+- 39905f3: In the opt-in Word look, tracked insertions and deletions use the author's listed color for words, rules, and tab leaders on screen and in PNG exports. The default look is unchanged.
+- a52db54: With automatic line spacing, larger plain spaces stop adding height when their run contains only spaces on that line. Table cells, whitespace-only lines, and lines with tabs, fields, nonbreaking spaces, inline images, or other whitespace taller than the visible text retain their height.
+- 1c277dc: A field whose result spans several paragraphs now keeps its end where it was when it closes in a table cell, or sits in a header, footer, footnote or endnote, after the document is saved.
+- 5f07dd7: Keeps tables of contents and other fields that span paragraphs intact when their entries are edited, inserted or deleted before saving a DOCX file, so page numbers stay updatable in Word.
+- 1581e2a: **Breaking:** For `betteroffice-docx-edit`’s `wasm::EditSession::outline_glyph_json` and `betteroffice-docx-layout`’s `outline_glyph_json` on `wasm32`, pass `None` as the third argument (`synthetic_bold: Option<bool>`) to preserve previous behavior.
+- 1581e2a: **Breaking:** In `betteroffice-ooxml-raster`, `CachedGlyph` can no longer be built with a struct literal, and `GlyphCache::lookup` now takes an `Fn` path builder instead of `FnOnce`.
+
+  **Breaking:** Add `synthetic_bold` to `betteroffice-docx-layout`’s `GlyphRunPrimitive` literals.
+
+- 375547c: DOCX bold requests thicken glyph outlines when no bold face is available, without changing text layout. The editor keeps the same weight while typing.
+- b3b8b9a: Pages with tall table cells split across pages draw faster: clipped cell content is now dropped in one pass instead of one item at a time. Output is unchanged.
+- 3e83846: Document tables whose cells claim far more columns than the table declares no longer take seconds to lay out.
+- b02cf6c: Improves Word compatibility for row heights and vertical text alignment in DOCX tables whose cells have different top or bottom margins.
+- 3ae4a68: `docx_layout::text_placement` now holds the DOCX text shaping and glyph placement that the raster painter uses, so other outputs can place glyphs with the same code. Rendered PNGs are unchanged.
+- d38f47b: DOCX text boxes suppress `beforeAuto` spacing on the first paragraph and inset text by half the width of any painted outline.
+- f613d62: Table of contents page numbers stay on the same line when a right-aligned or decimal tab stop sits just past the margin and the page number fits.
+- 1581e2a: **Breaking:** For new tracked change fields, use `..Default::default()` in `betteroffice-docx-layout`’s `LayoutOptions`, `ParagraphAttrs` and `RunFormatting` literals and `betteroffice-docx-edit`’s `RenderEnv` literals, and set `Revision.revision_color` and `ImageRun.revision_paint` to `None` in `betteroffice-docx-layout`.
+- 1617925: Opt in to Word’s All Markup view by setting `trackedChanges.appearance` to `'word'` for author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`.
+- 85fd7fc: A tracked move stays a move when the document is saved after an edit, instead of turning into a deletion and an insertion. Move range starts keep their author and date.
+
+  **Breaking:** In `betteroffice-docx-parse`, add `author` and `date` to `RangeStart` literals, using `None` when unknown.
+
+- 1cfb642: Typing quickly in a document with pictures or page breaks is faster: once the screen catches up, each keystroke updates only the paragraph being typed in instead of the whole body.
+- 15366f8: Typing in a table followed by a table that breaks over pages redraws less: pages the long table carries over keep their drawing when the keystroke left them as they were.
+- d998c3d: Vijaya now lays out at Word's single-line pitch, about one em, instead of about a seventh taller.
+- 1576799: Typing in a document with many tables relays it out faster: tables the keystroke did not change keep their measured copy instead of being copied again on every key.
+- 684303d: DOCX text in Yu Gothic Light under its Japanese font name now uses that font's line height, as Word does.
+- 26ff0b5: Yu Mincho, in every weight, now lays out at Word's line pitch, the same as Yu Gothic's, instead of about a sixth taller.
+- 504f163: Word and PowerPoint draw corrected bent connector paths and preserve dash alignment and opacity in PNG exports. Word arrowheads follow the connector’s direction, and PowerPoint bent connectors are selectable along the path, including mitered corners.
+- 305d381: A font picked for Chinese, Japanese or Korean text in a document now stays after saving and reopening in Word, and Latin text keeps its East Asian font. Spreadsheet cells given a font no longer follow the theme font in Excel.
+- 32f3019: The shared PDF writer now positions each line of a glyph run with one text matrix and TJ adjustments, so PDFium extracts words and line breaks in table cells correctly.
+- a874f87: PDF export now renders linear and radial gradients in fills, strokes, and text, including translucent color stops.
+- fb684ce: PDF export now writes links, named destinations, outlines, page labels, document language, and page artifacts.
+- 787d848: PDF export marks link annotations as printable and merges adjacent link rectangles on the same line. It displays non-empty document titles in viewers and sets each page’s crop box to match its media box.
+- dc42992: Rotated and flipped PowerPoint groups now draw their contents in the correct positions and orientations. Clicks follow the transformed shapes.
+- 1581e2a: **Breaking:** In `betteroffice-pptx-parse`, add `east_asian_font_family` to `RunProperties` literals or use `..Default::default()` to leave it unset.
+- 20d5f79: A font picked for Chinese, Japanese or Korean text in a presentation now writes the DrawingML East Asian typeface (`a:ea`) on save, so PowerPoint keeps the chosen font on reopen. Latin-only edits and non-font changes preserve the authored East Asian typeface.
+- 8996c46: Splitting a paragraph (Enter, or an agent's paragraph break) keeps its level, bullet, alignment, spacing and indents on both halves. Before, the first half became a plain first-level paragraph and lost them on save.
+- ca155b5: PPTX tables whose grid disagrees with their frame are laid out at the grid's width, as PowerPoint does, and a resized table is saved with its columns resized.
+- c91e3b4: PPTX text preserves transparency from DrawingML fallback colors and `#RRGGBBAA` colors. Lines that fit apart from sub-pixel rounding stay on one line, and fonts up to 64 MB can be registered.
+- 136e53f: PPTX, XLSX and VSDX shapes with a geometry point hundreds of millions of pixels off the page no longer crash the PNG renderer or disappear.
+- 2451fa5: Spreadsheets open when serde_json's `arbitrary_precision` feature is enabled elsewhere in the dependency graph. Stored cell formats previously failed to decode with it.
+- f97f17d: Opt-in spreadsheet print pages now render headers and footers with page fields, formatting, and first, odd, and even page variants.
+- 8de1c6c: The spreadsheet render crate lays out printed headers and footers: formatting codes and fields, the first, even or odd variant per page, page, date, file and sheet values, and section anchors against the margins. Nothing calls it yet.
+- 121d718: The spreadsheet render crate adds opt-in composition of physical print pages with repeated title rows and columns.
+- bd8ec70: The spreadsheet render crate gains a print paginator that turns paper, margins, scaling, print areas, print titles and manual breaks (ignored under fit-to) into page layouts with their cell ranges and content placement. Nothing calls it yet, so existing output is unchanged.
+- 902ea85: The spreadsheet parser crate reads a worksheet's print setup (paper, orientation, scale, fit-to, margins, print options, manual breaks) and its print area and print titles as typed values. Nothing writes them, so saved files are unchanged.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- b74719a: Uses the document's `w:defaultTabStop` value as the implicit tab grid interval instead of hardcoding 720 twips, falling back to 720 twips when absent or out of range.
+- 59a9c66: Fullwidth punctuation (`！`, `（`, `）`, `，`, `：`, etc.) no longer receives extra East Asian auto-spacing beside Latin letters or digits; fullwidth letters and digits keep auto-spacing.
+- 133a83b: DOCX text can now wrap after a hyphen between a non-space character and an ASCII digit, as in `1998-09-26`.
+- 8b767d1: With collaboration on, undoing a move, resize, rotation, shape data edit or connector reroute now reaches the other collaborators, so every peer shows the same diagram. Removals stay refused for formulas from the file, cells under a lock, and locks protecting a cell.
+- 5041e97: VSDX uses engine glyph outlines by default for registered fonts on screen and in PNG exports. Shaped text shares spacing and positions with wrapping and carets. New public Rust glyph-run items are hidden and internal to the diagram raster crate, not a stable interface.
+- d219026: Browser and native PNG rendering now use font outlines for single-style right-to-left diagram lines when the registered font covers the text.
+- 6e7c400: Fixes `EditingDoc` panicking when opening DOCX on `wasm32-unknown-unknown` without the `wasm` feature. Ambient openings use the package digest to distinguish session IDs and version tokens for different documents across fresh instances.
+- a42798b: Documents saved on Windows are now byte-identical to the same documents saved on Linux and macOS. Saved content does not change.
+- 352eda1: Saving a workbook no longer writes a second copy of cells kept inside `mc:AlternateContent` in a worksheet; an edit that would change such a cell is refused with an error before anything changes.
+- e92a4b2: Charts now draw the text boxes and shapes their `c:userShapes` part lays over them, such as quadrant labels on a scatter or bubble chart.
+
+  **Breaking:** In `betteroffice-drawingml`, add `user_shapes` to `ChartSpace` and `PlotChart` literals or use `..Default::default()` for charts without shapes.
+
+- 287ef07: Collaborative spreadsheet sessions keep the authored height or width of hidden rows and columns: saving writes it instead of zero, and unhiding restores it on every replica.
+- ae9c605: Saving after a collaborative update, undo, redo or snapshot restore now changes only the edited cells, keeping shared strings and row attributes such as `spans` and `x14ac:dyDescent` on the rest of the sheet.
+- d4a0e7a: A hyperlink cell with its own font draws in that font and rich text, as Excel does; an empty cell's link label keeps link style. `setHyperlink` leaves the style: for Excel's link look, also apply `patchRangeStyle` (link colour, underline) in one `applyOps` call.
+- 2258d36: Inserting or deleting rows and columns now moves comments, notes and data validations with their cells, dropping those on deleted cells, and a protected sheet refuses these edits unless its protection allows them, as Excel does.
+- 5abf26b: Workbooks with tens of thousands of merged ranges open and save without comparing every range with every other one.
+- e8d543a: Spreadsheet PNG export now reports `unsupported font face codec: woff2` when it selects a supplied WOFF2 face for native rendering.
+- 185d71f: Recalculation returns 0 when a formula's outermost addition or subtraction leaves only a rounding residue (at most 2^-50 of the larger operand), as Excel does; a formula wholly enclosed in parentheses keeps its exact result, and typed formulas match recalculation.
+- 8e80c3d: At default print scale with fit-to-page off, worksheets with a 10 pt Arial Normal style print rows without stored heights at their natural pitch when the unpinned sheet default exceeds it by more than one point, unless an unsized row uses a larger font.
+- 8e97b12: Printing worksheets at default scale with fit-to-page off and an 11 pt Calibri Normal style now matches Excel's row heights for custom rows and rows with low unpinned default heights.
+- 6cda493: Printing worksheets with a 10 pt Arial Normal style now refits tall, unpinned defaults to the natural row height with fit-to-page or custom scaling. A larger font in a visible row without a stored height still prevents refitting.
+- 372e1e3: Printed sheets keep their stored row heights when the default row height is below the font's natural height, so they paginate closer to Excel.
+- faf7f58: Inserting or deleting rows and columns, moving a range, and updating defined names, links and validation formulas keep a formula's parentheses, so a grouped subtraction such as (A1-B1) keeps its exact result after the edit.
+- 46362d1: On screen, rows without stored heights keep positive `defaultRowHeight` values up to 409.5 pt when content fits, and stored heights stay as set. Print is unchanged. PNG export uses stored heights, so images can be taller and oversized ranges return the existing error.
+- 1581e2a: **Breaking:** In `betteroffice-xlsx-ops`, add `underline` to `StylePatch` literals or use `..Default::default()`, and handle `StyleProperty::Underline` in exhaustive matches.
+
+  **Breaking:** Decoding `StylePatch` and `BorderPatch` now rejects unknown fields, so remove them from serialized patches.
+
+- 1581e2a: **Breaking:** `TokKind::TableRef` gains `sheet: Option<String>`, so use `sheet: None` for unqualified references or `..` in patterns.
+- 1581e2a: **Breaking:** In `betteroffice-xlsx-ops`, add a wildcard arm to exhaustive `Op` matches and an `OpError::TableHeaderUnsupported` arm to exhaustive `OpError` matches.
+
+  **Breaking:** In `betteroffice-xlsx-calc`, extend exhaustive `TokKind` matches with `ThreeDRef`, `ExternalRef` and `Intersection`.
+
+- d28d5c9: Editing a table header cell now renames the table column as Excel does, so saved workbooks open in Excel without repair; duplicate or cleared headers become unique names such as `Name2` or `Column1`.
+
 ## 0.6.0
 
 ### Minor Changes

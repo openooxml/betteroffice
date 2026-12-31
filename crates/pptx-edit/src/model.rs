@@ -146,6 +146,10 @@ pub struct ShapeSnapshot {
     pub rotation_deg: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    /// The rectangle a group made in this session places its shapes in; it is drawn at the
+    /// group's own. A group from the file keeps this in its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_frame: Option<ShapeRect>,
     /// The geometry the shape draws at, present only while it has none of
     /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +159,8 @@ pub struct ShapeSnapshot {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_box: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,8 +262,12 @@ pub struct SlideSnapshot {
     pub header_footer: Option<SlideHeaderFooter>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Left out of the slide show, as `read_content` reports it; elsewhere only `Some(true)`.
     #[serde(default)]
     pub hidden: Option<bool>,
+    /// The visibility an edit gave the slide, where the source part has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_edit: Option<bool>,
     #[serde(default)]
     pub layout: Option<SlideLayoutSnapshot>,
     pub id: String,
@@ -379,6 +389,27 @@ pub struct TextReceipt {
     pub text: String,
 }
 
+/// Vertical text alignment (`a:bodyPr/@anchor`) for a text body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TextVerticalAnchor {
+    #[serde(rename = "t")]
+    Top,
+    #[serde(rename = "ctr")]
+    Center,
+    #[serde(rename = "b")]
+    Bottom,
+}
+
+impl TextVerticalAnchor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "t",
+            Self::Center => "ctr",
+            Self::Bottom => "b",
+        }
+    }
+}
+
 /// Text autofit mode (`a:normAutofit` or `a:noAutofit`) for an added text box.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -424,6 +455,8 @@ pub struct ShapeDraft {
     pub text: String,
     pub style: TextStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_insets: Option<TextInsets>,
@@ -434,6 +467,16 @@ pub struct ShapeDraft {
 pub struct ShapePoint {
     pub x: i64,
     pub y: i64,
+}
+
+/// The side of a box a routed connector leaves or arrives at.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectorSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -447,6 +490,33 @@ pub struct LineDraft {
     pub geometry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<ShapeStroke>,
+    /// With `to_side`, routes a bent connector; the route picks the `bentConnector` preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_side: Option<ConnectorSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_side: Option<ConnectorSide>,
+    /// How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<i64>,
+    /// Bend positions of a bent connector as fractions of its frame, replacing the computed ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust_values: Option<BTreeMap<String, f64>>,
+}
+
+impl Default for LineDraft {
+    fn default() -> Self {
+        Self {
+            name: default_line_name(),
+            from: ShapePoint::default(),
+            to: ShapePoint::default(),
+            geometry: None,
+            stroke: None,
+            from_side: None,
+            to_side: None,
+            detour: None,
+            adjust_values: None,
+        }
+    }
 }
 
 fn default_line_name() -> String {
@@ -460,6 +530,12 @@ pub struct PresetShapeDraft {
     pub geometry: String,
     pub rect: ShapeRect,
     pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -518,6 +594,15 @@ pub struct SlideBackgroundReceipt {
     pub after: Option<ShapeFill>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideHiddenReceipt {
+    pub slide_id: String,
+    /// `None` when the deck was stored before slide visibility was read.
+    pub before: Option<bool>,
+    pub after: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
@@ -527,6 +612,16 @@ pub struct ShapeStrokeReceipt {
     pub after: Option<ShapeStroke>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UngroupReceipt {
+    pub slide_id: String,
+    /// The group that is gone.
+    pub shape_id: String,
+    /// Its shapes in paint order, now on the slide itself.
+    pub shape_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeAdjustReceipt {
@@ -534,6 +629,16 @@ pub struct ShapeAdjustReceipt {
     pub shape_id: String,
     pub before: BTreeMap<String, f64>,
     pub after: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeRotationReceipt {
+    pub slide_id: String,
+    pub shape_id: String,
+    /// Clockwise degrees.
+    pub before: f64,
+    pub after: f64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -583,7 +688,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "structural table operations are unavailable in collaborative mode; edit cell text instead, or change the table structure outside the shared session"
+        "hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]
@@ -597,6 +702,16 @@ pub enum EditError {
 }
 
 pub type EditResult<T> = Result<T, EditError>;
+
+/// The message of a JSON error without its line and column, which say nothing about a text the
+/// program wrote itself.
+pub(crate) fn message_without_place(error: &serde_json::Error) -> String {
+    let message = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    message
+        .strip_suffix(&place)
+        .map_or_else(|| message.clone(), str::to_owned)
+}
 
 /// Rejects characters XML 1.0 cannot carry, so a bad edit fails loudly
 /// instead of producing an unopenable file at save time.

@@ -1,5 +1,197 @@
 # @betteroffice/pptx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- 1d19e9c: Pasting text with Windows line endings into a slide no longer leaves a stray character at the end of each line.
+- 7b430cd: Undoing a move or resize that somebody else made to the same shape at the same moment no longer stops the editor or cuts everybody in the shared presentation off from each other.
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [46db3d3]
+- Updated dependencies [1d19e9c]
+- Updated dependencies [5b95838]
+- Updated dependencies [7ace6c3]
+- Updated dependencies [7b430cd]
+- Updated dependencies [cb113ff]
+- Updated dependencies [cb113ff]
+  - @betteroffice/pptx@0.8.1
+  - @betteroffice/pptx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
+## 0.8.0
+
+### Minor Changes
+
+- e6b8d59: Slide text links now open by default when clicked in the `readOnly` view. The optional `onLinkClick` prop receives the destination and can cancel navigation with `event.preventDefault()`.
+- b5e0137: Add `blockMarkers`, on by default, to PowerPoint Markdown exports in a new last argument `markdownOptions` (Rust: `export_markdown_with_options`, `export_pptx_markdown_with_options`; Python: `block_markers`); `false` omits numbered comments and leaves `anchors` empty. Rust literals listing every field of `PptxMarkdownOptions` must add `block_markers`.
+- f39f162: The `paste` command now pastes copied PNG or JPEG pictures onto the slide by default in the worker editor.
+- 8ce08be: Paste a copied PNG or JPEG picture onto the slide with the keyboard. Enabled by default in the worker editor.
+- 1b57f74: **Breaking:** `PptxEditStep`, `ProposalEdit` and `PptxProposalEdit` gain `setShapeRotation`, which has no `expect`. Handle it in exhaustive switches.
+- 1b57f74: `setShapeRotation` and Python `set_shape_rotation` turn a shape, picture or group around its center to an angle in clockwise degrees. Edit batches and proposals accept it too. Tables and charts cannot be rotated.
+- 2a35bca: PowerPoint Markdown exports now show text in symbol fonts as the characters a reader sees. Structured text and field runs include `displayText` (`display_text` in Rust) when the displayed characters differ from the stored `text`.
+- 67f5423: Adds `showSlidePanel` and `showNotes` to `PptxEditor`. Set either to `false` to hide the slide panel or the speaker notes field. Both are shown by default.
+
+### Patch Changes
+
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- 05ff174: `addLine` and Python `add_line` can route a bent connector between box sides with `fromSide` and `toSide`, an optional `detour`, and `adjustValues` for its bends. The slide canvas also paints the parts of a shape that lie outside its frame, such as a callout's tail.
+- bf92408: Deleting an animated shape or group now removes its animations from the saved PowerPoint file. The other animations keep playing in the same order, as in PowerPoint.
+- 7165144: In Safari, Backspace and Delete now remove text from slides in the default PowerPoint editor.
+- 998a512: The package README now says that the `fonts` prop is optional.
+- e5eae0f: You can keep editing and saving when the PowerPoint editor rejects a shape adjustment or paragraph deletion without changing the slide.
+- f983a03: Slide previews in the presentation editor now finish loading when the browser is busy.
+- fd355bc: SmartArt labels are placed where PowerPoint puts them. In the worker editor, a click on SmartArt selects the graphic as one object, which can be moved, and a click on artwork from the slide layout or master clears the selection.
+- e5eae0f: Typing in a presentation stays fast after you insert a picture.
+- 802541a: Share one picture file check between the editors. No user-visible change.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [439482c]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [c4ff0ef]
+- Updated dependencies [05ff174]
+- Updated dependencies [bf92408]
+- Updated dependencies [c489126]
+- Updated dependencies [b5e0137]
+- Updated dependencies [8a77280]
+- Updated dependencies [b5e0137]
+- Updated dependencies [2a35bca]
+- Updated dependencies [b5e0137]
+- Updated dependencies [b5e0137]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [b9f725a]
+- Updated dependencies [ef3735e]
+- Updated dependencies [c389727]
+- Updated dependencies [07a9605]
+- Updated dependencies [467dc13]
+- Updated dependencies [1b57f74]
+- Updated dependencies [1b57f74]
+- Updated dependencies [fd355bc]
+- Updated dependencies [f8249bc]
+- Updated dependencies [2a35bca]
+- Updated dependencies [e5eae0f]
+  - @betteroffice/pptx@0.8.0
+  - @betteroffice/fonts@0.6.1
+  - @betteroffice/pptx-i18n@0.8.0
+
+## 0.7.1
+
+### Patch Changes
+
+- Updated dependencies [ce0323e]
+  - @betteroffice/pptx@0.7.1
+  - @betteroffice/pptx-i18n@0.7.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 053aec2: Adds `autosave`, which saves through the editor's own save path after a quiet period, plus `onSaveState` for host chrome and errors, and exports the `AutosaveState`, `AutosaveInfo` and `AutosavePolicy` types. Off by default; `autosave={false}` pauses.
+- ba183f0: The PowerPoint and Excel editors accept `fontFamilies`, which sets the font menu's families, and `loadFontFace` (with its `FontFaceRequest` type), which supplies a missing face before bundled or remote faces. Both are optional; without them the editors behave as before.
+- cf24fc3: Adds `isProposalsAvailable`, `anchorCaret`, `resolveCaretAnchor`, `mediaBytes`, `readCommandContent`, `layouts`, and `metafileSvg` to `handleAsync()` in both editor modes by default.
+
+  **Breaking:** Implement `addLine` on `PresentationHandle` and `PptxAsyncEditorAccess`, and add `isProposalsAvailable`, `anchorCaret`, `resolveCaretAnchor`, `mediaBytes`, `readCommandContent`, `layouts`, `metafileSvg`, `replaceExportFace`, `renderPng`, `setStoryParagraphs`, `insertParagraphBreak`, `addTextBox`, `addShape`, `addPicture`, `insertText` and `setSlideLayout` to `PptxAsyncEditorAccess`.
+
+- 73f741c: Adds `handleAsync().renderPng` to both editor routes by default. Worker PNG exports now render SVG pictures and vector EMF/WMF images, leaving pictures that fail to decode blank.
+- a71adea: Both async editor routes now accept optional font settings in `save(options)` and provide `handleAsync().replaceExportFace(family, bytes)` for PNG export.
+- 1581e2a: **Breaking:** `PptxEditor`’s `fonts` prop is now optional and accepts `FontDefinition` entries, so iterate over `props.fonts ?? []` and check `'bytes' in font` before reading `font.bytes`.
+- 23b0177: `PptxEditor` accepts `fontSource`, `fontLoading` and `FontDefinition` entries in `fonts`, now optional. Deprecates `defaultFonts`, `loadFontFace` and `fonts` entries with `bytes` or `face`. Hosts without a bundler must map `@betteroffice/fonts/options` in their import map.
+- af30d36: `hiddenToolbarCommands` optionally hides built-in controls in toolbars and More, including host replacements, while preserving shortcuts. Removing a focused toolbar control returns focus to the editor, and removing a focused More menu item returns focus to the More button if available or to the editor.
+- ca8b6c1: Adds opt-in `addLine` (and `addLine` proposal edits) for native connector lines, extends `ShapeStroke` with optional `dash`, `headEnd`, and `tailEnd` properties, and renders OOXML preset dash styles and line ends in canvas and PNG output. Existing strokes keep their defaults.
+- a12beb4: `onError` now reports refused input as the exported `PptxCommandRefusedError` (`code: 'command-refused'`) instead of `PptxWorkerEditorFailedError`. A click queued behind refused notes or comment edits is no longer refused.
+- 1581e2a: **Breaking:** Add `toolbar.layouts` and `editor.placeholders` to complete `LocaleStrings` objects.
+
+  **Breaking:** The `PptxEditor` new-slide command now always creates layout placeholders, so for an empty slide call the handle’s `insertSlide`, which omits placeholders unless you pass `instantiatePlaceholders: true`.
+
+- 6a3e2d8: Adds opt-in `instantiatePlaceholders` to `insertSlide`, exposes `layouts` as `PresentationSlideLayoutSummary` in the worker command open result, and adds `placeholderType` to `TextBoxPrimitive`. In `PptxEditor`, inserting a slide now instantiates layout placeholders by default; untouched ones follow their layout and show its prompt or a localized guide.
+
+### Patch Changes
+
+- 504f163: Word and PowerPoint draw corrected bent connector paths and preserve dash alignment and opacity in PNG exports. Word arrowheads follow the connector’s direction, and PowerPoint bent connectors are selectable along the path, including mitered corners.
+- 3e1c6c2: `handleAsync()` now supports `setStoryParagraphs`, `insertParagraphBreak`, `addTextBox`, `addShape`, `addLine`, `addPicture`, and `insertText` with optional styling on both editor routes.
+- 6a66e09: `handleAsync()` applies the worker’s proposal overlap, proposal count, and notes length limits in-thread. Both routes accept six-digit hex with or without `#`, legacy replies, and single-axis comment positions, refuse blank font families, and return `false` when rejecting missing proposals.
+- 2d75e43: `handleAsync()` now supports `setSlideLayout` with optional placeholder mapping in both editor modes.
+- bf13bae: Slides autosave now saves an edit made while the page was hidden once the page is shown again. Before, autosave stopped retrying while the slides were not painted and left the document dirty.
+- 31db688: The presentation editor loads `fontSource.bundled.baseUrl` packs in the versioned layout on screen, when preloading and in PNG export, and reports a missing pack file once per open through `onError`.
+- d24ea08: The slide text caret is now black or white by the background behind it, as PowerPoint draws it, instead of taking the text colour. Text being composed keeps its colour.
+- b888d2b: PowerPoint keeps queued typing and IME input when a refused host edit leaves the document unchanged and the worker confirms the expected text target.
+- fc72c4a: Text that overflows its text box can now be clicked, hovered and drag-selected where it spills past the box, not only inside it.
+- e14e1f3: On a narrow screen the PPTX editor shows the slide strip as a row under the slide, so the slide uses the full width, and a two-finger pinch zooms and pans the slide. Desktop layout is unchanged.
+- f3c8e40: The presentation editor now accepts WOFF2 faces in its `fonts` option, as `data` or `src`. A WOFF2 face that cannot be decoded reports a `FontOptionsError`, except an on-demand `src` face, which falls back with a warning.
+- 4208ebb: Hides editing cursors, the caret, selection outlines, and empty speaker notes in read-only presentations. Text selection and copying remain available when selection is enabled.
+- 06b9ec0: Adds `readOnlySelection` to `PptxEditor`. Set it to false with `readOnly` to stop users selecting text and shapes while navigation, scrolling and zoom keep working. Defaults to true.
+- d13df4c: Stop allocating a canvas per text line and shape when painting slide thumbnails and exporting PNGs in the async editor.
+- 08094a4: PowerPoint editors load Chinese, Japanese, and Korean fonts in slices by default in Chromium and Firefox with worker rendering, and use whole fonts in other browsers. If slices fail, browser fallback keeps text visible.
+
+  **Breaking:** For whole CJK fonts, disable default slicing with `experimentalSlicedFonts={false}`.
+
+- 2c06c15: Use Up, Down, Page Up, Page Down, Home, or End to move between slide thumbnails. On the slide canvas, Up and Down switch slides when nothing is selected.
+- a672c00: Clicking into text keeps the text cursor instead of switching to the arrow until the mouse moves.
+- 01cd2da: The outline around a text box being edited is now a thin solid line instead of a thick dashed one.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- 5686608: Clarifies that the deprecated `legacySyncApi` and `experimentalWorkerOpen` props stay available through 0.x and are planned for removal in 1.0.0. The same timeline applies to deprecated XLSX and DOCX font options, including string `weight` values in DOCX `fonts`.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- Updated dependencies [f790982]
+- Updated dependencies [87ce177]
+- Updated dependencies [7b2aee7]
+- Updated dependencies [3a284a9]
+- Updated dependencies [504f163]
+- Updated dependencies [ba183f0]
+- Updated dependencies [926fbd3]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [bfaa2b6]
+- Updated dependencies [1581e2a]
+- Updated dependencies [9a9dc4b]
+- Updated dependencies [3e1c6c2]
+- Updated dependencies [cf24fc3]
+- Updated dependencies [6a66e09]
+- Updated dependencies [73f741c]
+- Updated dependencies [a71adea]
+- Updated dependencies [2d75e43]
+- Updated dependencies [31db688]
+- Updated dependencies [3ffe6ad]
+- Updated dependencies [23b0177]
+- Updated dependencies [dc42992]
+- Updated dependencies [4b7787b]
+- Updated dependencies [e163044]
+- Updated dependencies [ca8b6c1]
+- Updated dependencies [fc72c4a]
+- Updated dependencies [2a7580d]
+- Updated dependencies [20d5f79]
+- Updated dependencies [d13df4c]
+- Updated dependencies [08094a4]
+- Updated dependencies [1581e2a]
+- Updated dependencies [6a3e2d8]
+- Updated dependencies [8996c46]
+- Updated dependencies [ca155b5]
+- Updated dependencies [c91e3b4]
+- Updated dependencies [fd324a2]
+- Updated dependencies [2c71ca8]
+- Updated dependencies [662a971]
+  - @betteroffice/pptx@0.7.0
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/pptx-i18n@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

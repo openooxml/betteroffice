@@ -70,7 +70,12 @@ function subpaths(exportsField) {
 export function importPlan(manifest) {
   const entries = [];
   const failures = [];
-  if (!manifest.exports) return { entries, failures: [`${manifest.name}: no exports map`] };
+  if (!manifest.exports) {
+    const library = ['main', 'module', 'types', 'typings'].some((field) => manifest[field] !== undefined);
+    const executable = typeof manifest.bin === 'string' ? manifest.bin !== '' : Object.keys(manifest.bin ?? {}).length > 0;
+    if (executable && !library) return { entries, failures };
+    return { entries, failures: [`${manifest.name}: no exports map`] };
+  }
   for (const [subpath, value] of subpaths(manifest.exports)) {
     const specifier = manifest.name + subpath.slice(1);
     if (NOT_MODULES.has(specifier)) continue;

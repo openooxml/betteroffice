@@ -1152,8 +1152,8 @@ fn ensure_package_fidelity(source: &[u8], saved: &[u8], edited: &EditedSlides) -
     Ok(())
 }
 
-fn ensure_model_fidelity(current: &DeckSnapshot, reopened: &Presentation) -> Result<()> {
-    let reopened = reopened
+fn ensure_model_fidelity(current: &DeckSnapshot, saved: &Presentation) -> Result<()> {
+    let reopened = saved
         .snapshot()
         .context("cannot save PPTX safely: snapshot the engine output")?;
     if current.slides.len() != reopened.slides.len()
@@ -1165,7 +1165,12 @@ fn ensure_model_fidelity(current: &DeckSnapshot, reopened: &Presentation) -> Res
         if slide_shell(expected) != slide_shell(actual) {
             bail!("cannot save PPTX safely: slide metadata did not survive the engine round trip");
         }
-        compare_round_trip_shapes(&expected.shapes, &actual.shapes)?;
+        let path = actual.source_part_path.as_deref().unwrap_or_default();
+        let xml = saved.package().part_bytes(path).unwrap_or_default();
+        let xml = std::str::from_utf8(xml).with_context(|| {
+            format!("cannot save PPTX safely: saved part {path} is not UTF-8 XML")
+        })?;
+        compare_round_trip_shapes(&expected.shapes, &actual.shapes, (path, xml))?;
     }
     Ok(())
 }
@@ -1536,7 +1541,11 @@ fn metadata_difference(source: &TokenMetadata, saved: &TokenMetadata) -> &'stati
     }
 }
 
-fn compare_round_trip_shapes(expected: &[ShapeSnapshot], actual: &[ShapeSnapshot]) -> Result<()> {
+fn compare_round_trip_shapes(
+    expected: &[ShapeSnapshot],
+    actual: &[ShapeSnapshot],
+    slide: (&str, &str),
+) -> Result<()> {
     if expected.len() != actual.len() {
         bail!("cannot save PPTX safely: shape geometry did not survive the engine round trip");
     }
@@ -1547,9 +1556,13 @@ fn compare_round_trip_shapes(expected: &[ShapeSnapshot], actual: &[ShapeSnapshot
                 expected.name
             );
         }
-        if expected.text_stories.len() != actual.text_stories.len()
-            || expected
-                .text_stories
+        let stories = expected
+            .text_stories
+            .iter()
+            .map(|story| without_saved_end_marks(story, actual.source_id, slide))
+            .collect::<Result<Vec<_>>>()?;
+        if stories.len() != actual.text_stories.len()
+            || stories
                 .iter()
                 .zip(&actual.text_stories)
                 .any(|(left, right)| !story_content_eq(left, right))
@@ -1559,9 +1572,39 @@ fn compare_round_trip_shapes(expected: &[ShapeSnapshot], actual: &[ShapeSnapshot
                 expected.name
             );
         }
-        compare_round_trip_shapes(&expected.children, &actual.children)?;
+        compare_round_trip_shapes(&expected.children, &actual.children, slide)?;
     }
     Ok(())
+}
+
+/// A split line carries the end mark of the line it came from. Where the saved slide holds the
+/// same mark on that line, the mark no longer tells the two stories apart.
+fn without_saved_end_marks(
+    story: &StorySnapshot,
+    source_id: u32,
+    (path, slide): (&str, &str),
+) -> Result<StorySnapshot> {
+    const END_MARK: &str = "a:endParaRPr";
+    let mut story = story.clone();
+    if !story.paragraphs.iter().any(|paragraph| {
+        let carried = paragraph.preserved_xml.as_deref();
+        carried.is_some_and(|xml| xml.contains(END_MARK))
+    }) {
+        return Ok(story);
+    }
+    let shape = source_shape_block(slide, source_id, path)?;
+    let saved = element_blocks(text_body_block(shape, path, source_id)?, &["a:p"])?;
+    for (paragraph, saved) in story.paragraphs.iter_mut().zip(saved) {
+        if let Some(carried) = &mut paragraph.preserved_xml
+            && let Some((start, end)) = element_range(carried, END_MARK, 0)?
+            && let Some((saved_start, saved_end)) = element_range(saved, END_MARK, 0)?
+            && canonical_xml(&carried[start..end])?
+                == canonical_xml(&saved[saved_start..saved_end])?
+        {
+            carried.replace_range(start..end, "");
+        }
+    }
+    Ok(story)
 }
 
 fn story_content_eq(left: &StorySnapshot, right: &StorySnapshot) -> bool {
@@ -1930,6 +1973,32 @@ fn canonical_tag(raw: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_line_survives_only_with_its_end_mark_in_the_saved_slide() {
+        let story = |preserved_xml: Option<&str>| StorySnapshot {
+            id: "story".into(),
+            length: 1,
+            paragraphs: vec![ParagraphSnapshot {
+                preserved_xml: preserved_xml.map(str::to_owned),
+                ..ParagraphSnapshot::default()
+            }],
+        };
+        let edited = story(Some(
+            r#"<a:p><a:pPr lvl="0"/><a:endParaRPr b="1" sz="1800"/></a:p>"#,
+        ));
+        let survives = |mark: &str| {
+            let slide = format!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="A"/></p:nvSpPr><p:txBody><a:p><a:pPr lvl="0"/>{mark}</a:p></p:txBody></p:sp>"#
+            );
+            let edited = without_saved_end_marks(&edited, 2, ("slide", &slide)).unwrap();
+            story_content_eq(&edited, &story(None))
+        };
+        assert!(survives(r#"<a:endParaRPr sz="1800" b="1"/>"#));
+        assert!(survives(r#"<a:endParaRPr b="1" sz="1800"></a:endParaRPr>"#));
+        assert!(!survives(""));
+        assert!(!survives(r#"<a:endParaRPr b="1" sz="1200"/>"#));
+    }
 
     #[test]
     fn paragraph_content_accepts_only_properties_templates_in_place_of_none() {

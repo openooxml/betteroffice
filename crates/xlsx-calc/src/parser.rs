@@ -391,11 +391,14 @@ impl<'a> Parser<'a> {
             )),
             TokKind::LParen => {
                 let start = self.here();
-                let inner = self.expr_bp(0, depth + 1)?;
+                let mut inner = self.expr_bp(0, depth + 1)?;
                 if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Comma)) {
                     return self.union(start, inner, depth);
                 }
                 self.expect(&TokKind::RParen, "')'")?;
+                if self.mode == ParseMode::Rewrite {
+                    inner.expr = Expr::func_call("", vec![inner.expr]);
+                }
                 Ok(inner)
             }
             TokKind::LBrace => self.array_literal(depth),
@@ -422,9 +425,14 @@ impl<'a> Parser<'a> {
         if self.source[pos..].starts_with('\'') {
             return Ok(kind);
         }
-        if self.mode != ParseMode::FormulaSource
-            || !crate::deps::names_other_workbook(&self.source[pos..])
-        {
+        let text = &self.source[pos..token.end];
+        let own = matches!(kind, TokKind::Name { .. }) && text.starts_with("[0]!");
+        let accepted = match self.mode {
+            ParseMode::Evaluation => own,
+            ParseMode::Rewrite => own || !text.starts_with("[0]"),
+            ParseMode::FormulaSource => true,
+        };
+        if !accepted || !crate::deps::names_other_workbook(text) {
             return Err(err());
         }
         match kind {
@@ -439,6 +447,22 @@ impl<'a> Parser<'a> {
             {
                 Err(err())
             }
+            // index 0 is this workbook, whose own name a sheet's does not hide
+            TokKind::Name { name, .. } if own => Ok(TokKind::Name {
+                scope: None,
+                name: format!("[0]!{name}"),
+            }),
+            // a call would hide the link in its name
+            _ if self.mode == ParseMode::Rewrite
+                && self.source[token.end..].trim_start().starts_with('(') =>
+            {
+                Err(err())
+            }
+            // no edit of this workbook moves it, so a rewrite keeps the text
+            _ if self.mode == ParseMode::Rewrite => Ok(TokKind::Name {
+                scope: None,
+                name: text.to_owned(),
+            }),
             TokKind::TableRef { table, spec, .. } => Ok(TokKind::TableRef {
                 sheet: None,
                 table,
@@ -578,10 +602,21 @@ impl<'a> Parser<'a> {
     }
 }
 
+fn ungroup(mut expr: &Expr) -> &Expr {
+    while let Expr::FuncCall { name, args, .. } = expr
+        && name.is_empty()
+        && let [inner] = args.as_slice()
+    {
+        expr = inner;
+    }
+    expr
+}
+
 /// what `:` accepts as an end: something that already designates cells, a
 /// call that may resolve to one, or the `#REF!` excel leaves behind when a
 /// deletion takes an end away.
 fn reference_operand(expr: &Expr, mode: ParseMode) -> bool {
+    let expr = ungroup(expr);
     if let Expr::Name { name, .. } = expr {
         return !address_shaped(name);
     }
@@ -604,7 +639,7 @@ fn reference_operand(expr: &Expr, mode: ParseMode) -> bool {
 /// once evaluated.
 fn union_member(expr: &Expr) -> bool {
     matches!(
-        expr,
+        ungroup(expr),
         Expr::Ref { .. }
             | Expr::Range { .. }
             | Expr::ColumnRange { .. }
@@ -748,6 +783,24 @@ mod tests {
                 Expr::Number(3.0)
             )
         );
+    }
+
+    #[test]
+    fn rewrite_preserves_groups_without_changing_reference_validation() {
+        for src in [
+            "((A1-B1))",
+            "(-(A1+B1))%",
+            "(A1:B2)",
+            "((A1,B1))",
+            "SUM(((A1),((B1))),C1)",
+            "((A1)):(B2)",
+        ] {
+            assert_eq!(parse_formula_for_rewrite(src).unwrap().to_formula(), src);
+        }
+        assert_eq!(parse("((A1-B1))"), parse("A1-B1"));
+        for src in ["((1)):B2", "A1:((B))", "((A1+1),B1)", "(A1,((2)))"] {
+            assert!(parse_formula_for_rewrite(src).is_err(), "{src}");
+        }
     }
 
     #[test]

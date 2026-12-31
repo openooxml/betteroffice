@@ -6,6 +6,7 @@ use quick_xml::events::Event;
 use crate::PreflightError;
 
 pub(crate) const MAX_NODES: usize = 250_000;
+pub(crate) const MAX_DEPTH: usize = 128;
 pub(crate) const MAX_VALUE_BYTES: usize = 256;
 pub(crate) const MAX_NAMESPACE_DECLARATIONS: usize = 64;
 pub(crate) const MAX_NAMESPACES: usize = 256;
@@ -593,9 +594,34 @@ fn namespace(uri: &[u8]) -> u8 {
     }
 }
 
+/// Labels of encodings in which every ASCII byte means the same as in UTF-8.
+const ASCII_SUPERSETS: [&[u8]; 10] = [
+    b"us-ascii",
+    b"ascii",
+    b"iso-8859-",
+    b"latin1",
+    b"windows-125",
+    b"cp125",
+    b"gb",
+    b"big5",
+    b"shift_jis",
+    b"euc-",
+];
+
+/// Whether UTF-8 may misread a part declared with this label; only known-safe labels pass.
+fn misreads(label: &[u8], ascii: bool) -> bool {
+    let label = label.trim_ascii().to_ascii_lowercase();
+    !matches!(label.as_slice(), b"utf-8" | b"utf8")
+        && !(ascii
+            && ASCII_SUPERSETS
+                .iter()
+                .any(|prefix| label.starts_with(prefix)))
+}
+
+#[cfg(any(feature = "pptx", feature = "xlsx"))]
 #[inline(never)]
 pub(crate) fn parse(bytes: &[u8], nodes: &mut usize) -> Result<Node, PreflightError> {
-    parse_with_depth(bytes, nodes, 128)
+    parse_with_depth(bytes, nodes, MAX_DEPTH, false)
 }
 
 #[inline(never)]
@@ -603,6 +629,7 @@ pub(crate) fn parse_with_depth(
     bytes: &[u8],
     nodes: &mut usize,
     max_depth: usize,
+    checked_encoding: bool,
 ) -> Result<Node, PreflightError> {
     std::str::from_utf8(bytes).map_err(|_| PreflightError::Xml)?;
     let mut reader = Reader::from_reader(bytes);
@@ -611,6 +638,11 @@ pub(crate) fn parse_with_depth(
     let mut bindings = BTreeMap::<Vec<u8>, u8>::new();
     let mut history = Vec::new();
     let mut incomplete = false;
+    let ascii = bytes.is_ascii();
+    // UTF-16 without a byte order mark is valid UTF-8 whose names all hold NUL bytes.
+    if checked_encoding && bytes.iter().take(4).any(|byte| *byte == 0) {
+        return Err(PreflightError::Xml);
+    }
     loop {
         match reader.read_event().map_err(|_| PreflightError::Xml)? {
             Event::Start(start) => {
@@ -803,6 +835,13 @@ pub(crate) fn parse_with_depth(
                 }
             }
             Event::DocType(_) => return Err(PreflightError::Xml),
+            Event::Decl(declaration) if checked_encoding => {
+                if let Some(Ok(label)) = declaration.encoding()
+                    && misreads(&label, ascii)
+                {
+                    return Err(PreflightError::Xml);
+                }
+            }
             Event::Eof => break,
             _ => {}
         }

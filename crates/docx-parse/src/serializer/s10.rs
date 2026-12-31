@@ -342,7 +342,7 @@ fn canonicalize_element(
             value: value.clone(),
         });
     }
-    attributes.sort_by(|left, right| {
+    crate::sort::sort_by(&mut attributes, &|left, right| {
         (&left.namespace_uri, &left.local_name).cmp(&(&right.namespace_uri, &right.local_name))
     });
     events.push(CanonicalXmlEvent::Start {

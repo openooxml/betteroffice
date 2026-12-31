@@ -89,6 +89,7 @@ impl FloatBitsWalk for pptx_edit::SlideSnapshot {
             header_footer,
             title,
             hidden,
+            hidden_edit,
             layout,
             id,
             source_part_path,
@@ -102,6 +103,7 @@ impl FloatBitsWalk for pptx_edit::SlideSnapshot {
         header_footer.float_bits(out);
         title.float_bits(out);
         hidden.float_bits(out);
+        hidden_edit.float_bits(out);
         layout.float_bits(out);
         id.float_bits(out);
         source_part_path.float_bits(out);
@@ -131,9 +133,11 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
             rotation_deg,
             flip_h,
             flip_v,
+            child_frame,
             inherited,
             hidden,
             text_box,
+            text_anchor,
             autofit,
             text_insets,
             aspect_ratio_locked,
@@ -166,9 +170,11 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
         rotation_deg.float_bits(out);
         flip_h.float_bits(out);
         flip_v.float_bits(out);
+        child_frame.float_bits(out);
         inherited.float_bits(out);
         hidden.float_bits(out);
         text_box.float_bits(out);
+        text_anchor.float_bits(out);
         autofit.float_bits(out);
         text_insets.float_bits(out);
         aspect_ratio_locked.float_bits(out);
@@ -189,6 +195,10 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
     }
 }
 
+impl FloatBitsWalk for pptx_edit::TextVerticalAnchor {
+    fn float_bits(&self, _out: &mut Vec<u64>) {}
+}
+
 impl FloatBitsWalk for pptx_edit::TextAutofitMode {
     fn float_bits(&self, _out: &mut Vec<u64>) {}
 }
@@ -206,6 +216,10 @@ impl FloatBitsWalk for pptx_edit::TextInsets {
         right.float_bits(out);
         bottom.float_bits(out);
     }
+}
+
+impl FloatBitsWalk for pptx_edit::ShapeRect {
+    fn float_bits(&self, _out: &mut Vec<u64>) {}
 }
 
 impl FloatBitsWalk for pptx_edit::InheritedGeometry {
@@ -623,6 +637,8 @@ impl FloatBitsWalk for pptx_parse::RunProperties {
             language,
             hyperlink_relationship_id,
             hyperlink_action,
+            hyperlink_text_color,
+            underline_no_fill,
             effects,
         } = self;
         font_size_pt.float_bits(out);
@@ -640,6 +656,8 @@ impl FloatBitsWalk for pptx_parse::RunProperties {
         language.float_bits(out);
         hyperlink_relationship_id.float_bits(out);
         hyperlink_action.float_bits(out);
+        hyperlink_text_color.float_bits(out);
+        underline_no_fill.float_bits(out);
         effects.float_bits(out);
     }
 }

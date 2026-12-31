@@ -10,9 +10,9 @@ async function open(page: Page, arm: string) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/?format=docx' + arm);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'paragraph-spacing.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  const canvas = page.locator('.canvas-page canvas, .paged-editor__page canvas').first();
+  const canvas = page.locator('canvas[data-page-index]').first();
   await expect(canvas).toBeVisible({ timeout: 60000 });
-  await canvas.click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
   const input = page.locator('[data-testid=yrs-input], .paged-editor__input');
   await expect(input).toBeEditable();
   await input.press('ControlOrMeta+Home');

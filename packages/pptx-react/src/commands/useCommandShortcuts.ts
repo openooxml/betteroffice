@@ -171,7 +171,9 @@ export function useCommandShortcuts({
     const handleInputChord = (event: KeyboardEvent) => {
       if (!owns(event)) return;
       const target = event.target;
-      if (isInput(target)) disarmClipboardGesture(target);
+      const gestureTarget = isInput(target) ? target
+        : target instanceof Element && !isTextField(target) ? target : null;
+      if (gestureTarget) disarmClipboardGesture(gestureTarget);
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d/.test(event.key)) return;
       const pressed = pressedChord(commands, event);
@@ -179,7 +181,7 @@ export function useCommandShortcuts({
         const alias = inputAlias(event);
         if (alias && shortcutOwner(commands, alias.chord) !== alias.id) {
           releaseKeyFromInput(event);
-          if (isInput(target) && CLIPBOARD_IDS.has(alias.id)) armClipboardGesture(target, 'ignore');
+          if (gestureTarget && CLIPBOARD_IDS.has(alias.id)) armClipboardGesture(gestureTarget, 'ignore');
           return;
         }
         const contributed = commands.pluginShortcuts()
@@ -189,10 +191,13 @@ export function useCommandShortcuts({
         return;
       }
       const { owner, fallback } = pressed;
-      if (owner === fallback) return;
+      if (owner === fallback) {
+        if (gestureTarget && fallback === 'pasteAsPlainText') armClipboardGesture(gestureTarget, 'plain');
+        return;
+      }
       releaseKeyFromInput(event);
-      if (isInput(target) && fallback !== undefined && CLIPBOARD_IDS.has(fallback)) {
-        armClipboardGesture(target, 'ignore');
+      if (gestureTarget && fallback !== undefined && CLIPBOARD_IDS.has(fallback)) {
+        armClipboardGesture(gestureTarget, 'ignore');
       }
     };
 

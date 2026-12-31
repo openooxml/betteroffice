@@ -28,8 +28,8 @@ import type {
   XlsxValidationResult,
 } from '../edits';
 import type {
-  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange,
-  OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
+  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, DataValidationInfo, MergedRange,
+  FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
 } from '../wasm/loader';
 
 /** @internal */
@@ -107,6 +107,7 @@ export interface WorkbookSessionOpenOptions extends OpenWorkbookOptions {
 
 /** @experimental */
 export interface WorkbookInitialPaintRequest {
+  formatConventions?: FormatConventions;
   sheet?: number;
   width: number;
   height: number;
@@ -180,6 +181,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
   readConditionalFormats(request: { sheetId: string }): { ok: boolean; version: string; rules: ConditionalFormatInfo[] };
+  readDataValidations(request: { sheetId: string; range?: string }): { ok: boolean; version: string; rules: DataValidationInfo[] };
   /** @internal */
   readSheetLayout(request: { sheetId: string; columns?: string; rows?: string }): {
     ok: boolean; version: string;
@@ -198,7 +200,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
   sheetView(sheet: number): WorkbookSheetView;
   cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
-  cellInputs(sheet: number, range: string): WorkbookCellInputs;
+  /** With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+  cellInputs(sheet: number, range: string, formatConventions?: FormatConventions): WorkbookCellInputs;
   /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
   translateFormulas(
     items: readonly { formula: string; from: CellPoint; to: CellPoint }[]
@@ -232,6 +235,7 @@ export const WORKBOOK_SESSION_METHODS = {
   collaborationStateAsUpdate: true,
   listDefinedNames: true,
   readConditionalFormats: true,
+  readDataValidations: true,
   readSheetLayout: true,
   readCells: true,
   findText: true,
@@ -270,6 +274,7 @@ export const WORKBOOK_SESSION_POLICIES: MethodPolicies<WorkbookSessionMethods> =
   collaborationStateAsUpdate: { lane: 'collab', reorderable: false },
   listDefinedNames: { lane: 'interactive' },
   readConditionalFormats: { lane: 'interactive' },
+  readDataValidations: { lane: 'interactive' },
   readSheetLayout: { lane: 'interactive' },
   readCells: { lane: 'interactive' },
   findText: { lane: 'interactive' },

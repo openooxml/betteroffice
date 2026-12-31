@@ -1,0 +1,11 @@
+[
+  {"xml": "", "after": 160, "line": 278},
+  {"xml": "<w:docDefaults/>", "after": 160, "line": 278},
+  {"xml": "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults>", "after": 160, "line": 278},
+  {"xml": "<w:style w:type='paragraph' w:styleId='Title'><mc:AlternateContent><mc:Fallback/></mc:AlternateContent></w:style>", "after": 160, "line": 278},
+  {"xml": "<w:docDefaults><w:rPrDefault><w:rPr><mc:AlternateContent><mc:Fallback/></mc:AlternateContent></w:rPr></w:rPrDefault></w:docDefaults>", "after": null, "line": null},
+  {"xml": "<w:docDefaults><w:pPrDefault/></w:docDefaults>", "after": null, "line": null},
+  {"xml": "<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", "after": null, "line": null},
+  {"xml": "<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after='0' w:line='240' w:lineRule='auto'/></w:pPr></w:pPrDefault></w:docDefaults>", "after": 0, "line": 240},
+  {"xml": "<w:docDefaults><mc:AlternateContent><mc:Choice Requires='w14'><w:pPrDefault/></mc:Choice><mc:Fallback><w:pPrDefault/></mc:Fallback></mc:AlternateContent></w:docDefaults>", "after": null, "line": null}
+]

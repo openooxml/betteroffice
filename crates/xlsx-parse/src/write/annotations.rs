@@ -21,7 +21,7 @@ use crate::axis::{AxisMap, SheetAxes};
 use crate::package::{
     PreservedPackage, PreservedSheet, XmlTemplate, parse_relationships, relationship_part_path,
 };
-use crate::xml::{attr, formula_text, resolve_entity, resolve_part_name};
+use crate::xml::{attr, find_entry, formula_text, resolve_entity, resolve_part_name};
 use crate::{MAX_DEPTH, ParseError};
 
 /// Each current sheet's name with where its source rows and columns sit now.
@@ -47,7 +47,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
-enum Refusal {
+pub(super) enum Refusal {
     /// Every cell of an x14 validation group was deleted, which would leave its `ext` empty.
     Deleted,
     PushedOffSheet,
@@ -139,7 +139,7 @@ fn followed_comment_parts(
             continue;
         };
         let path = resolve_part_name(base, target);
-        let Some(bytes) = package.part_bytes(&path) else {
+        let Some((path, bytes)) = find_entry(&package.parts, &path) else {
             continue;
         };
         let patched = if element == b"ClientData" {
@@ -147,11 +147,11 @@ fn followed_comment_parts(
         } else {
             follow_comment_refs(bytes, element, axes)
         }
-        .map_err(|refusal| refusal.in_part(&path))?;
+        .map_err(|refusal| refusal.in_part(path))?;
         if let Some(bytes) = patched
             && !moved.iter().any(|(seen, _)| *seen == path)
         {
-            moved.push((path, bytes));
+            moved.push((path.to_owned(), bytes));
         }
     }
     Ok(moved)
@@ -578,17 +578,11 @@ impl Follower<'_> {
                     },
                 },
             ),
-            Expr::RangeJoin { start, end } => match (start.as_ref(), end.as_ref()) {
-                (
-                    Expr::Ref { sheet, cell: first },
-                    Expr::Ref {
-                        sheet: other,
-                        cell: last,
-                    },
-                ) if sheet == other => {
+            Expr::RangeJoin { start, end } => match (joined_cell(start), joined_cell(end)) {
+                (Some((sheet, first, left)), Some((other, last, right))) if sheet == other => {
                     let range = CellRange {
-                        start: *first,
-                        end: *last,
+                        start: first,
+                        end: last,
                     };
                     followed_reference(
                         expr,
@@ -596,14 +590,8 @@ impl Follower<'_> {
                         range,
                         self.formula_axes(sheet, anchors)?.range(range)?,
                         |range| Expr::RangeJoin {
-                            start: Box::new(Expr::Ref {
-                                sheet: sheet.clone(),
-                                cell: range.start,
-                            }),
-                            end: Box::new(Expr::Ref {
-                                sheet: sheet.clone(),
-                                cell: range.end,
-                            }),
+                            start: grouped_cell(sheet, range.start, left),
+                            end: grouped_cell(sheet, range.end, right),
                         },
                     )
                 }
@@ -630,9 +618,39 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            // a link to another workbook
+            Expr::Name { name, .. } if name.starts_with('[') && !name.starts_with("[0]!") => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
     }
+}
+
+fn joined_cell(mut expr: &Expr) -> Option<(&Option<String>, CellRef, usize)> {
+    let mut groups = 0;
+    while let Expr::FuncCall { name, args, .. } = expr
+        && name.is_empty()
+        && let [inner] = args.as_slice()
+    {
+        groups += 1;
+        expr = inner;
+    }
+    match expr {
+        Expr::Ref { sheet, cell } => Some((sheet, *cell, groups)),
+        _ => None,
+    }
+}
+
+fn grouped_cell(sheet: &Option<String>, cell: CellRef, groups: usize) -> Box<Expr> {
+    let mut expr = Expr::Ref {
+        sheet: sheet.clone(),
+        cell,
+    };
+    for _ in 0..groups {
+        expr = Expr::func_call("", vec![expr]);
+    }
+    Box::new(expr)
 }
 
 fn followed_reference<T: PartialEq>(
@@ -977,13 +995,13 @@ fn numbers<const N: usize>(
     found.try_into().map_err(|_| Refusal::Unreadable)
 }
 
-fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
+pub(super) fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
     (Reader::from_str(body), source.len() - body.len())
 }
 
 /// The span and raw text of attribute `name` on an element read from `source`.
-fn attribute_span<'s>(
+pub(super) fn attribute_span<'s>(
     source: &'s str,
     element: &BytesStart<'_>,
     name: &[u8],
@@ -1011,7 +1029,7 @@ fn attribute_span<'s>(
 
 /// `source` with each span replaced, or `None` when there is nothing to replace. Spans never
 /// overlap.
-fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
+pub(super) fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
     if edits.is_empty() {
         return None;
     }
@@ -1074,8 +1092,30 @@ mod tests {
         );
         assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
         assert_eq!(
+            formula("OFFSET(Data!B9,,,2,)"),
+            Some("OFFSET(Data!B10,,,2,)".into())
+        );
+        assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
+        );
+    }
+
+    #[test]
+    fn validation_deletion_clips_grouped_endpoints_as_one_range() {
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(0, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let anchors = Anchors {
+            before: CellRef::new(4, 2),
+            after: CellRef::new(4, 2),
+        };
+        assert_eq!(
+            follower.formula("(SUM(((A1)):(B4))>0)", anchors).unwrap(),
+            Some("(SUM(((A1)):(B3))>0)".into())
         );
     }
 

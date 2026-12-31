@@ -4,11 +4,11 @@ import { bindEngine, boundEngine } from './handle-engine';
 import { imageSize } from 'image-size';
 import { pptxBatchSchema, pptxProposalEditSchema, type PptxAgentBatch, type PptxAgentEdit, type PptxProposalEdit } from './pptx-schema';
 import { loadPptxFonts, pptxFontFaces, pptxThemeFonts, renderPptxSlide, type PptxThemeFonts } from './pptx-render';
-import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
+import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
 import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
-export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
+export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved' | 'hidden' | 'shown'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
 interface Paragraph { ref: string; paragraphId: string; slide: number; story: PptxStoryText; start: number; end: number; editable: boolean }
 interface HeldMatch { ref: string; slide: number; target: PptxStoryTarget; start: number; paragraphStart: number; text: string; version: string }
 
@@ -214,11 +214,26 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
   private slideChanges(proposal: Proposal): SlideTextChange[] {
     const slides = new Map(this.handle.proposalSlideStrip(proposal.id).map(entry =>
       [entry.slideId, (entry.previewIndex ?? entry.liveIndex ?? 0) + 1] as const));
-    return proposal.changes.map(change => ({
-      ref: change.shapeId ?? change.slideId, slide: change.shapeId ? slides.get(change.slideId) ?? 1 : (change.afterIndex ?? change.beforeIndex ?? 0) + 1,
-      story: '', start: 0, oldText: change.oldText, newText: change.newText,
-      kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
-    }));
+    const hidden = new Map<string, boolean>(), changed = new Set<string>();
+    for (const edit of proposal.edits) {
+      if (!edit.type.startsWith('setSlide') || !('slideId' in edit)) continue;
+      const slideId = edit.slideId.startsWith('@') ? proposal.refs?.[edit.slideId.slice(1)] : edit.slideId;
+      if (slideId === undefined) continue;
+      if (edit.type === 'setSlideHidden') hidden.set(slideId, edit.hidden);
+      else changed.add(slideId);
+    }
+    return proposal.changes.flatMap((change): SlideTextChange[] => {
+      const index = change.shapeId ? null : change.afterIndex ?? change.beforeIndex ?? null;
+      const entry: SlideTextChange = {
+        ref: change.shapeId ?? change.slideId, slide: index === null ? slides.get(change.slideId) ?? 1 : index + 1,
+        story: '', start: 0, oldText: change.oldText, newText: change.newText,
+        kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
+      };
+      const hides = change.shapeId || change.kind === 'deleted' ? undefined : hidden.get(change.slideId);
+      if (hides === undefined) return [entry];
+      const visibility: SlideTextChange = { ...entry, oldText: '', newText: '', kind: hides ? 'hidden' : 'shown' };
+      return change.kind === 'content' && !changed.has(change.slideId) ? [visibility] : [entry, visibility];
+    });
   }
 
   private stageSlideProposal(input: { author: string; note?: string }, edits: ProposalEdit[], version: string): AgentProposal<SlideTextChange> {
@@ -271,7 +286,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     const result = this.handle.acceptProposal(held.engineId);
     held.value.status = 'accepted';
     return { id, status: 'accepted' as const, receipt: { applied: result.applied, version: this.handle.version(),
-      changedSlides: held.value.changes.length, changedStories: 0 } };
+      changedSlides: new Set(held.value.changes.map(change => change.ref)).size, changedStories: 0 } };
   }
 
   override reject(id: string): RejectResult<'pptx'> {
@@ -416,9 +431,9 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return renderPptxSlide(this.handle, deck.slides.findIndex(s => s.id === slide.id) + 1, options.scale, undefined, this.themeFonts);
   }
 
-  async exportMarkdown(options?: PptxExportOptions): Promise<MarkdownExport<'pptx'>> {
+  async exportMarkdown(options?: PptxExportOptions, markdownOptions?: PptxMarkdownOptions): Promise<MarkdownExport<'pptx'>> {
     this.alive();
-    return this.handle.exportMarkdown(options);
+    return this.handle.exportMarkdown(options, markdownOptions);
   }
 
   override async render(page?: number, proposal?: string): Promise<RenderedPage> {

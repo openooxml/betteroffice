@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// usage: bun scripts/api-surface.ts --write <xlsx|pptx|docx|fonts|agents> | bun scripts/api-surface.ts --check <xlsx|pptx|docx|fonts|agents|xlsx-native|pptx-native>
+// usage: bun scripts/api-surface.ts --write <xlsx|pptx|docx|vsdx|fonts|agents> | bun scripts/api-surface.ts --check <xlsx|pptx|docx|vsdx|fonts|agents|xlsx-native|pptx-native>
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -46,6 +46,13 @@ export const FORMATS: Record<string, FormatConfig> = {
       ".": "src/index.ts",
       "./worker": "src/worker.ts",
       "./collaboration": "src/collaboration/index.ts",
+    },
+  },
+  vsdx: {
+    packageDir: "packages/vsdx",
+    packageName: "@betteroffice/vsdx",
+    entries: {
+      ".": "src/index.ts",
     },
   },
   fonts: {

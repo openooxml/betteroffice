@@ -147,6 +147,10 @@ fn created_key(values: &BTreeMap<String, Any>) -> Option<&str> {
     (map_number(num_pr, "numId") == Some(recorded)).then_some(key.as_ref())
 }
 
+pub(crate) fn is_numbering_off(num_pr: &serde_json::Value) -> bool {
+    num_pr.get("numId").and_then(serde_json::Value::as_f64) == Some(0.0)
+}
+
 /// The numbering instance and level the `numPr` of `values` names, `(numId, ilvl)`, whatever list
 /// the paragraph is on; `None` when it names none.
 pub(crate) fn numbered_level(values: &BTreeMap<String, Any>) -> Option<(f64, f64)> {
@@ -423,6 +427,18 @@ fn joined_list(
     }
 }
 
+/// The attributes of the paragraph `para_id` in whichever story holds it.
+fn paragraph_values<T: ReadTxn>(txn: &T, para_id: &str) -> Option<BTreeMap<String, Any>> {
+    let stories = txn.get_map(crate::STORIES)?;
+    crate::live_stories(&stories, txn)
+        .filter_map(|(_, story)| story.cast::<TextRef>().ok())
+        .flat_map(|story| crate::pilcrows(&story, txn))
+        .find(|(_, pilcrow)| {
+            crate::map_string(pilcrow, txn, crate::PARA_ID).as_deref() == Some(para_id)
+        })
+        .map(|(_, pilcrow)| pilcrow_values(&pilcrow, txn))
+}
+
 /// The attributes a pilcrow holds.
 fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
     pilcrow
@@ -522,9 +538,9 @@ impl EditingDoc {
     }
 
     /// As [`Self::ensure_list_definition`] for a paragraph of a selection whose first paragraph
-    /// is `lead`: when `lead` is on a list of `kind`, the paragraph goes on that list before any
-    /// other is looked at, at its own level where that list has it in that kind, else at
-    /// `lead`'s.
+    /// is `lead`, in this story or another: when `lead` is on a list of `kind`, the paragraph goes
+    /// on that list before any other is looked at, at its own level where that list has it in that
+    /// kind, else at `lead`'s.
     pub fn ensure_list_definition_after(
         &self,
         ctx: &EditCtx,
@@ -552,12 +568,12 @@ impl EditingDoc {
             let join = |values: &BTreeMap<String, Any>| {
                 joined_list(values, &definitions, kind, level, source)
             };
-            let lead_at = match lead {
-                Some(lead) if lead != para_id => position(lead),
-                _ => None,
-            };
-            let led = lead_at
-                .map(|at| pilcrow_values(&pilcrows[at].1, &txn))
+            let led = lead
+                .filter(|lead| *lead != para_id)
+                .and_then(|lead| match position(lead) {
+                    Some(at) => Some(pilcrow_values(&pilcrows[at].1, &txn)),
+                    None => paragraph_values(&txn, lead),
+                })
                 .and_then(|values| {
                     join(&values).or_else(|| joined_list(&values, &definitions, kind, None, source))
                 });

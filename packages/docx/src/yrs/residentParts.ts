@@ -1,6 +1,7 @@
 import type { Document, SectionProperties, HeaderFooterType, HeaderFooter, Footnote, Endnote, Relationship } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { RetainedFrame } from '../layout/render/frameDelta';
+import { withWatermarkPaint, withoutWatermarkPaint } from '../docx/layoutWatermarks';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
 
 export interface DocxPartTarget {
@@ -36,7 +37,7 @@ export interface ResidentPartMetadata {
 export function partMetadata(document: Document): ResidentPartMetadata {
   const pkg = document.package;
   return { body: { sections: pkg.document.sections?.map(section => ({ ...section, content: [] })), finalSectionProperties: pkg.document.finalSectionProperties },
-    headers: pkg.headers ? [...pkg.headers].map(([id, part]) => [id, { ...part, content: [] }]) : undefined,
+    headers: pkg.headers ? [...pkg.headers].map(([id, part]) => [id, { ...withoutWatermarkPaint(part), content: [] }]) : undefined,
     footers: pkg.footers ? [...pkg.footers].map(([id, part]) => [id, { ...part, content: [] }]) : undefined,
     footnotes: pkg.footnotes?.map(note => ({ ...note, content: [] })),
     endnotes: pkg.endnotes?.map(note => ({ ...note, content: [] })),
@@ -46,7 +47,8 @@ export function partMetadata(document: Document): ResidentPartMetadata {
 export function withPartMetadata(document: Document, metadata: ReturnType<typeof partMetadata>): Document {
   const value = metadata;
   return { ...document, package: { ...document.package, document: { ...document.package.document, ...value.body },
-    headers: value.headers ? new Map(value.headers) : undefined, footers: value.footers ? new Map(value.footers) : undefined,
+    headers: value.headers ? new Map(value.headers.map(([id, part]) => [id, withWatermarkPaint(part, document.package.headers?.get(id))])) : undefined,
+    footers: value.footers ? new Map(value.footers) : undefined,
     footnotes: value.footnotes, endnotes: value.endnotes, relationships: value.relationships ? new Map(value.relationships) : undefined } };
 }
 
@@ -60,9 +62,13 @@ export function validPartTarget(value: unknown): value is DocxPartTarget {
     (p.noteId === undefined || Number.isSafeInteger(p.noteId) && Number(p.noteId) > 0);
 }
 
+function findSection(document: Document, section: string) {
+  return section === 'final' ? undefined
+    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section);
+}
+
 function properties(document: Document, section: string): SectionProperties | null {
-  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {}
-    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section)?.properties ?? null;
+  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {} : findSection(document, section)?.properties ?? null;
 }
 
 function partVariant(engine: ResidentEngineSession, target: DocxPartTarget, properties: SectionProperties): HeaderFooterType | null {
@@ -85,11 +91,26 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
   }
   const variant = partVariant(engine, target, props);
   if (!variant) return null;
-  const refs = target.kind === 'header' ? props.headerReferences : props.footerReferences;
-  const ref = refs?.find(ref => ref.type === variant);
-  if (!ref) return null;
-  const story = engine.partStory(ref.rId);
-  return engine.geometryReader.hasStory(story) ? { ...target, variant, story } : null;
+  const key = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
+  const missing = new Set<string>();
+  const find = (current: SectionProperties) => {
+    for (const ref of current[key] ?? []) {
+      if (ref.type !== variant || missing.has(ref.rId)) continue;
+      const story = engine.partStory(ref.rId);
+      if (engine.geometryReader.hasStory(story)) return { ...target, variant, story };
+      missing.add(ref.rId);
+    }
+  };
+  const section = findSection(document, target.section)?.id;
+  const own = find(props) ?? (section === undefined ? undefined : find(engine.inheritedReferences(section)));
+  if (own) return own;
+  if (!props[key]?.some(ref => ref.type === variant)) return null;
+  const sections = document.package.document.sections ?? [];
+  for (let i = sections.findIndex(entry => entry.properties === props) - 1; i >= 0; i--) {
+    const inherited = find(sections[i]!.properties);
+    if (inherited) return inherited;
+  }
+  return null;
 }
 
 export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null {
@@ -110,7 +131,8 @@ export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPa
       [key]: [...notes.filter(note => note.id !== target.noteId), { type: target.kind, id: target.noteId, noteType: 'normal', content: [] }] } };
   }
   const variant = partVariant(engine, target, props);
-  if (!variant) return null;
+  const section = findSection(document, target.section)?.id;
+  if (!variant || section !== undefined && !engine.storesAddedReferences(section)) return null;
   const id = `rIdPart${crypto.randomUUID().replaceAll('-', '')}`;
   const name = target.kind === 'header' ? 'headers' : 'footers';
   const refKey = target.kind === 'header' ? 'headerReferences' : 'footerReferences';

@@ -1,4 +1,5 @@
-import { open } from './worker/peerlessTestHarness';
+import { deck, open } from './worker/peerlessTestHarness';
+import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import { describe, expect, jest, mock, test } from 'bun:test';
 import { act, waitFor } from '@testing-library/react';
 import type { AutosaveInfo, AutosaveState } from '../../../shared/autosave/autosave';
@@ -43,6 +44,37 @@ describe('PptxEditor autosave', () => {
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(sizes).toEqual([bytes.byteLength]);
     expect(transitions(states)).toEqual(['idle', 'dirty', 'saving', 'saved']);
+  }, 30_000);
+
+  test('saves once when the slide hydrates after all postponements', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const states: AutosaveState[] = [];
+    const autosave = { idleMs: 20, retryMs: 20, maxMs: 500 };
+    const { api, stage } = await open({ autosave, onSave: saved, onSaveState: (state) => states.push(state) });
+    const resize = (width: number) => {
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: width });
+      window.dispatchEvent(new Event('resize'));
+    };
+    const width = stage.clientWidth;
+    act(() => resize(0));
+    expect(api.hydrated).toBe(false);
+
+    await insertSlide(api);
+    await waitFor(() => {
+      expect(states.filter((state) => state === 'saving')).toHaveLength(4);
+      expect(states[states.length - 1]).toBe('dirty');
+    }, { timeout: 10_000 });
+    expect(saved).not.toHaveBeenCalled();
+
+    await act(async () => { resize(width); await api.whenHydrated(); });
+    expect(api.hydrated).toBe(true);
+    await waitFor(() => {
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(states[states.length - 1]).toBe('saved');
+    }, { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(states[states.length - 1]).toBe('saved');
   }, 30_000);
 
   test('arms again after a save, so a later edit is written too', async () => {
@@ -92,6 +124,29 @@ describe('PptxEditor autosave', () => {
     } finally {
       jest.useRealTimers();
     }
+  }, 30_000);
+
+  test('drops a pending save and runs ready cleanup when a Blob replaces the deck', async () => {
+    const saved = mock(() => {});
+    const state = mock(() => {});
+    const initial = await open({ autosave: false, onSave: saved, onSaveState: state });
+    const file = await deck();
+    const dispose = mock(() => {});
+    const ready = mock((_api: PptxAsyncEditorApi) => dispose);
+    initial.view.rerender(initial.ui(undefined, false, { file, onReady: ready }));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await insertSlide(ready.mock.calls[0]![0]);
+    expect(state).toHaveBeenCalledWith('dirty', expect.anything());
+    const autosave = { idleMs: 300 };
+    const next = new Blob([file.slice()]);
+    const opened = mock(() => {});
+    initial.view.rerender(initial.ui(undefined, false, { file, onReady: ready, autosave }));
+    initial.view.rerender(initial.ui(undefined, false, { file: next, onReady: opened, autosave }));
+    expect(dispose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    expect(saved).not.toHaveBeenCalled();
+    expect(state).not.toHaveBeenCalledWith('saving', expect.anything());
   }, 30_000);
 
   test('holds an edit while autosave is false and saves it once when it is true again', async () => {

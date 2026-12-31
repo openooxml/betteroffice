@@ -24,7 +24,11 @@ fn band_xml(root: &str, label: &str) -> String {
     )
 }
 
-fn check_layouts(bytes: &[u8], section_count: usize, check: impl Fn(&str, &[Value], &[Value])) {
+fn check_layouts(
+    bytes: &[u8],
+    section_count: usize,
+    mut check: impl FnMut(&str, &[Value], &[Value]),
+) {
     let engine = EngineSession::new(76503);
     seed_from_docx(engine.doc(), bytes).unwrap();
     let sections: Vec<_> = engine
@@ -131,6 +135,119 @@ fn an_inherited_first_header_does_not_reserve_or_paint_a_default_header() {
 #[test]
 fn an_inherited_first_footer_does_not_reserve_or_paint_a_default_footer() {
     assert_first_page_band_stays_in_its_section("footer", "ftr", "bottom");
+}
+
+fn check_missing_parts(variant: &str, refs: [&[(&str, &str)]; 2], expected: [(&str, &str); 2]) {
+    let title = if variant == "first" {
+        "<w:titlePg/>"
+    } else {
+        ""
+    };
+    let mut bands = [Vec::new(), Vec::new()];
+    for include_missing in [false, true] {
+        let [first, last] = refs.map(|references| {
+            let mut refs = String::new();
+            for &(kind, id) in references {
+                if include_missing || !id.starts_with("missing") {
+                    refs.push_str(&format!(
+                        r#"<w:{kind}Reference w:type="{variant}" r:id="{id}"/>"#
+                    ));
+                }
+            }
+            format!("<w:sectPr>{refs}{GEOMETRY}{title}</w:sectPr>")
+        });
+        let xml = format!(
+            "<w:p><w:pPr>{first}</w:pPr><w:r><w:t>One</w:t></w:r></w:p>\
+             <w:p><w:r><w:t>Two</w:t></w:r></w:p>{last}"
+        );
+        let mut package = fixture::Package::new(&xml)
+            .part("h.xml", "h", "header", "header", &band_xml("hdr", "Head"))
+            .part("f.xml", "f", "footer", "footer", &band_xml("ftr", "Foot"))
+            .rel("missingH", "header", "absent.xml");
+        if variant == "even" {
+            package = package.part(
+                "settings.xml",
+                "settings",
+                "settings",
+                "settings",
+                &format!(
+                    "<w:settings {}><w:evenAndOddHeaders/></w:settings>",
+                    fixture::NS
+                ),
+            );
+        }
+        check_layouts(&package.bytes(), 2, |source, layout, pages| {
+            assert_eq!(pages.len(), expected.len(), "{source}");
+            for (page, painted) in layout.iter().zip(pages) {
+                assert!(page["margins"]["top"].is_number(), "{source}");
+                bands[usize::from(include_missing)].push(json!([
+                    page["margins"],
+                    page["bodyMargins"],
+                    painted["header"],
+                    painted["footer"]
+                ]));
+            }
+            for (page, (header, footer)) in pages.iter().zip(expected) {
+                for (kind, label) in [("header", header), ("footer", footer)] {
+                    let text: String = page[kind]["primitives"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|primitive| primitive["text"].as_str())
+                        .collect();
+                    assert_eq!(text, label, "{source} {kind} in {xml}");
+                }
+            }
+        });
+    }
+    let [without, with] = bands;
+    assert_eq!(with, without, "margins and bands");
+}
+
+#[test]
+fn missing_default_first_and_even_references_inherit_the_matching_header_and_footer() {
+    for variant in ["default", "first", "even"] {
+        let bands = ("Head", "Foot");
+        let cover = if variant == "even" { ("", "") } else { bands };
+        check_missing_parts(
+            variant,
+            [
+                &[("header", "h"), ("footer", "f")],
+                &[("header", "missingH"), ("footer", "missingF")],
+            ],
+            [cover, bands],
+        );
+    }
+}
+
+#[test]
+fn missing_first_section_header_and_later_footer_keep_the_other_band() {
+    check_missing_parts(
+        "default",
+        [
+            &[("header", "missingH"), ("footer", "f")],
+            &[("header", "h"), ("footer", "missingF")],
+        ],
+        [("", "Foot"), ("Head", "Foot")],
+    );
+}
+
+#[test]
+fn missing_duplicate_does_not_mask_a_valid_default_header() {
+    check_missing_parts(
+        "default",
+        [&[("header", "h"), ("header", "missingH")], &[]],
+        [("Head", ""), ("Head", "")],
+    );
+}
+
+#[test]
+fn every_reference_missing_leaves_both_pages_empty_of_headers_and_footers() {
+    check_missing_parts(
+        "default",
+        [&[("header", "missingH")], &[("footer", "missingF")]],
+        [("", ""), ("", "")],
+    );
 }
 
 fn assert_header_pages(bytes: &[u8], section_count: usize, expected: &[(u64, Option<&str>)]) {

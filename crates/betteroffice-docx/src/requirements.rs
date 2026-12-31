@@ -2,6 +2,7 @@
 
 use docx_parse::notes::Note;
 use docx_parse::s9::S9SectionWire;
+use docx_parse::vml::Watermark;
 use serde_json::{Value, json};
 
 use betteroffice_fonts::FontNeed;
@@ -62,6 +63,32 @@ pub(crate) fn layout_package(model: &DocumentModel) -> Result<Value> {
     if let Some(styles) = &model.styles {
         package["styles"] = serde_json::to_value(styles).map_err(json_error)?;
     }
+    let mut headers = Vec::new();
+    for (id, header) in &model.headers {
+        let Some(watermark) = &header.watermark else {
+            continue;
+        };
+        let mut shape_box = serde_json::to_value(&header.watermark_box).map_err(json_error)?;
+        let part = if let Some(paint) = shape_box.get_mut("paint") {
+            if paint["watermark"]["kind"] != "text" {
+                continue;
+            }
+            paint.take()
+        } else {
+            if !matches!(watermark, Watermark::Text { .. }) {
+                continue;
+            }
+            let mut part = json!({"watermark": watermark});
+            if !shape_box.is_null() {
+                part["watermarkBox"] = shape_box;
+            }
+            part
+        };
+        headers.push(Value::Array(vec![Value::String(id.clone()), part]));
+    }
+    if !headers.is_empty() {
+        package["headerEntries"] = Value::Array(headers);
+    }
     Ok(package)
 }
 
@@ -105,7 +132,7 @@ impl Document {
                 docx_edit::seed_from_parsed_docx(
                     engine.doc(),
                     self.envelope(),
-                    self.original_parts.clone(),
+                    self.original_parts.to_vec(),
                     self.source_bytes(),
                     self.source_depth,
                 )
@@ -113,15 +140,17 @@ impl Document {
                 layout_package(self.model())?
             } else {
                 let bytes = self.save()?;
-                let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-                    &bytes,
-                    docx_parse::S9ParseOptions {
-                        detect_variables: false,
-                        source_ordinals: true,
-                        ..Default::default()
-                    },
-                    &ParseLimits::default(),
-                )?;
+                let (parsed, parts, depth, _) =
+                    docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+                        &bytes,
+                        docx_parse::S9ParseOptions {
+                            detect_variables: false,
+                            source_ordinals: true,
+                            ..Default::default()
+                        },
+                        &ParseLimits::default(),
+                        |_| None,
+                    )?;
                 let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
                 docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                     .map_err(render_error)?;

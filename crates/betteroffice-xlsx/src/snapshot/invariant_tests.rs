@@ -1030,6 +1030,19 @@ fn snapshot_shared_text_surrogate_interior_refuses_without_integration() {
 }
 
 #[test]
+fn snapshot_refuses_a_table_created_only_in_the_model() {
+    let budget = budgets()[0];
+    let mut worker = worker(&source(false, false));
+    worker.authority_for_test();
+    worker.model.tables[0].created = Some(xlsx_model::CreatedTable::default());
+    let chunks = encode(&worker, budget);
+    assert_eq!(
+        assert_refuses_before_ready(&chunks, budget),
+        "snapshot authority and model disagree"
+    );
+}
+
+#[test]
 fn snapshot_charts_require_source_package_before_ready() {
     let budget = budgets()[0];
     let mut worker = worker(&source(false, false));
