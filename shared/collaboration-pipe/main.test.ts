@@ -204,6 +204,22 @@ test('a command the worker refuses while the document stays open ends the connec
   pipe.piped.destroy();
 });
 
+test('a host that disconnects before the loss is told hears no end', async () => {
+  const pipe = setup();
+  pipe.emit({ type: 'open' });
+  const ended: unknown[] = [];
+  pipe.piped.onStatus((change) => ended.push(change.ended));
+  pipe.lose('Collaboration worker failed');
+  pipe.piped.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pipe.piped.ended).toBeUndefined();
+  expect(ended).toEqual([undefined]);
+  expect(pipe.errors.map((error) => error.message)).toEqual(['Collaboration worker failed']);
+  pipe.piped.connect();
+  expect(pipe.piped.ended).toBe('reload');
+  pipe.piped.destroy();
+});
+
 test('connecting again from a status listener hides the end from later listeners and keeps its error', () => {
   const pipe = setup();
   pipe.emit({ type: 'open' });

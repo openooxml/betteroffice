@@ -89,7 +89,7 @@ interface Endpoint<Prov> {
   provider: Prov;
   transport: WorkerPipeTransport;
   through: number;
-  /** While true the worker replays a call main already made: it sends nothing and asks for no transport call. */
+  /** While true the worker replays a call main already made and has reported itself: only its peers go back. */
   echo: boolean;
   leaveClock: number | null;
   stop: Array<() => void>;
@@ -192,7 +192,9 @@ export function createCollaborationPipeHost<Prov extends PipeProvider<C, P>, C =
     endpoint = { id, provider, transport, through: 0, echo: false, leaveClock: null, stop: [] };
     let subscribed = false;
     endpoint.stop.push(
-      provider.onStatus((change) => emit(id, { do: 'status', ...change, through: endpoint.through })),
+      provider.onStatus((change) => {
+        if (!endpoint.echo) emit(id, { do: 'status', ...change, through: endpoint.through });
+      }),
       provider.onError((error) => {
         if (!endpoint.echo) {
           const reported = {

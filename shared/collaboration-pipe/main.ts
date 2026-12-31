@@ -230,6 +230,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     if (this.isDestroyed) return;
     const active = this.wantsConnection || this.unsubscribeTransport !== null || this.connectionStatus !== 'disconnected';
     if (this.closed || !active) {
+      this.floor = ++this.seq;
       this.setStatus('disconnected', false);
       return;
     }
@@ -412,15 +413,15 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   }
 
   private receive(out: readonly PipeOutput<P>[]): void {
-    const { floor } = this;
+    let ended = false;
     for (const output of out) {
       if (this.closed || this.isDestroyed) return;
       if (output.do === 'lost') {
         this.lose(REPLICA_RETIRED, 'reload');
         return;
       }
-      // A listener may connect again on the status before the error that came with it.
-      if (output.through < (output.do === 'error' ? floor : this.floor)) continue;
+      // The error of an end goes with its status, also when a listener connects again in between.
+      if (output.through < this.floor && !(ended && output.do === 'error')) continue;
       switch (output.do) {
         case 'unsubscribe': {
           const errors = this.release(false);
@@ -441,6 +442,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
           break;
         case 'status':
           // A transport close can overtake the worker's final status for this connection.
+          if (output.ended) ended = true;
           if (output.ended || output.through >= this.sendFloor) this.setStatus(output.status, output.synced, output.ended);
           break;
         case 'peers': {
@@ -532,11 +534,12 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     if (this.isDestroyed) return;
     this.lost = ended;
     this.sendLeave();
+    const { floor } = this;
     const active = this.wantsConnection || this.connectionStatus !== 'disconnected';
     const errors = this.release(active);
     setTimeout(() => {
       if (this.isDestroyed) return;
-      this.setStatus('disconnected', false, active || this.connectionEnded ? ended : undefined);
+      this.setStatus('disconnected', false, floor === this.floor && (active || this.connectionEnded) ? ended : undefined);
       this.report(this.options.makeError('replica', reason));
       for (const error of errors) this.report(error);
     }, 0);
