@@ -18,6 +18,9 @@ pub(crate) mod hidden_sizes;
 mod merge_overlap;
 mod own_values;
 mod preserved_fragments;
+#[cfg(feature = "pdf")]
+#[path = "print.rs"]
+pub(crate) mod print;
 mod proposal_preview;
 mod proposals;
 pub(crate) mod reads;
@@ -84,9 +87,10 @@ use xlsx_render::region::{
 use xlsx_render::scaled;
 use xlsx_render::{
     CellFormats, ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics,
-    RenderError, Viewport, build_display_list_with_geometry_and_formats, chart_at_point,
-    display_text, display_viewport_with_geometry, moved_chart_anchor, resized_chart_anchor,
-    resolve_chart_anchor, visible_merged_ranges_with_geometry,
+    RenderError, Viewport, build_display_list_with_geometry_and_formats,
+    build_print_range_with_geometry, chart_at_point, display_text, display_viewport_with_geometry,
+    moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
+    visible_merged_ranges_with_geometry,
 };
 
 #[cfg(feature = "raster")]
@@ -776,6 +780,12 @@ fn rules_cannot_be_shared() -> Error {
 
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
+}
+
+struct PrintSheet {
+    geometry: GridGeometry,
+    fallback: Option<OnceLock<GridGeometry>>,
+    pictures: Arc<Vec<SheetPicture>>,
 }
 
 #[derive(Default)]
@@ -4410,21 +4420,13 @@ impl Workbook {
         self.proposals.remove(id)
     }
 
-    /// Prints one range without changing workbook data or viewport state.
-    pub fn print_display_list(
+    fn prepare_print_sheet(
         &self,
         sheet: SheetId,
-        range: CellRange,
+        sheet_ref: &Sheet,
         metrics: &PrintMetrics,
-        gridlines: bool,
-    ) -> Result<DisplayList> {
-        validate_cell_ref(range.start)?;
-        validate_cell_ref(range.end)?;
-        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
-        {
-            return Err(Error::InvalidViewport);
-        }
-        let sheet_ref = self.sheet(sheet)?;
+        pictures: Arc<Vec<SheetPicture>>,
+    ) -> PrintSheet {
         let index = sheet.0 as usize;
         let source_row_rules = match (
             self.source_package.as_ref(),
@@ -4443,13 +4445,55 @@ impl Workbook {
                 }),
             _ => None,
         };
-        let use_source_row_rules = source_row_rules.is_some();
-        let mut geometry = GridGeometry::for_print_with_custom_rows(
+        let fallback = source_row_rules.is_some().then(OnceLock::new);
+        let geometry = GridGeometry::for_print_with_custom_rows(
             sheet_ref,
             &self.model.styles,
             metrics,
             source_row_rules,
         );
+        PrintSheet {
+            geometry,
+            fallback,
+            pictures,
+        }
+    }
+
+    /// Prints one range without changing workbook data or viewport state.
+    pub fn print_display_list(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+    ) -> Result<DisplayList> {
+        self.print_range(sheet, range, metrics, gridlines, None)
+    }
+
+    fn print_range(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+        plan: Option<&PrintSheet>,
+    ) -> Result<DisplayList> {
+        validate_cell_ref(range.start)?;
+        validate_cell_ref(range.end)?;
+        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
+        {
+            return Err(Error::InvalidViewport);
+        }
+        let sheet_ref = self.sheet(sheet)?;
+        let standalone;
+        let prepared = match plan {
+            Some(prepared) => prepared,
+            None => {
+                standalone =
+                    self.prepare_print_sheet(sheet, sheet_ref, metrics, self.sheet_pictures(sheet));
+                &standalone
+            }
+        };
         let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
             let x = geometry.col_x(range.start.col);
             let y = geometry.row_y(range.start.row);
@@ -4467,25 +4511,27 @@ impl Workbook {
             )?;
             Ok(viewport)
         };
-        let viewport = match print_viewport(&geometry) {
-            Err(_) if use_source_row_rules => {
-                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
-                print_viewport(&geometry)?
+        let (geometry, viewport) = match (print_viewport(&prepared.geometry), &prepared.fallback) {
+            (Err(_), Some(fallback)) => {
+                let geometry = fallback.get_or_init(|| {
+                    GridGeometry::for_print(sheet_ref, &self.model.styles, metrics)
+                });
+                (geometry, print_viewport(geometry)?)
             }
-            result => result?,
+            (result, _) => (&prepared.geometry, result?),
         };
-        let mut frame = xlsx_render::build_frame_with_geometry(
+        let include_hidden_spans = plan.is_none();
+        let mut frame = build_print_range_with_geometry(
             &self.model,
             sheet,
             &viewport,
-            &[],
-            &self.sheet_pictures(sheet),
-            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
-            Some((metrics, gridlines)),
-            Some(&geometry),
-            None,
+            geometry,
+            metrics,
+            gridlines,
+            include_hidden_spans,
+            &prepared.pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            &FormatConventions::default(),
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
             |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols),
         )
         .map_err(Error::from)?;

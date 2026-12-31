@@ -368,12 +368,7 @@ impl Renderer {
         let version = Rc::new(session.version());
         self.sync_package(session);
         let mut keys = BTreeMap::new();
-        let slides: Vec<_> = snapshot
-            .slides
-            .iter()
-            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
-            .collect();
-        let slide_part_paths = pptx_edit::SlideScope::link_part_paths(session.package(), &slides);
+        let slide_part_paths = snapshot.link_part_paths(session.package());
         for (index, slide) in snapshot.slides.iter().enumerate() {
             let marks = session.slide_links(slide).map_err(engine_error)?;
             let key = self.slide_key(

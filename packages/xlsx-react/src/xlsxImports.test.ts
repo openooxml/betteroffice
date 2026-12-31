@@ -19,7 +19,7 @@ const deferredModules = ['XlsxEditorContent.tsx', 'LegacyXlsxEditor.tsx', 'XlsxA
   'worker/PeerlessWorkerSurface.tsx', 'worker/PeerlessWorkerInputs.tsx', 'worker/WorkerDraftController.ts',
   'worker/WorkerPresentationStore.ts', 'worker/createAsyncEditorApi.ts', 'commands/peerlessWorkerInputCoordinator.ts',
   'commands/usePeerlessWorkerXlsxCommands.ts', 'plugins/createPeerlessPluginDocument.ts', 'plugins/createPeerlessPluginClients.ts']
-  .map((path) => `packages/xlsx-react/src/${path}`);
+  .map((path) => `packages/xlsx-react/src/${path}`).concat('shared/BlobFile.tsx', 'shared/readInput.ts', 'shared/editorRef.ts');
 
 test('default editor static chunks exclude the legacy and in-thread editors', async () => {
   const result = await build({

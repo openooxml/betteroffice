@@ -148,7 +148,7 @@ export function createPeerlessShellController(initial: Options) {
   let fontFamilies: string[] = [];
   let metadata: { binding: PeerlessEditSessionBinding; version: number; value: DocxDocumentReadValues['toolbarMetadata'] } | null = null;
   let firstPainted = false;
-  let readyAnnounced = false;
+  let readyAnnouncement: { cleanup?: () => void } | null = null;
   let workerMemory: WasmModuleMemory[] | null = null;
   let pressure: DocxMemoryPressureLevel = 'normal';
   let reviewValue: DocxReviewSnapshot | null = null;
@@ -180,6 +180,11 @@ export function createPeerlessShellController(initial: Options) {
       try { options.onError?.(error instanceof Error ? error : new Error(String(error))); } catch {}
     }
   };
+  const closeReadyDocument = () => {
+    const cleanup = readyAnnouncement?.cleanup;
+    readyAnnouncement = null;
+    if (cleanup) emit(() => cleanup(), undefined);
+  };
   const selectionChanged = (view: PeerlessViewSnapshot | null) => {
     const selection = view?.workerSelection;
     const toolbar = view?.editState?.toolbar;
@@ -194,10 +199,13 @@ export function createPeerlessShellController(initial: Options) {
   const reset = (status: typeof snapshot.status, error: Error | null = null, recoveryFailed = false) => {
     const selected = snapshot.view?.workerSelection;
     clearRevisionRead();
-    fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; readyAnnounced = false; workerMemory = null;
+    fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
-    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
+    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null;
+    snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null };
+    closeReadyDocument();
+    publish();
     if (selected) selectionChanged(null);
   };
   const publish = (frame = false) => {
@@ -214,8 +222,16 @@ export function createPeerlessShellController(initial: Options) {
   };
   const painted = () => { if (firstPainted) return; firstPainted = true; emit(options.onFirstPagePainted, undefined); };
   const announceReady = (current: PeerlessEditSessionBinding) => {
-    if (readyAnnounced || closed || binding !== current || snapshot.readyFor !== current) return;
-    readyAnnounced = true; emit(options.onReady, ref);
+    if (readyAnnouncement || closed || binding !== current || snapshot.readyFor !== current) return;
+    const announcement: { cleanup?: () => void } = {};
+    readyAnnouncement = announcement;
+    const { onReady } = options;
+    emit(api => {
+      const cleanup = onReady?.(api);
+      if (typeof cleanup !== 'function') return;
+      if (readyAnnouncement === announcement) announcement.cleanup = cleanup;
+      else cleanup();
+    }, ref);
   };
   const reportMemory = () => {
     const stats = memoryStats();
@@ -1432,6 +1448,7 @@ export function createPeerlessShellController(initial: Options) {
     });
     return result;
   };
+  const getProposals = () => proposalRound(presentedProposals);
   const implemented = {
     commands: commands.store,
     insertComment,
@@ -1441,13 +1458,15 @@ export function createPeerlessShellController(initial: Options) {
     proposeChanges: request => mutateProposal({ kind: 'propose', payload: request }),
     setProposalStates: request => mutateProposal({ kind: 'setProposalStates', payload: request }),
     withdrawProposals: request => mutateProposal({ kind: 'withdrawProposals', payload: request }),
-    getProposals: () => proposalRound(current => presentedProposals(current)),
+    getProposals,
+    readProposals: async () => ({ ...await getProposals(), ok: true as const }),
     validateEdits: async (request) => { await flush(); return batchPolicy(request) ?? read({ kind: 'validateEdits', request }); },
     applyEdits: (request) => applyEdits(request),
     readPositionAtPoint: (x, y) => options.readPositionAtPoint?.(x, y) ?? Promise.resolve(null),
     whenLayoutComplete,
     exportStructuredWithPages,
     flushPendingInput: async () => { await flushComments(); },
+    version: async () => (await readVersioned({ kind: 'readParagraphs', request: { view: 'accepted', paraIds: [] } }, flushComments)).version,
     readDocument: async () => {
       const { version, value } = await readVersioned({ kind: 'document' }, flushComments);
       return { version, document: value };
@@ -1482,6 +1501,16 @@ export function createPeerlessShellController(initial: Options) {
       const result = await readWorkerSelection({ binding: current, isCurrent: () => binding === current,
         readSelection: (selection) => read({ kind: 'rawSelectionInfo', selection }) });
       return result?.info ?? null;
+    },
+    clearSelection: async () => {
+      const current = await flush();
+      if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
+      const focus = current.viewStore.getSnapshot().workerSelection?.focus;
+      if (!focus) return;
+      const result = await settleCommand(current, current.commands.submit(
+        { kind: 'select', payload: { selection: { anchor: focus, focus } } }, { source: 'selection', fence: true }
+      ));
+      if (!result.ok) throw new Error(result.failure.message);
     },
     findParagraphs: (query, config) => read({ kind: 'findParagraphs', query, ...config }),
     listContentControls: (config) => read({ kind: 'listContentControls', options: config ?? {} }),
@@ -1724,7 +1753,10 @@ export function createPeerlessShellController(initial: Options) {
       replace();
       reset('empty');
     },
-    dispose() { resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
+    dispose() {
+      resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear();
+      closed = true; closeReadyDocument(); publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear();
+    },
   };
 }
 

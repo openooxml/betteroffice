@@ -466,6 +466,8 @@ export interface PagedEditorRef {
   isWorkerViewer(): boolean;
   /** Reads the display selection from the worker. */
   readViewerSelectionInfo(): Promise<DocxSelectionInfo | null>;
+  /** Collapses a viewer selection at its display head. */
+  collapseViewerSelection(): void;
   readViewerFindMatches(
     searchText: string,
     options: FindOptions

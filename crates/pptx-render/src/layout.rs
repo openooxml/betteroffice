@@ -657,15 +657,10 @@ impl SlideRenderer {
             .slides
             .get(slide_index)
             .ok_or(RenderError::SlideNotFound(slide_index))?;
-        let slides: Vec<_> = deck
-            .slides
-            .iter()
-            .map(|slide| (slide.id.as_str(), slide.source_part_path.as_deref()))
-            .collect();
         self.layout_resolved(
             package,
             deck_slide,
-            &SlideScope::link_part_paths(package, &slides),
+            &deck.link_part_paths(package),
             deck.width_emu,
             deck.height_emu,
             slide_index,
@@ -882,6 +877,10 @@ impl SlideRenderer {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: MAX_METAFILE_PRIMITIVES,
             metafile_bytes: 32 * 1024 * 1024,
             metafiles: HashMap::new(),
@@ -949,6 +948,8 @@ impl SlideRenderer {
                 title_shape: builder.title_shape,
             },
             font_substitutions: builder.substitutions.entries,
+            #[cfg(feature = "pdf")]
+            shape_frames: builder.shape_frames,
             hit_regions: builder.hit_regions,
             hit_index: OnceLock::new(),
             table_text: builder.table_text,
@@ -1266,8 +1267,68 @@ impl<'a> BackgroundSource<'a> {
     }
 }
 
+#[cfg(feature = "pdf")]
+impl RenderedSlide {
+    /// The links of the slide's whole shapes.
+    pub(crate) fn shape_links(
+        &self,
+        deck: &mut crate::pdf::DeckLinks<'_>,
+    ) -> Vec<crate::pdf::ShapeLink> {
+        use crate::pdf::{PdfWarningKind, ShapeClicks, ShapeLink};
+
+        let (package, slides, clicks) = (deck.package, deck.slides, &mut deck.clicks);
+        let budget = LinkBudget::default();
+        let mut links = Vec::new();
+        for frames in &self.shape_frames {
+            let key = (frames.part.clone(), frames.diagram);
+            let Some(clicks) = clicks.entry(key).or_insert_with(|| {
+                if frames.diagram {
+                    package
+                        .diagram_clicks(&frames.part)
+                        .map(|(part, targets)| ShapeClicks { part, targets })
+                } else {
+                    Some(ShapeClicks {
+                        part: frames.part.clone(),
+                        targets: package.shape_clicks(&frames.part),
+                    })
+                }
+            }) else {
+                links.push(ShapeLink::Warning(PdfWarningKind::OpUnsupported));
+                continue;
+            };
+            let scope = TextLinkScope {
+                package,
+                slides,
+                part: &clicks.part,
+                budget: &budget,
+            };
+            for shape in &frames.shapes {
+                let Some(click) = clicks.targets.get(&shape.id) else {
+                    continue;
+                };
+                let id = click.relationship_id.as_deref();
+                let action = click.action.as_deref();
+                if let Some((target, _)) = scope.resolve(id, action) {
+                    if budget.charge(target.href_bytes()) {
+                        links.push(ShapeLink::Link {
+                            frame: [shape.rect.x, shape.rect.y, shape.rect.w, shape.rect.h],
+                            transform: shape.transform,
+                            target: target.into_owned(),
+                        });
+                    }
+                } else if let Some(kind) = scope.shape_link_warning(id, action) {
+                    links.push(ShapeLink::Warning(kind));
+                }
+            }
+        }
+        links
+    }
+}
+
 pub struct RenderedSlide {
     pub display_list: SurfaceDisplayList,
+    #[cfg(feature = "pdf")]
+    shape_frames: Vec<PartFrames>,
     /// Families the slide asked for that no registered face matched.
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
@@ -2228,6 +2289,20 @@ fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Spac
     }
 }
 
+#[cfg(feature = "pdf")]
+struct PartFrames {
+    part: String,
+    diagram: bool,
+    shapes: Vec<ShapeFrame>,
+}
+
+#[cfg(feature = "pdf")]
+struct ShapeFrame {
+    id: u32,
+    rect: PxRect,
+    transform: Transform,
+}
+
 struct LayoutBuilder<'a> {
     marks: &'a SlideLinks,
     renderer: &'a SlideRenderer,
@@ -2255,6 +2330,10 @@ struct LayoutBuilder<'a> {
     line_count: usize,
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
+    #[cfg(feature = "pdf")]
+    shape_frames: Vec<PartFrames>,
+    #[cfg(feature = "pdf")]
+    diagram_frames: Option<usize>,
     metafile_budget: usize,
     metafile_bytes: usize,
     metafiles: HashMap<&'a str, Option<Arc<MetafileDrawing>>>,
@@ -2274,6 +2353,36 @@ struct LayoutBuilder<'a> {
 }
 
 impl<'a> LayoutBuilder<'a> {
+    #[cfg(feature = "pdf")]
+    fn note_frame(&mut self, part: &str, id: u32, (rect, transform): (PxRect, Transform)) {
+        let (frames, id) = if let Some(index) = self.diagram_frames {
+            let frames = &mut self.shape_frames[index];
+            let ordinal = frames.shapes.len() as u32;
+            (frames, ordinal)
+        } else {
+            if id == 0 || self.shape_filter.is_some() {
+                return;
+            }
+            if self
+                .shape_frames
+                .last()
+                .is_none_or(|f| f.diagram || f.part != part)
+            {
+                self.shape_frames.push(PartFrames {
+                    part: part.to_owned(),
+                    diagram: false,
+                    shapes: Vec::new(),
+                });
+            }
+            (self.shape_frames.last_mut().unwrap(), id)
+        };
+        frames.shapes.push(ShapeFrame {
+            id,
+            rect,
+            transform,
+        });
+    }
+
     fn link_scope<'b>(&'b self, part: Option<&'b str>) -> Option<TextLinkScope<'a, 'b>> {
         if self.shape_filter.is_some() {
             return None;
@@ -2435,6 +2544,13 @@ impl<'a> LayoutBuilder<'a> {
         let resolved = resolved_transform_value(shape, original, layout_node, master_node);
         let rect = space.map_transform(&resolved);
         if shape.kind == ShapeKind::Group {
+            #[cfg(feature = "pdf")]
+            if self.shape_filter.is_none()
+                && let Some(slide) = self.parsed_slide
+            {
+                let placed = space.place_shape(rect, &resolved);
+                self.note_frame(&slide.part_path, shape.source_id, placed);
+            }
             let group_transform = original
                 .and_then(node_group_transform)
                 .or_else(|| layout_node.and_then(node_group_transform))
@@ -2477,6 +2593,10 @@ impl<'a> LayoutBuilder<'a> {
         let (rect, transform) = space.place_shape(rect, &resolved);
         let mut bent_connector = None;
         if self.shape_filter.is_none() {
+            #[cfg(feature = "pdf")]
+            if let Some(slide) = self.parsed_slide {
+                self.note_frame(&slide.part_path, shape.source_id, (rect, transform));
+            }
             let inherited = [original, layout_node, master_node];
             let inherited_fill = self.resolved_fill(&inherited);
             let inherited_outline = self.resolved_outline(&inherited);
@@ -2735,6 +2855,8 @@ impl<'a> LayoutBuilder<'a> {
         transform.width = frame.laid_out_width();
         let rect = space.map_transform(&transform);
         let (rect, transform) = space.place_shape(rect, &transform);
+        #[cfg(feature = "pdf")]
+        self.note_frame(source_part, frame.base.id, (rect, transform));
         self.render_graphic_frame(
             frame.base.id,
             stable_id,
@@ -2768,6 +2890,8 @@ impl<'a> LayoutBuilder<'a> {
         if let ShapeNode::Group(group) = shape {
             let frame = &group.base.transform;
             let rect = space.map_transform(frame);
+            #[cfg(feature = "pdf")]
+            self.note_frame(source_part, group.base.id, space.place_shape(rect, frame));
             let child_space = space.for_rendered_group(rect, frame, Some(frame));
             self.groups.insert(
                 stable_id.to_owned(),
@@ -2790,6 +2914,8 @@ impl<'a> LayoutBuilder<'a> {
         let frame = &base.transform;
         let rect = space.map_transform(frame);
         let (rect, transform) = space.place_shape(rect, frame);
+        #[cfg(feature = "pdf")]
+        self.note_frame(source_part, base.id, (rect, transform));
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
@@ -3451,6 +3577,16 @@ impl<'a> LayoutBuilder<'a> {
         {
             let space = drawing_space(drawing, rect, frame_space)
                 .with_orientation_about(rect, frame_space.orientation);
+            #[cfg(feature = "pdf")]
+            let outer = {
+                let index = self.shape_frames.len();
+                self.shape_frames.push(PartFrames {
+                    part: part_path.clone(),
+                    diagram: true,
+                    shapes: Vec::new(),
+                });
+                self.diagram_frames.replace(index)
+            };
             let mut result = Ok(());
             for (index, shape) in drawing.shapes.iter().enumerate() {
                 result = self.render_parsed_shape(
@@ -3463,6 +3599,10 @@ impl<'a> LayoutBuilder<'a> {
                 if result.is_err() {
                     break;
                 }
+            }
+            #[cfg(feature = "pdf")]
+            {
+                self.diagram_frames = outer;
             }
             self.active_drawings.remove(part_path.as_str());
             return result;
@@ -4751,6 +4891,34 @@ struct TextLinkScope<'a, 'b> {
 }
 
 impl<'a> TextLinkScope<'a, '_> {
+    #[cfg(feature = "pdf")]
+    fn shape_link_warning(
+        &self,
+        id: Option<&str>,
+        action: Option<&str>,
+    ) -> Option<crate::pdf::PdfWarningKind> {
+        use crate::pdf::PdfWarningKind;
+
+        if !matches!(action, None | Some("ppaction://hlinksldjump")) {
+            return Some(PdfWarningKind::LinkSchemeRejected);
+        }
+        let relationships = self.package.relationships.get(self.part)?;
+        let parts = self.budget.parts.borrow();
+        let part = parts.get(&(relationships.as_ptr() as usize))?;
+        let relationship = &relationships[*part.by_id.get(id?)?];
+        if relationship.target_mode == TargetMode::Internal
+            && (relationship.has_type("/slide") || action.is_some())
+        {
+            let path = relationship.resolved_target.as_deref()?;
+            if self.budget.charge(path.len()) {
+                return Some(PdfWarningKind::DestinationMissing {
+                    name: path.to_owned(),
+                });
+            }
+        }
+        None
+    }
+
     #[cfg(test)]
     fn target(
         &self,
@@ -13474,6 +13642,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             hit_regions: vec![HitRegion {
                 shape_id: depth.to_string(),
                 rect,
@@ -13505,6 +13675,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -13776,6 +13948,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -13877,6 +14051,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -18538,6 +18714,10 @@ mod tests {
             line_count: 0,
             chart_budget: 0,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: 0,
             metafile_bytes: 0,
             metafiles: HashMap::new(),
@@ -18710,6 +18890,10 @@ mod tests {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: MAX_METAFILE_PRIMITIVES,
             metafile_bytes: 32 * 1024 * 1024,
             metafiles: HashMap::new(),

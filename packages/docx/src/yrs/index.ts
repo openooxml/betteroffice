@@ -1395,6 +1395,8 @@ export interface YrsSession extends CollaborationReplica {
   setCellSelection(range: YrsTableRange): void;
   /** Resolve the current sticky cell selection, or null before initialization. */
   cellSelection(): YrsTableRange | null;
+  /** Drops this peer's table selection and returns where its table stands, or null without one. The text selection stays. */
+  clearCellSelection(): YrsLoc | null;
   /** Begin local-origin undo capture once import/seeding has completed. */
   beginUndoCapture(): void;
   /** Separates subsequent local edits from the current undo step; safe before capture starts. */

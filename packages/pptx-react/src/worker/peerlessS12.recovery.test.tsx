@@ -171,7 +171,7 @@ test('recovery reports typing the worker never acknowledged before it failed ins
   expect(recovered.unrecoveredIntents?.length).toBeGreaterThan(0);
   expect(recovered.unrecoveredIntents!.every((intent) => intent.reason === 'unknown-outcome')).toBe(true);
   expect(recovered.unrecoveredIntents!.map((intent) => intent.kind)).toContain('insertText');
-  expect(error.mock.calls.some(([reported]) => /left out \d+ edit/.test(reported.message))).toBe(true);
+  expect(error.mock.calls.find(([reported]) => /left out \d+ edit/.test(reported.message))).toHaveLength(1);
   expect(value.view.queryByText('Your last changes may be missing.')).toBeNull();
   const files: Blob[] = [];
   const url = spyOn(URL, 'createObjectURL').mockImplementation((file) => { files.push(file as Blob); return 'blob:recovered'; });

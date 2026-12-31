@@ -421,6 +421,21 @@ test('onReady receives the ref once, on a later turn after the first page paints
   expect(onReady).toHaveBeenCalledTimes(1);
 });
 
+test('onReady cleanup runs once when the callback closes the file', () => {
+  const { controller, binding, viewStore } = fixture(-1);
+  const cleanup = mock(() => {});
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, onReady() {
+    controller.empty();
+    return cleanup;
+  } });
+  controller.attach(binding);
+  paintFirstPage(viewStore, 2);
+  controller.announceReady(binding);
+  expect(cleanup).toHaveBeenCalledTimes(1);
+  controller.dispose();
+  expect(cleanup).toHaveBeenCalledTimes(1);
+});
+
 test('onReady skips the preview paint and fires on a later turn once the opened document paints, when its reads resolve', async () => {
   const { controller, binding, viewStore, read } = fixture(-1);
   const order: string[] = [];
@@ -542,6 +557,26 @@ test('sync model APIs fail loudly and async reads flush worker input', async () 
   expect(await controller.ref.readParagraphs({} as never)).toEqual({ version: '0', paragraphs: [] } as never);
   expect(flush).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+test('version waits for composition and returns the native read version', async () => {
+  const { controller, binding, flush, read } = fixture();
+  const composition = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  binding.admission.whenCompositionSettled = () => {
+    waiting.resolve();
+    return composition.promise;
+  };
+  read.mockResolvedValueOnce({ status: 'ok', version: 'read-version', value: { version: '0', paragraphs: [] } });
+  controller.attach(binding);
+  const pending = controller.ref.version();
+  await waiting.promise;
+  expect(flush).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  composition.resolve();
+  expect(await pending).toBe('read-version');
+  expect(flush).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith({ kind: 'readParagraphs', request: { view: 'accepted', paraIds: [] } });
 });
 
 test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups the sites at the reply version', async (kind) => {
