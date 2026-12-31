@@ -442,9 +442,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const metadata = session.part_metadata_json(), stored = JSON.parse(metadata) as ResidentPartMetadata;
     const current = partBase && (stored.body ? withPartMetadata(partBase, stored).package : partBase.package);
     const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
-    // Reading all paragraphs is dear in a long document, and only a new header before the last section needs their order.
+    // Reading all paragraphs is dear in a long document, and only a new header of a section that a paragraph closes needs their order.
     const shownBody = added.size ? partDocument().package.document : undefined, shown = shownBody?.sections ?? [];
-    const early = shown.slice(0, -1).some(({ properties }) => named(properties).some(id => added.has(id)));
+    const early = shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && named(properties).some(id => added.has(id)));
     const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
     const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
